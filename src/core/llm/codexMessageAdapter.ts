@@ -86,10 +86,9 @@ export class CodexMessageAdapter {
     request: LLMRequestNonStreaming,
     options?: LLMOptions,
     headers?: Record<string, string>,
-    head?: XaiCompactionItem,
   ): Promise<LLMResponseNonStreaming> {
     // Codex Responses require stream: true; build a snapshot from the stream.
-    const body = this.buildRequestBody({ request, stream: true, head })
+    const body = this.buildRequestBody({ request, stream: true })
     const stream = await postStream(this.endpoint, body, {
       headers,
       signal: options?.signal,
@@ -99,7 +98,7 @@ export class CodexMessageAdapter {
     let summaryText = ''
     let responsePayload: Response | undefined
     let compaction: OpenAICompactionItem | undefined
-    let sawTerminal = false
+    let finishReason: 'stop' | 'length' | undefined
     for await (const chunk of parseJsonSseStream<ResponseStreamEvent>(stream)) {
       if (chunk.type === 'response.created') {
         responsePayload = chunk.response
@@ -122,11 +121,10 @@ export class CodexMessageAdapter {
         throw toStreamError(chunk.response.error, 'Response failed')
       }
 
-      if (
-        chunk.type === 'response.completed' ||
-        chunk.type === 'response.incomplete'
-      ) {
-        sawTerminal = true
+      if (chunk.type === 'response.completed') {
+        finishReason = 'stop'
+      } else if (chunk.type === 'response.incomplete') {
+        finishReason = 'length'
       }
 
       if (!responsePayload) {
@@ -153,7 +151,7 @@ export class CodexMessageAdapter {
     if (!responsePayload) {
       throw new Error('Stream ended without receiving a response payload')
     }
-    if (!sawTerminal) {
+    if (!finishReason) {
       throw new ResponseStreamError('Response stream ended before completion')
     }
 
@@ -173,7 +171,7 @@ export class CodexMessageAdapter {
       object: 'chat.completion',
       choices: [
         {
-          finish_reason: null,
+          finish_reason: finishReason,
           message: {
             role: 'assistant',
             content,

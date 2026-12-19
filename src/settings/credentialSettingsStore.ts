@@ -11,15 +11,8 @@ import {
 } from './schema/setting.types'
 import { parseSmartComposerSettings } from './schema/settings'
 
-// deleteSecret is not in the public API. Without it, entries are only emptied.
-type Storage = Pick<SecretStorage, 'getSecret' | 'setSecret'> &
-  Partial<Pick<SecretStorage, 'listSecrets'>> & {
-    deleteSecret?: (id: string) => boolean
-  }
-export type CredentialStatus = {
-  label: 'Keychain' | 'Plaintext' | 'Needs attention' | 'Not configured'
-  detail: string
-}
+// The API has no way to delete an entry, so removed ones are emptied.
+type Storage = Pick<SecretStorage, 'getSecret' | 'setSecret'>
 
 const payloadSchema = z.object({
   apiKey: z.string().optional(),
@@ -71,8 +64,13 @@ function holdsPayload(provider: LLMProvider, id: string) {
 function legacyReferences(data: unknown): string[] {
   const { providers, version } =
     (data as { providers?: unknown; version?: unknown } | null) ?? {}
-  if (!Array.isArray(providers) || typeof version !== 'number' || version >= 25)
+  if (
+    !Array.isArray(providers) ||
+    typeof version !== 'number' ||
+    version >= 25
+  ) {
     return []
+  }
   return providers
     .filter((provider) => {
       const type = (provider as { type?: unknown } | null)?.type
@@ -96,7 +94,6 @@ function legacyReferences(data: unknown): string[] {
  */
 export class CredentialSettingsStore {
   settings: SmartComposerSettings = smartComposerSettingsSchema.parse({})
-  private statuses = new Map<string, CredentialStatus>()
   private knownRefs = new Set<string>()
   private warned = new Set<string>()
   private queue: Promise<void> = Promise.resolve()
@@ -110,15 +107,6 @@ export class CredentialSettingsStore {
 
   get hasKeychain() {
     return !!this.storage
-  }
-
-  getStatus(providerId: string): CredentialStatus {
-    return (
-      this.statuses.get(providerId) ?? {
-        label: 'Not configured',
-        detail: 'No credentials configured.',
-      }
-    )
   }
 
   async load(data: unknown) {
@@ -156,20 +144,6 @@ export class CredentialSettingsStore {
       await this.persist(this.settings, true)
     } catch {
       this.notify('Smart Composer settings could not be saved.')
-      return
-    }
-    // Remove entries earlier versions emptied because they could not delete.
-    try {
-      for (const id of this.storage?.listSecrets?.() ?? []) {
-        if (
-          ownsSecret(id) &&
-          !this.knownRefs.has(id) &&
-          !this.storage?.getSecret(id)
-        )
-          this.storage?.deleteSecret?.(id)
-      }
-    } catch {
-      // Empty entries are harmless.
     }
   }
 
@@ -206,7 +180,6 @@ export class CredentialSettingsStore {
   }
 
   private async persist(next: SmartComposerSettings, migrating = false) {
-    const statuses = new Map<string, CredentialStatus>()
     let migrated = false
     const rejected = new Set<number>()
     // Keep unresolved references so another provider never takes their entry.
@@ -216,23 +189,12 @@ export class CredentialSettingsStore {
         .map((provider) => provider.credentialsSecretId),
     )
     const providers = next.providers.map((provider, index): LLMProvider => {
-      if (!hasCredentials(provider)) {
-        statuses.set(
-          provider.id,
-          provider.credentialsSecretId
-            ? {
-                label: 'Needs attention',
-                detail: 'Keychain credentials are unavailable on this device.',
-              }
-            : { label: 'Not configured', detail: 'No credentials configured.' },
-        )
-        return { ...provider }
-      }
+      if (!hasCredentials(provider)) return { ...provider }
 
       let id = secretId(provider)
       for (let n = 2; used.has(id); n++) id = secretId(provider, n)
       used.add(id)
-      let reason = 'Requires Obsidian 1.11.5+ with SecretStorage support.'
+      let reason = ''
       if (this.storage) {
         try {
           const payload = holdsPayload(provider, id)
@@ -244,14 +206,10 @@ export class CredentialSettingsStore {
           const stored = { ...provider, credentialsSecretId: id }
           delete stored.apiKey
           if ('oauth' in stored) delete stored.oauth
-          statuses.set(provider.id, {
-            label: 'Keychain',
-            detail: `Stored by Obsidian Keychain as "${id}".`,
-          })
           migrated ||= migrating && !provider.credentialsSecretId
           return stored
         } catch {
-          reason = 'Keychain storage or verification failed.'
+          reason = ' Keychain storage or verification failed.'
         }
       }
 
@@ -261,29 +219,18 @@ export class CredentialSettingsStore {
         // Sign in with ChatGPT tokens must stay in protected storage.
         delete fallback.oauth
         rejected.add(index)
-        statuses.set(provider.id, {
-          label: 'Needs attention',
-          detail:
-            reason +
-            ' ChatGPT sign-in requires Obsidian Keychain and was not saved.',
-        })
         this.warnOnce(
           provider.id,
-          'Smart Composer: ChatGPT sign-in was not saved because Obsidian Keychain is unavailable. ' +
+          'Smart Composer: ChatGPT sign-in was not saved because Obsidian Keychain is unavailable.' +
             reason,
         )
         return fallback
       }
-      statuses.set(provider.id, {
-        label: 'Plaintext',
-        detail:
-          reason + ' Credentials are stored in the plugin data.json file.',
-      })
       this.warnOnce(
         provider.id,
         'Smart Composer: ' +
           provider.id +
-          ' is using plaintext credential storage. ' +
+          ' is using plaintext credential storage.' +
           reason,
       )
       return fallback
@@ -301,8 +248,9 @@ export class CredentialSettingsStore {
           const index = next.providers.findIndex(
             (p) => p.id === previous.id && p.type === previous.type,
           )
-          if (index < 0 || !hasCredentials(next.providers[index]))
+          if (index < 0 || !hasCredentials(next.providers[index])) {
             return previous
+          }
           return {
             ...previous,
             ...credentials(next.providers[index]),
@@ -310,12 +258,6 @@ export class CredentialSettingsStore {
           } as LLMProvider
         }),
       }
-      this.settings.providers.forEach((provider) => {
-        this.statuses.set(provider.id, {
-          label: 'Needs attention',
-          detail: 'Settings could not be saved.',
-        })
-      })
       throw new Error('Smart Composer settings could not be saved.')
     }
     const refs = this.references(diskSettings)
@@ -332,7 +274,6 @@ export class CredentialSettingsStore {
             },
       ),
     }
-    this.statuses = statuses
     this.onSaved(this.settings)
 
     for (const id of removed) {
@@ -341,7 +282,6 @@ export class CredentialSettingsStore {
         // Clear only our own referenced values.
         if (this.storage.getSecret(id)) this.storage.setSecret(id, '')
         if (this.storage.getSecret(id)) throw new Error()
-        this.storage.deleteSecret?.(id)
       } catch {
         this.warnOnce(
           'cleanup-' + id,

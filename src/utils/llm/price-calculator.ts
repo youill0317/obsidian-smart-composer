@@ -63,17 +63,15 @@ export const calculateLLMCost = ({
         )
       : usage.completion_tokens
 
-  // prompt_tokens includes the cached tokens. Without listed cache rates,
-  // reads cost 0.1x and writes 1.25x the input price.
+  // prompt_tokens includes the cached tokens.
   const cacheRead = usage.cache_read_tokens ?? 0
   const cacheWrite = usage.cache_write_tokens ?? 0
   const uncachedTokens = usage.prompt_tokens - cacheRead - cacheWrite
-  const cachedInputPrice = modelPricing.cachedInput ?? modelPricing.input * 0.1
-  const cacheWritePrice = modelPricing.cacheWrite ?? modelPricing.input * 1.25
+  const cacheWritePrice = modelPricing.cacheWrite ?? modelPricing.input
 
   return (
     (uncachedTokens * modelPricing.input +
-      cacheRead * cachedInputPrice +
+      cacheRead * modelPricing.cachedInput +
       cacheWrite * cacheWritePrice +
       completionTokens * modelPricing.output) /
     1_000_000

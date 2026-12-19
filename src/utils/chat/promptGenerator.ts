@@ -400,6 +400,39 @@ ${message.annotations
     })
   }
 
+  /**
+   * Compiles a user message that is being sent: its prompt with the mentioned
+   * content, and the current file as it is now.
+   */
+  public async compileUserMessage({
+    message,
+    previousMessages,
+    useVaultSearch,
+    onQueryProgressChange,
+  }: {
+    message: ChatUserMessage
+    previousMessages: ChatMessage[]
+    useVaultSearch?: boolean
+    onQueryProgressChange?: (queryProgress: QueryProgressState) => void
+  }): Promise<
+    Pick<
+      ChatUserMessage,
+      'promptContent' | 'similaritySearchResults' | 'currentFile'
+    >
+  > {
+    const { promptContent, similaritySearchResults } =
+      await this.compileUserMessagePrompt({
+        message,
+        useVaultSearch,
+        onQueryProgressChange,
+      })
+    const currentFile = await this.captureCurrentFile({
+      message,
+      previousMessages,
+    })
+    return { promptContent, similaritySearchResults, currentFile }
+  }
+
   public async compileUserMessagePrompt({
     message,
     useVaultSearch,
@@ -445,7 +478,7 @@ ${message.annotations
         getNestedFiles(folder, this.app.vault),
       )
       const allFiles = [...files, ...nestedFiles]
-      const fileContents = await readMultipleTFiles(allFiles, this.app.vault)
+      const fileContents = await readMultipleTFiles(allFiles, this.app)
 
       // Count tokens incrementally to avoid long processing times on large content sets
       const exceedsTokenThreshold = async () => {
@@ -644,7 +677,7 @@ ${customInstruction}
     if (!currentFile || !this.settings.chatOptions.includeCurrentFileContent) {
       return undefined
     }
-    const content = await readTFileContent(currentFile, this.app.vault)
+    const content = await readTFileContent(currentFile, this.app)
     const liveCapture = previousMessages
       .filter((m): m is ChatUserMessage => m.role === 'user' && !!m.currentFile)
       .pop()?.currentFile

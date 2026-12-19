@@ -45,8 +45,9 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
         () => undefined,
       )
       void pending.then((found) => {
-        if (found === undefined && modelLimits.get(key) === pending)
+        if (found === undefined && modelLimits.get(key) === pending) {
           modelLimits.delete(key)
+        }
       })
       modelLimits.set(key, pending)
       value = pending

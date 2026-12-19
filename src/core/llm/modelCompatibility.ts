@@ -40,11 +40,18 @@ export const MANUAL_CONTEXT_WINDOW_PROVIDERS: ChatModel['providerType'][] = [
   'openai-compatible',
 ]
 
+// By provider type and model: a local model can have the same name.
 const CONTEXT_WINDOWS: Record<string, number> = {
-  'gemini-4-carbon': 1_048_576,
-  'deepseek-v4-pro': 1_048_576,
+  'gemini/gemini-4-carbon': 1_048_576,
+  'deepseek/deepseek-v4-pro': 1_048_576,
 }
 const DEFAULT_CONTEXT_WINDOW = 272_000
+
+function getKnownContextWindow(
+  model: Pick<ChatModel, 'providerType' | 'model'>,
+): number | undefined {
+  return CONTEXT_WINDOWS[`${model.providerType}/${model.model}`]
+}
 
 function hasProviderCompaction(
   providerType: ChatModel['providerType'],
@@ -66,7 +73,7 @@ export function needsContextWindowLookup(
   model: Pick<ChatModel, 'providerType' | 'model'>,
 ): boolean {
   return (
-    !hasProviderCompaction(model.providerType) && !CONTEXT_WINDOWS[model.model]
+    !hasProviderCompaction(model.providerType) && !getKnownContextWindow(model)
   )
 }
 
@@ -82,6 +89,6 @@ export function getClientHistoryLimit(
 ): { limit: number; target: number } | null {
   if (hasProviderCompaction(model.providerType)) return null
   const contextWindow =
-    CONTEXT_WINDOWS[model.model] ?? lookedUpWindow ?? DEFAULT_CONTEXT_WINDOW
+    getKnownContextWindow(model) ?? lookedUpWindow ?? DEFAULT_CONTEXT_WINDOW
   return { limit: contextWindow, target: contextWindow * 0.7 }
 }

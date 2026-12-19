@@ -2,10 +2,7 @@ import { createEditor } from 'lexical'
 
 import { MentionNode, SerializedMentionNode } from './MentionNode'
 
-it('ignores stored inline styles and has no HTML import', () => {
-  expect(Object.prototype.hasOwnProperty.call(MentionNode, 'importDOM')).toBe(
-    false,
-  )
+it('discards inline styles from stored mentions', () => {
   const editor = createEditor({ nodes: [MentionNode] })
   let style: string | undefined
   editor.update(

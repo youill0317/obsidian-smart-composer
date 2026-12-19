@@ -3,6 +3,7 @@ import React, { useCallback, useMemo } from 'react'
 import { ChatAssistantMessage, ChatMessage } from '../../types/chat'
 import {
   ParsedTagContent,
+  isReferenceBlock,
   parseTagContents,
 } from '../../utils/chat/parse-tag-content'
 
@@ -59,7 +60,7 @@ const AssistantTextRenderer = React.memo(function AssistantTextRenderer({
           </div>
         ) : block.type === 'think' ? (
           <AssistantMessageReasoning key={index} reasoning={block.content} />
-        ) : block.startLine && block.endLine && block.filename ? (
+        ) : isReferenceBlock(block) ? (
           <MarkdownReferenceBlock
             key={index}
             filename={block.filename}

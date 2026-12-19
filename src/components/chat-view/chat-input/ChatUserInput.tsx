@@ -27,6 +27,7 @@ import { ObsidianMarkdown } from '../ObsidianMarkdown'
 
 import { ImageUploadButton } from './ImageUploadButton'
 import LexicalContentEditable from './LexicalContentEditable'
+import { LiveVoiceButton } from './LiveVoiceButton'
 import MentionableBadge from './MentionableBadge'
 import { ModelSelect } from './ModelSelect'
 import { MentionNode } from './plugins/mention/MentionNode'
@@ -37,6 +38,7 @@ import { VaultChatButton } from './VaultChatButton'
 
 export type ChatUserInputRef = {
   focus: () => void
+  removeMentionables: (mentionables: Mentionable[]) => void
 }
 
 export type ChatUserInputProps = {
@@ -48,6 +50,8 @@ export type ChatUserInputProps = {
   setMentionables: (mentionables: Mentionable[]) => void
   autoFocus?: boolean
   addedBlockKey?: string | null
+  onToggleLiveVoice?: () => void
+  isLiveVoiceActive?: boolean
 }
 
 const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
@@ -61,6 +65,8 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
       setMentionables,
       autoFocus = false,
       addedBlockKey,
+      onToggleLiveVoice,
+      isLiveVoiceActive = false,
     },
     ref,
   ) => {
@@ -84,6 +90,7 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
       focus: () => {
         contentEditableRef.current?.focus()
       },
+      removeMentionables,
     }))
 
     const handleMentionNodeMutation = (
@@ -169,23 +176,32 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
       [mentionables, setMentionables],
     )
 
-    const handleMentionableDelete = (mentionable: Mentionable) => {
-      const mentionableKey = getMentionableKey(
-        serializeMentionable(mentionable),
+    const removeMentionables = (removed: Mentionable[]) => {
+      const mentionableKeys = removed.map((mentionable) =>
+        getMentionableKey(serializeMentionable(mentionable)),
       )
       setMentionables(
         mentionables.filter(
-          (m) => getMentionableKey(serializeMentionable(m)) !== mentionableKey,
+          (m) =>
+            !mentionableKeys.includes(
+              getMentionableKey(serializeMentionable(m)),
+            ),
         ),
       )
 
       editorRef.current?.update(() => {
         $nodesOfType(MentionNode).forEach((node) => {
-          if (getMentionableKey(node.getMentionable()) === mentionableKey) {
+          if (
+            mentionableKeys.includes(getMentionableKey(node.getMentionable()))
+          ) {
             node.remove()
           }
         })
       })
+    }
+
+    const handleMentionableDelete = (mentionable: Mentionable) => {
+      removeMentionables([mentionable])
     }
 
     const handleUploadImages = async (images: File[]) => {
@@ -274,6 +290,12 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
             <ModelSelect />
           </div>
           <div className="smtcmp-chat-user-input-controls__buttons">
+            {onToggleLiveVoice && (
+              <LiveVoiceButton
+                isActive={isLiveVoiceActive}
+                onClick={onToggleLiveVoice}
+              />
+            )}
             <ImageUploadButton onUpload={handleUploadImages} />
             <SubmitButton onClick={() => handleSubmit()} />
             <VaultChatButton
@@ -326,15 +348,12 @@ function MentionableContentPreview({
         displayedMentionable.type === 'current-file'
       ) {
         if (!displayedMentionable.file) return null
-        const content = await readTFileContent(
-          displayedMentionable.file,
-          app.vault,
-        )
+        const content = await readTFileContent(displayedMentionable.file, app)
         return content.slice(0, MAX_PREVIEW_LENGTH)
       } else if (displayedMentionable.type === 'block') {
         const fileContent = await readTFileContent(
           displayedMentionable.file,
-          app.vault,
+          app,
         )
 
         return fileContent

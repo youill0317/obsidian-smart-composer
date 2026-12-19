@@ -431,8 +431,9 @@ function matchesIndexPatterns(
     includePatterns,
   }: { excludePatterns: string[]; includePatterns: string[] },
 ): boolean {
-  if (excludePatterns.some((pattern) => minimatch(filePath, pattern)))
+  if (excludePatterns.some((pattern) => minimatch(filePath, pattern))) {
     return false
+  }
   return (
     includePatterns.length === 0 ||
     includePatterns.some((pattern) => minimatch(filePath, pattern))

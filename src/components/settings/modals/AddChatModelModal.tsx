@@ -40,7 +40,7 @@ function AddChatModelModalComponent({
 }: AddChatModelModalComponentProps) {
   const [formData, setFormData] = useState<ChatModel>({
     providerId: DEFAULT_PROVIDERS[0].id,
-    providerType: DEFAULT_PROVIDERS[0].type as ChatModel['providerType'],
+    providerType: DEFAULT_PROVIDERS[0].type,
     id: '',
     model: '',
     promptLevel: PromptLevel.Default,

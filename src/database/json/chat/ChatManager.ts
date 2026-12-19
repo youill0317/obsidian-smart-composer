@@ -11,6 +11,22 @@ import {
   ChatConversationMetadata,
 } from './types'
 
+// The title is stored encoded in the file name; keep the name well under the
+// 255-byte file name limit of common file systems.
+const MAX_ENCODED_TITLE_LENGTH = 180
+
+// Cuts at whole characters, since half of a surrogate pair cannot be encoded.
+const fitTitleToFileName = (title: string): string => {
+  let fitted = ''
+  let encodedLength = 0
+  for (const char of title) {
+    encodedLength += encodeURIComponent(char).length
+    if (encodedLength > MAX_ENCODED_TITLE_LENGTH) break
+    fitted += char
+  }
+  return fitted
+}
+
 export class ChatManager extends AbstractJsonRepository<
   ChatConversation,
   ChatConversationMetadata
@@ -62,18 +78,29 @@ export class ChatManager extends AbstractJsonRepository<
       schemaVersion: CHAT_SCHEMA_VERSION,
       ...initialData,
     }
+    newChat.title = fitTitleToFileName(newChat.title)
 
-    await this.create(newChat)
-    return newChat
+    return this.enqueue(async () => {
+      // A create decided before an earlier create of the same chat finished
+      // updates that chat rather than adding a second file for it.
+      const chat = await this.readById(newChat.id)
+      if (chat) {
+        const updatedChat: ChatConversation = {
+          ...chat,
+          messages: newChat.messages,
+          updatedAt: Date.now(),
+        }
+        await this.update(chat, updatedChat)
+        return updatedChat
+      }
+
+      await this.create(newChat)
+      return newChat
+    })
   }
 
   public async findById(id: string): Promise<ChatConversation | null> {
-    const allMetadata = await this.listMetadata()
-    const targetMetadata = allMetadata.find((meta) => meta.id === id)
-
-    if (!targetMetadata) return null
-
-    return this.read(targetMetadata.fileName)
+    return this.enqueue(() => this.readById(id))
   }
 
   public async updateChat(
@@ -82,34 +109,53 @@ export class ChatManager extends AbstractJsonRepository<
       Omit<ChatConversation, 'id' | 'createdAt' | 'updatedAt' | 'schemaVersion'>
     >,
   ): Promise<ChatConversation | null> {
-    const chat = await this.findById(id)
-    if (!chat) return null
+    return this.enqueue(async () => {
+      const chat = await this.readById(id)
+      if (!chat) return null
 
-    if (updates.title !== undefined && updates.title.length === 0) {
-      throw new EmptyChatTitleException()
-    }
+      if (updates.title !== undefined && updates.title.length === 0) {
+        throw new EmptyChatTitleException()
+      }
 
-    const updatedChat: ChatConversation = {
-      ...chat,
-      ...updates,
-      updatedAt: Date.now(),
-    }
+      const updatedChat: ChatConversation = {
+        ...chat,
+        ...updates,
+        updatedAt: Date.now(),
+      }
+      if (updates.title !== undefined) {
+        updatedChat.title = fitTitleToFileName(updates.title)
+      }
 
-    await this.update(chat, updatedChat)
-    return updatedChat
+      await this.update(chat, updatedChat)
+      return updatedChat
+    })
   }
 
   public async deleteChat(id: string): Promise<boolean> {
-    const allMetadata = await this.listMetadata()
-    const targetMetadata = allMetadata.find((meta) => meta.id === id)
-    if (!targetMetadata) return false
+    return this.enqueue(async () => {
+      const allMetadata = await this.listMetadata()
+      const targetMetadata = allMetadata.find((meta) => meta.id === id)
+      if (!targetMetadata) return false
 
-    await this.delete(targetMetadata.fileName)
-    return true
+      await this.delete(targetMetadata.fileName)
+      return true
+    })
   }
 
   public async listChats(): Promise<ChatConversationMetadata[]> {
-    const metadata = await this.listMetadata()
-    return metadata.sort((a, b) => b.updatedAt - a.updatedAt)
+    return this.enqueue(async () => {
+      const metadata = await this.listMetadata()
+      return metadata.sort((a, b) => b.updatedAt - a.updatedAt)
+    })
+  }
+
+  // Runs inside a queued operation; queuing it again would wait for itself.
+  private async readById(id: string): Promise<ChatConversation | null> {
+    const allMetadata = await this.listMetadata()
+    const targetMetadata = allMetadata.find((meta) => meta.id === id)
+
+    if (!targetMetadata) return null
+
+    return this.read(targetMetadata.fileName)
   }
 }

@@ -5,8 +5,9 @@ const REQUEST_TIMEOUT_MS = 30_000
 
 const isPrivateIPv4 = (host: string) => {
   const parts = host.split('.').map(Number)
-  if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p)))
+  if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p))) {
     return false
+  }
   const [a, b] = parts
   return (
     a === 0 ||

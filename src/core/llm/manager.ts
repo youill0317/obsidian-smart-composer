@@ -117,6 +117,11 @@ export function getProviderClient({
     case 'xai': {
       return new XaiProvider(provider)
     }
+    case 'microsoft-ai': {
+      throw new Error(
+        'Microsoft AI provider is only supported for voice transcription.',
+      )
+    }
     case 'azure-openai': {
       return new AzureOpenAIProvider(provider)
     }

@@ -20,6 +20,7 @@ import {
 
 import { fetchAnnotationTitles } from './fetch-annotation-titles'
 import { PromptGenerator } from './promptGenerator'
+import { getToolCallExecutionId } from './tool-calls'
 
 export type ResponseGeneratorParams = {
   providerClient: BaseLLMProvider<LLMProvider>
@@ -143,9 +144,11 @@ export class ResponseGenerator {
               : await this.toolManager.callTool({
                   name: toolCall.request.name,
                   args: toolCall.request.arguments,
-                  id: toolCall.request.id,
+                  id: getToolCallExecutionId(
+                    toolMessage.id,
+                    toolCall.request.id,
+                  ),
                   signal: this.abortSignal,
-                  conversationId: this.conversationId,
                 })
             this.updateResponseMessages((messages) =>
               messages.map((message) =>

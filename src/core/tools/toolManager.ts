@@ -16,10 +16,9 @@ export class ToolManager {
   async listAvailableTools() {
     const cliTools = this.cli.listAvailableTools()
     try {
-      return [
-        ...(await (await this.getMcp()).listAvailableTools()),
-        ...cliTools,
-      ]
+      const mcp = await this.getMcp()
+      const mcpTools = await mcp.listAvailableTools()
+      return [...mcpTools, ...cliTools]
     } catch (error) {
       if (!cliTools.length) throw error
       return cliTools
@@ -57,17 +56,15 @@ export class ToolManager {
     id: string
     signal?: AbortSignal
     approved?: CliExecution
-    conversationId?: string
   }): Promise<ToolCallResponse> {
-    if (params.name === CLI_TOOL_NAME)
+    if (params.name === CLI_TOOL_NAME) {
       return this.cli.execute(
         params.id,
         params.args,
         params.approved,
         params.signal,
-        false,
-        params.conversationId,
       )
+    }
     const mcp = await this.getMcp()
     if (params.signal?.aborted) return { status: Status.Aborted }
     return mcp.callTool(params)
@@ -76,7 +73,8 @@ export class ToolManager {
   async abortToolCall(id: string) {
     if (!this.cli.abortToolCall(id)) {
       try {
-        ;(await this.getMcp()).abortToolCall(id)
+        const mcp = await this.getMcp()
+        mcp.abortToolCall(id)
       } catch {
         /* MCP may be unavailable. */
       }
@@ -84,7 +82,9 @@ export class ToolManager {
   }
 
   async allowToolForConversation(name: string, conversationId: string) {
-    if (name !== CLI_TOOL_NAME)
-      (await this.getMcp()).allowToolForConversation(name, conversationId)
+    if (name !== CLI_TOOL_NAME) {
+      const mcp = await this.getMcp()
+      mcp.allowToolForConversation(name, conversationId)
+    }
   }
 }

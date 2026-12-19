@@ -2,19 +2,22 @@ import { App, Editor, MarkdownView, TFile, TFolder, Vault } from 'obsidian'
 
 import { MentionableBlockData } from '../types/mentionable'
 
-export async function readTFileContent(
-  file: TFile,
-  vault: Vault,
-): Promise<string> {
-  return await vault.cachedRead(file)
+// Includes edits in an open editor that are not saved yet.
+export async function readTFileContent(file: TFile, app: App): Promise<string> {
+  for (const { view } of app.workspace.getLeavesOfType('markdown')) {
+    if (view instanceof MarkdownView && view.file?.path === file.path) {
+      return view.getViewData()
+    }
+  }
+  return await app.vault.cachedRead(file)
 }
 
 export async function readMultipleTFiles(
   files: TFile[],
-  vault: Vault,
+  app: App,
 ): Promise<string[]> {
   // Read files in parallel
-  const readPromises = files.map((file) => readTFileContent(file, vault))
+  const readPromises = files.map((file) => readTFileContent(file, app))
   return await Promise.all(readPromises)
 }
 
@@ -121,4 +124,43 @@ export function openMarkdownFile(
       eState: startLine ? { line: startLine - 1 } : undefined, // -1 because line is 0-indexed
     })
   }
+}
+
+export type TextInsertion = {
+  offset: number
+  text: string
+}
+
+/**
+ * Resolves where and what to insert into LF content, so the text stands on
+ * lines of its own.
+ */
+export function resolveTextInsertion(
+  content: string,
+  { offset, text }: TextInsertion,
+): TextInsertion {
+  const start = Math.min(offset, content.length)
+  let formatted = text.replace(/\r\n/g, '\n')
+  if (start > 0 && content[start - 1] !== '\n') {
+    formatted = `\n${formatted}`
+  }
+  if (start < content.length && content[start] !== '\n') {
+    formatted = `${formatted}\n`
+  }
+  return { offset: start, text: formatted }
+}
+
+/**
+ * Applies an insertion using an LF-based editor offset to raw file content,
+ * preserving CRLF line breaks.
+ */
+export function insertTextIntoFileContent(
+  content: string,
+  insertion: TextInsertion,
+): string {
+  const crlf = content.includes('\r\n')
+  const lfContent = crlf ? content.replace(/\r\n/g, '\n') : content
+  const { offset, text } = resolveTextInsertion(lfContent, insertion)
+  const next = `${lfContent.slice(0, offset)}${text}${lfContent.slice(offset)}`
+  return crlf ? next.replace(/\n/g, '\r\n') : next
 }

@@ -49,10 +49,11 @@ export default function ToolBadge() {
     void plugin
       .getMcpManager()
       .then((manager) => {
-        if (!cancelled)
+        if (!cancelled) {
           unsubscribe = manager.subscribeServersChange(() => {
             void refresh()
           })
+        }
       })
       .catch(() => {})
     return () => {

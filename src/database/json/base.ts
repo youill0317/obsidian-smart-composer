@@ -1,6 +1,10 @@
 import { App, normalizePath } from 'obsidian'
 import path from 'path-browserify'
 
+// Last operation queued on each data directory. Repositories are created per
+// view, so the queue is shared by all instances.
+const lastOperations = new Map<string, Promise<unknown>>()
+
 export abstract class AbstractJsonRepository<T, M> {
   protected dataDir: string
   protected app: App
@@ -22,6 +26,20 @@ export abstract class AbstractJsonRepository<T, M> {
 
   // Each subclass implements how to parse a file name into metadata.
   protected abstract parseFileName(fileName: string): M | null
+
+  // Runs the operation after every operation queued before it on this data
+  // directory. Queue a read-modify-write as one operation: update writes the
+  // new file before deleting the old one, so two interleaved updates of a
+  // record would leave two files.
+  protected enqueue<R>(operation: () => Promise<R>): Promise<R> {
+    const previous = lastOperations.get(this.dataDir) ?? Promise.resolve()
+    const result = previous.then(operation)
+    lastOperations.set(
+      this.dataDir,
+      result.catch(() => {}),
+    )
+    return result
+  }
 
   // File names embed ids read from JSON bodies, so keep every path inside
   // dataDir and in the subclass's own file-name format.

@@ -37,7 +37,7 @@ export default function MarkdownReferenceBlock({
         setBlockContent(null)
         return
       }
-      const fileContent = await readTFileContent(file, app.vault)
+      const fileContent = await readTFileContent(file, app)
       const content = fileContent
         .split('\n')
         .slice(startLine - 1, endLine)
@@ -46,7 +46,7 @@ export default function MarkdownReferenceBlock({
     }
 
     fetchBlockContent()
-  }, [filename, startLine, endLine, app.vault])
+  }, [filename, startLine, endLine, app])
 
   const handleOpenFile = () => {
     openMarkdownFile(app, filename, startLine)

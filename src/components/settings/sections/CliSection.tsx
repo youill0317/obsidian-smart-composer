@@ -91,23 +91,26 @@ export function CliSection({
           undefined,
           true,
         )
-        if (response.status !== ToolCallResponseStatus.Success)
+        if (response.status !== ToolCallResponseStatus.Success) {
           throw new Error(
             response.status === ToolCallResponseStatus.Error
               ? response.error
               : response.status,
           )
+        }
         const result = JSON.parse(response.data.text) as { stdout: string }
-        if (connection.preset === 'obsidian' && !result.stdout.trim())
+        if (connection.preset === 'obsidian' && !result.stdout.trim()) {
           throw new Error('Obsidian CLI returned no output.')
+        }
         if (args[0] === 'vault') {
           // eslint-disable-next-line @typescript-eslint/no-var-requires
           const { win32 } = require('path') as typeof import('path')
           if (
             win32.normalize(result.stdout.trim()).toLowerCase() !==
             win32.normalize(execution.cwd).toLowerCase()
-          )
+          ) {
             throw new Error('CLI selected a different vault.')
+          }
         }
       }
       finish({ state: 'passed' })
@@ -231,30 +234,30 @@ export function CliSection({
 }
 
 function CliTestStatusBadge({ result }: { result?: CliTestResult }) {
-  const { icon, label, statusClass } =
-    result?.state === 'testing'
-      ? {
-          icon: <Loader2 size={16} className="spinner" />,
-          label: 'Testing...',
-          statusClass: 'smtcmp-mcp-server-status-badge--connecting',
-        }
-      : result?.state === 'passed'
-        ? {
-            icon: <Check size={16} />,
-            label: 'Test passed',
-            statusClass: 'smtcmp-mcp-server-status-badge--connected',
-          }
-        : result?.state === 'error'
-          ? {
-              icon: <X size={16} />,
-              label: 'Error',
-              statusClass: 'smtcmp-mcp-server-status-badge--error',
-            }
-          : {
-              icon: <CircleMinus size={14} />,
-              label: 'Not tested',
-              statusClass: 'smtcmp-mcp-server-status-badge--disconnected',
-            }
+  const statusConfig = {
+    testing: {
+      icon: <Loader2 size={16} className="spinner" />,
+      label: 'Testing...',
+      statusClass: 'smtcmp-mcp-server-status-badge--connecting',
+    },
+    passed: {
+      icon: <Check size={16} />,
+      label: 'Test passed',
+      statusClass: 'smtcmp-mcp-server-status-badge--connected',
+    },
+    error: {
+      icon: <X size={16} />,
+      label: 'Error',
+      statusClass: 'smtcmp-mcp-server-status-badge--error',
+    },
+    untested: {
+      icon: <CircleMinus size={14} />,
+      label: 'Not tested',
+      statusClass: 'smtcmp-mcp-server-status-badge--disconnected',
+    },
+  }
+
+  const { icon, label, statusClass } = statusConfig[result?.state ?? 'untested']
 
   return (
     <div className={`smtcmp-mcp-server-status-badge ${statusClass}`}>
@@ -305,8 +308,9 @@ function CliForm({
     }
     const parsed = validationResult.data
     try {
-      if (parsed.preset === 'obsidian' && parsed.args.length)
+      if (parsed.preset === 'obsidian' && parsed.args.length) {
         throw new Error('Obsidian uses no fixed arguments.')
+      }
       await plugin.setSettings((current) => ({
         ...current,
         cli: {
@@ -350,8 +354,9 @@ function CliForm({
                 forwarded: 'Forwarded',
               }}
               onChange={(value) => {
-                if (value === 'direct' || value === 'forwarded')
+                if (value === 'direct' || value === 'forwarded') {
                   setDraft({ ...draft, batchArgumentMode: value })
+                }
               }}
             />
           </ObsidianSetting>

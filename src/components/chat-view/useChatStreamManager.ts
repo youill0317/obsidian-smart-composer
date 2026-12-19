@@ -1,6 +1,12 @@
 import { UseMutationResult, useMutation } from '@tanstack/react-query'
 import { Notice } from 'obsidian'
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import {
+  MutableRefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+} from 'react'
 
 import { useApp } from '../../contexts/app-context'
 import { useSettings } from '../../contexts/settings-context'
@@ -13,29 +19,53 @@ import {
 } from '../../core/llm/exception'
 import { getChatModelClient } from '../../core/llm/manager'
 import { ChatMessage } from '../../types/chat'
+import { ToolCallResponseStatus } from '../../types/tool-call.types'
+import {
+  getContinuation,
+  mergeResponseMessages,
+} from '../../utils/chat/merge-response-messages'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
 import { ResponseGenerator } from '../../utils/chat/responseGenerator'
+import {
+  getToolCallExecutionId,
+  getToolMessageState,
+} from '../../utils/chat/tool-calls'
 import { ErrorModal } from '../modals/ErrorModal'
 
 type UseChatStreamManagerParams = {
-  conversationId: string
-  setChatMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>
+  setChatMessages: (updater: (messages: ChatMessage[]) => ChatMessage[]) => void
+  latestChatMessagesRef: MutableRefObject<ChatMessage[]>
   autoScrollToBottom: () => void
   promptGenerator: PromptGenerator
 }
 
+type SubmitChatVariables = {
+  chatMessages: ChatMessage[]
+  conversationId: string
+}
+
+type AbortOptions = {
+  // Also takes back approvals nobody has answered yet
+  withdrawApprovals?: boolean
+}
+
 export type UseChatStreamManager = {
-  abortActiveStreams: () => void
+  /** Returns the generation of the request that takes over. */
+  abortActiveStreams: (options?: AbortOptions) => number
+  stopActiveStreams: () => void
+  isRequestCurrent: (requestGeneration: number) => boolean
+  /** Whether the current request is still answered. */
+  isResponding: () => boolean
   submitChatMutation: UseMutationResult<
-    void,
+    ChatMessage[],
     Error,
-    { chatMessages: ChatMessage[]; conversationId: string }
+    SubmitChatVariables
   >
 }
 
 export function useChatStreamManager({
-  conversationId: currentConversationId,
   setChatMessages,
+  latestChatMessagesRef,
   autoScrollToBottom,
   promptGenerator,
 }: UseChatStreamManagerParams): UseChatStreamManager {
@@ -44,16 +74,86 @@ export function useChatStreamManager({
   const toolManager = useTools()
 
   const activeStreamAbortControllersRef = useRef<AbortController[]>([])
+  // Bumped when streams are superseded (new request, conversation switch, Live
+  // voice): updates from older streams and prompts still compiling are dropped.
+  // Stop does not bump it, so a stopped stream still reports its last tools.
+  const requestGenerationRef = useRef(0)
+  // Generation of the request being answered, until its response ends
+  const respondingGenerationRef = useRef<number | null>(null)
 
-  const abortActiveStreams = useCallback(() => {
+  const isRequestCurrent = useCallback(
+    (requestGeneration: number) =>
+      requestGeneration === requestGenerationRef.current,
+    [],
+  )
+
+  const isResponding = useCallback(
+    () => respondingGenerationRef.current === requestGenerationRef.current,
+    [],
+  )
+
+  const abortStreams = useCallback(() => {
     for (const abortController of activeStreamAbortControllersRef.current) {
       abortController.abort()
     }
     activeStreamAbortControllersRef.current = []
-    toolManager.cli.abortConversation(currentConversationId)
-  }, [toolManager, currentConversationId])
+  }, [])
 
-  useEffect(() => () => abortActiveStreams(), [abortActiveStreams])
+  const abortToolCalls = useCallback(
+    ({ withdrawApprovals }: AbortOptions = {}) => {
+      const statuses = [
+        ToolCallResponseStatus.Running,
+        ...(withdrawApprovals ? [ToolCallResponseStatus.PendingApproval] : []),
+      ]
+      setChatMessages((messages) =>
+        messages.map((message) => {
+          if (
+            message.role !== 'tool' ||
+            !message.toolCalls.some((call) =>
+              statuses.includes(call.response.status),
+            )
+          ) {
+            return message
+          }
+          return {
+            ...message,
+            toolCalls: message.toolCalls.map((call) => {
+              if (!statuses.includes(call.response.status)) return call
+              void toolManager.abortToolCall(
+                getToolCallExecutionId(message.id, call.request.id),
+              )
+              return {
+                ...call,
+                response: { status: ToolCallResponseStatus.Aborted },
+              }
+            }),
+          }
+        }),
+      )
+    },
+    [setChatMessages, toolManager],
+  )
+
+  const stopActiveStreams = useCallback(() => {
+    abortStreams()
+    abortToolCalls()
+  }, [abortStreams, abortToolCalls])
+
+  const abortActiveStreams = useCallback(
+    (options?: AbortOptions) => {
+      abortStreams()
+      abortToolCalls(options)
+      return ++requestGenerationRef.current
+    },
+    [abortStreams, abortToolCalls],
+  )
+
+  useEffect(
+    () => () => {
+      abortActiveStreams()
+    },
+    [abortActiveStreams],
+  )
 
   const { providerClient, model } = useMemo(() => {
     try {
@@ -95,67 +195,81 @@ export function useChatStreamManager({
     mutationFn: async ({
       chatMessages,
       conversationId,
-    }: {
-      chatMessages: ChatMessage[]
-      conversationId: string
-    }) => {
-      const lastMessage = chatMessages.at(-1)
-      if (!lastMessage) {
-        // chatMessages is empty
-        return
-      }
+    }: SubmitChatVariables): Promise<ChatMessage[]> => {
+      if (chatMessages.length === 0) return []
 
-      abortActiveStreams()
+      abortStreams()
+      const requestGeneration = ++requestGenerationRef.current
+      respondingGenerationRef.current = requestGeneration
       const abortController = new AbortController()
       activeStreamAbortControllersRef.current.push(abortController)
 
-      let unsubscribeResponseGenerator: (() => void) | undefined
-
       try {
-        const responseGenerator = new ResponseGenerator({
-          providerClient,
-          model,
-          messages: chatMessages,
-          conversationId,
-          enableTools: settings.chatOptions.enableTools,
-          maxAutoIterations: settings.chatOptions.maxAutoIterations,
-          promptGenerator,
-          toolManager,
-          abortSignal: abortController.signal,
-        })
+        let messages = chatMessages
+        for (;;) {
+          const lastMessage = messages[messages.length - 1]
+          const responseGenerator = new ResponseGenerator({
+            providerClient,
+            model,
+            messages,
+            conversationId,
+            enableTools: settings.chatOptions.enableTools,
+            maxAutoIterations: settings.chatOptions.maxAutoIterations,
+            promptGenerator,
+            toolManager,
+            abortSignal: abortController.signal,
+          })
 
-        unsubscribeResponseGenerator = responseGenerator.subscribe(
-          (responseMessages) => {
-            setChatMessages((prevChatMessages) => {
-              const lastMessageIndex = prevChatMessages.findIndex(
-                (message) => message.id === lastMessage.id,
-              )
-              if (lastMessageIndex === -1) {
-                // The last message no longer exists in the chat history.
-                // This likely means a new message was submitted while this stream was running.
-                // Abort this stream and keep the current chat history.
-                abortController.abort()
-                return prevChatMessages
-              }
-              return [
-                ...prevChatMessages.slice(0, lastMessageIndex + 1),
-                ...responseMessages,
-              ]
-            })
-            autoScrollToBottom()
-          },
-        )
+          let response: ChatMessage[] = []
+          const unsubscribeResponseGenerator = responseGenerator.subscribe(
+            (responseMessages) => {
+              response = responseMessages
+              if (!isRequestCurrent(requestGeneration)) return
+              setChatMessages((prevChatMessages) => {
+                const nextChatMessages = mergeResponseMessages(
+                  prevChatMessages,
+                  lastMessage.id,
+                  responseMessages,
+                )
+                if (!nextChatMessages) {
+                  // The last message no longer exists in the chat history.
+                  // This likely means a new message was submitted while this stream was running.
+                  // Abort this stream and keep the current chat history.
+                  abortController.abort()
+                  return prevChatMessages
+                }
+                return nextChatMessages
+              })
+              autoScrollToBottom()
+            },
+          )
+          try {
+            await responseGenerator.run()
+          } finally {
+            unsubscribeResponseGenerator()
+          }
+          if (abortController.signal.aborted) return []
 
-        await responseGenerator.run()
+          // The user can answer the approvals of the last tool calls before
+          // the other calls end. The response goes on from them then.
+          const toolMessage = response.at(-1)
+          const continuation =
+            toolMessage?.role === 'tool' &&
+            getToolMessageState(toolMessage) !== 'complete'
+              ? getContinuation(latestChatMessagesRef.current, toolMessage.id)
+              : null
+          if (!continuation) return response
+          messages = continuation
+        }
       } catch (error) {
         // Ignore AbortError
         if (error instanceof Error && error.name === 'AbortError') {
-          return
+          return []
         }
         throw error
       } finally {
-        if (unsubscribeResponseGenerator) {
-          unsubscribeResponseGenerator()
+        if (respondingGenerationRef.current === requestGeneration) {
+          respondingGenerationRef.current = null
         }
         activeStreamAbortControllersRef.current =
           activeStreamAbortControllersRef.current.filter(
@@ -181,6 +295,9 @@ export function useChatStreamManager({
 
   return {
     abortActiveStreams,
+    stopActiveStreams,
+    isRequestCurrent,
+    isResponding,
     submitChatMutation,
   }
 }

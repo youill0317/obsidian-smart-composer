@@ -34,6 +34,28 @@ const ocrOptionsSchema = z.object({
   enabled: z.boolean().catch(DEFAULT_OCR_OPTIONS.enabled),
 })
 
+export const DEFAULT_TRANSCRIPTION_OPTIONS = {
+  providerId: 'gemini',
+  model: 'gemini-transcribe-1',
+} as const
+
+const transcriptionOptionsSchema = z.object({
+  providerId: z.string().catch(DEFAULT_TRANSCRIPTION_OPTIONS.providerId),
+  model: z.string().catch(DEFAULT_TRANSCRIPTION_OPTIONS.model),
+})
+
+export const DEFAULT_LIVE_VOICE_OPTIONS = {
+  providerId: 'gemini',
+  model: 'gemini-live-1',
+  voice: 'Puck',
+} as const
+
+const liveVoiceOptionsSchema = z.object({
+  providerId: z.string().catch(DEFAULT_LIVE_VOICE_OPTIONS.providerId),
+  model: z.string().catch(DEFAULT_LIVE_VOICE_OPTIONS.model),
+  voice: z.string().catch(DEFAULT_LIVE_VOICE_OPTIONS.voice),
+})
+
 /**
  * Settings
  */
@@ -104,6 +126,16 @@ export const smartComposerSettingsSchema = z.object({
   // Document OCR options
   // A function so every fallback gets its own copy of the defaults.
   ocr: ocrOptionsSchema.catch(() => ({ ...DEFAULT_OCR_OPTIONS })),
+
+  // Audio transcription options
+  transcription: transcriptionOptionsSchema.catch(() => ({
+    ...DEFAULT_TRANSCRIPTION_OPTIONS,
+  })),
+
+  // Real-time Live voice conversation options
+  liveVoice: liveVoiceOptionsSchema.catch(() => ({
+    ...DEFAULT_LIVE_VOICE_OPTIONS,
+  })),
 })
 export type SmartComposerSettings = z.infer<typeof smartComposerSettingsSchema>
 

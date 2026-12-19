@@ -88,6 +88,10 @@ export const chatModelSchema = z.discriminatedUnion('providerType', [
     contextWindow,
   }),
   z.object({
+    providerType: z.literal('voyage'),
+    ...baseChatModelSchema.shape,
+  }),
+  z.object({
     providerType: z.literal('openrouter'),
     ...baseChatModelSchema.shape,
   }),
@@ -100,6 +104,10 @@ export const chatModelSchema = z.discriminatedUnion('providerType', [
     providerType: z.literal('lm-studio'),
     ...baseChatModelSchema.shape,
     contextWindow,
+  }),
+  z.object({
+    providerType: z.literal('microsoft-ai'),
+    ...baseChatModelSchema.shape,
   }),
   z.object({
     providerType: z.literal('azure-openai'),

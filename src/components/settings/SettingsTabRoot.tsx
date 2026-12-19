@@ -11,6 +11,7 @@ import { OcrSection } from './sections/OcrSection'
 import { ProvidersSection } from './sections/ProvidersSection'
 import { RAGSection } from './sections/RAGSection'
 import { TemplateSection } from './sections/TemplateSection'
+import { VoiceSection } from './sections/VoiceSection'
 
 type SettingsTabRootProps = {
   app: App
@@ -25,6 +26,7 @@ export function SettingsTabRoot({ app, plugin }: SettingsTabRootProps) {
       <ModelsSection app={app} plugin={plugin} />
       <RAGSection app={app} plugin={plugin} />
       <OcrSection />
+      <VoiceSection />
       <McpSection app={app} plugin={plugin} />
       <CliSection app={app} plugin={plugin} />
       <TemplateSection app={app} />

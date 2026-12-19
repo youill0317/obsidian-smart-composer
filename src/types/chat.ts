@@ -24,6 +24,9 @@ export type ChatUserMessage = {
     similarity: number
   })[]
   currentFile?: CurrentFileCapture
+  // Said in Live voice and answered there. The chat model only reads it as
+  // part of the conversation.
+  liveVoice?: true
 }
 export type ChatAssistantMessage = {
   role: 'assistant'
@@ -44,6 +47,8 @@ export type ChatAssistantMessage = {
   requestStartId?: string
   // Characters of the request that produced this message
   requestChars?: number
+  // Said by Live voice
+  liveVoice?: true
 }
 export type ChatToolMessage = {
   role: 'tool'
@@ -74,6 +79,7 @@ export type SerializedChatUserMessage = {
     similarity: number
   })[]
   currentFile?: CurrentFileCapture
+  liveVoice?: true
 }
 export type SerializedChatAssistantMessage = {
   role: 'assistant'
@@ -94,6 +100,7 @@ export type SerializedChatAssistantMessage = {
   requestStartId?: string
   // Characters of the request that produced this message
   requestChars?: number
+  liveVoice?: true
 }
 export type SerializedChatToolMessage = {
   role: 'tool'

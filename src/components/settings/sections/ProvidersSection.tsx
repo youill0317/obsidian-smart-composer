@@ -8,10 +8,13 @@ import {
   PROVIDER_TYPES_INFO,
 } from '../../../constants'
 import { useSettings } from '../../../contexts/settings-context'
+import { getLiveVoiceModelInfo } from '../../../core/live/liveVoiceTypes'
 import { getEmbeddingModelClient } from '../../../core/rag/embedding'
+import { TRANSCRIPTION_MODELS } from '../../../core/transcription/transcriptionTypes'
 import SmartComposerPlugin from '../../../main'
 import { DEFAULT_OCR_OPTIONS } from '../../../settings/schema/setting.types'
 import { LLMProvider } from '../../../types/provider.types'
+import { getDefaultVoiceProviderId } from '../../../utils/llm/voice-provider'
 import { ConfirmModal } from '../../modals/ConfirmModal'
 import {
   AddProviderModal,
@@ -69,21 +72,54 @@ export function ProvidersSection({ app, plugin }: ProvidersSectionProps) {
           }
         }
 
-        await setSettings((current) => ({
-          ...current,
-          providers: [...current.providers].filter((v) => v.id !== provider.id),
-          chatModels: [...current.chatModels].filter(
-            (v) => v.providerId !== provider.id,
-          ),
-          embeddingModels: [...current.embeddingModels].filter(
-            (v) => v.providerId !== provider.id,
-          ),
-          // OCR falls back to the default Mistral provider.
-          ocr:
-            current.ocr.providerId === provider.id
-              ? { ...current.ocr, providerId: DEFAULT_OCR_OPTIONS.providerId }
-              : current.ocr,
-        }))
+        await setSettings((current) => {
+          const providers = current.providers.filter(
+            (v) => v.id !== provider.id,
+          )
+          const transcriptionType = TRANSCRIPTION_MODELS.find(
+            (m) => m.id === current.transcription.model,
+          )?.providerType
+          const liveVoiceType = getLiveVoiceModelInfo(
+            current.liveVoice.model,
+          )?.providerType
+          return {
+            ...current,
+            providers,
+            chatModels: [...current.chatModels].filter(
+              (v) => v.providerId !== provider.id,
+            ),
+            embeddingModels: [...current.embeddingModels].filter(
+              (v) => v.providerId !== provider.id,
+            ),
+            // OCR falls back to the default Mistral provider.
+            ocr:
+              current.ocr.providerId === provider.id
+                ? { ...current.ocr, providerId: DEFAULT_OCR_OPTIONS.providerId }
+                : current.ocr,
+            // Voice options fall back to a provider of their model's type.
+            transcription:
+              current.transcription.providerId === provider.id &&
+              transcriptionType
+                ? {
+                    ...current.transcription,
+                    providerId: getDefaultVoiceProviderId(
+                      providers,
+                      transcriptionType,
+                    ),
+                  }
+                : current.transcription,
+            liveVoice:
+              current.liveVoice.providerId === provider.id && liveVoiceType
+                ? {
+                    ...current.liveVoice,
+                    providerId: getDefaultVoiceProviderId(
+                      providers,
+                      liveVoiceType,
+                    ),
+                  }
+                : current.liveVoice,
+          }
+        })
       },
     }).open()
   }
@@ -143,7 +179,9 @@ export function ProvidersSection({ app, plugin }: ProvidersSectionProps) {
                     >
                       <Settings />
                     </button>
-                    {!DEFAULT_PROVIDERS.some((v) => v.id === provider.id) && (
+                    {!DEFAULT_PROVIDERS.some(
+                      (v) => v.type === provider.type && v.id === provider.id,
+                    ) && (
                       <button
                         onClick={() => handleDeleteProvider(provider)}
                         className="clickable-icon"
