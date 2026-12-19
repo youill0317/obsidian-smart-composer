@@ -125,8 +125,11 @@ export function CliSection({
   return (
     <div className="smtcmp-settings-section">
       <div className="smtcmp-settings-header">CLI</div>
-      <div className="smtcmp-settings-sub-header-container">
-        <div className="smtcmp-settings-sub-header">CLI Connections</div>
+      <div className="smtcmp-settings-sub-header">CLI Connections</div>
+      <div className="smtcmp-settings-desc-container">
+        <div className="smtcmp-settings-desc">
+          Command-line tools that chat can run
+        </div>
         <div className="smtcmp-settings-actions">
           {!settings.cli.connections.some((c) => c.preset === 'obsidian') && (
             <ObsidianButton

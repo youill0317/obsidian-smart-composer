@@ -1,5 +1,6 @@
 import { Settings, Trash2 } from 'lucide-react'
 import { App, Notice } from 'obsidian'
+import { ObsidianButton } from 'src/components/common/ObsidianButton'
 import { ObsidianToggle } from 'src/components/common/ObsidianToggle'
 
 import { DEFAULT_CHAT_MODELS } from '../../../../constants'
@@ -73,7 +74,15 @@ export function ChatModelsSubSection({
   return (
     <div>
       <div className="smtcmp-settings-sub-header">Chat Models</div>
-      <div className="smtcmp-settings-desc">Models used for chat and apply</div>
+      <div className="smtcmp-settings-desc-container">
+        <div className="smtcmp-settings-desc">
+          Models used for chat and apply
+        </div>
+        <ObsidianButton
+          text="Add custom model"
+          onClick={() => new AddChatModelModal(app, plugin).open()}
+        />
+      </div>
 
       <div className="smtcmp-settings-table-container">
         <table className="smtcmp-settings-table">
@@ -138,19 +147,6 @@ export function ChatModelsSubSection({
               </tr>
             ))}
           </tbody>
-          <tfoot>
-            <tr>
-              <td colSpan={5}>
-                <button
-                  onClick={() => {
-                    new AddChatModelModal(app, plugin).open()
-                  }}
-                >
-                  Add custom model
-                </button>
-              </td>
-            </tr>
-          </tfoot>
         </table>
       </div>
     </div>

@@ -84,16 +84,11 @@ export function TemplateSection({ app }: TemplateSectionProps) {
     <div className="smtcmp-settings-section">
       <div className="smtcmp-settings-header">Prompt Templates</div>
 
-      <div className="smtcmp-settings-desc smtcmp-settings-callout">
-        <strong>How to use:</strong> Create templates with reusable content that
-        you can quickly insert into your chat. Type <code>/template-name</code>{' '}
-        in the chat input to trigger template insertion. You can also drag and
-        select text in the chat input to reveal a &quot;Create template&quot;
-        button for quick template creation.
-      </div>
-
-      <div className="smtcmp-settings-sub-header-container">
-        <div className="smtcmp-settings-sub-header">Saved Templates</div>
+      <div className="smtcmp-settings-sub-header">Saved Templates</div>
+      <div className="smtcmp-settings-desc-container">
+        <div className="smtcmp-settings-desc">
+          Prompts inserted in chat with /template-name
+        </div>
         <ObsidianButton text="Add Prompt Template" onClick={handleCreate} />
       </div>
 

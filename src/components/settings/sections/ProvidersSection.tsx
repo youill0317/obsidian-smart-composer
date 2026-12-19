@@ -15,6 +15,7 @@ import SmartComposerPlugin from '../../../main'
 import { DEFAULT_OCR_OPTIONS } from '../../../settings/schema/setting.types'
 import { LLMProvider } from '../../../types/provider.types'
 import { getDefaultVoiceProviderId } from '../../../utils/llm/voice-provider'
+import { ObsidianButton } from '../../common/ObsidianButton'
 import { ConfirmModal } from '../../modals/ConfirmModal'
 import {
   AddProviderModal,
@@ -128,16 +129,22 @@ export function ProvidersSection({ app, plugin }: ProvidersSectionProps) {
     <div className="smtcmp-settings-section">
       <div className="smtcmp-settings-header">Providers</div>
 
-      <div className="smtcmp-settings-desc">
-        <span>Configure API providers (usage-based billing).</span>
-        <br />
-        <a
-          href="https://github.com/glowingjade/obsidian-smart-composer/wiki/1.2-Initial-Setup#getting-your-api-key"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          How to obtain API keys
-        </a>
+      <div className="smtcmp-settings-desc-container">
+        <div className="smtcmp-settings-desc">
+          <span>Configure API providers (usage-based billing).</span>
+          <br />
+          <a
+            href="https://github.com/glowingjade/obsidian-smart-composer/wiki/1.2-Initial-Setup#getting-your-api-key"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            How to obtain API keys
+          </a>
+        </div>
+        <ObsidianButton
+          text="Add custom provider"
+          onClick={() => new AddProviderModal(app, plugin).open()}
+        />
       </div>
 
       <div className="smtcmp-settings-table-container">
@@ -194,19 +201,6 @@ export function ProvidersSection({ app, plugin }: ProvidersSectionProps) {
               </tr>
             ))}
           </tbody>
-          <tfoot>
-            <tr>
-              <td colSpan={4}>
-                <button
-                  onClick={() => {
-                    new AddProviderModal(app, plugin).open()
-                  }}
-                >
-                  Add custom provider
-                </button>
-              </td>
-            </tr>
-          </tfoot>
         </table>
       </div>
     </div>
