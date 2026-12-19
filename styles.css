@@ -1181,6 +1181,13 @@ button.smtcmp-chat-input-model-select {
   margin: var(--size-4-1) 0;
 }
 
+.smtcmp-settings-desc-container {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--size-4-4);
+}
+
 .smtcmp-plan-connect-steps {
   border: var(--border-width) solid var(--background-modifier-border);
   background: var(--background-secondary);
@@ -1221,12 +1228,6 @@ button.smtcmp-chat-input-model-select {
   flex-direction: column;
   align-items: flex-start;
   gap: var(--size-4-2);
-}
-
-.smtcmp-settings-callout {
-  padding-inline-start: var(--size-4-2);
-  border-inline-start: var(--blockquote-border-thickness) solid
-    var(--blockquote-border-color);
 }
 
 .smtcmp-settings-required::after {
@@ -1316,12 +1317,6 @@ button.smtcmp-chat-input-model-select {
   height: var(--size-4-10);
   padding: var(--size-4-1);
   text-align: left;
-  vertical-align: middle;
-}
-
-.smtcmp-settings-table tfoot td {
-  padding: var(--size-4-1);
-  text-align: right;
   vertical-align: middle;
 }
 
@@ -1660,6 +1655,7 @@ button.smtcmp-chat-input-model-select {
 .smtcmp-mcp-servers-container {
   display: flex;
   flex-direction: column;
+  margin-top: var(--size-4-3);
 }
 
 .smtcmp-mcp-servers-header {
@@ -1914,6 +1910,7 @@ button.smtcmp-chat-input-model-select {
 .smtcmp-templates-container {
   display: flex;
   flex-direction: column;
+  margin-top: var(--size-4-3);
 }
 
 .smtcmp-templates-header {

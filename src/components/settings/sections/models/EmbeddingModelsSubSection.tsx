@@ -5,6 +5,7 @@ import { DEFAULT_EMBEDDING_MODELS } from '../../../../constants'
 import { useSettings } from '../../../../contexts/settings-context'
 import { getEmbeddingModelClient } from '../../../../core/rag/embedding'
 import SmartComposerPlugin from '../../../../main'
+import { ObsidianButton } from '../../../common/ObsidianButton'
 import { ConfirmModal } from '../../../modals/ConfirmModal'
 import { AddEmbeddingModelModal } from '../../modals/AddEmbeddingModelModal'
 
@@ -62,8 +63,14 @@ export function EmbeddingModelsSubSection({
   return (
     <div>
       <div className="smtcmp-settings-sub-header">Embedding Models</div>
-      <div className="smtcmp-settings-desc">
-        Models used for generating embeddings for RAG
+      <div className="smtcmp-settings-desc-container">
+        <div className="smtcmp-settings-desc">
+          Models used for generating embeddings for RAG
+        </div>
+        <ObsidianButton
+          text="Add custom model"
+          onClick={() => new AddEmbeddingModelModal(app, plugin).open()}
+        />
       </div>
 
       <div className="smtcmp-settings-table-container">
@@ -103,19 +110,6 @@ export function EmbeddingModelsSubSection({
               </tr>
             ))}
           </tbody>
-          <tfoot>
-            <tr>
-              <td colSpan={5}>
-                <button
-                  onClick={() => {
-                    new AddEmbeddingModelModal(app, plugin).open()
-                  }}
-                >
-                  Add custom model
-                </button>
-              </td>
-            </tr>
-          </tfoot>
         </table>
       </div>
     </div>
