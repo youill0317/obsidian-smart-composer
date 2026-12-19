@@ -49,12 +49,18 @@ type ModelRecord = {
   thinking?: Record<string, unknown>
 } | null
 
-const toEffort = (effort: unknown) =>
-  effort === 'none' || effort === 'minimal'
-    ? 'low'
-    : EFFORTS.includes(effort as string)
-      ? effort
-      : undefined
+const toEffort = (effort: unknown) => {
+  if (effort === 'none' || effort === 'minimal') return 'low'
+  return EFFORTS.includes(effort as string) ? effort : undefined
+}
+
+const toGeminiLevel = (thinking: Record<string, unknown>) => {
+  if (thinking.control_mode === 'budget') return undefined
+  const level = thinking.thinking_level
+  if (level === 'minimal') return 'low'
+  if (level === 'xhigh') return 'high'
+  return GEMINI_LEVELS.includes(level as string) ? level : undefined
+}
 
 /**
  * Converts each provider's reasoning settings to its single v26 set of
@@ -86,16 +92,7 @@ const toV26Reasoning = (model: ModelRecord): ModelRecord => {
     if (!thinking || ('enabled' in thinking && thinking.enabled !== true)) {
       return rest
     }
-    const level =
-      thinking.control_mode === 'budget'
-        ? undefined
-        : thinking.thinking_level === 'minimal'
-          ? 'low'
-          : thinking.thinking_level === 'xhigh'
-            ? 'high'
-            : GEMINI_LEVELS.includes(thinking.thinking_level as string)
-              ? thinking.thinking_level
-              : undefined
+    const level = toGeminiLevel(thinking)
     const converted = {
       ...(level !== undefined && { thinking_level: level }),
       ...(thinking.include_thoughts === true && { include_thoughts: true }),

@@ -2,7 +2,6 @@ import {
   AssistantToolMessageGroup,
   ChatAssistantMessage,
   ChatMessage,
-  ChatToolMessage,
 } from '../../types/chat'
 
 import AssistantMessageAnnotations from './AssistantMessageAnnotations'
@@ -11,7 +10,7 @@ import AssistantMessageReasoning from './AssistantMessageReasoning'
 import AssistantToolMessageGroupActions from './AssistantToolMessageGroupActions'
 import AssistantWorkGroup, { WorkEntry } from './AssistantWorkGroup'
 import StreamStats from './StreamStats'
-import ToolMessage from './ToolMessage'
+import ToolMessage, { ToolCallUpdateHandler } from './ToolMessage'
 
 export type AssistantToolMessageGroupItemProps = {
   messages: AssistantToolMessageGroup
@@ -19,7 +18,7 @@ export type AssistantToolMessageGroupItemProps = {
   conversationId: string
   isApplying: boolean // TODO: isApplying should be a boolean for each assistant message
   onApply: (blockToApply: string, chatMessages: ChatMessage[]) => void
-  onToolMessageUpdate: (message: ChatToolMessage) => void
+  onToolCallUpdate: ToolCallUpdateHandler
   // Set while this group is being generated
   streamStartedAt?: number
 }
@@ -34,7 +33,7 @@ export default function AssistantToolMessageGroupItem({
   conversationId,
   isApplying,
   onApply,
-  onToolMessageUpdate,
+  onToolCallUpdate,
   streamStartedAt,
 }: AssistantToolMessageGroupItemProps) {
   // Reasoning and tool calls are gathered into work items; answer text
@@ -148,7 +147,7 @@ export default function AssistantToolMessageGroupItem({
               <ToolMessage
                 message={entries[0].message}
                 conversationId={conversationId}
-                onMessageUpdate={onToolMessageUpdate}
+                onToolCallUpdate={onToolCallUpdate}
               />
             </div>
           )
@@ -159,7 +158,7 @@ export default function AssistantToolMessageGroupItem({
             key={key}
             entries={entries}
             conversationId={conversationId}
-            onToolMessageUpdate={onToolMessageUpdate}
+            onToolCallUpdate={onToolCallUpdate}
             stats={isLastWork ? stats : undefined}
             isActive={index === items.length - 1}
             durationMs={

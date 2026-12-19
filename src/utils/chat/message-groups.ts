@@ -1,8 +1,14 @@
 import {
   AssistantToolMessageGroup,
+  ChatAssistantMessage,
   ChatMessage,
+  ChatToolMessage,
   ChatUserMessage,
 } from '../../types/chat'
+
+const isLiveVoiceAnswer = (
+  message: ChatAssistantMessage | ChatToolMessage,
+): boolean => message.role === 'assistant' && message.liveVoice === true
 
 export function groupAssistantAndToolMessages(
   messages: ChatMessage[],
@@ -20,9 +26,12 @@ export function groupAssistantAndToolMessages(
         const lastItem = acc[acc.length - 1]
 
         // If last item is an array (a group), and current message is an assistant or tool message, add to group
+        // Live voice answers and the chat model's responses are not grouped together.
         if (
           Array.isArray(lastItem) &&
-          (message.role === 'assistant' || message.role === 'tool')
+          (message.role === 'assistant' || message.role === 'tool') &&
+          isLiveVoiceAnswer(lastItem[lastItem.length - 1]) ===
+            isLiveVoiceAnswer(message)
         ) {
           lastItem.push(message)
         } else {

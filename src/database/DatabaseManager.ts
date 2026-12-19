@@ -33,20 +33,17 @@ export class DatabaseManager {
       dbManager.db = await dbManager.createNewDatabase()
     }
     await dbManager.migrateDatabase()
-    await dbManager.save()
 
     // WeakMap setup
     const managers = {
       templateManager: new LegacyTemplateManager(app, dbManager.db),
     }
 
-    // save, vacuum callback setup
-    const saveCallback = dbManager.save.bind(dbManager) as () => Promise<void>
+    // vacuum callback setup
     const vacuumCallback = dbManager.vacuum.bind(
       dbManager,
     ) as () => Promise<void>
 
-    managers.templateManager.setSaveCallback(saveCallback)
     managers.templateManager.setVacuumCallback(vacuumCallback)
 
     DatabaseManager.managers.set(dbManager, managers)
@@ -110,17 +107,15 @@ export class DatabaseManager {
   }
 
   private async loadExistingDatabase(): Promise<PgliteDatabase | null> {
+    const databaseFileExists = await this.app.vault.adapter.exists(this.dbPath)
+    if (!databaseFileExists) {
+      return null
+    }
+    const fileBuffer = await this.app.vault.adapter.readBinary(this.dbPath)
+    const fileBlob = new Blob([fileBuffer], { type: 'application/x-gzip' })
+    const { fsBundle, wasmModule, vectorExtensionBundlePath } =
+      await this.loadPGliteResources()
     try {
-      const databaseFileExists = await this.app.vault.adapter.exists(
-        this.dbPath,
-      )
-      if (!databaseFileExists) {
-        return null
-      }
-      const fileBuffer = await this.app.vault.adapter.readBinary(this.dbPath)
-      const fileBlob = new Blob([fileBuffer], { type: 'application/x-gzip' })
-      const { fsBundle, wasmModule, vectorExtensionBundlePath } =
-        await this.loadPGliteResources()
       this.pgClient = await PGlite.create({
         loadDataDir: fileBlob,
         fsBundle: fsBundle,
@@ -141,6 +136,7 @@ export class DatabaseManager {
         // This error occurs when using an outdated Obsidian installer version
         throw new PGLiteAbortedException()
       }
+      // The archive cannot be read. It is left as it is.
       return null
     }
   }
@@ -161,24 +157,7 @@ export class DatabaseManager {
     }
   }
 
-  async save(): Promise<void> {
-    if (!this.pgClient) {
-      return
-    }
-    try {
-      const blob: Blob = await this.pgClient.dumpDataDir('gzip')
-      await this.app.vault.adapter.writeBinary(
-        this.dbPath,
-        Buffer.from(await blob.arrayBuffer()),
-      )
-    } catch (error) {
-      console.error('Error saving database:', error)
-    }
-  }
-
   async cleanup() {
-    // save before cleanup
-    await this.save()
     // WeakMap cleanup
     DatabaseManager.managers.delete(this)
     await this.pgClient?.close()

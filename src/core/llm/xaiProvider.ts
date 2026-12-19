@@ -49,11 +49,8 @@ export class XaiProvider extends BaseLLMProvider<
   Extract<LLMProvider, { type: 'xai' }>
 > {
   private static readonly MODEL_LOOKUP_TIMEOUT_MS = 3000
-  private static readonly COMPACT_RETRY_DELAY_MS = 5 * 60 * 1000
   // provider id/model -> context window from the Models API, null if unknown
   private static readonly contextWindowCache = new Map<string, number | null>()
-  // provider id/model -> time of the last failed compaction
-  private static readonly compactFailures = new Map<string, number>()
 
   private adapter: CodexMessageAdapter
   private baseUrl: string
@@ -92,21 +89,10 @@ export class XaiProvider extends BaseLLMProvider<
       throw new Error('Model is not an xAI model')
     }
 
+    // One-shot requests carry no conversation to compact.
     const headers = this.getAuthHeaders()
     try {
-      const prepared = await this.prepare(request, headers, options)
-      const response = await this.adapter.generateResponse(
-        { ...request, messages: prepared.messages },
-        options,
-        headers,
-        prepared.head,
-      )
-      const xai = toMetadata(prepared, response.usage)
-      const message = response.choices[0]?.message
-      if (message && xai) {
-        message.providerMetadata = { ...message.providerMetadata, xai }
-      }
-      return response
+      return await this.adapter.generateResponse(request, options, headers)
     } catch (error) {
       throw mapAuthError(error)
     }
@@ -168,14 +154,6 @@ export class XaiProvider extends BaseLLMProvider<
     )
     const uncompacted = { messages: [...system, ...tail], head }
 
-    const key = `${this.provider.id}/${request.model}`
-    const failedAt = XaiProvider.compactFailures.get(key)
-    if (
-      failedAt !== undefined &&
-      Date.now() - failedAt < XaiProvider.COMPACT_RETRY_DELAY_MS
-    ) {
-      return uncompacted
-    }
     const contextWindow = await this.getXaiModelContextWindow(
       request.model,
       headers,
@@ -201,7 +179,6 @@ export class XaiProvider extends BaseLLMProvider<
       if (!item) {
         throw new Error('The compaction response has no compaction item')
       }
-      XaiProvider.compactFailures.delete(key)
       const remaining = tail.slice(split)
       return {
         messages: [...system, ...remaining],
@@ -211,7 +188,6 @@ export class XaiProvider extends BaseLLMProvider<
     } catch (error) {
       if (options?.signal?.aborted) throw error
       console.error('xAI compaction failed:', error)
-      XaiProvider.compactFailures.set(key, Date.now())
       return uncompacted
     }
   }

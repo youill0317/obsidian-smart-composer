@@ -10,14 +10,7 @@ import { TemplateRepository } from './TemplateRepository'
 export class LegacyTemplateManager {
   private app: App
   private repository: TemplateRepository
-  private saveCallback: (() => Promise<void>) | null = null
   private vacuumCallback: (() => Promise<void>) | null = null
-
-  private async requestSave() {
-    if (this.saveCallback) {
-      await this.saveCallback()
-    }
-  }
 
   private async requestVacuum() {
     if (this.vacuumCallback) {
@@ -30,10 +23,6 @@ export class LegacyTemplateManager {
     this.repository = new TemplateRepository(app, db)
   }
 
-  setSaveCallback(callback: () => Promise<void>) {
-    this.saveCallback = callback
-  }
-
   setVacuumCallback(callback: () => Promise<void>) {
     this.vacuumCallback = callback
   }
@@ -43,9 +32,7 @@ export class LegacyTemplateManager {
     if (existingTemplate) {
       throw new DuplicateTemplateException(template.name)
     }
-    const created = await this.repository.create(template)
-    await this.requestSave()
-    return created
+    return await this.repository.create(template)
   }
 
   async findAllTemplates(): Promise<SelectTemplate[]> {
@@ -64,8 +51,6 @@ export class LegacyTemplateManager {
   }
 
   async deleteTemplate(id: string): Promise<boolean> {
-    const deleted = await this.repository.delete(id)
-    await this.requestSave()
-    return deleted
+    return await this.repository.delete(id)
   }
 }

@@ -146,6 +146,23 @@ export const PROVIDER_TYPES_INFO = {
     supportEmbedding: true,
     additionalSettings: [],
   },
+  'microsoft-ai': {
+    label: 'Microsoft AI',
+    defaultProviderId: 'microsoft-ai',
+    requireApiKey: true,
+    requireBaseUrl: false,
+    supportChat: false,
+    supportEmbedding: false,
+    additionalSettings: [
+      {
+        label: 'Region',
+        key: 'region',
+        placeholder: 'e.g. eastus',
+        type: 'text',
+        required: false,
+      },
+    ],
+  },
   'azure-openai': {
     label: 'Azure OpenAI',
     defaultProviderId: null, // no default provider for this type
@@ -261,6 +278,10 @@ export const DEFAULT_PROVIDERS: readonly LLMProvider[] = [
   {
     type: 'lm-studio',
     id: PROVIDER_TYPES_INFO['lm-studio'].defaultProviderId,
+  },
+  {
+    type: 'microsoft-ai',
+    id: PROVIDER_TYPES_INFO['microsoft-ai'].defaultProviderId,
   },
 ]
 
@@ -384,8 +405,8 @@ export const DEFAULT_EMBEDDING_MODELS: readonly EmbeddingModel[] = [
 export type ModelPricing = {
   input: number
   output: number
-  // Cache reads and (5-minute) cache writes, where the provider lists them
-  cachedInput?: number
+  cachedInput: number
+  // 5-minute cache writes, where the provider bills them apart from input
   cacheWrite?: number
 }
 
@@ -408,12 +429,12 @@ export const GEMINI_PRICES: Record<string, ModelPricing> = {
 }
 
 export const XAI_PRICES: Record<string, ModelPricing> = {
-  'grok-4.7': { input: 2, output: 6 },
+  'grok-4.7': { input: 2, output: 6, cachedInput: 0.5 },
 }
 
 export const DEEPSEEK_PRICES: Record<string, ModelPricing> = {
-  // Peak, cache-miss pricing. Actual cost can be lower off-peak or on cache hit.
-  'deepseek-v4-pro': { input: 1.32, output: 3.96 },
+  // Peak pricing. Off-peak rates are half.
+  'deepseek-v4-pro': { input: 1.32, output: 3.96, cachedInput: 0.044 },
 }
 
 export const LONG_CONTEXT_PRICING_RULES: Record<
@@ -428,6 +449,6 @@ export const LONG_CONTEXT_PRICING_RULES: Record<
   'xai/grok-4.7': {
     thresholdPromptTokens: 200_000,
     thresholdInclusive: true,
-    pricing: { input: 4, output: 12 },
+    pricing: { input: 4, output: 12, cachedInput: 1 },
   },
 }

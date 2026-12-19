@@ -3,6 +3,7 @@ import {
   MarkdownView,
   Menu,
   Notice,
+  Platform,
   Plugin,
   TAbstractFile,
   TFile,
@@ -19,6 +20,9 @@ import { McpManager } from './core/mcp/mcpManager'
 import { OcrConverter, isPdf } from './core/ocr/ocrConverter'
 import { RAGEngine } from './core/rag/ragEngine'
 import { ToolManager } from './core/tools/toolManager'
+import { TranscriptionService } from './core/transcription/transcriptionService'
+import { VoiceNoteGenerator } from './core/transcription/voiceNoteGenerator'
+import { VoiceRecordingController } from './core/transcription/voiceRecordingController'
 import { DatabaseManager } from './database/DatabaseManager'
 import { PGLiteAbortedException } from './database/exception'
 import { migrateToJsonDatabase } from './database/json/migrateToJsonDatabase'
@@ -47,6 +51,7 @@ export default class SmartComposerPlugin extends Plugin {
   settingsChangeListeners: ((newSettings: SmartComposerSettings) => void)[] = []
   toolManager: ToolManager
   ocrConverter: OcrConverter
+  voiceRecordingController: VoiceRecordingController
   mcpManager: McpManager | null = null
   dbManager: DatabaseManager | null = null
   vectorManager: VectorManager | null = null
@@ -63,6 +68,15 @@ export default class SmartComposerPlugin extends Plugin {
       () => this.getMcpManager(),
     )
     this.ocrConverter = new OcrConverter(this.app, () => this.settings)
+    this.voiceRecordingController = new VoiceRecordingController({
+      app: this.app,
+      statusBarEl: Platform.isMobile ? null : this.addStatusBarItem(),
+      transcriptionService: new TranscriptionService(() => this.settings),
+      voiceNoteGenerator: new VoiceNoteGenerator(
+        () => this.settings,
+        (update) => this.setSettings(update),
+      ),
+    })
 
     this.registerView(CHAT_VIEW_TYPE, (leaf) => new ChatView(leaf, this))
     this.registerView(APPLY_VIEW_TYPE, (leaf) => new ApplyView(leaf))
@@ -158,6 +172,18 @@ export default class SmartComposerPlugin extends Plugin {
     })
 
     this.registerOcrEntryPoints()
+    this.registerTranscriptionEntryPoints()
+    this.registerEditorExtension(this.voiceRecordingController.editorExtension)
+    // Voice notes of earlier sessions, once their notes can be found.
+    this.app.workspace.onLayoutReady(() => {
+      void this.voiceRecordingController.restore()
+    })
+    // The stored voice notes keep the paths of their notes.
+    this.registerEvent(
+      this.app.vault.on('rename', () =>
+        this.voiceRecordingController.saveRuns(),
+      ),
+    )
 
     // This adds a settings tab so the user can configure various aspects of the plugin
     this.addSettingTab(new SmartComposerSettingTab(this.app, this))
@@ -169,6 +195,8 @@ export default class SmartComposerPlugin extends Plugin {
     // clear all timers
     this.timeoutIds.forEach((id) => clearTimeout(id))
     this.timeoutIds = []
+
+    this.voiceRecordingController?.cleanup()
 
     // RagEngine cleanup
     this.ragEngine?.cleanup()
@@ -334,6 +362,58 @@ export default class SmartComposerPlugin extends Plugin {
         },
       ),
     )
+  }
+
+  private registerTranscriptionEntryPoints() {
+    this.addCommand({
+      id: 'start-voice-note',
+      name: 'Start voice note at cursor',
+      checkCallback: (checking) => {
+        const view = this.app.workspace.getActiveViewOfType(MarkdownView)
+        if (
+          this.voiceRecordingController.recordingPhase ||
+          view?.getMode() !== 'source'
+        ) {
+          return false
+        }
+        if (!checking) void this.voiceRecordingController.startRecording()
+        return true
+      },
+    })
+
+    this.addCommand({
+      id: 'stop-voice-note',
+      name: 'Stop voice note',
+      checkCallback: (checking) => {
+        if (this.voiceRecordingController.recordingPhase !== 'recording') {
+          return false
+        }
+        if (!checking) void this.voiceRecordingController.stopAndInsert()
+        return true
+      },
+    })
+
+    this.addCommand({
+      id: 'retry-voice-note',
+      name: 'Retry voice note',
+      checkCallback: (checking) => {
+        const run = this.voiceRecordingController.getRunToRetry()
+        if (!run) return false
+        if (!checking) void this.voiceRecordingController.retry(run)
+        return true
+      },
+    })
+
+    this.addCommand({
+      id: 'cancel-voice-note',
+      name: 'Cancel voice note',
+      checkCallback: (checking) => {
+        const run = this.voiceRecordingController.getRunToCancel()
+        if (!run) return false
+        if (!checking) this.voiceRecordingController.cancel(run)
+        return true
+      },
+    })
   }
 
   // Converts sequentially; opens the result when a single PDF was converted.

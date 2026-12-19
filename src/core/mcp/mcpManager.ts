@@ -425,7 +425,8 @@ export class McpManager {
         },
       }
     } catch (error) {
-      if (error.name === 'AbortError') {
+      // The SDK rejects with the same McpError for a cancel and a timeout.
+      if (compositeSignal.aborted) {
         return {
           status: ToolCallResponseStatus.Aborted,
         }

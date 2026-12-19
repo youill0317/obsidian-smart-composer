@@ -1,3 +1,4 @@
+import { OCR_ASSET_FOLDER } from './ocrPaths'
 import { MistralOcrPage } from './ocrTypes'
 
 export type OcrImageFile = {
@@ -17,15 +18,7 @@ export type CombinedOcrResult = {
   hasContent: boolean
 }
 
-export type CombineOcrOptions = {
-  includeImages: boolean
-  paginate: boolean
-  pdfBaseName: string
-  /** Image folder relative to the markdown file ('' when beside it). */
-  assetLinkDir: string
-}
-
-export const PAGE_SEPARATOR = '\n\n---\n\n'
+const PAGE_SEPARATOR = '\n\n---\n\n'
 
 const IMAGE_REF_PATTERN = /!\[([^\]]*)\]\(([^)]*)\)/g
 // Image ids the API uses in markdown, e.g. img-0.jpeg
@@ -38,11 +31,11 @@ const EXECUTABLE_FENCE_PATTERN =
  * Turns code blocks that plugins would execute (DataviewJS, JS Engine) into
  * plain JavaScript blocks, so text from a PDF never runs as code.
  */
-export function neutralizeExecutableCodeBlocks(markdown: string): string {
+function neutralizeExecutableCodeBlocks(markdown: string): string {
   return markdown.replace(EXECUTABLE_FENCE_PATTERN, '$1js')
 }
 
-export function stripDataUriPrefix(data: string): string {
+function stripDataUriPrefix(data: string): string {
   if (!data.startsWith('data:')) return data
   const comma = data.indexOf(',')
   return comma === -1 ? '' : data.slice(comma + 1)
@@ -50,7 +43,7 @@ export function stripDataUriPrefix(data: string): string {
 
 // Characters that would break a markdown link target or be read as an
 // Obsidian heading/block reference.
-export function encodeMarkdownLinkPath(path: string): string {
+function encodeMarkdownLinkPath(path: string): string {
   return path.replace(
     /[% \t\r\n()<>#^[\]|]/g,
     (char) =>
@@ -63,27 +56,17 @@ function sanitizeFileNamePart(value: string): string {
   return value.replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]/g, '_')
 }
 
-export function getImageFileName(pdfBaseName: string, imageId: string) {
+function getImageFileName(pdfBaseName: string, imageId: string) {
   return `${sanitizeFileNamePart(pdfBaseName)}_${sanitizeFileNamePart(imageId)}`
-}
-
-function inlineTables(page: MistralOcrPage): string {
-  let markdown = page.markdown ?? ''
-  for (const table of page.tables ?? []) {
-    if (!table?.id) continue
-    const placeholder = `[${table.id}](${table.id})`
-    markdown = markdown.split(placeholder).join(table.content ?? '')
-  }
-  return markdown
 }
 
 /**
  * Combines OCR pages into one markdown document, collects extracted images and
- * rewrites image references to the files that will be written next to it.
+ * rewrites image references to their files in the asset folder.
  */
 export function combineOcrPages(
   pages: MistralOcrPage[],
-  options: CombineOcrOptions,
+  pdfBaseName: string,
 ): CombinedOcrResult {
   const images: OcrImageFile[] = []
   const usedIds = new Set<string>()
@@ -97,24 +80,20 @@ export function combineOcrPages(
       if (!image?.id) continue
       pageImageIds.add(image.id)
       const base64 = stripDataUriPrefix(image.image_base64 ?? '')
-      if (!options.includeImages || !base64) continue
+      if (!base64) continue
       const uniqueId = usedIds.has(image.id)
         ? `p${page.index}-${image.id}`
         : image.id
       usedIds.add(uniqueId)
-      const fileName = getImageFileName(options.pdfBaseName, uniqueId)
+      const fileName = getImageFileName(pdfBaseName, uniqueId)
       images.push({ id: uniqueId, fileName, base64 })
       links.set(
         image.id,
-        encodeMarkdownLinkPath(
-          options.assetLinkDir
-            ? `${options.assetLinkDir}/${fileName}`
-            : fileName,
-        ),
+        encodeMarkdownLinkPath(`${OCR_ASSET_FOLDER}/${fileName}`),
       )
     }
 
-    return neutralizeExecutableCodeBlocks(inlineTables(page)).replace(
+    return neutralizeExecutableCodeBlocks(page.markdown ?? '').replace(
       IMAGE_REF_PATTERN,
       (match, alt: string, rawTarget: string) => {
         const target = rawTarget.trim()
@@ -129,9 +108,8 @@ export function combineOcrPages(
     )
   })
 
-  const separator = options.paginate ? PAGE_SEPARATOR : '\n\n'
   const trimmedPages = pageMarkdowns.map((page) => page.trim())
-  const markdown = trimmedPages.join(separator)
+  const markdown = trimmedPages.join(PAGE_SEPARATOR)
   return {
     markdown: markdown.length > 0 ? `${markdown}\n` : '',
     images,

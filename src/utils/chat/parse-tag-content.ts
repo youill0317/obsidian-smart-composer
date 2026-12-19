@@ -16,6 +16,25 @@ export type ParsedTagContent =
     }
 
 /**
+ * A block with a line range quotes a file instead of proposing content.
+ */
+export function isReferenceBlock(block: ParsedTagContent): block is Extract<
+  ParsedTagContent,
+  { type: 'smtcmp_block' }
+> & {
+  filename: string
+  startLine: number
+  endLine: number
+} {
+  return (
+    block.type === 'smtcmp_block' &&
+    !!block.startLine &&
+    !!block.endLine &&
+    !!block.filename
+  )
+}
+
+/**
  * Parses text containing <smtcmp_block> and <think> tags into structured content
  */
 export function parseTagContents(input: string): ParsedTagContent[] {

@@ -5,7 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { editorStateToPlainText } from '../components/chat-view/chat-input/utils/editor-state-to-plain-text'
 import { useApp } from '../contexts/app-context'
-import { ChatConversationMetadata } from '../database/json/chat/types'
+import {
+  ChatConversation,
+  ChatConversationMetadata,
+} from '../database/json/chat/types'
 import {
   ChatMessage,
   ChatToolMessage,
@@ -25,6 +28,7 @@ type UseChatHistory = {
     id: string,
     messages: ChatMessage[],
   ) => Promise<void> | undefined
+  saveConversation: (id: string, messages: ChatMessage[]) => Promise<void>
   deleteConversation: (id: string) => Promise<void>
   getChatMessagesById: (id: string) => Promise<ChatMessage[] | null>
   updateConversationTitle: (id: string, title: string) => Promise<void>
@@ -46,58 +50,103 @@ export function useChatHistory(): UseChatHistory {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // A save queued before deletion must not recreate the deleted chat.
-  const deletedIdsRef = useRef(new Set<string>())
+  // Chats this view loaded or saved. One of them that is missing was deleted,
+  // so it is not created again.
+  const storedIdsRef = useRef(new Set<string>())
+  // The current chat as this view last loaded or saved it. Another view or
+  // device may have written the file since, so an unchanged chat is not saved.
+  const snapshotRef = useRef<{
+    id: string
+    serialized: SerializedChatMessage[]
+  } | null>(null)
+  // An undo may match the saved snapshot while an edit is still being written.
+  // Compare against the last write queued for this chat until it settles.
+  const pendingSaves = useRef(
+    new Map<
+      string,
+      {
+        serialized: SerializedChatMessage[]
+        write: Promise<ChatConversation | null>
+      }
+    >(),
+  )
+
+  // Queues its write before the first await, so a load started after it reads
+  // what it writes.
+  const save = useCallback(
+    async (id: string, messages: ChatMessage[]): Promise<void> => {
+      const serialized = messages.map(serializeChatMessage)
+      const pending = pendingSaves.current.get(id)
+      const snapshot = snapshotRef.current
+      const previous =
+        pending?.serialized ??
+        (snapshot?.id === id ? snapshot.serialized : undefined)
+      if (isEqual(previous, serialized)) {
+        await pending?.write
+        return
+      }
+
+      let write: Promise<ChatConversation | null>
+      if (storedIdsRef.current.has(id)) {
+        write = chatManager.updateChat(id, { messages: serialized })
+      } else {
+        const firstUserMessage = messages.find((v) => v.role === 'user')
+        // Counted by code point, so a surrogate pair is never split.
+        const title = firstUserMessage?.content
+          ? Array.from(editorStateToPlainText(firstUserMessage.content))
+              .slice(0, 50)
+              .join('')
+          : ''
+
+        write = chatManager.createChat({
+          id,
+          title: title || 'New chat',
+          messages: serialized,
+        })
+      }
+      pendingSaves.current.set(id, { serialized, write })
+      try {
+        if (!(await write)) return
+        storedIdsRef.current.add(id)
+        snapshotRef.current = { id, serialized }
+      } finally {
+        if (pendingSaves.current.get(id)?.write === write) {
+          pendingSaves.current.delete(id)
+        }
+      }
+
+      await fetchChatList()
+    },
+    [chatManager, fetchChatList],
+  )
 
   const createOrUpdateConversation = useMemo(
     () =>
       debounce(
-        async (id: string, messages: ChatMessage[]): Promise<void> => {
-          const serializedMessages = messages.map(serializeChatMessage)
-          const existingConversation = await chatManager.findById(id)
-          if (deletedIdsRef.current.has(id)) return
-
-          if (existingConversation) {
-            if (isEqual(existingConversation.messages, serializedMessages)) {
-              return
-            }
-            await chatManager.updateChat(existingConversation.id, {
-              messages: serializedMessages,
-            })
-          } else {
-            const firstUserMessage = messages.find((v) => v.role === 'user')
-
-            await chatManager.createChat({
-              id,
-              title: firstUserMessage?.content
-                ? editorStateToPlainText(firstUserMessage.content).substring(
-                    0,
-                    50,
-                  )
-                : 'New chat',
-              messages: serializedMessages,
-            })
-          }
-
-          await fetchChatList()
-        },
+        (id: string, messages: ChatMessage[]): Promise<void> =>
+          save(id, messages).catch((error) => {
+            console.error('Failed to save chat history', error)
+          }),
         300,
         {
           maxWait: 1000,
         },
       ),
-    [chatManager, fetchChatList],
+    [save],
+  )
+
+  const saveConversation = useCallback(
+    (id: string, messages: ChatMessage[]): Promise<void> => {
+      // The pending call has older messages of the same chat.
+      createOrUpdateConversation.cancel()
+      return save(id, messages)
+    },
+    [createOrUpdateConversation, save],
   )
 
   const deleteConversation = useCallback(
     async (id: string): Promise<void> => {
-      deletedIdsRef.current.add(id)
-      try {
-        await chatManager.deleteChat(id)
-      } catch (error) {
-        deletedIdsRef.current.delete(id)
-        throw error
-      }
+      await chatManager.deleteChat(id)
       await fetchChatList()
     },
     [chatManager, fetchChatList],
@@ -109,9 +158,16 @@ export function useChatHistory(): UseChatHistory {
       if (!conversation) {
         return null
       }
-      return conversation.messages.map((message) =>
+      const messages = conversation.messages.map((message) =>
         deserializeChatMessage(message, app),
       )
+      storedIdsRef.current.add(id)
+      // As a save would write it, e.g. without mentions of deleted files.
+      snapshotRef.current = {
+        id,
+        serialized: messages.map(serializeChatMessage),
+      }
+      return messages
     },
     [chatManager, app],
   )
@@ -121,13 +177,9 @@ export function useChatHistory(): UseChatHistory {
       if (title.length === 0) {
         throw new Error('Chat title cannot be empty')
       }
-      const conversation = await chatManager.findById(id)
-      if (!conversation) {
+      if (!(await chatManager.updateChat(id, { title }))) {
         throw new Error('Conversation not found')
       }
-      await chatManager.updateChat(conversation.id, {
-        title,
-      })
       await fetchChatList()
     },
     [chatManager, fetchChatList],
@@ -135,6 +187,7 @@ export function useChatHistory(): UseChatHistory {
 
   return {
     createOrUpdateConversation,
+    saveConversation,
     deleteConversation,
     getChatMessagesById,
     updateConversationTitle,
@@ -165,6 +218,7 @@ const serializeChatMessage = (message: ChatMessage): SerializedChatMessage => {
         mentionables: message.mentionables.map(serializeMentionable),
         similaritySearchResults: message.similaritySearchResults,
         currentFile: message.currentFile,
+        liveVoice: message.liveVoice,
       }
     case 'assistant':
       return {
@@ -178,6 +232,7 @@ const serializeChatMessage = (message: ChatMessage): SerializedChatMessage => {
         providerMetadata: message.providerMetadata,
         requestStartId: message.requestStartId,
         requestChars: message.requestChars,
+        liveVoice: message.liveVoice,
       }
     case 'tool':
       return {
@@ -204,6 +259,7 @@ const deserializeChatMessage = (
           .filter((m): m is Mentionable => m !== null),
         similaritySearchResults: message.similaritySearchResults,
         currentFile: message.currentFile,
+        liveVoice: message.liveVoice,
       }
     }
     case 'assistant':
@@ -218,6 +274,7 @@ const deserializeChatMessage = (
         providerMetadata: message.providerMetadata,
         requestStartId: message.requestStartId,
         requestChars: message.requestChars,
+        liveVoice: message.liveVoice,
       }
     case 'tool':
       return {

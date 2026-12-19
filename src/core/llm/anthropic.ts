@@ -14,7 +14,6 @@ import {
 
 import { ChatModel } from '../../types/chat-model.types'
 import {
-  AnthropicCompactionBlock,
   LLMOptions,
   LLMRequest,
   LLMRequestNonStreaming,
@@ -92,20 +91,19 @@ export class AnthropicProvider extends BaseLLMProvider<
       )
     }
 
-    const { body, headers } = AnthropicProvider.buildRequest(
+    const { body } = AnthropicProvider.buildRequest(
       model,
       request,
       await this.getMaxTokens(model, request, options),
+      false,
     )
 
     try {
       // Streamed even here: the SDK rejects non-streaming requests whose
       // max_tokens could take longer than ten minutes.
-      const stream = await this.client.messages.create(
-        { ...body, stream: true },
-        { signal: options?.signal, headers },
-      )
-      const response = await AnthropicProvider.collectMessage(stream)
+      const response = await this.client.messages
+        .stream(body, { signal: options?.signal })
+        .finalMessage()
 
       return AnthropicProvider.parseNonStreamingResponse(response)
     } catch (error) {
@@ -167,6 +165,7 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
       model,
       request,
       await this.getMaxTokens(model, request, options),
+      true,
     )
 
     try {
@@ -216,11 +215,14 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
     }
   }
 
+  // Only conversation requests are compacted: a one-shot request needs its
+  // whole input, and nothing keeps the summary for a later request.
   static buildRequest(
     model: ChatModel & { providerType: 'anthropic' },
     request: LLMRequest,
     maxTokens: number,
-  ): { body: MessageCreateParamsBase; headers: Record<string, string> } {
+    compaction: boolean,
+  ): { body: MessageCreateParamsBase; headers?: Record<string, string> } {
     const systemMessage = AnthropicProvider.validateSystemMessages(
       request.messages,
     )
@@ -252,24 +254,27 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
       temperature: request.temperature,
       top_p: request.top_p,
       // The installed SDK has no types for `context_management`.
-      ...({
-        context_management: {
-          edits: [
-            {
-              type: 'compact_20260112',
-              // With tools defined, the model may call one instead of
-              // summarizing, which yields a compaction block without content.
-              ...(!!request.tools?.length && {
-                instructions: AnthropicProvider.COMPACTION_INSTRUCTIONS,
-              }),
-            },
-          ],
-        },
-      } as object),
+      ...(compaction &&
+        ({
+          context_management: {
+            edits: [
+              {
+                type: 'compact_20260112',
+                // With tools defined, the model may call one instead of
+                // summarizing, which yields a compaction block without content.
+                ...(!!request.tools?.length && {
+                  instructions: AnthropicProvider.COMPACTION_INSTRUCTIONS,
+                }),
+              },
+            ],
+          },
+        } as object)),
     }
     return {
       body,
-      headers: { 'anthropic-beta': AnthropicProvider.COMPACTION_BETA },
+      headers: compaction
+        ? { 'anthropic-beta': AnthropicProvider.COMPACTION_BETA }
+        : undefined,
     }
   }
 
@@ -400,73 +405,6 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
       usage: usage
         ? AnthropicProvider.parseUsage(usage)
         : { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
-    }
-  }
-
-  // Rebuilds the final message from a stream, keeping block types the SDK
-  // types do not know (compaction).
-  static async collectMessage(
-    stream: AsyncIterable<MessageStreamEvent>,
-  ): Promise<Anthropic.Message> {
-    let message: Anthropic.Message | undefined
-    const blocks: {
-      type: string
-      text?: string
-      thinking?: string
-      input?: unknown
-      content?: string | null
-    }[] = []
-    const toolInputs = new Map<number, string>()
-
-    for await (const event of stream) {
-      if (event.type === 'message_start') {
-        message = event.message
-      } else if (event.type === 'content_block_start') {
-        blocks[event.index] = { ...event.content_block }
-      } else if (event.type === 'content_block_delta') {
-        const block = blocks[event.index]
-        const delta = event.delta as {
-          type: string
-          text?: string
-          thinking?: string
-          partial_json?: string
-          content?: string | null
-        }
-        if (!block) continue
-        if (delta.type === 'text_delta') {
-          block.text = (block.text ?? '') + (delta.text ?? '')
-        } else if (delta.type === 'thinking_delta') {
-          block.thinking = (block.thinking ?? '') + (delta.thinking ?? '')
-        } else if (delta.type === 'input_json_delta') {
-          toolInputs.set(
-            event.index,
-            (toolInputs.get(event.index) ?? '') + (delta.partial_json ?? ''),
-          )
-        } else if (delta.type === 'compaction_delta') {
-          block.content = delta.content ?? null
-        }
-      } else if (event.type === 'content_block_stop') {
-        const json = toolInputs.get(event.index)
-        if (json && blocks[event.index]) {
-          blocks[event.index].input = JSON.parse(json) as unknown
-        }
-      } else if (event.type === 'message_delta' && message) {
-        message = {
-          ...message,
-          stop_reason: event.delta.stop_reason,
-          usage:
-            AnthropicProvider.mergeUsage(message.usage, event.usage) ??
-            message.usage,
-        }
-      }
-    }
-
-    if (!message) {
-      throw new Error('Anthropic stream ended without a message')
-    }
-    return {
-      ...message,
-      content: blocks.filter(Boolean) as unknown as Anthropic.ContentBlock[],
     }
   }
 
@@ -622,16 +560,6 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
         }
       })
 
-    // The last compaction block reflects the final prompt state. A block
-    // without a summary compacted nothing and is not kept.
-    let compaction: AnthropicCompactionBlock | undefined
-    for (const block of response.content as { type: string }[]) {
-      const content = (block as { content?: unknown }).content
-      if (block.type === 'compaction' && typeof content === 'string') {
-        compaction = { type: 'compaction', content }
-      }
-    }
-
     return {
       id: response.id,
       choices: [
@@ -642,9 +570,6 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
             reasoning: reasoningContent,
             tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
             role: response.role,
-            providerMetadata: compaction
-              ? { anthropic: { compaction } }
-              : undefined,
           },
         },
       ],

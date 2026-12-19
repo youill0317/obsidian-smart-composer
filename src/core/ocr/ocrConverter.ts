@@ -12,13 +12,11 @@ import { SmartComposerSettings } from '../../settings/schema/setting.types'
 
 import { MistralOcrClient, OcrProgressStage } from './mistralOcrClient'
 import {
-  OCR_ASSET_FOLDER,
   OcrOutputPaths,
   getOcrOutputPaths,
   getParentPath,
   joinVaultPath,
 } from './ocrPaths'
-import { MISTRAL_OCR_MODEL } from './ocrRequest'
 import { combineOcrPages } from './ocrResult'
 
 export function isPdf(file: TAbstractFile | null | undefined): file is TFile {
@@ -101,13 +99,6 @@ export class OcrConverter {
       const response = await client.process(
         data,
         pdf.name,
-        {
-          model: MISTRAL_OCR_MODEL,
-          includeImages: true,
-          imageLimit: 0,
-          imageMinSize: 0,
-          tableFormat: 'markdown',
-        },
         (stage: OcrProgressStage) => {
           progress?.setMessage(
             stage === 'uploading'
@@ -118,12 +109,7 @@ export class OcrConverter {
       )
 
       progress.setMessage(`Saving OCR result for ${pdf.name}...`)
-      const result = combineOcrPages(response.pages, {
-        includeImages: true,
-        paginate: true,
-        pdfBaseName: pdf.basename,
-        assetLinkDir: OCR_ASSET_FOLDER,
-      })
+      const result = combineOcrPages(response.pages, pdf.basename)
 
       await this.ensureFolder(paths.outputDir)
       await this.ensureFolder(paths.assetDir)
@@ -235,8 +221,11 @@ export class OcrConverter {
         await this.app.vault.createFolder(current)
       } catch (error) {
         // Another conversion may have created it in the meantime.
-        if (!(this.app.vault.getAbstractFileByPath(current) instanceof TFolder))
+        if (
+          !(this.app.vault.getAbstractFileByPath(current) instanceof TFolder)
+        ) {
           throw error
+        }
       }
     }
   }

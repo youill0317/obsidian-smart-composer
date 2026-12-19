@@ -369,7 +369,8 @@ export class PerplexityMessageAdapter {
         usage,
       }
     }
-    if (!sawTerminal)
+    if (!sawTerminal) {
       throw new Error('Perplexity response stream ended before completion')
+    }
   }
 }

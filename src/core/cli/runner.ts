@@ -85,8 +85,7 @@ export function runCli(
       stop()
     }
     const timer = setTimeout(() => {
-      result.error =
-        'CLI timed out. The operation may already have taken effect; verify before retrying.'
+      result.error = 'CLI timed out.'
       stop()
     }, execution.timeoutSeconds * 1000)
     try {

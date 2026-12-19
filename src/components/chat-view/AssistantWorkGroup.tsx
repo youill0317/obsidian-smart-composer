@@ -8,7 +8,7 @@ import { ToolCallResponseStatus } from '../../types/tool-call.types'
 
 import AssistantMessageReasoning from './AssistantMessageReasoning'
 import { formatDuration } from './StreamStats'
-import ToolMessage, { StatusIcon } from './ToolMessage'
+import ToolMessage, { StatusIcon, ToolCallUpdateHandler } from './ToolMessage'
 
 export type WorkEntry =
   | { type: 'reasoning'; message: ChatAssistantMessage }
@@ -38,14 +38,14 @@ const getToolDisplayName = (name: string): string => {
 export default function AssistantWorkGroup({
   entries,
   conversationId,
-  onToolMessageUpdate,
+  onToolCallUpdate,
   stats,
   isActive,
   durationMs,
 }: {
   entries: WorkEntry[]
   conversationId: string
-  onToolMessageUpdate: (message: ChatToolMessage) => void
+  onToolCallUpdate: ToolCallUpdateHandler
   // Shown while the response is generated
   stats?: ReactNode
   // The agent is still working in this group (no answer text after it yet)
@@ -65,16 +65,17 @@ export default function AssistantWorkGroup({
     )
 
   const toolCallCount = `${toolCalls.length} tool call${toolCalls.length === 1 ? '' : 's'}`
-  const label =
-    status === ToolCallResponseStatus.PendingApproval
-      ? 'Waiting for approval'
-      : runningCall
-        ? `Running ${getToolDisplayName(runningCall.request.name)}`
-        : stats && isActive
-          ? 'Reasoning…'
-          : durationMs
-            ? `Worked for ${formatDuration(Math.round(durationMs / 1000))} · ${toolCallCount}`
-            : toolCallCount
+  let label = toolCallCount
+  if (status === ToolCallResponseStatus.PendingApproval) {
+    label = 'Waiting for approval'
+  } else if (runningCall) {
+    label = `Running ${getToolDisplayName(runningCall.request.name)}`
+  } else if (stats && isActive) {
+    label = 'Reasoning…'
+  } else if (durationMs) {
+    const duration = formatDuration(Math.round(durationMs / 1000))
+    label = `Worked for ${duration} · ${toolCallCount}`
+  }
 
   // While collapsed, tool calls waiting for approval are still shown and
   // fold back once the user approves or rejects them. Hidden entries stay
@@ -116,7 +117,7 @@ export default function AssistantWorkGroup({
                 <ToolMessage
                   message={entry.message}
                   conversationId={conversationId}
-                  onMessageUpdate={onToolMessageUpdate}
+                  onToolCallUpdate={onToolCallUpdate}
                 />
               )}
             </div>

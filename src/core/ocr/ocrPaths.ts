@@ -12,7 +12,7 @@ export function getParentPath(path: string): string {
   return index === -1 ? '' : path.slice(0, index)
 }
 
-export function getBaseName(path: string): string {
+function getBaseName(path: string): string {
   const name = path.slice(path.lastIndexOf('/') + 1)
   const dot = name.lastIndexOf('.')
   return dot > 0 ? name.slice(0, dot) : name

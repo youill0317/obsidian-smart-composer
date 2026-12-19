@@ -17,7 +17,6 @@ import { APPLY_VIEW_TYPE } from '../../constants'
 import { useApp } from '../../contexts/app-context'
 import { useRAG } from '../../contexts/rag-context'
 import { useSettings } from '../../contexts/settings-context'
-import { useTools } from '../../contexts/tools-context'
 import {
   LLMAPIKeyInvalidException,
   LLMAPIKeyNotSetException,
@@ -36,14 +35,19 @@ import {
   MentionableBlockData,
   MentionableCurrentFile,
 } from '../../types/mentionable'
-import { ToolCallResponseStatus } from '../../types/tool-call.types'
 import { applyChangesToFile } from '../../utils/chat/apply'
 import {
   getMentionableKey,
   serializeMentionable,
 } from '../../utils/chat/mentionable'
+import {
+  getContinuation,
+  getLastRequestMessage,
+  mergeCompiledMessages,
+} from '../../utils/chat/merge-response-messages'
 import { groupAssistantAndToolMessages } from '../../utils/chat/message-groups'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
+import { isToolCallFinished } from '../../utils/chat/tool-calls'
 import { readTFileContent } from '../../utils/obsidian'
 import { ErrorModal } from '../modals/ErrorModal'
 import { TemplateSectionModal } from '../modals/TemplateSectionModal'
@@ -52,10 +56,18 @@ import AssistantToolMessageGroupItem from './AssistantToolMessageGroupItem'
 import ChatUserInput, { ChatUserInputRef } from './chat-input/ChatUserInput'
 import { editorStateToPlainText } from './chat-input/utils/editor-state-to-plain-text'
 import { ChatListDropdown } from './ChatListDropdown'
+import { LiveVoicePanel } from './LiveVoicePanel'
 import QueryProgress, { QueryProgressState } from './QueryProgress'
+import { ToolCallUpdateHandler } from './ToolMessage'
 import { useAutoScroll } from './useAutoScroll'
 import { useChatStreamManager } from './useChatStreamManager'
+import { useLiveVoice } from './useLiveVoice'
 import UserMessageItem from './UserMessageItem'
+
+const notifySaveError = (error: unknown) => {
+  new Notice('Failed to save chat history')
+  console.error('Failed to save chat history', error)
+}
 
 // Add an empty line here
 const getNewInputMessage = (app: App): ChatUserMessage => {
@@ -87,10 +99,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const app = useApp()
   const { settings, setSettings } = useSettings()
   const { getRAGEngine } = useRAG()
-  const toolManager = useTools()
 
   const {
     createOrUpdateConversation,
+    saveConversation,
     deleteConversation,
     getChatMessagesById,
     updateConversationTitle,
@@ -130,6 +142,12 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const [queryProgress, setQueryProgress] = useState<QueryProgressState>({
     type: 'idle',
   })
+  // The state React last rendered can lag behind these two.
+  const latestChatMessagesRef = useRef(chatMessages)
+  const currentConversationIdRef = useRef(currentConversationId)
+  // Set while a conversation loads, so it also tells whether a load is in
+  // progress. Each load sets its own object, and an older load is dropped.
+  const conversationLoadRef = useRef<object | null>(null)
 
   const groupedChatMessages: (ChatUserMessage | AssistantToolMessageGroup)[] =
     useMemo(() => {
@@ -143,12 +161,50 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     scrollContainerRef: chatMessagesRef,
   })
 
-  const { abortActiveStreams, submitChatMutation } = useChatStreamManager({
-    conversationId: currentConversationId,
-    setChatMessages,
+  const updateChatMessages = useCallback(
+    (updater: (messages: ChatMessage[]) => ChatMessage[]) => {
+      latestChatMessagesRef.current = updater(latestChatMessagesRef.current)
+      setChatMessages(latestChatMessagesRef.current)
+    },
+    [],
+  )
+
+  const {
+    abortActiveStreams,
+    stopActiveStreams,
+    isRequestCurrent,
+    isResponding,
+    submitChatMutation,
+  } = useChatStreamManager({
+    setChatMessages: updateChatMessages,
+    latestChatMessagesRef,
     autoScrollToBottom,
     promptGenerator,
   })
+
+  const liveVoice = useLiveVoice({
+    conversationId: currentConversationId,
+    chatMessages,
+    latestChatMessagesRef,
+    updateChatMessages,
+    inputMentionables: inputMessage.mentionables,
+    // Sent attachments leave the input, as with a typed message. The current
+    // file stays, as in a new input.
+    onInputMentionablesSent: (sent) => {
+      chatUserInputRefs.current
+        .get(inputMessage.id)
+        ?.removeMentionables(
+          sent.filter((mentionable) => mentionable.type !== 'current-file'),
+        )
+    },
+    onQueryProgressChange: setQueryProgress,
+    promptGenerator,
+    submitChatMutation,
+    abortActiveStreams,
+    isResponding,
+    autoScrollToBottom,
+  })
+  const { end: endLiveVoice } = liveVoice
 
   const registerChatUserInputRef = (
     id: string,
@@ -161,15 +217,45 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     }
   }
 
+  const saveCurrentConversation = useCallback(async () => {
+    if (latestChatMessagesRef.current.length > 0) {
+      await saveConversation(
+        currentConversationIdRef.current,
+        latestChatMessagesRef.current,
+      )
+    }
+  }, [saveConversation])
+
+  useEffect(() => {
+    return () => {
+      endLiveVoice()
+      saveCurrentConversation().catch(notifySaveError)
+    }
+  }, [endLiveVoice, saveCurrentConversation])
+
   const handleLoadConversation = async (conversationId: string) => {
+    const load = {}
+    conversationLoadRef.current = load
     try {
+      endLiveVoice()
       abortActiveStreams()
+      try {
+        await saveCurrentConversation()
+      } catch (error) {
+        notifySaveError(error)
+        return
+      }
+      if (conversationLoadRef.current !== load) return
       const conversation = await getChatMessagesById(conversationId)
+      if (conversationLoadRef.current !== load) return
       if (!conversation) {
         throw new Error('Conversation not found')
       }
+      // Drop anything started for the previous conversation during the load.
+      abortActiveStreams()
+      currentConversationIdRef.current = conversationId
       setCurrentConversationId(conversationId)
-      setChatMessages(conversation)
+      updateChatMessages(() => conversation)
       const newInputMessage = getNewInputMessage(app)
       setInputMessage(newInputMessage)
       setFocusedMessageId(newInputMessage.id)
@@ -179,12 +265,22 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     } catch (error) {
       new Notice('Failed to load conversation')
       console.error('Failed to load conversation', error)
+    } finally {
+      if (conversationLoadRef.current === load) {
+        conversationLoadRef.current = null
+      }
     }
   }
 
   const handleNewChat = (selectedBlock?: MentionableBlockData) => {
-    setCurrentConversationId(uuidv4())
-    setChatMessages([])
+    conversationLoadRef.current = null
+    endLiveVoice()
+    abortActiveStreams()
+    saveCurrentConversation().catch(notifySaveError)
+    const newConversationId = uuidv4()
+    currentConversationIdRef.current = newConversationId
+    setCurrentConversationId(newConversationId)
+    updateChatMessages(() => [])
     const newInputMessage = getNewInputMessage(app)
     if (selectedBlock) {
       const mentionableBlock: MentionableBlock = {
@@ -204,83 +300,74 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setQueryProgress({
       type: 'idle',
     })
-    abortActiveStreams()
   }
 
-  const handleUserMessageSubmit = useCallback(
-    async ({
-      inputChatMessages,
-      useVaultSearch,
-    }: {
-      inputChatMessages: ChatMessage[]
-      useVaultSearch?: boolean
-    }) => {
-      abortActiveStreams()
-      setQueryProgress({
-        type: 'idle',
-      })
+  // A message that is already in the chat replaces itself and all after it.
+  const handleUserMessageSubmit = async (
+    message: ChatUserMessage,
+    useVaultSearch?: boolean,
+  ) => {
+    if (conversationLoadRef.current) return
+    endLiveVoice()
+    const requestGeneration = abortActiveStreams({ withdrawApprovals: true })
+    setQueryProgress({
+      type: 'idle',
+    })
 
-      // Update the chat history to show the new user message
-      setChatMessages(inputChatMessages)
-      requestAnimationFrame(() => {
-        forceScrollToBottom()
-      })
+    // Update the chat history to show the new user message
+    updateChatMessages((prev) => {
+      const index = prev.findIndex(({ id }) => id === message.id)
+      return [...(index === -1 ? prev : prev.slice(0, index)), message]
+    })
+    requestAnimationFrame(() => {
+      forceScrollToBottom()
+    })
 
-      const lastMessage = inputChatMessages.at(-1)
-      if (lastMessage?.role !== 'user') {
-        throw new Error('Last message is not a user message')
-      }
-
-      const compiledMessages = await Promise.all(
-        inputChatMessages.map(async (message, index) => {
-          if (message.role === 'user' && message.id === lastMessage.id) {
-            const { promptContent, similaritySearchResults } =
-              await promptGenerator.compileUserMessagePrompt({
-                message,
-                useVaultSearch,
-                onQueryProgressChange: setQueryProgress,
-              })
-            const currentFile = await promptGenerator.captureCurrentFile({
-              message,
-              previousMessages: inputChatMessages.slice(0, index),
-            })
-            return {
-              ...message,
-              promptContent,
-              similaritySearchResults,
-              currentFile,
-            }
-          } else if (message.role === 'user' && !message.promptContent) {
-            // Ensure all user messages have prompt content
-            // This is a fallback for cases where compilation was missed earlier in the process
-            const { promptContent, similaritySearchResults } =
-              await promptGenerator.compileUserMessagePrompt({
-                message,
-              })
-            return {
-              ...message,
-              promptContent,
-              similaritySearchResults,
-            }
+    const messagesToSend = latestChatMessagesRef.current
+    const compiledMessages = await Promise.all(
+      messagesToSend.map(async (chatMessage) => {
+        if (chatMessage.role !== 'user') return chatMessage
+        if (chatMessage.id === message.id) {
+          return {
+            ...chatMessage,
+            ...(await promptGenerator.compileUserMessage({
+              message: chatMessage,
+              previousMessages: messagesToSend.slice(0, -1),
+              useVaultSearch,
+              onQueryProgressChange: (state) => {
+                if (isRequestCurrent(requestGeneration)) {
+                  setQueryProgress(state)
+                }
+              },
+            })),
           }
-          return message
-        }),
-      )
+        }
+        if (!chatMessage.promptContent) {
+          // Ensure all user messages have prompt content
+          // This is a fallback for cases where compilation was missed earlier in the process
+          const { promptContent, similaritySearchResults } =
+            await promptGenerator.compileUserMessagePrompt({
+              message: chatMessage,
+            })
+          return { ...chatMessage, promptContent, similaritySearchResults }
+        }
+        return chatMessage
+      }),
+    )
 
-      setChatMessages(compiledMessages)
-      submitChatMutation.mutate({
-        chatMessages: compiledMessages,
-        conversationId: currentConversationId,
-      })
-    },
-    [
-      submitChatMutation,
-      currentConversationId,
-      promptGenerator,
-      abortActiveStreams,
-      forceScrollToBottom,
-    ],
-  )
+    // Live voice, a new submission or a conversation switch took over.
+    if (!isRequestCurrent(requestGeneration)) return
+
+    const { chatMessages, requestMessages } = mergeCompiledMessages(
+      latestChatMessagesRef.current,
+      compiledMessages,
+    )
+    updateChatMessages(() => chatMessages)
+    submitChatMutation.mutate({
+      chatMessages: requestMessages,
+      conversationId: currentConversationIdRef.current,
+    })
+  }
 
   const applyMutation = useMutation({
     mutationFn: async ({
@@ -296,7 +383,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           'No file is currently open to apply changes. Please open a file and try again.',
         )
       }
-      const activeFileContent = await readTFileContent(activeFile, app.vault)
+      const activeFileContent = await readTFileContent(activeFile, app)
 
       const { providerClient, model } = getChatModelClient({
         modelId: settings.applyModelId,
@@ -349,87 +436,87 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     [applyMutation],
   )
 
-  const handleToolMessageUpdate = useCallback(
-    async (toolMessage: ChatToolMessage) => {
-      const toolMessageIndex = chatMessages.findIndex(
-        (message) => message.id === toolMessage.id,
-      )
-      if (toolMessageIndex === -1) {
-        // The tool message no longer exists in the chat history.
-        // This likely means a new message was submitted while this stream was running.
-        // Abort the tool calls and keep the current chat history.
-        toolMessage.toolCalls.forEach((toolCall) => {
-          void toolManager.abortToolCall(toolCall.request.id)
-        })
-        return
-      }
+  const handleToolCallUpdate: ToolCallUpdateHandler = (
+    messageId,
+    toolCallId,
+    response,
+  ) => {
+    const messages = latestChatMessagesRef.current
+    const message = messages.find(
+      (m): m is ChatToolMessage => m.id === messageId && m.role === 'tool',
+    )
+    const toolCall = message?.toolCalls.find((t) => t.request.id === toolCallId)
+    // The result of a stopped call comes late, maybe into another conversation.
+    if (!message || !toolCall || isToolCallFinished(toolCall.response)) return
 
-      const updatedMessages = chatMessages.map((message) =>
-        message.id === toolMessage.id ? toolMessage : message,
-      )
-      setChatMessages(updatedMessages)
+    const updatedMessage: ChatToolMessage = {
+      ...message,
+      toolCalls: message.toolCalls.map((t) =>
+        t === toolCall ? { ...t, response } : t,
+      ),
+    }
+    updateChatMessages((prev) =>
+      prev.map((m) => (m === message ? updatedMessage : m)),
+    )
 
-      // Resume the chat automatically if this tool message is the last message
-      // and all tool calls have completed.
-      if (
-        toolMessageIndex === chatMessages.length - 1 &&
-        toolMessage.toolCalls.every((toolCall) =>
-          [
-            ToolCallResponseStatus.Success,
-            ToolCallResponseStatus.Error,
-          ].includes(toolCall.response.status),
-        )
-      ) {
-        // Using updated toolMessage directly because chatMessages state
-        // still contains the old values
-        submitChatMutation.mutate({
-          chatMessages: updatedMessages,
-          conversationId: currentConversationId,
-        })
-        requestAnimationFrame(() => {
-          forceScrollToBottom()
-        })
-      }
-    },
-    [
-      chatMessages,
-      currentConversationId,
-      submitChatMutation,
-      setChatMessages,
-      toolManager,
-      forceScrollToBottom,
-    ],
+    // A response that is still being generated goes on from these calls.
+    if (isResponding()) return
+    // Resume the chat automatically if the request ends with this tool message
+    // and all tool calls have completed. Live voice follows its own requests.
+    const continuation = getContinuation(
+      latestChatMessagesRef.current,
+      messageId,
+    )
+    if (liveVoice.handleToolMessage(updatedMessage, continuation)) return
+    if (!continuation) return
+    submitChatMutation.mutate({
+      chatMessages: continuation,
+      conversationId: currentConversationIdRef.current,
+    })
+    requestAnimationFrame(() => {
+      forceScrollToBottom()
+    })
+  }
+
+  // What the chat model answers. Live voice turns after it are answered by the
+  // voice.
+  const lastRequestMessage = useMemo(
+    () => getLastRequestMessage(chatMessages),
+    [chatMessages],
   )
 
   const showContinueResponseButton = useMemo(() => {
     /**
      * Display the button to continue response when:
      * 1. There is no ongoing generation
-     * 2. The most recent message is a tool message
+     * 2. The request ends with a tool message
      * 3. All tool calls within that message have completed
      */
 
     if (submitChatMutation.isPending) return false
 
-    const lastMessage = chatMessages.at(-1)
-    if (lastMessage?.role !== 'tool') return false
+    if (lastRequestMessage?.role !== 'tool') return false
 
-    return lastMessage.toolCalls.every((toolCall) =>
-      [
-        ToolCallResponseStatus.Aborted,
-        ToolCallResponseStatus.Rejected,
-        ToolCallResponseStatus.Error,
-        ToolCallResponseStatus.Success,
-      ].includes(toolCall.response.status),
+    return lastRequestMessage.toolCalls.every((toolCall) =>
+      isToolCallFinished(toolCall.response),
     )
-  }, [submitChatMutation.isPending, chatMessages])
+  }, [submitChatMutation.isPending, lastRequestMessage])
 
   const handleContinueResponse = useCallback(() => {
+    if (!lastRequestMessage) return
     submitChatMutation.mutate({
-      chatMessages: chatMessages,
+      chatMessages: chatMessages.slice(
+        0,
+        chatMessages.indexOf(lastRequestMessage) + 1,
+      ),
       conversationId: currentConversationId,
     })
-  }, [submitChatMutation, chatMessages, currentConversationId])
+  }, [
+    submitChatMutation,
+    chatMessages,
+    lastRequestMessage,
+    currentConversationId,
+  ])
 
   useEffect(() => {
     setFocusedMessageId(inputMessage.id)
@@ -452,51 +539,52 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   // Updates the currentFile of the focused message (input or chat history)
   // This happens when active file changes or focused message changes
-  const handleActiveLeafChange = useCallback(() => {
+  const handleActiveFileChange = useCallback(() => {
     const activeFile = app.workspace.getActiveFile()
     if (!activeFile) return
+    if (!focusedMessageId) return
 
-    const mentionable: Omit<MentionableCurrentFile, 'id'> = {
+    const mentionable: MentionableCurrentFile = {
       type: 'current-file',
       file: activeFile,
     }
+    const withActiveFile = (message: ChatUserMessage): ChatUserMessage => ({
+      ...message,
+      mentionables: [
+        mentionable,
+        ...message.mentionables.filter(
+          (mentionable) => mentionable.type !== 'current-file',
+        ),
+      ],
+    })
 
-    if (!focusedMessageId) return
-    if (inputMessage.id === focusedMessageId) {
-      setInputMessage((prevInputMessage) => ({
-        ...prevInputMessage,
-        mentionables: [
-          mentionable,
-          ...prevInputMessage.mentionables.filter(
-            (mentionable) => mentionable.type !== 'current-file',
-          ),
-        ],
-      }))
-    } else {
-      setChatMessages((prevChatHistory) =>
+    // The input also follows while an earlier message has the focus, unless the
+    // mention was removed from it.
+    setInputMessage((prevInputMessage) =>
+      prevInputMessage.id === focusedMessageId ||
+      prevInputMessage.mentionables.some((m) => m.type === 'current-file')
+        ? withActiveFile(prevInputMessage)
+        : prevInputMessage,
+    )
+    if (inputMessage.id !== focusedMessageId) {
+      updateChatMessages((prevChatHistory) =>
         prevChatHistory.map((message) =>
           message.id === focusedMessageId && message.role === 'user'
-            ? {
-                ...message,
-                mentionables: [
-                  mentionable,
-                  ...message.mentionables.filter(
-                    (mentionable) => mentionable.type !== 'current-file',
-                  ),
-                ],
-              }
+            ? withActiveFile(message)
             : message,
         ),
       )
     }
-  }, [app.workspace, focusedMessageId, inputMessage.id])
+  }, [app.workspace, focusedMessageId, inputMessage.id, updateChatMessages])
 
   useEffect(() => {
-    app.workspace.on('active-leaf-change', handleActiveLeafChange)
+    app.workspace.on('active-leaf-change', handleActiveFileChange)
+    app.workspace.on('file-open', handleActiveFileChange)
     return () => {
-      app.workspace.off('active-leaf-change', handleActiveLeafChange)
+      app.workspace.off('active-leaf-change', handleActiveFileChange)
+      app.workspace.off('file-open', handleActiveFileChange)
     }
-  }, [app.workspace, handleActiveLeafChange])
+  }, [app.workspace, handleActiveFileChange])
 
   useImperativeHandle(ref, () => ({
     openNewChat: (selectedBlock?: MentionableBlockData) =>
@@ -529,7 +617,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           }
         })
       } else {
-        setChatMessages((prevChatHistory) =>
+        updateChatMessages((prevChatHistory) =>
           prevChatHistory.map((message) => {
             if (message.id === focusedMessageId && message.role === 'user') {
               const mentionableKey = getMentionableKey(
@@ -610,38 +698,31 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           </button>
         </div>
       </div>
-      <div className="smtcmp-chat-messages" ref={chatMessagesRef}>
-        {groupedChatMessages.map((messageOrGroup, index) =>
-          !Array.isArray(messageOrGroup) ? (
-            <UserMessageItem
-              key={messageOrGroup.id}
-              message={messageOrGroup}
-              chatUserInputRef={(ref) =>
-                registerChatUserInputRef(messageOrGroup.id, ref)
-              }
-              onInputChange={(content) => {
-                setChatMessages((prevChatHistory) =>
-                  prevChatHistory.map((msg) =>
-                    msg.role === 'user' && msg.id === messageOrGroup.id
-                      ? {
-                          ...msg,
-                          content,
-                        }
-                      : msg,
-                  ),
-                )
-              }}
-              onSubmit={(content, useVaultSearch) => {
-                if (editorStateToPlainText(content).trim() === '') return
-                handleUserMessageSubmit({
-                  inputChatMessages: [
-                    ...groupedChatMessages
-                      .slice(0, index)
-                      .flatMap((messageOrGroup): ChatMessage[] =>
-                        !Array.isArray(messageOrGroup)
-                          ? [messageOrGroup]
-                          : messageOrGroup,
-                      ),
+      <div className="smtcmp-chat-messages-container">
+        <div className="smtcmp-chat-messages" ref={chatMessagesRef}>
+          {groupedChatMessages.map((messageOrGroup, index) =>
+            !Array.isArray(messageOrGroup) ? (
+              <UserMessageItem
+                key={messageOrGroup.id}
+                message={messageOrGroup}
+                chatUserInputRef={(ref) =>
+                  registerChatUserInputRef(messageOrGroup.id, ref)
+                }
+                onInputChange={(content) => {
+                  updateChatMessages((prevChatHistory) =>
+                    prevChatHistory.map((msg) =>
+                      msg.role === 'user' && msg.id === messageOrGroup.id
+                        ? {
+                            ...msg,
+                            content,
+                          }
+                        : msg,
+                    ),
+                  )
+                }}
+                onSubmit={(content, useVaultSearch) => {
+                  if (editorStateToPlainText(content).trim() === '') return
+                  handleUserMessageSubmit(
                     {
                       role: 'user',
                       content: content,
@@ -649,66 +730,69 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                       id: messageOrGroup.id,
                       mentionables: messageOrGroup.mentionables,
                     },
-                  ],
-                  useVaultSearch,
-                })
-                chatUserInputRefs.current.get(inputMessage.id)?.focus()
-              }}
-              onFocus={() => {
-                setFocusedMessageId(messageOrGroup.id)
-              }}
-              onMentionablesChange={(mentionables) => {
-                setChatMessages((prevChatHistory) =>
-                  prevChatHistory.map((msg) =>
-                    msg.id === messageOrGroup.id
-                      ? { ...msg, mentionables }
-                      : msg,
-                  ),
-                )
-              }}
-            />
-          ) : (
-            <AssistantToolMessageGroupItem
-              key={messageOrGroup.at(0)?.id}
-              messages={messageOrGroup}
-              contextMessages={groupedChatMessages
-                .slice(0, index + 1)
-                .flatMap((messageOrGroup): ChatMessage[] =>
-                  !Array.isArray(messageOrGroup)
-                    ? [messageOrGroup]
-                    : messageOrGroup,
-                )}
-              conversationId={currentConversationId}
-              isApplying={applyMutation.isPending}
-              onApply={handleApply}
-              onToolMessageUpdate={handleToolMessageUpdate}
-              streamStartedAt={
-                submitChatMutation.isPending &&
-                index === groupedChatMessages.length - 1
-                  ? submitChatMutation.submittedAt
-                  : undefined
-              }
-            />
-          ),
-        )}
-        <QueryProgress state={queryProgress} />
-        {showContinueResponseButton && (
-          <div className="smtcmp-continue-response-button-container">
-            <button
-              className="smtcmp-continue-response-button"
-              onClick={handleContinueResponse}
-            >
-              <div>Continue Response</div>
-            </button>
-          </div>
-        )}
+                    useVaultSearch,
+                  )
+                  chatUserInputRefs.current.get(inputMessage.id)?.focus()
+                }}
+                onFocus={() => {
+                  setFocusedMessageId(messageOrGroup.id)
+                }}
+                onMentionablesChange={(mentionables) => {
+                  updateChatMessages((prevChatHistory) =>
+                    prevChatHistory.map((msg) =>
+                      msg.id === messageOrGroup.id
+                        ? { ...msg, mentionables }
+                        : msg,
+                    ),
+                  )
+                }}
+              />
+            ) : (
+              <AssistantToolMessageGroupItem
+                key={messageOrGroup.at(0)?.id}
+                messages={messageOrGroup}
+                contextMessages={groupedChatMessages
+                  .slice(0, index + 1)
+                  .flatMap((messageOrGroup): ChatMessage[] =>
+                    !Array.isArray(messageOrGroup)
+                      ? [messageOrGroup]
+                      : messageOrGroup,
+                  )}
+                conversationId={currentConversationId}
+                isApplying={applyMutation.isPending}
+                onApply={handleApply}
+                onToolCallUpdate={handleToolCallUpdate}
+                streamStartedAt={
+                  submitChatMutation.isPending &&
+                  messageOrGroup.some(
+                    (message) => message === lastRequestMessage,
+                  )
+                    ? submitChatMutation.submittedAt
+                    : undefined
+                }
+              />
+            ),
+          )}
+          <QueryProgress state={queryProgress} />
+          {showContinueResponseButton && (
+            <div className="smtcmp-continue-response-button-container">
+              <button
+                className="smtcmp-continue-response-button"
+                onClick={handleContinueResponse}
+              >
+                <div>Continue Response</div>
+              </button>
+            </div>
+          )}
+        </div>
         {submitChatMutation.isPending && (
-          <button onClick={abortActiveStreams} className="smtcmp-stop-gen-btn">
+          <button onClick={stopActiveStreams} className="smtcmp-stop-gen-btn">
             <CircleStop size={16} />
             <div>Stop Generation</div>
           </button>
         )}
       </div>
+      {liveVoice.isActive && <LiveVoicePanel {...liveVoice.panelProps} />}
       <ChatUserInput
         key={inputMessage.id} // this is needed to clear the editor when the user submits a new message
         ref={(ref) => registerChatUserInputRef(inputMessage.id, ref)}
@@ -721,10 +805,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         }}
         onSubmit={(content, useVaultSearch) => {
           if (editorStateToPlainText(content).trim() === '') return
-          handleUserMessageSubmit({
-            inputChatMessages: [...chatMessages, { ...inputMessage, content }],
-            useVaultSearch,
-          })
+          if (conversationLoadRef.current) return
+          handleUserMessageSubmit({ ...inputMessage, content }, useVaultSearch)
           setInputMessage(getNewInputMessage(app))
         }}
         onFocus={() => {
@@ -739,6 +821,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         }}
         autoFocus
         addedBlockKey={addedBlockKey}
+        onToggleLiveVoice={() => {
+          if (conversationLoadRef.current) return
+          liveVoice.toggle()
+        }}
+        isLiveVoiceActive={liveVoice.isActive}
       />
     </div>
   )

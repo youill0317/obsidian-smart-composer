@@ -12,20 +12,20 @@ import {
   ToolCallResponse,
 } from '../../types/tool-call.types'
 
-import { isObsidianReadOnly } from './obsidian-policy'
+import { isObsidianReadOnly, validateObsidianArgs } from './obsidian-policy'
+
+// CLI output can be large. Keep only recent results for other open views.
+const MAX_RECENT_RESULTS = 32
 
 export class CliManager {
   readonly disabled = !Platform.isDesktop || !Platform.isWin
   private queue: Promise<unknown> = Promise.resolve()
-  private active = new Map<
+  private readonly active = new Map<
     string,
-    {
-      controller: AbortController
-      promise: Promise<ToolCallResponse>
-      conversationId?: string
-    }
+    { controller: AbortController; promise: Promise<ToolCallResponse> }
   >()
-  private completed = new Map<string, ToolCallResponse>()
+  private readonly executed = new Set<string>()
+  private readonly recent = new Map<string, ToolCallResponse>()
 
   constructor(
     private app: App,
@@ -63,18 +63,22 @@ export class CliManager {
   }
 
   async prepare(args: unknown, testing = false): Promise<CliExecution> {
-    if (this.disabled)
+    if (this.disabled) {
       throw new Error('CLI execution is supported on Windows desktop only.')
+    }
     const request = cliRequestSchema.parse(
       typeof args === 'string' ? JSON.parse(args) : args,
     )
     const connection = this.settings().cli.connections.find(
       (c) => c.id === request.cliId,
     )
-    if (!connection || (!connection.enabled && !testing))
+    if (!connection || (!connection.enabled && !testing)) {
       throw new Error('CLI connection is missing or disabled.')
-    if (!(this.app.vault.adapter instanceof FileSystemAdapter))
+    }
+    if (!(this.app.vault.adapter instanceof FileSystemAdapter)) {
       throw new Error('CLI requires a local vault.')
+    }
+
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const path = require('path') as typeof import('path')
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -82,8 +86,10 @@ export class CliManager {
     const vaultPath = this.app.vault.adapter.getBasePath()
     const cwd =
       connection.preset === 'obsidian' ? vaultPath : connection.cwd || vaultPath
-    if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory())
+    if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) {
       throw new Error('Working folder must be an existing absolute directory.')
+    }
+
     let command = connection.command
     if (
       connection.preset === 'obsidian' &&
@@ -97,92 +103,34 @@ export class CliManager {
     const which: (name: string) => Promise<string> = require('which')
     command = path.isAbsolute(command) ? command : await which(command)
     command = fs.realpathSync(command)
-    if (!/\.(exe|com|cmd|bat)$/i.test(command))
+    if (!/\.(exe|com|cmd|bat)$/i.test(command)) {
       throw new Error('Choose an .exe, .com, .cmd or .bat file.')
+    }
     if (
       connection.preset === 'obsidian' &&
       path.basename(command).toLowerCase() !== 'obsidian.com'
-    )
+    ) {
       throw new Error(
         'The Obsidian preset requires Obsidian.com, not Obsidian.exe.',
       )
+    }
+
     const fullArgs = [...connection.args, ...request.args]
-    if (fullArgs.some((arg) => arg.includes('\0')))
+    if (fullArgs.some((arg) => arg.includes('\0'))) {
       throw new Error('NUL is not allowed.')
+    }
     if (
       /\.(cmd|bat)$/i.test(command) &&
       fullArgs.some((arg) => /[\r\n]/.test(arg))
-    )
+    ) {
       throw new Error(
         'Batch arguments cannot contain line breaks. Use stdin if the CLI supports it.',
       )
-    if (connection.preset === 'obsidian') {
-      if (!fullArgs.length)
-        throw new Error(
-          'Use an Obsidian subcommand, such as help. Interactive mode is unsupported.',
-        )
-      const fileCommands = new Set([
-        'file',
-        'read',
-        'append',
-        'prepend',
-        'move',
-        'rename',
-        'delete',
-        'open',
-        'property:set',
-        'property:remove',
-        'property:read',
-        'links',
-        'backlinks',
-        'outline',
-        'diff',
-        'history',
-        'history:read',
-        'history:restore',
-        'sync:history',
-        'sync:read',
-        'sync:restore',
-        'sync:open',
-        'publish:remove',
-        'publish:add',
-        'task',
-      ])
-      const parameters = fullArgs.slice(1)
-      const explicitTarget = parameters.some((arg) =>
-        /^(path|file)=.+/.test(arg),
-      )
-      const taskTarget =
-        fullArgs[0] === 'task' &&
-        parameters.some(
-          (arg) => arg === 'daily' || /^ref=.+:[1-9]\d*$/.test(arg),
-        )
-      const publishChanged =
-        fullArgs[0] === 'publish:add' && parameters.includes('changed')
-      if (
-        fileCommands.has(fullArgs[0]) &&
-        !explicitTarget &&
-        !taskTarget &&
-        !publishChanged
-      ) {
-        throw new Error(
-          'Specify an explicit path= or file= target; the active file may change before execution.',
-        )
-      }
-      if (fullArgs[0] === 'template:insert')
-        throw new Error(
-          'template:insert targets the active editor. Use template:read followed by append with an explicit path= target instead.',
-        )
-      if (connection.args.length)
-        throw new Error('The Obsidian preset does not accept fixed arguments.')
-      if (
-        fullArgs.some((arg) => /^-*(vault|vault-id)=/i.test(arg)) ||
-        fullArgs[0] === 'vault:open'
-      )
-        throw new Error(
-          'The Obsidian preset is restricted to the current vault.',
-        )
     }
+    if (connection.preset === 'obsidian') {
+      validateObsidianArgs(fullArgs, connection.args)
+    }
+
     return {
       cliId: connection.id,
       name: connection.name,
@@ -205,12 +153,15 @@ export class CliManager {
     approved?: CliExecution,
     signal?: AbortSignal,
     testing = false,
-    conversationId?: string,
   ): Promise<ToolCallResponse> {
-    const previous = this.active.get(id)?.promise
-    if (previous) return previous
-    const completed = this.completed.get(id)
-    if (completed) return Promise.resolve(completed)
+    // The same approval can be open in more than one chat view.
+    const active = this.active.get(id)
+    if (active) return active.promise
+    if (this.executed.has(id)) {
+      // Cancel the duplicate even if the original output has expired.
+      return Promise.resolve(this.recent.get(id) ?? { status: Status.Aborted })
+    }
+
     const controller = new AbortController()
     const abort = () => controller.abort()
     signal?.addEventListener('abort', abort, { once: true })
@@ -227,13 +178,17 @@ export class CliManager {
         ) {
           return { status: Status.PendingApproval, execution }
         }
-        if (!execution.automatic && !approved)
+        if (!execution.automatic && !approved) {
           return { status: Status.PendingApproval, execution }
+        }
+        // From here on, even a failed or interrupted call may have written.
+        this.executed.add(id)
         const result = await runCli(execution, controller.signal)
         if (result.aborted) return { status: Status.Aborted }
         const text = JSON.stringify(result)
-        if (result.error || result.exitCode !== 0)
+        if (result.error || result.exitCode !== 0) {
           return { status: Status.Error, error: text }
+        }
         return { status: Status.Success, data: { type: 'text', text } }
       } catch (error) {
         return {
@@ -243,19 +198,20 @@ export class CliManager {
       }
     }
     // One queue for all CLIs; per-connection queues if measured latency warrants it.
-    const promise = this.queue.then(work, work).finally(() => {
+    const promise = this.queue.then(work, work).then((response) => {
       signal?.removeEventListener('abort', abort)
       this.active.delete(id)
+      if (this.executed.has(id)) {
+        this.recent.set(id, response)
+        if (this.recent.size > MAX_RECENT_RESULTS) {
+          const [oldest] = this.recent.keys()
+          this.recent.delete(oldest)
+        }
+      }
+      return response
     })
     this.queue = promise
-    this.active.set(id, { controller, promise, conversationId })
-    void promise.then((response) => {
-      if (response.status !== Status.PendingApproval) {
-        this.completed.set(id, response)
-        if (this.completed.size > 1000)
-          this.completed.delete(Array.from(this.completed.keys())[0])
-      }
-    })
+    this.active.set(id, { controller, promise })
     return promise
   }
 
@@ -265,18 +221,9 @@ export class CliManager {
     return !!call
   }
 
-  abortConversation(conversationId: string) {
-    for (const call of this.active.values()) {
-      if (call.conversationId === conversationId) call.controller.abort()
-    }
-  }
-
-  abortAll() {
-    for (const call of this.active.values()) call.controller.abort()
-  }
-
   cleanup() {
-    this.abortAll()
-    this.completed.clear()
+    for (const { controller } of this.active.values()) controller.abort()
+    this.executed.clear()
+    this.recent.clear()
   }
 }

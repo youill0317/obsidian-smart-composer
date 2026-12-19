@@ -58,8 +58,9 @@ export function OpenAIPlanSetting({ plugin }: { plugin: SmartComposerPlugin }) {
         await plugin.setSettings((current) => ({
           ...current,
           providers: current.providers.map((p) => {
-            if (p.id !== OPENAI_PLAN_PROVIDER_ID || p.type !== 'openai-plan')
+            if (p.id !== OPENAI_PLAN_PROVIDER_ID || p.type !== 'openai-plan') {
               return p
+            }
             return {
               ...p,
               oauth: undefined,

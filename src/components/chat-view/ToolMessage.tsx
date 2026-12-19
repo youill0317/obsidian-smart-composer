@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import { Check, ChevronDown, ChevronRight, Loader2, X } from 'lucide-react'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useMemo, useRef, useState } from 'react'
 
 import { useSettings } from '../../contexts/settings-context'
 import { useTools } from '../../contexts/tools-context'
@@ -13,6 +13,7 @@ import {
   ToolCallResponse,
   ToolCallResponseStatus,
 } from '../../types/tool-call.types'
+import { getToolCallExecutionId } from '../../utils/chat/tool-calls'
 import { SplitButton } from '../common/SplitButton'
 
 import { ObsidianCodeBlock } from './ObsidianMarkdown'
@@ -49,17 +50,21 @@ export const getToolMessageContent = (message: ChatToolMessage): string => {
     .join('\n')
 }
 
+export type ToolCallUpdateHandler = (
+  messageId: string,
+  toolCallId: string,
+  response: ToolCallResponse,
+) => void
+
 const ToolMessage = memo(function ToolMessage({
   message,
   conversationId,
-  onMessageUpdate,
+  onToolCallUpdate,
 }: {
   message: ChatToolMessage
   conversationId: string
-  onMessageUpdate: (message: ChatToolMessage) => void
+  onToolCallUpdate: ToolCallUpdateHandler
 }) {
-  const latest = useRef({ message, onMessageUpdate })
-  latest.current = { message, onMessageUpdate }
   return (
     <div className="smtcmp-toolcall-container">
       {message.toolCalls.map((toolCall, index) => (
@@ -70,17 +75,14 @@ const ToolMessage = memo(function ToolMessage({
           <ToolCallItem
             request={toolCall.request}
             response={toolCall.response}
+            executionId={getToolCallExecutionId(
+              message.id,
+              toolCall.request.id,
+            )}
             conversationId={conversationId}
-            onResponseUpdate={(response) => {
-              const updated = {
-                ...latest.current.message,
-                toolCalls: latest.current.message.toolCalls.map((t) =>
-                  t.request.id === toolCall.request.id ? { ...t, response } : t,
-                ),
-              }
-              latest.current.message = updated
-              latest.current.onMessageUpdate(updated)
-            }}
+            onResponseUpdate={(response) =>
+              onToolCallUpdate(message.id, toolCall.request.id, response)
+            }
           />
         </div>
       ))}
@@ -91,11 +93,13 @@ const ToolMessage = memo(function ToolMessage({
 function ToolCallItem({
   request,
   response,
+  executionId,
   conversationId,
   onResponseUpdate,
 }: {
   request: ToolCallRequest
   response: ToolCallResponse
+  executionId: string
   conversationId: string
   onResponseUpdate: (response: ToolCallResponse) => void
 }) {
@@ -107,6 +111,7 @@ function ToolCallItem({
     handleAbort,
   } = useToolCall(
     request,
+    executionId,
     conversationId,
     onResponseUpdate,
     'execution' in response ? response.execution : undefined,
@@ -277,6 +282,7 @@ function ToolCallItem({
 
 function useToolCall(
   request: ToolCallRequest,
+  executionId: string,
   conversationId: string,
   onResponseUpdate: (response: ToolCallResponse) => void,
   approved?: CliExecution,
@@ -284,15 +290,6 @@ function useToolCall(
   const { settings, setSettings } = useSettings()
   const toolManager = useTools()
 
-  const updateRef = useRef(onResponseUpdate)
-  updateRef.current = onResponseUpdate
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [request.id])
   const running = useRef(false)
   const handleToolCall = useCallback(async () => {
     if (running.current) return
@@ -305,21 +302,19 @@ function useToolCall(
       const toolCallResponse = await toolManager.callTool({
         name: request.name,
         args: request.arguments,
-        id: request.id,
+        id: executionId,
         approved,
-        conversationId,
       })
-      if (mounted.current) updateRef.current(toolCallResponse)
+      onResponseUpdate(toolCallResponse)
     } catch (error) {
-      if (mounted.current)
-        updateRef.current({
-          status: ToolCallResponseStatus.Error,
-          error: error instanceof Error ? error.message : String(error),
-        })
+      onResponseUpdate({
+        status: ToolCallResponseStatus.Error,
+        error: error instanceof Error ? error.message : String(error),
+      })
     } finally {
       running.current = false
     }
-  }, [request, onResponseUpdate, toolManager, approved, conversationId])
+  }, [request, executionId, onResponseUpdate, toolManager, approved])
 
   const handleAllowForConversation = useCallback(async () => {
     toolManager.allowToolForConversation(request.name, conversationId)
@@ -367,11 +362,11 @@ function useToolCall(
   }, [onResponseUpdate])
 
   const handleAbort = useCallback(async () => {
-    toolManager.abortToolCall(request.id)
+    toolManager.abortToolCall(executionId)
     onResponseUpdate({
       status: ToolCallResponseStatus.Aborted,
     })
-  }, [request, onResponseUpdate, toolManager])
+  }, [executionId, onResponseUpdate, toolManager])
 
   return {
     handleToolCall,

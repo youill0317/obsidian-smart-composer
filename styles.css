@@ -122,13 +122,21 @@
   .smtcmp-stop-gen-btn {
     z-index: 1000;
     position: absolute;
-    bottom: 160px;
+    bottom: var(--size-4-2);
     left: 50%;
     transform: translateX(-50%);
     display: flex;
     align-items: center;
     gap: var(--size-4-1);
   }
+}
+
+.smtcmp-chat-messages-container {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  min-height: 0;
 }
 
 .smtcmp-chat-messages {
@@ -1981,4 +1989,203 @@ button.smtcmp-chat-input-model-select {
   display: flex;
   align-items: center;
   gap: var(--size-4-1);
+}
+
+/* Voice notes & Live voice */
+.smtcmp-voice-note {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.4;
+}
+
+.smtcmp-voice-note--inline {
+  padding: var(--size-2-1) var(--size-4-2);
+  margin: 0 var(--size-4-1);
+  vertical-align: middle;
+  border: var(--border-width) solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  font-family: var(--font-interface);
+  user-select: none;
+}
+
+.smtcmp-voice-note__spinner {
+  width: var(--size-4-2);
+  height: var(--size-4-2);
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: var(--border-width) solid var(--background-modifier-border);
+  border-top-color: var(--interactive-accent);
+  animation: smtcmp-spin 0.9s linear infinite;
+}
+
+.smtcmp-voice-note__label {
+  color: var(--text-normal);
+}
+
+.smtcmp-voice-note--statusbar + .smtcmp-voice-note--statusbar {
+  margin-left: var(--size-4-2);
+}
+
+.smtcmp-voice-note--statusbar .smtcmp-voice-note__label {
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smtcmp-voice-note--inline .smtcmp-voice-note__label {
+  font-weight: var(--font-medium);
+}
+
+.smtcmp-voice-note .smtcmp-voice-note__label--failed {
+  color: var(--text-error);
+}
+
+.smtcmp-voice-note__timer {
+  color: var(--text-error);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-semibold);
+}
+
+button.smtcmp-voice-note__btn {
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  padding: 0 var(--size-2-1);
+  height: auto;
+  font-size: var(--font-ui-smaller);
+  line-height: 1.4;
+  color: var(--text-muted);
+  cursor: pointer;
+
+  &:hover {
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-normal);
+  }
+}
+
+button.smtcmp-voice-note__btn--stop,
+button.smtcmp-voice-note__btn--stop:hover {
+  color: var(--text-error);
+}
+
+.smtcmp-chat-user-input-controls .smtcmp-live-button--active,
+.smtcmp-chat-user-input-controls .smtcmp-live-button--active:hover {
+  color: var(--text-error);
+}
+
+.smtcmp-live-panel {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: var(--size-4-2);
+  padding: var(--size-4-2) var(--size-4-3);
+  margin-bottom: var(--size-4-2);
+  border: var(--border-width) solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.smtcmp-live-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+}
+
+.smtcmp-live-panel__status {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--size-4-2);
+  min-width: 0;
+}
+
+.smtcmp-live-panel__status-text {
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+}
+
+.smtcmp-live-panel__model {
+  flex: 1 1 0;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smtcmp-live-dot {
+  width: var(--size-4-2);
+  height: var(--size-4-2);
+  border-radius: 50%;
+  background: var(--text-muted);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.smtcmp-live-dot--listening {
+  background: var(--text-error);
+  animation: smtcmp-live-pulse 1.4s ease-in-out infinite;
+}
+
+.smtcmp-live-dot--speaking {
+  background: var(--interactive-accent);
+  animation: smtcmp-live-pulse 0.9s ease-in-out infinite;
+}
+
+.smtcmp-live-dot--approval {
+  background: var(--text-warning);
+}
+
+@keyframes smtcmp-live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.smtcmp-live-panel__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  flex-shrink: 0;
+}
+
+button.clickable-icon.smtcmp-live-panel__btn--muted {
+  color: var(--text-warning) !important;
+}
+
+button.clickable-icon.smtcmp-live-panel__btn--end {
+  color: var(--text-error) !important;
+}
+
+.smtcmp-live-panel__captions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  max-height: 120px;
+  overflow-y: auto;
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+  border-top: var(--border-width) solid var(--background-modifier-border);
+  padding-top: var(--size-4-1);
+}
+
+.smtcmp-live-panel__caption {
+  overflow-wrap: anywhere;
+}
+
+.smtcmp-live-panel__caption-role {
+  font-weight: var(--font-semibold);
+  color: var(--text-muted);
 }

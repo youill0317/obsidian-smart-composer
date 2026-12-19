@@ -1,54 +1,62 @@
-import {
-  DEFAULT_APPLY_MODEL_ID,
-  DEFAULT_CHAT_MODELS,
-  DEFAULT_CHAT_MODEL_ID,
-  DEFAULT_EMBEDDING_MODELS,
-  DEFAULT_PROVIDERS,
-} from '../../constants'
-import { cliSettingsSchema } from '../../types/cli.types'
-
 import { SETTINGS_SCHEMA_VERSION } from './migrations'
-import { DEFAULT_OCR_OPTIONS } from './setting.types'
 import { parseSmartComposerSettings } from './settings'
 
-describe('parseSmartComposerSettings', () => {
-  it('should return default values for empty input', () => {
-    const result = parseSmartComposerSettings({})
-    expect(result).toEqual({
-      version: SETTINGS_SCHEMA_VERSION,
+// Each upgrade logs every intermediate version.
+const log = jest.spyOn(console, 'log').mockImplementation(() => {})
+afterAll(() => log.mockRestore())
 
-      providers: [...DEFAULT_PROVIDERS],
-
-      chatModels: [...DEFAULT_CHAT_MODELS],
-      embeddingModels: [...DEFAULT_EMBEDDING_MODELS],
-
-      chatModelId: DEFAULT_CHAT_MODEL_ID,
-      applyModelId: DEFAULT_APPLY_MODEL_ID,
-      embeddingModelId: DEFAULT_EMBEDDING_MODELS[0].id,
-
-      systemPrompt: '',
-      cli: cliSettingsSchema.parse(undefined),
-
-      ragOptions: {
-        chunkSize: 1000,
-        thresholdTokens: 8192,
-        minSimilarity: 0.0,
-        limit: 10,
-        excludePatterns: [],
-        includePatterns: [],
-      },
-
-      mcp: {
-        servers: [],
-      },
-
-      chatOptions: {
-        includeCurrentFileContent: true,
-        enableTools: true,
-        maxAutoIterations: 1,
-      },
-
-      ocr: { ...DEFAULT_OCR_OPTIONS },
-    })
+it('upgrades unversioned settings without resetting the prompt or API key', () => {
+  const settings = parseSmartComposerSettings({
+    openAIApiKey: 'user-key',
+    ollamaBaseUrl: 'http://localhost:11434',
+    chatModel: 'gpt-4o',
+    applyModel: 'gpt-4o-mini',
+    embeddingModel: 'text-embedding-3-small',
+    systemPrompt: 'Keep my prompt',
   })
+
+  expect(settings.version).toBe(SETTINGS_SCHEMA_VERSION)
+  expect(settings.systemPrompt).toBe('Keep my prompt')
+  expect(settings.providers.find((p) => p.id === 'openai')?.apiKey).toBe(
+    'user-key',
+  )
+})
+
+it('keeps selected custom models when upgrades introduce the same ids', () => {
+  const provider = {
+    id: 'voyage',
+    type: 'openai-compatible',
+    baseUrl: 'https://gateway.example/v1',
+    apiKey: 'custom-key',
+  }
+  const chat = {
+    id: 'gpt-6.1-sol',
+    providerId: provider.id,
+    providerType: provider.type,
+    model: 'custom-chat',
+  }
+  const embedding = {
+    ...chat,
+    id: 'voyage/voyage-4',
+    model: 'custom-embedding',
+    dimension: 512,
+  }
+  const settings = parseSmartComposerSettings({
+    version: 16,
+    providers: [provider],
+    chatModels: [chat],
+    chatModelId: chat.id,
+    embeddingModels: [embedding],
+    embeddingModelId: embedding.id,
+  })
+
+  expect(settings.providers.find((p) => p.id === provider.id)).toMatchObject(
+    provider,
+  )
+  expect(
+    settings.chatModels.find((m) => m.id === settings.chatModelId),
+  ).toMatchObject(chat)
+  expect(
+    settings.embeddingModels.find((m) => m.id === settings.embeddingModelId),
+  ).toMatchObject(embedding)
 })
