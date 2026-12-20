@@ -313,8 +313,8 @@ export const DEFAULT_CHAT_MODELS: readonly ChatModel[] = [
   {
     providerType: 'gemini',
     providerId: PROVIDER_TYPES_INFO.gemini.defaultProviderId,
-    id: 'gemini-4-carbon',
-    model: 'gemini-4-carbon',
+    id: 'gemini-4-neon',
+    model: 'gemini-4-neon',
   },
   {
     providerType: 'deepseek',
@@ -406,7 +406,7 @@ export type ModelPricing = {
   input: number
   output: number
   cachedInput: number
-  // 5-minute cache writes, where the provider bills them apart from input
+  // Cache writes at the default lifetime, where they cost more than input
   cacheWrite?: number
 }
 
@@ -417,7 +417,7 @@ export type LongContextPricingRule = {
 }
 
 export const OPENAI_PRICES: Record<string, ModelPricing> = {
-  'gpt-6.2-sol': { input: 2, output: 10, cachedInput: 0.1 },
+  'gpt-6.2-sol': { input: 2, output: 10, cachedInput: 0.1, cacheWrite: 2.5 },
 }
 
 export const ANTHROPIC_PRICES: Record<string, ModelPricing> = {
@@ -425,7 +425,7 @@ export const ANTHROPIC_PRICES: Record<string, ModelPricing> = {
 }
 
 export const GEMINI_PRICES: Record<string, ModelPricing> = {
-  'gemini-4-carbon': { input: 4, output: 20, cachedInput: 0.2 },
+  'gemini-4-neon': { input: 3, output: 15, cachedInput: 0.15 },
 }
 
 export const XAI_PRICES: Record<string, ModelPricing> = {
@@ -444,7 +444,7 @@ export const LONG_CONTEXT_PRICING_RULES: Record<
   'openai/gpt-6.2-sol': {
     thresholdPromptTokens: 272_000,
     thresholdInclusive: false,
-    pricing: { input: 4, output: 15, cachedInput: 0.2 },
+    pricing: { input: 4, output: 15, cachedInput: 0.2, cacheWrite: 5 },
   },
   'xai/grok-4.7': {
     thresholdPromptTokens: 200_000,

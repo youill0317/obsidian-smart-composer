@@ -9,8 +9,19 @@ export const REASONING_EFFORTS = [
   'max',
 ] as const
 
+// Reasoning efforts of the current Grok models
+export const XAI_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const
+
+// Reasoning efforts of the current DeepSeek models
+export const DEEPSEEK_REASONING_EFFORTS = ['low', 'high', 'max'] as const
+
 // Thinking levels of the current Gemini models
-export const GEMINI_THINKING_LEVELS = ['low', 'medium', 'high'] as const
+export const GEMINI_THINKING_LEVELS = [
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+] as const
 
 // Other Claude models are looked up through the Models API.
 const CLAUDE_MAX_OUTPUT_TOKENS: Record<string, number> = {
@@ -42,7 +53,7 @@ export const MANUAL_CONTEXT_WINDOW_PROVIDERS: ChatModel['providerType'][] = [
 
 // By provider type and model: a local model can have the same name.
 const CONTEXT_WINDOWS: Record<string, number> = {
-  'gemini/gemini-4-carbon': 1_048_576,
+  'gemini/gemini-4-neon': 1_048_576,
   'deepseek/deepseek-v4-pro': 1_048_576,
 }
 const DEFAULT_CONTEXT_WINDOW = 272_000

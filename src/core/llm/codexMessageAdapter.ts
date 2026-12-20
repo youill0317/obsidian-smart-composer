@@ -559,11 +559,18 @@ export class CodexMessageAdapter {
           }
         : undefined
 
+    // OpenAI places top-level instructions after the input, where they are not
+    // cached, so the system prompt is sent as the first developer message.
+    const systemItems: ResponseInput =
+      !this.clientCompaction && instructions
+        ? [{ role: 'developer', content: instructions }]
+        : []
+
     const body: ResponseCreateParamsBase = {
       model: request.model,
       // The compaction item heads the input and holds the system prompt.
-      input: head ? [head, ...input] : input,
-      instructions: head ? undefined : instructions,
+      input: head ? [head, ...input] : [...systemItems, ...input],
+      instructions: this.clientCompaction && !head ? instructions : undefined,
       store: false,
       stream,
       tools,
@@ -574,11 +581,12 @@ export class CodexMessageAdapter {
       ...(reasoning && {
         reasoning,
       }),
-      // The installed SDK types predate server-side compaction.
-      ...(!this.clientCompaction &&
-        ({
-          context_management: [{ type: 'compaction' }],
-        } as object)),
+      // xAI keeps its cache per server and routes by this key. OpenAI does not
+      // need it, and a key would keep conversations from sharing a prefix. The
+      // installed SDK types predate both fields.
+      ...((this.clientCompaction
+        ? { prompt_cache_key: request.prompt_cache_key }
+        : { context_management: [{ type: 'compaction' }] }) as object),
     }
     return body
   }

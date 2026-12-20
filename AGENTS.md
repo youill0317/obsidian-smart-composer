@@ -87,10 +87,11 @@ Obsidian 플러그인이다. esbuild가 `src/main.ts`를 CommonJS `main.js` 하�
 - 모든 provider는 `BaseLLMProvider`(`generateResponse` / `streamResponse` / `getEmbedding`)를 구현하고, `manager.ts`의 `getProviderClient()`가 `provider.type`으로 분기해 생성한다. 전사 전용인 `microsoft-ai`만 예외로, `getProviderClient()`가 오류를 던진다.
 - 요청 · 응답 타입(`src/types/llm/`)은 OpenAI 형태의 공통 포맷이다. `*MessageAdapter.ts`가 공통 포맷과 각 provider SDK 포맷을 변환하며, OpenAI 호환 provider들은 `OpenAIMessageAdapter`를 재사용한다.
 - 구독 플랜(OAuth) provider는 `openai-plan`(Sign in with ChatGPT) 하나다. `codexAuth.ts`가 OAuth를, `openaiCodexProvider.ts`가 토큰 갱신을 담당한다. 갱신된 토큰은 `onProviderUpdate` 콜백으로 설정에 저장된다.
-- 추론 설정은 provider마다 최신 모델 시리즈의 것 하나로 통일한다(`modelCompatibility.ts`의 `REASONING_EFFORTS`, `GEMINI_THINKING_LEVELS`). 설정 화면과 요청 빌더가 같은 목록을 본다.
+- 추론 설정은 provider마다 최신 모델 시리즈의 것 하나로 통일한다(`modelCompatibility.ts`의 `REASONING_EFFORTS`, `XAI_REASONING_EFFORTS`, `DEEPSEEK_REASONING_EFFORTS`, `GEMINI_THINKING_LEVELS`). 설정 화면과 요청 빌더가 같은 목록을 본다.
 - 과거 모델은 지원하지 않는다. 같은 provider의 모델은 모두 같은 경로와 같은 설정으로 다루고, 모델 이름으로 동작을 가르지 않는다. 모델마다 값이 다를 수밖에 없는 것(최대 출력, 컨텍스트 크기, 가격)만 표에 두되 기본 제공 모델만 넣고, 그 외 모델은 provider의 모델 API나 기본값을 쓴다.
 - 출력 길이·압축 시점 같은 한도 값은 provider가 기본값을 제공하면 값을 보내지 않고 기본값을 따른다. 기본값이 없으면 최대값을 쓴다(예: Claude의 `max_tokens`, xAI의 압축 시점, 잘라내기 기준은 컨텍스트 한도 전체). 출력과 컨텍스트가 충돌하면 컨텍스트를 최대화한다.
 - 긴 대화는 provider가 제공하는 압축을 쓴다: Anthropic `context_management`(compaction), OpenAI Responses `context_management`, xAI `/responses/compact`, OpenRouter `context-compression` 플러그인. 압축 결과는 assistant 메시지의 `providerMetadata`에 저장해 다음 요청에 다시 보낸다. 그 외 provider는 위의 잘라내기를 쓴다.
+- 프롬프트 캐시를 쓰는 것을 기본으로 한다. OpenAI의 시스템 프롬프트는 캐시되지 않는 `instructions` 대신 `input` 맨 앞의 developer 메시지로 보내고, 대화 id(`prompt_cache_key`)는 이 값으로 캐시 서버를 정하는 provider(xAI, Mistral, Perplexity, OpenRouter의 `session_id`)에만 보낸다.
 - usage의 `prompt_tokens`는 캐시된 토큰을 포함한 전체 입력이고, `cache_read_tokens` · `cache_write_tokens`는 그 부분집합이다.
 - provider를 추가할 때는 `src/types/provider.types.ts`, `src/constants.ts`, `src/types/chat-model.types.ts`, `src/types/embedding-model.types.ts`, `src/core/llm/manager.ts`를 함께 고친다.
 

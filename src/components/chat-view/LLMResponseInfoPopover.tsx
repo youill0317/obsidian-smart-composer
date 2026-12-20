@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Coins,
   Cpu,
+  Database,
   Info,
 } from 'lucide-react'
 
@@ -21,6 +22,11 @@ export default function LLMResponseInfoPopover({
   estimatedPrice,
   model,
 }: LLMResponseInfoProps) {
+  const cachedTokens = usage?.cache_read_tokens ?? 0
+  const cachedPercent = usage?.prompt_tokens
+    ? Math.round((cachedTokens / usage.prompt_tokens) * 100)
+    : 0
+
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
@@ -46,6 +52,13 @@ export default function LLMResponseInfoPopover({
                 <span>Output:</span>
                 <span className="smtcmp-llm-info-token-value">
                   {usage.completion_tokens}
+                </span>
+              </div>
+              <div className="smtcmp-llm-info-token-row smtcmp-llm-info-token-cached">
+                <Database className="smtcmp-llm-info-icon--input" />
+                <span>Cached:</span>
+                <span className="smtcmp-llm-info-token-value">
+                  {cachedTokens} ({cachedPercent}%)
                 </span>
               </div>
               <div className="smtcmp-llm-info-token-row smtcmp-llm-info-token-total">

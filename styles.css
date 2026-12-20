@@ -1102,6 +1102,10 @@ button.smtcmp-chat-input-model-select {
   color: var(--text-muted);
 }
 
+.smtcmp-llm-info-token-cached {
+  grid-column: span 2;
+}
+
 .smtcmp-llm-info-token-total {
   grid-column: span 2;
   font-weight: var(--font-medium);

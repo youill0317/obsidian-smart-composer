@@ -24,6 +24,10 @@ export type LLMRequestBase = {
   // Additional optional parameters
   logit_bias?: Record<number, number>
 
+  // Same for every request of a conversation, so providers that route by it
+  // can reuse the cached prefix
+  prompt_cache_key?: string
+
   // Only available for OpenAI
   prediction?: ChatCompletionCreateParams['prediction']
 
