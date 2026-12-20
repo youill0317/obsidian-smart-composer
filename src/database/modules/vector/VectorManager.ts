@@ -283,6 +283,14 @@ export class VectorManager {
                 },
               )
             } catch (error) {
+              // Every chunk would fail the same way until settings change
+              if (
+                error instanceof LLMAPIKeyNotSetException ||
+                error instanceof LLMAPIKeyInvalidException ||
+                error instanceof LLMBaseUrlNotSetException
+              ) {
+                throw error
+              }
               failedChunks.push({
                 path: chunk.path,
                 metadata: chunk.metadata,

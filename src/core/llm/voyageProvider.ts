@@ -91,7 +91,7 @@ export class VoyageProvider extends BaseLLMProvider<
       signal: AbortSignal.timeout(60_000),
     })
 
-    if (response.status === 401 || response.status === 403) {
+    if (response.status === 401) {
       throw new LLMAPIKeyInvalidException(
         `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
       )
