@@ -21,7 +21,9 @@ import { BaseLLMProvider } from './base'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 
 // OpenRouter's context-compression plugin shortens prompts that exceed the
-// model's context window instead of failing the request.
+// model's context window instead of failing the request. Claude models only
+// cache prompts that carry `cache_control`, and `session_id` keeps a
+// conversation on the provider that holds its cache.
 class OpenRouterMessageAdapter extends OpenAIMessageAdapter {
   protected buildChatCompletionCreateParams(params: {
     request: LLMRequest
@@ -45,6 +47,8 @@ class OpenRouterMessageAdapter extends OpenAIMessageAdapter {
       : super.buildChatCompletionCreateParams({ request, stream: false })
     return Object.assign(params, {
       plugins: [{ id: 'context-compression' }],
+      cache_control: { type: 'ephemeral' },
+      session_id: request.prompt_cache_key,
     })
   }
 }

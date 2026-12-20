@@ -70,9 +70,10 @@ const legacyPresets: Record<string, string> = {
 }
 
 export class PerplexityMessageAdapter {
-  private buildRequest(
-    request: LLMRequest,
-  ): ResponseCreateParamsBase & { preset?: string } {
+  private buildRequest(request: LLMRequest): ResponseCreateParamsBase & {
+    preset?: string
+    prompt_cache_key?: string
+  } {
     const input: ResponseInputItem[] = []
     for (const message of request.messages) {
       if (message.role === 'tool') {
@@ -120,6 +121,7 @@ export class PerplexityMessageAdapter {
     return {
       ...(preset ? { preset } : { model: request.model }),
       input,
+      prompt_cache_key: request.prompt_cache_key,
       max_output_tokens: request.max_tokens,
       temperature: request.temperature,
       top_p: request.top_p,
@@ -181,6 +183,9 @@ export class PerplexityMessageAdapter {
     if (response.error || response.status === 'failed') {
       throw new Error(response.error?.message ?? 'Perplexity response failed')
     }
+    const details = response.usage?.input_tokens_details as
+      | { cached_tokens?: number; cache_creation_input_tokens?: number }
+      | undefined
     const messages = response.output.filter((item) => item.type === 'message')
     const calls = response.output.filter(
       (item) => item.type === 'function_call',
@@ -195,6 +200,12 @@ export class PerplexityMessageAdapter {
             prompt_tokens: response.usage.input_tokens,
             completion_tokens: response.usage.output_tokens,
             total_tokens: response.usage.total_tokens,
+            ...(details?.cached_tokens !== undefined && {
+              cache_read_tokens: details.cached_tokens,
+            }),
+            ...(details?.cache_creation_input_tokens !== undefined && {
+              cache_write_tokens: details.cache_creation_input_tokens,
+            }),
           }
         : undefined,
       choices: [

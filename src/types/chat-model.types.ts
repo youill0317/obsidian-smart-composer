@@ -68,10 +68,20 @@ export const chatModelSchema = z.discriminatedUnion('providerType', [
   z.object({
     providerType: z.literal('xai'),
     ...baseChatModelSchema.shape,
+    reasoning: z
+      .object({
+        reasoning_effort: z.string().optional(),
+      })
+      .optional(),
   }),
   z.object({
     providerType: z.literal('deepseek'),
     ...baseChatModelSchema.shape,
+    reasoning: z
+      .object({
+        reasoning_effort: z.string().optional(),
+      })
+      .optional(),
   }),
   z.object({
     providerType: z.literal('mistral'),

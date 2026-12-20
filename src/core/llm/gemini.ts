@@ -513,6 +513,8 @@ export class GeminiProvider extends BaseLLMProvider<
     low: ThinkingLevel.LOW,
     medium: ThinkingLevel.MEDIUM,
     high: ThinkingLevel.HIGH,
+    // Missing from the enum of the installed SDK
+    xhigh: 'XHIGH' as ThinkingLevel,
   }
 
   /**

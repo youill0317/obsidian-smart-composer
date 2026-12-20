@@ -1,4 +1,5 @@
 import OpenAI from 'openai'
+import { ReasoningEffort } from 'openai/resources/shared'
 
 import { ChatModel } from '../../types/chat-model.types'
 import {
@@ -25,6 +26,7 @@ import {
 } from './exception'
 import {
   XAI_DEFAULT_CONTEXT_WINDOW,
+  XAI_REASONING_EFFORTS,
   getXaiContextWindow,
 } from './modelCompatibility'
 
@@ -92,7 +94,11 @@ export class XaiProvider extends BaseLLMProvider<
     // One-shot requests carry no conversation to compact.
     const headers = this.getAuthHeaders()
     try {
-      return await this.adapter.generateResponse(request, options, headers)
+      return await this.adapter.generateResponse(
+        { ...request, reasoning_effort: getReasoningEffort(model) },
+        options,
+        headers,
+      )
     } catch (error) {
       throw mapAuthError(error)
     }
@@ -111,7 +117,11 @@ export class XaiProvider extends BaseLLMProvider<
     try {
       const prepared = await this.prepare(request, headers, options)
       const stream = await this.adapter.streamResponse(
-        { ...request, messages: prepared.messages },
+        {
+          ...request,
+          messages: prepared.messages,
+          reasoning_effort: getReasoningEffort(model),
+        },
         options,
         headers,
         prepared.head,
@@ -380,6 +390,15 @@ async function* withMetadata(
       ],
     }
   }
+}
+
+function getReasoningEffort(
+  model: ChatModel & { providerType: 'xai' },
+): ReasoningEffort | undefined {
+  const effort = model.reasoning?.reasoning_effort
+  return effort && (XAI_REASONING_EFFORTS as readonly string[]).includes(effort)
+    ? (effort as ReasoningEffort)
+    : undefined
 }
 
 function mapAuthError(error: unknown): unknown {

@@ -76,6 +76,9 @@ function LLMResponseInfoButton({
           completion_tokens:
             acc.completion_tokens + message.metadata.usage.completion_tokens,
           total_tokens: acc.total_tokens + message.metadata.usage.total_tokens,
+          cache_read_tokens:
+            (acc.cache_read_tokens ?? 0) +
+            (message.metadata.usage.cache_read_tokens ?? 0),
         }
       }
       return acc

@@ -1,4 +1,5 @@
 import OpenAI from 'openai'
+import { ReasoningEffort } from 'openai/resources/shared'
 
 import { ChatModel } from '../../types/chat-model.types'
 import {
@@ -16,6 +17,7 @@ import { formatMessages } from '../../utils/llm/request'
 import { BaseLLMProvider } from './base'
 import { DeepSeekMessageAdapter } from './deepseekMessageAdapter'
 import { LLMAPIKeyNotSetException } from './exception'
+import { DEEPSEEK_REASONING_EFFORTS } from './modelCompatibility'
 
 // deepseek doesn't support image
 export class DeepSeekStudioProvider extends BaseLLMProvider<
@@ -53,6 +55,7 @@ export class DeepSeekStudioProvider extends BaseLLMProvider<
     const formattedRequest = {
       ...request,
       messages: formatMessages(request.messages),
+      reasoning_effort: getReasoningEffort(model),
     }
 
     return this.adapter.generateResponse(this.client, formattedRequest, options)
@@ -75,6 +78,7 @@ export class DeepSeekStudioProvider extends BaseLLMProvider<
     const formattedRequest = {
       ...request,
       messages: formatMessages(request.messages),
+      reasoning_effort: getReasoningEffort(model),
     }
 
     return this.adapter.streamResponse(this.client, formattedRequest, options)
@@ -107,4 +111,14 @@ export class DeepSeekStudioProvider extends BaseLLMProvider<
       `Provider ${this.provider.id} does not support embeddings. Please use a different provider.`,
     )
   }
+}
+
+function getReasoningEffort(
+  model: ChatModel & { providerType: 'deepseek' },
+): ReasoningEffort | undefined {
+  const effort = model.reasoning?.reasoning_effort
+  return effort &&
+    (DEEPSEEK_REASONING_EFFORTS as readonly string[]).includes(effort)
+    ? (effort as ReasoningEffort)
+    : undefined
 }

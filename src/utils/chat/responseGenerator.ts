@@ -231,6 +231,7 @@ export class ResponseGenerator {
         model: this.model.model,
         messages: requestMessages,
         tools,
+        prompt_cache_key: this.conversationId,
         stream: true,
       },
       {
