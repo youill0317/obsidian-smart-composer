@@ -211,6 +211,7 @@ function TemplateFormComponent({
           editorRef={editorRef}
           contentEditableRef={contentEditableRef}
           onEnter={handleSubmit}
+          ariaLabel="Template content"
         />
       </div>
 

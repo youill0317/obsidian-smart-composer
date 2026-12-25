@@ -1,9 +1,8 @@
 import { Check, CopyIcon, Eye, Loader2, Play, X } from 'lucide-react'
 import { PropsWithChildren, useMemo, useState } from 'react'
 
-import { useApp } from '../../contexts/app-context'
 import { useDarkModeContext } from '../../contexts/dark-mode-context'
-import { openMarkdownFile } from '../../utils/obsidian'
+import { FileLinkButton } from '../common/FileLinkButton'
 
 import { ObsidianMarkdown } from './ObsidianMarkdown'
 import { MemoizedSyntaxHighlighterWrapper } from './SyntaxHighlighterWrapper'
@@ -22,7 +21,6 @@ export default function MarkdownCodeComponent({
   language?: string
   filename?: string
 }>) {
-  const app = useApp()
   const { isDarkMode } = useDarkModeContext()
 
   const [isPreviewMode, setIsPreviewMode] = useState(true)
@@ -39,12 +37,6 @@ export default function MarkdownCodeComponent({
       setTimeout(() => setCopied(false), 2000)
     } catch (err) {
       console.error('Failed to copy text: ', err)
-    }
-  }
-
-  const handleOpenFile = () => {
-    if (filename) {
-      openMarkdownFile(app, filename)
     }
   }
 
@@ -84,12 +76,12 @@ export default function MarkdownCodeComponent({
     <div className="smtcmp-code-block">
       <div className="smtcmp-code-block-header">
         {filename && (
-          <div
+          <FileLinkButton
+            path={filename}
             className="smtcmp-code-block-header-filename"
-            onClick={handleOpenFile}
           >
             {filename}
-          </div>
+          </FileLinkButton>
         )}
         <div className="smtcmp-code-block-header-button-container">
           <button

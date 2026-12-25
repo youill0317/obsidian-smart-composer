@@ -4,6 +4,8 @@ import { StringDecoder } from 'string_decoder'
 
 import { CliExecution } from '../../types/cli.types'
 
+import { isBatchCommand, validateBatchArgs } from './batch-args'
+
 // cross-spawn is also used by the existing MCP SDK. Keep Windows quoting there.
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const spawn: typeof nodeSpawn = require('cross-spawn')
@@ -95,10 +97,15 @@ export function runCli(
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'] as ['pipe', 'pipe', 'pipe'],
       }
-      if (
-        process.platform === 'win32' &&
-        /\.(cmd|bat)$/i.test(execution.command)
-      ) {
+      if (process.platform === 'win32' && isBatchCommand(execution.command)) {
+        if (execution.args.some((arg) => arg.includes('\0'))) {
+          throw new Error('NUL is not allowed.')
+        }
+        validateBatchArgs(
+          execution.command,
+          execution.args,
+          execution.batchArgumentMode,
+        )
         // Only forwarding wrappers (such as npm shims using %*) parse args twice.
         // Ordinary scripts consuming %1/%~1 must receive a single escaped argument.
         // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -110,7 +117,7 @@ export function runCli(
           escape.command(execution.command),
           ...execution.args.map((arg) =>
             execution.batchArgumentMode === 'direct'
-              ? escape.command(`"${arg}"`)
+              ? escape.argument(arg, false)
               : escape.argument(arg, true),
           ),
         ].join(' ')

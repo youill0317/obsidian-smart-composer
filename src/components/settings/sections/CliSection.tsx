@@ -287,6 +287,7 @@ function CliForm({
       command: '',
       instructions: '',
       preset: 'custom',
+      batchArgumentMode: 'forwarded',
       enabled: false,
     },
   )
