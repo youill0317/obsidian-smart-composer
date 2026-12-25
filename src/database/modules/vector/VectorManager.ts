@@ -27,6 +27,8 @@ import {
   UpdateVaultIndexResult,
 } from '../../../types/embedding'
 import { chunkArray } from '../../../utils/common/chunk-array'
+import { diagnosticsBuffer } from '../../../utils/diagnostics/diagnostics'
+import { classifyError } from '../../../utils/diagnostics/error-classifier'
 
 import {
   EmbeddedChunk,
@@ -62,6 +64,13 @@ export class VectorManager {
       await index.flush()
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Unknown error'
+      const classified = classifyError(error)
+      diagnosticsBuffer.recordError({
+        source: 'vector',
+        category: classified.category,
+        modelId: embeddingModel?.id,
+        message: reason,
+      })
       const providerName = formatProviderDisplayName({
         providerId: embeddingModel?.providerId,
         providerLabel: embeddingModel?.providerLabel,
@@ -197,6 +206,14 @@ export class VectorManager {
       )
     ).flat()
 
+    if (failedFiles.length > 0) {
+      diagnosticsBuffer.recordError({
+        source: 'vector',
+        category: classifyError(failedFiles[0].error).category,
+        modelId: embeddingModel.id,
+        message: `Failed to process ${failedFiles.length} file(s): ${failedFiles[0].error}`,
+      })
+    }
     if (contentChunks.length === 0) {
       const uniqueFailed = deduplicateFailedFiles(failedFiles)
       const primaryReason =
@@ -373,6 +390,13 @@ export class VectorManager {
         }
       }
     } catch (error) {
+      const classified = classifyError(error)
+      diagnosticsBuffer.recordError({
+        source: 'vector',
+        category: classified.category,
+        modelId: embeddingModel.id,
+        message: error instanceof Error ? error.message : 'Unknown error',
+      })
       indexingError = error
       throw error
     } finally {

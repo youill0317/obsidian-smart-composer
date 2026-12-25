@@ -39,6 +39,7 @@ export type LexicalContentEditableProps = {
   onCreateImageMentionables?: (mentionables: MentionableImage[]) => void
   initialEditorState?: InitialEditorStateType
   autoFocus?: boolean
+  ariaLabel?: string
   plugins?: {
     onEnter?: {
       onVaultChat: () => void
@@ -59,6 +60,7 @@ export default function LexicalContentEditable({
   onCreateImageMentionables,
   initialEditorState,
   autoFocus = false,
+  ariaLabel,
   plugins,
 }: LexicalContentEditableProps) {
   const app = useApp()
@@ -111,6 +113,7 @@ export default function LexicalContentEditable({
             style={{
               background: 'transparent',
             }}
+            ariaLabel={ariaLabel}
             onFocus={onFocus}
             ref={contentEditableRef}
           />

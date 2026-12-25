@@ -88,3 +88,46 @@ it('refuses an implicit file target or a different vault', async () => {
   await expect(prepare('delete')).rejects.toThrow()
   await expect(prepare('read', 'path=x', 'vault=Other')).rejects.toThrow()
 })
+
+it('rejects unsafe cmd.exe metacharacters for direct batch arguments', async () => {
+  const { manager, connection, cliId } = setup()
+  const batchPath = join(directory, 'tool.bat')
+  writeFileSync(batchPath, '@echo off\r\n')
+  connection.preset = 'custom'
+  connection.command = batchPath
+  connection.batchArgumentMode = 'direct'
+
+  const unsafeArgs = [
+    ' alpha"&echo BOUNDARY_MARKER&rem  ',
+    'a"b',
+    'a&b',
+    'a|b',
+    'a<b',
+    'a>b',
+    '%PATH%',
+    'a^b',
+    '!VAR!',
+    '(a)',
+  ]
+  for (const arg of unsafeArgs) {
+    await expect(manager.prepare({ cliId, args: [arg] })).rejects.toThrow(
+      /stdin.*\.exe\/\.com/i,
+    )
+  }
+
+  const safe = await manager.prepare({
+    cliId,
+    args: ['hello world', 'trailing\\'],
+  })
+  expect(safe.args).toEqual(['hello world', 'trailing\\'])
+
+  connection.batchArgumentMode = 'forwarded'
+  const forwarded = await manager.prepare({
+    cliId,
+    args: [' alpha"&echo BOUNDARY_MARKER&rem  '],
+  })
+  expect(forwarded.args).toEqual([' alpha"&echo BOUNDARY_MARKER&rem  '])
+  await expect(
+    manager.prepare({ cliId, args: ['line1\nline2'] }),
+  ).rejects.toThrow(/line breaks/i)
+})

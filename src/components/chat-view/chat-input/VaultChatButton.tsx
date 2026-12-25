@@ -7,28 +7,30 @@ import {
 } from 'lucide-react'
 import { Platform } from 'obsidian'
 
+import { ChatActionButton } from './ChatActionButton'
+
 export function VaultChatButton({ onClick }: { onClick: () => void }) {
   return (
     <>
       <Tooltip.Provider delayDuration={0}>
         <Tooltip.Root>
           <Tooltip.Trigger asChild>
-            <div
-              className="smtcmp-chat-user-input-submit-button"
+            <ChatActionButton
               onClick={onClick}
-            >
-              <div className="smtcmp-chat-user-input-submit-button-icons">
-                {Platform.isMacOS ? (
-                  <Command size={10} />
-                ) : (
-                  <ChevronUp size={12} />
-                )}
-                {/* TODO: Replace with a custom icon */}
-                <ArrowBigUp size={12} />
-                <CornerDownLeftIcon size={12} />
-              </div>
-              <div>Vault Chat</div>
-            </div>
+              icon={
+                <>
+                  {Platform.isMacOS ? (
+                    <Command size={10} aria-hidden="true" />
+                  ) : (
+                    <ChevronUp size={12} aria-hidden="true" />
+                  )}
+                  {/* TODO: Replace with a custom icon */}
+                  <ArrowBigUp size={12} aria-hidden="true" />
+                  <CornerDownLeftIcon size={12} aria-hidden="true" />
+                </>
+              }
+              label="Vault Chat"
+            />
           </Tooltip.Trigger>
           <Tooltip.Portal>
             <Tooltip.Content className="smtcmp-tooltip-content" sideOffset={5}>
