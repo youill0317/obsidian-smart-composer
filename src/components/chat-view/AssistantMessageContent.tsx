@@ -12,39 +12,64 @@ import MarkdownCodeComponent from './MarkdownCodeComponent'
 import MarkdownReferenceBlock from './MarkdownReferenceBlock'
 import { ObsidianMarkdown } from './ObsidianMarkdown'
 
+export type ApplyBlockRequest = {
+  blockId: string
+  blockToApply: string
+  filename?: string
+  chatMessages: ChatMessage[]
+}
+
 export default function AssistantMessageContent({
+  messageId,
   content,
   contextMessages,
   handleApply,
-  isApplying,
+  onCancelApply,
+  applyingBlockId,
 }: {
+  messageId: string
   content: ChatAssistantMessage['content']
   contextMessages: ChatMessage[]
-  handleApply: (blockToApply: string, chatMessages: ChatMessage[]) => void
-  isApplying: boolean
+  handleApply: (request: ApplyBlockRequest) => void
+  onCancelApply: () => void
+  applyingBlockId: string | null
 }) {
   const onApply = useCallback(
-    (blockToApply: string) => {
-      handleApply(blockToApply, contextMessages)
+    (blockId: string, blockToApply: string, filename?: string) => {
+      handleApply({
+        blockId,
+        blockToApply,
+        filename,
+        chatMessages: contextMessages,
+      })
     },
     [handleApply, contextMessages],
   )
 
   return (
-    <AssistantTextRenderer onApply={onApply} isApplying={isApplying}>
+    <AssistantTextRenderer
+      messageId={messageId}
+      onApply={onApply}
+      onCancelApply={onCancelApply}
+      applyingBlockId={applyingBlockId}
+    >
       {content}
     </AssistantTextRenderer>
   )
 }
 
 const AssistantTextRenderer = React.memo(function AssistantTextRenderer({
+  messageId,
   onApply,
-  isApplying,
+  onCancelApply,
+  applyingBlockId,
   children,
 }: {
-  onApply: (blockToApply: string) => void
+  messageId: string
+  onApply: (blockId: string, blockToApply: string, filename?: string) => void
+  onCancelApply: () => void
   children: string
-  isApplying: boolean
+  applyingBlockId: string | null
 }) {
   const blocks: ParsedTagContent[] = useMemo(
     () => parseTagContents(children),
@@ -68,15 +93,23 @@ const AssistantTextRenderer = React.memo(function AssistantTextRenderer({
             endLine={block.endLine}
           />
         ) : (
-          <MarkdownCodeComponent
-            key={index}
-            onApply={onApply}
-            isApplying={isApplying}
-            language={block.language}
-            filename={block.filename}
-          >
-            {block.content}
-          </MarkdownCodeComponent>
+          (() => {
+            const blockId = `${messageId}:${index}`
+            return (
+              <MarkdownCodeComponent
+                key={index}
+                onApply={(blockToApply, filename) =>
+                  onApply(blockId, blockToApply, filename)
+                }
+                onCancelApply={onCancelApply}
+                isApplying={applyingBlockId === blockId}
+                language={block.language}
+                filename={block.filename}
+              >
+                {block.content}
+              </MarkdownCodeComponent>
+            )
+          })()
         ),
       )}
     </>
