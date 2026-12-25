@@ -138,6 +138,37 @@ export class McpManager {
     )
   }
 
+  public async retryServer(serverName: string): Promise<void> {
+    if (this.disabled) {
+      return
+    }
+    const serverConfig = this.settings.mcp.servers.find(
+      (s) => s.id === serverName,
+    )
+    if (!serverConfig || !serverConfig.enabled) {
+      return
+    }
+
+    this.updateServers((prevServers) =>
+      prevServers.map((prevServer) =>
+        prevServer.name === serverName
+          ? {
+              name: serverConfig.id,
+              config: serverConfig,
+              status: McpServerStatus.Connecting,
+            }
+          : prevServer,
+      ),
+    )
+
+    const server = await this.connectServer(serverConfig)
+    this.updateServers((prevServers) =>
+      prevServers.map((prevServer) =>
+        prevServer.name === server.name ? server : prevServer,
+      ),
+    )
+  }
+
   private notifySubscribers() {
     for (const cb of this.subscribers) cb(this.servers)
   }

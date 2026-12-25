@@ -26,6 +26,8 @@ import { ObsidianTextArea } from '../../common/ObsidianTextArea'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { ObsidianToggle } from '../../common/ObsidianToggle'
 import { ReactModal } from '../../common/ReactModal'
+import { ConfirmModal } from '../../modals/ConfirmModal'
+import { ToolsDisabledBanner } from '../components/ToolsDisabledBanner'
 
 type CliTestResult =
   | { state: 'testing' }
@@ -121,117 +123,141 @@ export function CliSection({
       })
     }
   }
-  if (disabled) return null
+  const handleDelete = (connection: CliConnection) => {
+    new ConfirmModal(app, {
+      title: 'Delete CLI Connection',
+      message: `Are you sure you want to delete CLI connection "${connection.name}"?`,
+      ctaText: 'Delete',
+      onConfirm: async () => {
+        await saveConnections((connections) =>
+          connections.filter((c) => c.id !== connection.id),
+        )
+      },
+    }).open()
+  }
+
   return (
     <div className="smtcmp-settings-section">
       <div className="smtcmp-settings-header">CLI</div>
-      <div className="smtcmp-settings-sub-header">CLI Connections</div>
-      <div className="smtcmp-settings-desc-container">
-        <div className="smtcmp-settings-desc">
-          Command-line tools that chat can run
-        </div>
-        <div className="smtcmp-settings-actions">
-          {!settings.cli.connections.some((c) => c.preset === 'obsidian') && (
-            <ObsidianButton
-              text="Add Obsidian Preset"
-              onClick={() => {
-                void saveConnections((connections) =>
-                  connections.some((c) => c.preset === 'obsidian')
-                    ? connections
-                    : [
-                        ...connections,
-                        { ...DEFAULT_OBSIDIAN_CLI, id: uuidv4() },
-                      ],
-                )
-              }}
-            />
-          )}
-          <ObsidianButton text="Add CLI" onClick={() => edit()} />
-        </div>
-      </div>
-
-      <div className="smtcmp-mcp-servers-container">
-        <div className="smtcmp-mcp-servers-header">
-          <div>CLI</div>
-          <div>Status</div>
-          <div>Enabled</div>
-          <div>Actions</div>
-        </div>
-        {settings.cli.connections.length > 0 ? (
-          settings.cli.connections.map((connection) => {
-            const entry = status[connection.id]
-            const result =
-              entry?.signature === testSignature(connection) ? entry : undefined
-            return (
-              <div key={connection.id} className="smtcmp-mcp-server">
-                <div className="smtcmp-mcp-server-row">
-                  <div className="smtcmp-mcp-server-name">
-                    {connection.name}
-                  </div>
-                  <div className="smtcmp-mcp-server-status">
-                    <CliTestStatusBadge result={result} />
-                  </div>
-                  <div className="smtcmp-mcp-server-toggle">
-                    <ObsidianToggle
-                      value={connection.enabled}
-                      onChange={(enabled) => {
-                        void saveConnections((connections) =>
-                          connections.map((c) =>
-                            c.id === connection.id ? { ...c, enabled } : c,
-                          ),
-                        )
-                      }}
-                    />
-                  </div>
-                  <div className="smtcmp-mcp-server-actions">
-                    <button
-                      onClick={() => {
-                        if (result?.state !== 'testing') void test(connection)
-                      }}
-                      className="clickable-icon"
-                      aria-label="Test"
-                    >
-                      <Play size={16} />
-                    </button>
-                    <button
-                      onClick={() => edit(connection)}
-                      className="clickable-icon"
-                      aria-label="Edit"
-                    >
-                      <Edit size={16} />
-                    </button>
-                    <button
-                      onClick={() => {
-                        void saveConnections((connections) =>
-                          connections.filter((c) => c.id !== connection.id),
-                        )
-                      }}
-                      className="clickable-icon"
-                      aria-label="Delete"
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  </div>
-                </div>
-                {result?.state === 'error' && (
-                  <div className="smtcmp-server-expanded-info">
-                    <div className="smtcmp-server-expanded-info-header">
-                      Error
-                    </div>
-                    <div className="smtcmp-server-error-message">
-                      {result.message}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )
-          })
-        ) : (
-          <div className="smtcmp-mcp-servers-empty">
-            No CLI connections found
+      {disabled ? (
+        <div className="smtcmp-settings-sub-header-container">
+          <div className="smtcmp-settings-sub-header">
+            CLI is only supported on Windows desktop
           </div>
-        )}
-      </div>
+        </div>
+      ) : (
+        <>
+          <ToolsDisabledBanner />
+          <div className="smtcmp-settings-sub-header">CLI Connections</div>
+          <div className="smtcmp-settings-desc-container">
+            <div className="smtcmp-settings-desc">
+              Command-line tools that chat can run
+            </div>
+            <div className="smtcmp-settings-actions">
+              {!settings.cli.connections.some(
+                (c) => c.preset === 'obsidian',
+              ) && (
+                <ObsidianButton
+                  text="Add Obsidian Preset"
+                  onClick={() => {
+                    void saveConnections((connections) =>
+                      connections.some((c) => c.preset === 'obsidian')
+                        ? connections
+                        : [
+                            ...connections,
+                            { ...DEFAULT_OBSIDIAN_CLI, id: uuidv4() },
+                          ],
+                    )
+                  }}
+                />
+              )}
+              <ObsidianButton text="Add CLI" onClick={() => edit()} />
+            </div>
+          </div>
+
+          <div className="smtcmp-mcp-servers-container">
+            <div className="smtcmp-mcp-servers-header">
+              <div>CLI</div>
+              <div>Status</div>
+              <div>Enabled</div>
+              <div>Actions</div>
+            </div>
+            {settings.cli.connections.length > 0 ? (
+              settings.cli.connections.map((connection) => {
+                const entry = status[connection.id]
+                const result =
+                  entry?.signature === testSignature(connection)
+                    ? entry
+                    : undefined
+                return (
+                  <div key={connection.id} className="smtcmp-mcp-server">
+                    <div className="smtcmp-mcp-server-row">
+                      <div className="smtcmp-mcp-server-name">
+                        {connection.name}
+                      </div>
+                      <div className="smtcmp-mcp-server-status">
+                        <CliTestStatusBadge result={result} />
+                      </div>
+                      <div className="smtcmp-mcp-server-toggle">
+                        <ObsidianToggle
+                          value={connection.enabled}
+                          onChange={(enabled) => {
+                            void saveConnections((connections) =>
+                              connections.map((c) =>
+                                c.id === connection.id ? { ...c, enabled } : c,
+                              ),
+                            )
+                          }}
+                        />
+                      </div>
+                      <div className="smtcmp-mcp-server-actions">
+                        <button
+                          onClick={() => {
+                            if (result?.state !== 'testing')
+                              void test(connection)
+                          }}
+                          className="clickable-icon"
+                          aria-label="Test"
+                        >
+                          <Play size={16} />
+                        </button>
+                        <button
+                          onClick={() => edit(connection)}
+                          className="clickable-icon"
+                          aria-label="Edit"
+                        >
+                          <Edit size={16} />
+                        </button>
+                        <button
+                          onClick={() => handleDelete(connection)}
+                          className="clickable-icon"
+                          aria-label="Delete"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    </div>
+                    {result?.state === 'error' && (
+                      <div className="smtcmp-server-expanded-info">
+                        <div className="smtcmp-server-expanded-info-header">
+                          Error
+                        </div>
+                        <div className="smtcmp-server-error-message">
+                          {result.message}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })
+            ) : (
+              <div className="smtcmp-mcp-servers-empty">
+                No CLI connections found
+              </div>
+            )}
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -347,10 +373,16 @@ function CliForm({
       </ObsidianSetting>
       {draft.preset !== 'obsidian' && (
         <>
-          <ObsidianSetting name="Fixed arguments">
+          <ObsidianSetting
+            name="Fixed arguments"
+            desc='JSON array of arguments prepended to every invocation (for example, ["--json"]).'
+          >
             <ObsidianTextInput value={args} onChange={setArgs} />
           </ObsidianSetting>
-          <ObsidianSetting name="Batch file arguments">
+          <ObsidianSetting
+            name="Batch file arguments"
+            desc="How arguments are passed to .bat/.cmd scripts: Direct rejects shell metacharacters; Forwarded passes them through."
+          >
             <ObsidianDropdown
               value={draft.batchArgumentMode}
               options={{
@@ -364,7 +396,10 @@ function CliForm({
               }}
             />
           </ObsidianSetting>
-          <ObsidianSetting name="Working folder">
+          <ObsidianSetting
+            name="Working folder"
+            desc="Absolute directory path where the CLI runs. Leave blank to use the vault folder."
+          >
             <ObsidianTextInput
               value={draft.cwd}
               onChange={(cwd) => setDraft({ ...draft, cwd })}
@@ -372,7 +407,10 @@ function CliForm({
           </ObsidianSetting>
         </>
       )}
-      <ObsidianSetting name="Timeout (seconds)">
+      <ObsidianSetting
+        name="Timeout (seconds)"
+        desc="Maximum time (1–300 seconds) to wait before aborting a command."
+      >
         <ObsidianTextInput
           type="number"
           value={String(draft.timeoutSeconds)}

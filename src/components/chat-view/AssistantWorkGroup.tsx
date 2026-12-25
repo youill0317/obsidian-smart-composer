@@ -1,9 +1,8 @@
 import { ReactNode, useState } from 'react'
 
-import { InvalidToolNameException } from '../../core/mcp/exception'
-import { parseToolName } from '../../core/mcp/tool-name-utils'
 import { ChatAssistantMessage, ChatToolMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
+import { formatToolDisplayTitle } from '../../utils/chat/tool-display'
 import { Disclosure } from '../common/Disclosure'
 
 import AssistantMessageReasoning from './AssistantMessageReasoning'
@@ -24,14 +23,16 @@ const GROUP_STATUS_ORDER: ToolCallResponseStatus[] = [
   ToolCallResponseStatus.Success,
 ]
 
-const getToolDisplayName = (name: string): string => {
-  try {
-    const { serverName, toolName } = parseToolName(name)
-    return `${serverName}:${toolName}`
-  } catch (error) {
-    if (error instanceof InvalidToolNameException) return name
-    throw error
-  }
+const getToolDisplayName = (
+  toolCall: ChatToolMessage['toolCalls'][number],
+): string => {
+  return formatToolDisplayTitle(toolCall.request.name, {
+    args: toolCall.request.arguments,
+    execution:
+      'execution' in toolCall.response
+        ? toolCall.response.execution
+        : undefined,
+  }).title
 }
 
 // Reasoning and tool calls between answer texts, folded into one toggle
@@ -64,12 +65,19 @@ export default function AssistantWorkGroup({
       (toolCall) => toolCall.response.status === ToolCallResponseStatus.Running,
     )
 
+  const pendingCount = toolCalls.filter(
+    (toolCall) =>
+      toolCall.response.status === ToolCallResponseStatus.PendingApproval,
+  ).length
   const toolCallCount = `${toolCalls.length} tool call${toolCalls.length === 1 ? '' : 's'}`
   let label = toolCallCount
   if (status === ToolCallResponseStatus.PendingApproval) {
-    label = 'Waiting for approval'
+    label =
+      pendingCount > 1
+        ? `Waiting for approval · ${pendingCount} tool calls pending`
+        : 'Waiting for approval'
   } else if (runningCall) {
-    label = `Running ${getToolDisplayName(runningCall.request.name)}`
+    label = `Running ${getToolDisplayName(runningCall)}`
   } else if (stats && isActive) {
     label = 'Reasoning…'
   } else if (durationMs) {

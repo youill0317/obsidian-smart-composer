@@ -23,6 +23,10 @@ import { fetchAnnotationTitles } from './fetch-annotation-titles'
 import { PromptGenerator } from './promptGenerator'
 import { getToolCallExecutionId } from './tool-calls'
 
+export type ResponsePauseReason =
+  | { type: 'max_iterations'; maxAutoIterations: number }
+  | { type: 'aborted' }
+
 export type ResponseGeneratorParams = {
   providerClient: BaseLLMProvider<LLMProvider>
   model: ChatModel
@@ -69,10 +73,10 @@ export class ResponseGenerator {
     }
   }
 
-  public async run() {
+  public async run(): Promise<ResponsePauseReason | null> {
     const startedAt = Date.now()
     try {
-      await this.runIterations()
+      return await this.runIterations()
     } finally {
       const lastAssistant = [...this.responseMessages]
         .reverse()
@@ -91,13 +95,13 @@ export class ResponseGenerator {
     }
   }
 
-  private async runIterations() {
+  private async runIterations(): Promise<ResponsePauseReason | null> {
     for (let i = 0; i < this.maxAutoIterations; i++) {
-      if (this.abortSignal?.aborted) return
+      if (this.abortSignal?.aborted) return { type: 'aborted' }
       const { toolCallRequests, availableToolNames } =
         await this.streamSingleResponse()
       if (toolCallRequests.length === 0) {
-        return
+        return null
       }
 
       const toolMessage: ChatToolMessage = {
@@ -131,7 +135,7 @@ export class ResponseGenerator {
         }))
       }
       this.updateResponseMessages((messages) => [...messages, toolMessage])
-      if (this.abortSignal?.aborted) return
+      if (this.abortSignal?.aborted) return { type: 'aborted' }
 
       await Promise.all(
         toolMessage.toolCalls
@@ -150,6 +154,7 @@ export class ResponseGenerator {
                     toolCall.request.id,
                   ),
                   signal: this.abortSignal,
+                  conversationId: this.conversationId,
                 })
             this.updateResponseMessages((messages) =>
               messages.map((message) =>
@@ -182,10 +187,24 @@ export class ResponseGenerator {
           ].includes(toolCall.response.status),
         )
       ) {
+        if (
+          this.abortSignal?.aborted ||
+          updatedToolMessage?.toolCalls?.some(
+            (toolCall) =>
+              toolCall.response.status === ToolCallResponseStatus.Aborted,
+          )
+        ) {
+          return { type: 'aborted' }
+        }
         // Exit the auto-iteration loop if any tool call hasn't completed
         // Only 'success' or 'error' states are considered complete
-        return
+        return null
       }
+    }
+
+    return {
+      type: 'max_iterations',
+      maxAutoIterations: this.maxAutoIterations,
     }
   }
 

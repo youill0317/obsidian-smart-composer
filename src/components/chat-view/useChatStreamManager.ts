@@ -6,6 +6,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
 } from 'react'
 
 import { useApp } from '../../contexts/app-context'
@@ -20,7 +21,10 @@ import {
   mergeResponseMessages,
 } from '../../utils/chat/merge-response-messages'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
-import { ResponseGenerator } from '../../utils/chat/responseGenerator'
+import {
+  ResponseGenerator,
+  ResponsePauseReason,
+} from '../../utils/chat/responseGenerator'
 import {
   getToolCallExecutionId,
   getToolMessageState,
@@ -64,6 +68,8 @@ export type UseChatStreamManager = {
   isRequestCurrent: (requestGeneration: number) => boolean
   /** Whether the current request is still answered. */
   isResponding: () => boolean
+  pauseReason: ResponsePauseReason | null
+  clearPauseReason: () => void
   submitChatMutation: UseMutationResult<
     ChatMessage[],
     Error,
@@ -82,6 +88,9 @@ export function useChatStreamManager({
   const { settings, setSettings } = useSettings()
   const toolManager = useTools()
 
+  const [pauseReason, setPauseReason] = useState<ResponsePauseReason | null>(
+    null,
+  )
   const activeStreamAbortControllersRef = useRef<AbortController[]>([])
   // Bumped when streams are superseded (new request, conversation switch, Live
   // voice): updates from older streams and prompts still compiling are dropped.
@@ -89,6 +98,10 @@ export function useChatStreamManager({
   const requestGenerationRef = useRef(0)
   // Generation of the request being answered, until its response ends
   const respondingGenerationRef = useRef<number | null>(null)
+
+  const clearPauseReason = useCallback(() => {
+    setPauseReason(null)
+  }, [])
 
   const isRequestCurrent = useCallback(
     (requestGeneration: number) =>
@@ -144,12 +157,19 @@ export function useChatStreamManager({
   )
 
   const stopActiveStreams = useCallback(() => {
+    if (
+      activeStreamAbortControllersRef.current.length > 0 ||
+      respondingGenerationRef.current === requestGenerationRef.current
+    ) {
+      setPauseReason({ type: 'aborted' })
+    }
     abortStreams()
     abortToolCalls()
   }, [abortStreams, abortToolCalls])
 
   const abortActiveStreams = useCallback(
     (options?: AbortOptions) => {
+      setPauseReason(null)
       abortStreams()
       abortToolCalls(options)
       return ++requestGenerationRef.current
@@ -208,6 +228,7 @@ export function useChatStreamManager({
       if (chatMessages.length === 0) return []
 
       abortStreams()
+      setPauseReason(null)
       const requestGeneration = ++requestGenerationRef.current
       respondingGenerationRef.current = requestGeneration
       const abortController = new AbortController()
@@ -252,12 +273,18 @@ export function useChatStreamManager({
               autoScrollToBottom()
             },
           )
+          let runPauseReason: ResponsePauseReason | null = null
           try {
-            await responseGenerator.run()
+            runPauseReason = await responseGenerator.run()
           } finally {
             unsubscribeResponseGenerator()
           }
-          if (abortController.signal.aborted) return []
+          if (abortController.signal.aborted) {
+            if (isRequestCurrent(requestGeneration)) {
+              setPauseReason({ type: 'aborted' })
+            }
+            return []
+          }
 
           // The user can answer the approvals of the last tool calls before
           // the other calls end. The response goes on from them then.
@@ -267,12 +294,20 @@ export function useChatStreamManager({
             getToolMessageState(toolMessage) !== 'complete'
               ? getContinuation(latestChatMessagesRef.current, toolMessage.id)
               : null
-          if (!continuation) return response
+          if (!continuation) {
+            if (isRequestCurrent(requestGeneration)) {
+              setPauseReason(runPauseReason)
+            }
+            return response
+          }
           messages = continuation
         }
       } catch (error) {
         // Ignore AbortError
         if (error instanceof Error && error.name === 'AbortError') {
+          if (isRequestCurrent(requestGeneration)) {
+            setPauseReason({ type: 'aborted' })
+          }
           return []
         }
         throw error
@@ -326,6 +361,8 @@ export function useChatStreamManager({
     stopActiveStreams,
     isRequestCurrent,
     isResponding,
+    pauseReason,
+    clearPauseReason,
     submitChatMutation,
   }
 }

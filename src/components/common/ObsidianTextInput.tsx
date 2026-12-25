@@ -7,6 +7,7 @@ type ObsidianTextInputProps = {
   value: string
   placeholder?: string
   onChange: (value: string) => void
+  onBlur?: () => void
   type?: 'text' | 'number' | 'password'
 }
 
@@ -14,12 +15,14 @@ export function ObsidianTextInput({
   value,
   placeholder,
   onChange,
+  onBlur,
   type,
 }: ObsidianTextInputProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const { setting } = useObsidianSetting()
   const [textComponent, setTextComponent] = useState<TextComponent | null>(null)
   const onChangeRef = useRef(onChange)
+  const onBlurRef = useRef(onBlur)
   const valueRef = useRef(value)
   // Set when a value change arrived while the user was typing.
   const skippedValueRef = useRef(false)
@@ -50,6 +53,10 @@ export function ObsidianTextInput({
   }, [onChange])
 
   useEffect(() => {
+    onBlurRef.current = onBlur
+  }, [onBlur])
+
+  useEffect(() => {
     if (!textComponent) return
     textComponent.onChange((v) => onChangeRef.current(v))
   }, [textComponent])
@@ -78,9 +85,11 @@ export function ObsidianTextInput({
     if (!textComponent) return
     const input = textComponent.inputEl
     const handleBlur = () => {
-      if (!skippedValueRef.current) return
-      skippedValueRef.current = false
-      textComponent.setValue(valueRef.current)
+      if (skippedValueRef.current) {
+        skippedValueRef.current = false
+        textComponent.setValue(valueRef.current)
+      }
+      onBlurRef.current?.()
     }
     input.addEventListener('blur', handleBlur)
     return () => input.removeEventListener('blur', handleBlur)

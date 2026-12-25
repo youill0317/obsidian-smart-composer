@@ -171,3 +171,113 @@ describe('ResponseGenerator citation URL filtering', () => {
     expect(fetchTitlesSpy).not.toHaveBeenCalled()
   })
 })
+
+describe('ResponseGenerator pause reasons', () => {
+  it('returns max_iterations when auto-iteration limit is reached', async () => {
+    const providerClient = {
+      streamResponse: jest.fn().mockImplementation(async () =>
+        (async function* () {
+          yield {
+            id: 'chunk-1',
+            model: 'gpt-4o',
+            object: 'chat.completion.chunk',
+            choices: [
+              {
+                finish_reason: 'tool_calls',
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call-1',
+                      type: 'function',
+                      function: {
+                        name: 'github__search_issues',
+                        arguments: '{}',
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }
+        })(),
+      ),
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const promptGenerator = {
+      generateRequestMessages: jest.fn().mockResolvedValue({
+        requestMessages: [],
+        requestStartId: 'msg-1',
+        requestChars: 10,
+      }),
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest
+        .fn()
+        .mockResolvedValue([
+          { name: 'github__search_issues', inputSchema: { type: 'object' } },
+        ]),
+      prepareCall: jest.fn().mockResolvedValue({ status: 'running' }),
+      callTool: jest.fn().mockResolvedValue({
+        status: 'success',
+        data: { type: 'text', text: 'ok' },
+      }),
+    } as unknown as ToolManager
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model: {
+        id: 'test-model',
+        providerId: 'openai',
+        providerType: 'openai',
+        model: 'gpt-4o',
+      } as ChatModel,
+      messages: [],
+      conversationId: 'conv-1',
+      enableTools: true,
+      maxAutoIterations: 2,
+      promptGenerator,
+      toolManager,
+    })
+
+    const pauseReason = await generator.run()
+    expect(pauseReason).toEqual({
+      type: 'max_iterations',
+      maxAutoIterations: 2,
+    })
+  })
+
+  it('returns aborted when abortSignal is already aborted', async () => {
+    const abortController = new AbortController()
+    abortController.abort()
+
+    const generator = new ResponseGenerator({
+      providerClient: {
+        streamResponse: jest.fn(),
+        getContextWindow: jest.fn(),
+      } as unknown as BaseLLMProvider<LLMProvider>,
+      model: {
+        id: 'test-model',
+        providerId: 'openai',
+        providerType: 'openai',
+        model: 'gpt-4o',
+      } as ChatModel,
+      messages: [],
+      conversationId: 'conv-1',
+      enableTools: true,
+      maxAutoIterations: 5,
+      promptGenerator: {
+        generateRequestMessages: jest.fn(),
+      } as unknown as PromptGenerator,
+      toolManager: {
+        listAvailableTools: jest.fn(),
+      } as unknown as ToolManager,
+      abortSignal: abortController.signal,
+    })
+
+    const pauseReason = await generator.run()
+    expect(pauseReason).toEqual({ type: 'aborted' })
+  })
+})

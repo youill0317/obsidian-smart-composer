@@ -31,7 +31,11 @@ export class ToolManager {
   ): Promise<ToolCallResponse> {
     if (request.name === CLI_TOOL_NAME) {
       try {
-        const execution = await this.cli.prepare(request.arguments)
+        const execution = await this.cli.prepare(
+          request.arguments,
+          false,
+          conversationId,
+        )
         return {
           status: execution.automatic ? Status.Running : Status.PendingApproval,
           execution,
@@ -56,6 +60,7 @@ export class ToolManager {
     id: string
     signal?: AbortSignal
     approved?: CliExecution
+    conversationId?: string
   }): Promise<ToolCallResponse> {
     if (params.name === CLI_TOOL_NAME) {
       return this.cli.execute(
@@ -63,6 +68,8 @@ export class ToolManager {
         params.args,
         params.approved,
         params.signal,
+        false,
+        params.conversationId,
       )
     }
     const mcp = await this.getMcp()
@@ -81,10 +88,18 @@ export class ToolManager {
     }
   }
 
-  async allowToolForConversation(name: string, conversationId: string) {
-    if (name !== CLI_TOOL_NAME) {
-      const mcp = await this.getMcp()
-      mcp.allowToolForConversation(name, conversationId)
+  async allowToolForConversation(
+    name: string,
+    conversationId: string,
+    cliId?: string,
+  ) {
+    if (name === CLI_TOOL_NAME) {
+      if (cliId) {
+        this.cli.allowForConversation(cliId, conversationId)
+      }
+      return
     }
+    const mcp = await this.getMcp()
+    mcp.allowToolForConversation(name, conversationId)
   }
 }

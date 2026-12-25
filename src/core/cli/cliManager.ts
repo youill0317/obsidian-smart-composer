@@ -27,6 +27,7 @@ export class CliManager {
   >()
   private readonly executed = new Set<string>()
   private readonly recent = new Map<string, ToolCallResponse>()
+  private readonly allowedClisByConversation = new Map<string, Set<string>>()
 
   constructor(
     private app: App,
@@ -63,7 +64,27 @@ export class CliManager {
     ]
   }
 
-  async prepare(args: unknown, testing = false): Promise<CliExecution> {
+  allowForConversation(cliId: string, conversationId: string): void {
+    let allowed = this.allowedClisByConversation.get(conversationId)
+    if (!allowed) {
+      allowed = new Set<string>()
+      this.allowedClisByConversation.set(conversationId, allowed)
+    }
+    allowed.add(cliId)
+  }
+
+  isAllowedForConversation(cliId: string, conversationId?: string): boolean {
+    if (!conversationId) return false
+    return (
+      this.allowedClisByConversation.get(conversationId)?.has(cliId) ?? false
+    )
+  }
+
+  async prepare(
+    args: unknown,
+    testing = false,
+    conversationId?: string,
+  ): Promise<CliExecution> {
     if (this.disabled) {
       throw new Error('CLI execution is supported on Windows desktop only.')
     }
@@ -135,8 +156,9 @@ export class CliManager {
       timeoutSeconds: connection.timeoutSeconds,
       batchArgumentMode: connection.batchArgumentMode,
       automatic:
-        connection.preset === 'obsidian' &&
-        isObsidianReadOnly(request.args, request.stdin),
+        (connection.preset === 'obsidian' &&
+          isObsidianReadOnly(request.args, request.stdin)) ||
+        this.isAllowedForConversation(connection.id, conversationId),
       configuration: JSON.stringify(connection),
     }
   }
@@ -147,6 +169,7 @@ export class CliManager {
     approved?: CliExecution,
     signal?: AbortSignal,
     testing = false,
+    conversationId?: string,
   ): Promise<ToolCallResponse> {
     // The same approval can be open in more than one chat view.
     const active = this.active.get(id)
@@ -164,11 +187,12 @@ export class CliManager {
       if (controller.signal.aborted) return { status: Status.Aborted }
       try {
         const { runCli } = await import('./runner')
-        const execution = await this.prepare(args, testing)
+        const execution = await this.prepare(args, testing, conversationId)
         if (controller.signal.aborted) return { status: Status.Aborted }
         if (
           approved &&
-          JSON.stringify(execution) !== JSON.stringify(approved)
+          JSON.stringify({ ...execution, automatic: approved.automatic }) !==
+            JSON.stringify(approved)
         ) {
           return { status: Status.PendingApproval, execution }
         }
@@ -219,5 +243,6 @@ export class CliManager {
     for (const { controller } of this.active.values()) controller.abort()
     this.executed.clear()
     this.recent.clear()
+    this.allowedClisByConversation.clear()
   }
 }

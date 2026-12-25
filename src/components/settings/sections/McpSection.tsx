@@ -1,10 +1,12 @@
 import {
+  AlertCircle,
   Check,
   ChevronDown,
   ChevronUp,
   CircleMinus,
   Edit,
   Loader2,
+  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react'
@@ -22,6 +24,7 @@ import {
 import { ObsidianButton } from '../../common/ObsidianButton'
 import { ObsidianToggle } from '../../common/ObsidianToggle'
 import { ConfirmModal } from '../../modals/ConfirmModal'
+import { ToolsDisabledBanner } from '../components/ToolsDisabledBanner'
 import {
   AddMcpServerModal,
   EditMcpServerModal,
@@ -68,6 +71,7 @@ export function McpSection({ app, plugin }: McpSectionProps) {
         </div>
       ) : (
         <>
+          <ToolsDisabledBanner />
           <div className="smtcmp-settings-sub-header">MCP Servers</div>
           <div className="smtcmp-settings-desc-container">
             <div className="smtcmp-settings-desc">
@@ -93,6 +97,7 @@ export function McpSection({ app, plugin }: McpSectionProps) {
                   server={server}
                   app={app}
                   plugin={plugin}
+                  mcpManager={mcpManager}
                 />
               ))
             ) : (
@@ -111,10 +116,12 @@ function McpServerComponent({
   server,
   app,
   plugin,
+  mcpManager,
 }: {
   server: McpServerState
   app: App
   plugin: SmartComposerPlugin
+  mcpManager: McpManager | null
 }) {
   const { setSettings } = useSettings()
   const [isOpen, setIsOpen] = useState(false)
@@ -122,6 +129,11 @@ function McpServerComponent({
   const handleEdit = useCallback(() => {
     new EditMcpServerModal(app, plugin, server.name).open()
   }, [server.name, app, plugin])
+
+  const handleRetry = useCallback(() => {
+    if (!mcpManager || server.status === McpServerStatus.Connecting) return
+    void mcpManager.retryServer(server.name)
+  }, [mcpManager, server.name, server.status])
 
   const handleDelete = useCallback(() => {
     const message = `Are you sure you want to delete MCP server "${server.name}"?`
@@ -170,6 +182,16 @@ function McpServerComponent({
           />
         </div>
         <div className="smtcmp-mcp-server-actions">
+          {server.config.enabled && (
+            <button
+              onClick={handleRetry}
+              className="clickable-icon"
+              aria-label="Retry"
+              disabled={server.status === McpServerStatus.Connecting}
+            >
+              <RefreshCw size={16} />
+            </button>
+          )}
           <button
             onClick={handleEdit}
             className="clickable-icon"
@@ -184,48 +206,61 @@ function McpServerComponent({
           >
             <Trash2 size={16} />
           </button>
-          <button
-            onClick={() => setIsOpen(!isOpen)}
-            className="clickable-icon"
-            aria-label={isOpen ? 'Collapse' : 'Expand'}
-          >
-            {isOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-          </button>
+          {server.status === McpServerStatus.Connected && (
+            <button
+              onClick={() => setIsOpen(!isOpen)}
+              className="clickable-icon"
+              aria-label={isOpen ? 'Collapse' : 'Expand'}
+            >
+              {isOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            </button>
+          )}
         </div>
       </div>
+      {server.status === McpServerStatus.Error && (
+        <div className="smtcmp-mcp-server-error-strip" role="alert">
+          <div className="smtcmp-mcp-server-error-strip-message">
+            <AlertCircle size={15} aria-hidden="true" />
+            <span>{server.error.message}</span>
+          </div>
+          <div className="smtcmp-mcp-server-error-strip-actions">
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="smtcmp-mcp-server-error-action"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={handleEdit}
+              className="smtcmp-mcp-server-error-action"
+            >
+              Edit
+            </button>
+          </div>
+        </div>
+      )}
       {isOpen && <ExpandedServerInfo server={server} />}
     </div>
   )
 }
 
 function ExpandedServerInfo({ server }: { server: McpServerState }) {
-  if (
-    server.status === McpServerStatus.Disconnected ||
-    server.status === McpServerStatus.Connecting
-  ) {
+  if (server.status !== McpServerStatus.Connected) {
     return null
   }
 
   return (
     <div className="smtcmp-server-expanded-info">
-      {server.status === McpServerStatus.Connected && (
-        <div>
-          <div className="smtcmp-server-expanded-info-header">Tools</div>
-          <div className="smtcmp-server-tools-container">
-            {server.tools.map((tool) => (
-              <McpToolComponent key={tool.name} tool={tool} server={server} />
-            ))}
-          </div>
+      <div>
+        <div className="smtcmp-server-expanded-info-header">Tools</div>
+        <div className="smtcmp-server-tools-container">
+          {server.tools.map((tool) => (
+            <McpToolComponent key={tool.name} tool={tool} server={server} />
+          ))}
         </div>
-      )}
-      {server.status === McpServerStatus.Error && (
-        <div>
-          <div className="smtcmp-server-expanded-info-header">Error</div>
-          <div className="smtcmp-server-error-message">
-            {server.error.message}
-          </div>
-        </div>
-      )}
+      </div>
     </div>
   )
 }

@@ -1,5 +1,6 @@
-import clsx from 'clsx'
-import { Check, Loader2, X } from 'lucide-react'
+import { clsx } from 'clsx'
+import { Check, Loader2, Terminal, Wrench, X } from 'lucide-react'
+import { Notice } from 'obsidian'
 import { memo, useCallback, useMemo, useRef, useState } from 'react'
 
 import { useSettings } from '../../contexts/settings-context'
@@ -14,6 +15,11 @@ import {
   ToolCallResponseStatus,
 } from '../../types/tool-call.types'
 import { getToolCallExecutionId } from '../../utils/chat/tool-calls'
+import {
+  extractCliId,
+  extractToolParameterSummary,
+  formatToolDisplayTitle,
+} from '../../utils/chat/tool-display'
 import { Disclosure } from '../common/Disclosure'
 import { SplitButton } from '../common/SplitButton'
 
@@ -66,12 +72,128 @@ const ToolMessage = memo(function ToolMessage({
   conversationId: string
   onToolCallUpdate: ToolCallUpdateHandler
 }) {
+  const toolManager = useTools()
+  const runningToolIdsRef = useRef<Set<string>>(new Set())
+
+  const pendingToolCalls = useMemo(
+    () =>
+      message.toolCalls.filter(
+        (toolCall) =>
+          toolCall.response.status === ToolCallResponseStatus.PendingApproval,
+      ),
+    [message.toolCalls],
+  )
+
+  const handleAllowAll = useCallback(() => {
+    const callsToRun = message.toolCalls.filter(
+      (toolCall) =>
+        toolCall.response.status === ToolCallResponseStatus.PendingApproval &&
+        !runningToolIdsRef.current.has(toolCall.request.id),
+    )
+    if (callsToRun.length === 0) return
+
+    // Mark all pending calls as Running synchronously first so continuation
+    // waits until every call in the batch finishes.
+    for (const toolCall of callsToRun) {
+      runningToolIdsRef.current.add(toolCall.request.id)
+      const approved =
+        'execution' in toolCall.response
+          ? toolCall.response.execution
+          : undefined
+      onToolCallUpdate(message.id, toolCall.request.id, {
+        status: ToolCallResponseStatus.Running,
+        execution: approved,
+      })
+    }
+
+    void Promise.all(
+      callsToRun.map(async (toolCall) => {
+        const approved =
+          'execution' in toolCall.response
+            ? toolCall.response.execution
+            : undefined
+        const executionId = getToolCallExecutionId(
+          message.id,
+          toolCall.request.id,
+        )
+        try {
+          const response = await toolManager.callTool({
+            name: toolCall.request.name,
+            args: toolCall.request.arguments,
+            id: executionId,
+            approved,
+            conversationId,
+          })
+          onToolCallUpdate(message.id, toolCall.request.id, response)
+        } catch (error) {
+          onToolCallUpdate(message.id, toolCall.request.id, {
+            status: ToolCallResponseStatus.Error,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        } finally {
+          runningToolIdsRef.current.delete(toolCall.request.id)
+        }
+      }),
+    )
+  }, [
+    conversationId,
+    message.id,
+    message.toolCalls,
+    onToolCallUpdate,
+    toolManager,
+  ])
+
+  const handleRejectAll = useCallback(() => {
+    for (const toolCall of message.toolCalls) {
+      if (
+        toolCall.response.status === ToolCallResponseStatus.PendingApproval &&
+        !runningToolIdsRef.current.has(toolCall.request.id)
+      ) {
+        onToolCallUpdate(message.id, toolCall.request.id, {
+          status: ToolCallResponseStatus.Rejected,
+        })
+      }
+    }
+  }, [message.id, message.toolCalls, onToolCallUpdate])
+
   return (
     <div className="smtcmp-toolcall-container">
+      {pendingToolCalls.length > 1 && (
+        <div className="smtcmp-toolcall-batch-bar">
+          <div className="smtcmp-toolcall-batch-summary">
+            <span className="smtcmp-toolcall-batch-dot" aria-hidden="true" />
+            <span className="smtcmp-toolcall-batch-title">
+              Waiting for approval
+            </span>
+            <span className="smtcmp-toolcall-batch-count">
+              · {pendingToolCalls.length} tool calls pending
+            </span>
+          </div>
+          <div className="smtcmp-toolcall-batch-actions">
+            <button
+              type="button"
+              className="smtcmp-toolcall-batch-allow"
+              onClick={handleAllowAll}
+            >
+              Allow All
+            </button>
+            <button
+              type="button"
+              className="smtcmp-toolcall-batch-reject"
+              onClick={handleRejectAll}
+            >
+              Reject All
+            </button>
+          </div>
+        </div>
+      )}
       {message.toolCalls.map((toolCall, index) => (
         <div
           key={toolCall.request.id}
-          className={clsx(index > 0 && 'smtcmp-toolcall-border-top')}
+          className={clsx(
+            (index > 0 || pendingToolCalls.length > 1) &&
+              'smtcmp-toolcall-border-top',
+          )}
         >
           <ToolCallItem
             request={toolCall.request}
@@ -104,6 +226,12 @@ function ToolCallItem({
   conversationId: string
   onResponseUpdate: (response: ToolCallResponse) => void
 }) {
+  const execution = 'execution' in response ? response.execution : undefined
+  const cliId = useMemo(
+    () => extractCliId(request, execution),
+    [request, execution],
+  )
+
   const {
     handleToolCall,
     handleAllowForConversation,
@@ -115,51 +243,31 @@ function ToolCallItem({
     executionId,
     conversationId,
     onResponseUpdate,
-    'execution' in response ? response.execution : undefined,
+    execution,
+    cliId,
   )
 
   const [isOpen, setIsOpen] = useState(
     // Open by default if the tool call requires approval
     response.status === ToolCallResponseStatus.PendingApproval,
   )
+  const [isRawPayloadOpen, setIsRawPayloadOpen] = useState(false)
 
-  const { serverName, toolName } = useMemo(() => {
-    try {
-      return parseToolName(request.name)
-    } catch (error) {
-      if (error instanceof InvalidToolNameException) {
-        return {
-          serverName: null,
-          toolName: request.name,
-        }
-      }
-      throw error
-    }
-  }, [request.name])
-  // What a CLI call does, as the model put it
-  const description = useMemo(() => {
-    if (request.name !== CLI_TOOL_NAME || !request.arguments) return null
-    try {
-      const { description } = JSON.parse(request.arguments) as {
-        description?: unknown
-      }
-      return typeof description === 'string' && description.trim()
-        ? description
-        : null
-    } catch {
-      return null
-    }
-  }, [request.name, request.arguments])
-  const parameters = useMemo(() => {
-    if (!request.arguments) {
-      return 'No parameters'
-    }
-    try {
-      return JSON.stringify(JSON.parse(request.arguments), null, 2)
-    } catch (error) {
-      return request.arguments
-    }
-  }, [request.arguments])
+  const displayTitle = useMemo(
+    () =>
+      formatToolDisplayTitle(request.name, {
+        args: request.arguments,
+        execution,
+      }),
+    [request.name, request.arguments, execution],
+  )
+
+  const parameterSummary = useMemo(
+    () => extractToolParameterSummary(request, execution),
+    [request, execution],
+  )
+
+  const isCliTool = request.name === CLI_TOOL_NAME
 
   return (
     <div className="smtcmp-toolcall">
@@ -173,15 +281,24 @@ function ToolCallItem({
         trigger={
           <>
             <span className="smtcmp-toolcall-header-content">
-              <span>{STATUS_LABELS[response.status] || 'Unknown'}</span>
-              <span>&nbsp;&nbsp;</span>
-              {description ? (
-                <span>{description}</span>
-              ) : (
-                <span className="smtcmp-toolcall-header-tool-name">
-                  {serverName ? `${serverName}:${toolName}` : toolName}
+              <span
+                className="smtcmp-toolcall-header-type-icon"
+                aria-hidden="true"
+              >
+                {displayTitle.isCli ? (
+                  <Terminal size={14} />
+                ) : (
+                  <Wrench size={14} />
+                )}
+              </span>
+              {response.status !== ToolCallResponseStatus.PendingApproval && (
+                <span className="smtcmp-toolcall-header-status-label">
+                  {STATUS_LABELS[response.status] || 'Unknown'}
                 </span>
               )}
+              <span className="smtcmp-toolcall-header-tool-title">
+                {displayTitle.title}
+              </span>
             </span>
             <span className="smtcmp-toolcall-header-icon smtcmp-toolcall-header-icon--status">
               <StatusIcon status={response.status} decorative />
@@ -190,22 +307,57 @@ function ToolCallItem({
         }
       >
         <div className="smtcmp-toolcall-content-section">
-          <div>Parameters:</div>
-          <ObsidianCodeBlock
-            language="json"
-            content={
-              'execution' in response && response.execution
-                ? JSON.stringify(
-                    response.execution,
-                    (key, value: unknown) =>
-                      key === 'configuration' || key === 'automatic'
-                        ? undefined
-                        : value,
-                    2,
-                  )
-                : parameters
-            }
-          />
+          {parameterSummary.kind === 'cli' ? (
+            <div className="smtcmp-toolcall-cli-preview">
+              <code>{parameterSummary.commandPreview}</code>
+            </div>
+          ) : parameterSummary.rows.length > 0 ? (
+            <div className="smtcmp-toolcall-summary-rows">
+              {parameterSummary.rows.map((row) => (
+                <div key={row.label} className="smtcmp-toolcall-summary-row">
+                  <span className="smtcmp-toolcall-summary-key">
+                    {row.label}:
+                  </span>
+                  <span className="smtcmp-toolcall-summary-value">
+                    {row.value}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="smtcmp-toolcall-summary-empty">No parameters</div>
+          )}
+
+          {parameterSummary.kind === 'cli' &&
+            parameterSummary.rows.length > 0 && (
+              <div className="smtcmp-toolcall-summary-rows">
+                {parameterSummary.rows.map((row) => (
+                  <div key={row.label} className="smtcmp-toolcall-summary-row">
+                    <span className="smtcmp-toolcall-summary-key">
+                      {row.label}:
+                    </span>
+                    <span className="smtcmp-toolcall-summary-value">
+                      {row.value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+          <Disclosure
+            open={isRawPayloadOpen}
+            onOpenChange={setIsRawPayloadOpen}
+            triggerClassName="smtcmp-toolcall-raw-toggle"
+            panelClassName="smtcmp-toolcall-raw-panel"
+            chevron="leading"
+            chevronClassName="smtcmp-toolcall-raw-chevron"
+            trigger={<span>Raw payload</span>}
+          >
+            <ObsidianCodeBlock
+              language="json"
+              content={parameterSummary.rawPayload}
+            />
+          </Disclosure>
         </div>
         {response.status === ToolCallResponseStatus.Success && (
           <div className="smtcmp-toolcall-content-section">
@@ -225,36 +377,56 @@ function ToolCallItem({
         <div className="smtcmp-toolcall-footer">
           {response.status === ToolCallResponseStatus.PendingApproval && (
             <div className="smtcmp-toolcall-footer-actions">
-              {request.name === CLI_TOOL_NAME ? (
-                <button
-                  onClick={() => {
-                    void handleToolCall()
-                    setIsOpen(false)
-                  }}
-                >
-                  Allow
-                </button>
+              {isCliTool ? (
+                cliId ? (
+                  <SplitButton
+                    primaryText="Allow"
+                    onPrimaryClick={() => {
+                      void handleToolCall()
+                      setIsOpen(false)
+                    }}
+                    menuOptions={[
+                      {
+                        label: 'Allow for this chat',
+                        onClick: () => {
+                          void handleAllowForConversation()
+                          void handleToolCall()
+                          setIsOpen(false)
+                        },
+                      },
+                    ]}
+                  />
+                ) : (
+                  <button
+                    onClick={() => {
+                      void handleToolCall()
+                      setIsOpen(false)
+                    }}
+                  >
+                    Allow
+                  </button>
+                )
               ) : (
                 <SplitButton
                   primaryText="Allow"
                   onPrimaryClick={() => {
-                    handleToolCall()
+                    void handleToolCall()
                     setIsOpen(false)
                   }}
                   menuOptions={[
                     {
                       label: 'Always allow this tool',
                       onClick: () => {
-                        handleToolCall()
-                        handleAllowAutoExecution()
+                        void handleToolCall()
+                        void handleAllowAutoExecution()
                         setIsOpen(false)
                       },
                     },
                     {
                       label: 'Allow for this chat',
                       onClick: () => {
-                        handleToolCall()
-                        handleAllowForConversation()
+                        void handleToolCall()
+                        void handleAllowForConversation()
                         setIsOpen(false)
                       },
                     },
@@ -263,7 +435,7 @@ function ToolCallItem({
               )}
               <button
                 onClick={() => {
-                  handleReject()
+                  void handleReject()
                   setIsOpen(false)
                 }}
               >
@@ -288,6 +460,7 @@ function useToolCall(
   conversationId: string,
   onResponseUpdate: (response: ToolCallResponse) => void,
   approved?: CliExecution,
+  cliId?: string,
 ) {
   const { settings, setSettings } = useSettings()
   const toolManager = useTools()
@@ -306,6 +479,7 @@ function useToolCall(
         args: request.arguments,
         id: executionId,
         approved,
+        conversationId,
       })
       onResponseUpdate(toolCallResponse)
     } catch (error) {
@@ -316,46 +490,66 @@ function useToolCall(
     } finally {
       running.current = false
     }
-  }, [request, executionId, onResponseUpdate, toolManager, approved])
+  }, [
+    request,
+    executionId,
+    conversationId,
+    onResponseUpdate,
+    toolManager,
+    approved,
+  ])
 
   const handleAllowForConversation = useCallback(async () => {
-    toolManager.allowToolForConversation(request.name, conversationId)
-  }, [request, conversationId, toolManager])
+    await toolManager.allowToolForConversation(
+      request.name,
+      conversationId,
+      cliId,
+    )
+  }, [request.name, conversationId, cliId, toolManager])
 
   const handleAllowAutoExecution = useCallback(async () => {
-    const { serverName, toolName } = parseToolName(request.name)
-    const server = settings.mcp.servers.find((s) => s.id === serverName)
-    if (!server) {
-      throw new Error(`Server ${serverName} not found`)
-    }
-    const toolOptions = { ...server.toolOptions }
-    if (!toolOptions[toolName]) {
-      // If the tool is not in the toolOptions, add it with default values
-      toolOptions[toolName] = {
-        allowAutoExecution: false,
-        disabled: false,
+    try {
+      const { serverName, toolName } = parseToolName(request.name)
+      const server = settings.mcp.servers.find((s) => s.id === serverName)
+      if (!server) {
+        throw new Error(`Server ${serverName} not found`)
       }
-    }
-    toolOptions[toolName] = {
-      ...toolOptions[toolName],
-      allowAutoExecution: true,
-    }
+      const toolOptions = { ...server.toolOptions }
+      if (!toolOptions[toolName]) {
+        // If the tool is not in the toolOptions, add it with default values
+        toolOptions[toolName] = {
+          allowAutoExecution: false,
+          disabled: false,
+        }
+      }
+      toolOptions[toolName] = {
+        ...toolOptions[toolName],
+        allowAutoExecution: true,
+      }
 
-    setSettings((current) => ({
-      ...current,
-      mcp: {
-        ...current.mcp,
-        servers: current.mcp.servers.map((s) =>
-          s.id === server.id
-            ? {
-                ...s,
-                toolOptions: toolOptions,
-              }
-            : s,
-        ),
-      },
-    }))
-  }, [request, settings, setSettings])
+      await setSettings((current) => ({
+        ...current,
+        mcp: {
+          ...current.mcp,
+          servers: current.mcp.servers.map((s) =>
+            s.id === server.id
+              ? {
+                  ...s,
+                  toolOptions: toolOptions,
+                }
+              : s,
+          ),
+        },
+      }))
+    } catch (error) {
+      console.error('Failed to enable auto-execution for tool', error)
+      new Notice(
+        error instanceof Error
+          ? error.message
+          : 'Failed to enable auto-execution for this tool.',
+      )
+    }
+  }, [request.name, settings.mcp.servers, setSettings])
 
   const handleReject = useCallback(async () => {
     onResponseUpdate({
@@ -364,7 +558,7 @@ function useToolCall(
   }, [onResponseUpdate])
 
   const handleAbort = useCallback(async () => {
-    toolManager.abortToolCall(executionId)
+    await toolManager.abortToolCall(executionId)
     onResponseUpdate({
       status: ToolCallResponseStatus.Aborted,
     })

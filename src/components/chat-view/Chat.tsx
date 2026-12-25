@@ -1,5 +1,13 @@
 import { SerializedEditorState } from 'lexical'
-import { Book, CircleStop, Download, History, Plus } from 'lucide-react'
+import {
+  Book,
+  CircleStop,
+  Download,
+  History,
+  Info,
+  Play,
+  Plus,
+} from 'lucide-react'
 import { App, Notice, apiVersion } from 'obsidian'
 import {
   forwardRef,
@@ -33,6 +41,7 @@ import {
   MentionableBlockData,
   MentionableCurrentFile,
 } from '../../types/mentionable'
+import { ToolCallResponseStatus } from '../../types/tool-call.types'
 import {
   applyChangesToFile,
   isAbortError,
@@ -281,6 +290,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     stopActiveStreams,
     isRequestCurrent,
     isResponding,
+    pauseReason,
+    clearPauseReason,
     submitChatMutation,
   } = useChatStreamManager({
     setChatMessages: updateChatMessages,
@@ -904,9 +915,40 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     )
   }, [submitChatMutation.isPending, lastRequestMessage])
 
+  const continuePauseNotice = useMemo(() => {
+    if (!showContinueResponseButton) return null
+    if (pauseReason?.type === 'max_iterations') {
+      const count = pauseReason.maxAutoIterations
+      return `Agent paused after reaching ${count} automatic tool ${count === 1 ? 'request' : 'requests'}`
+    }
+    if (pauseReason?.type === 'aborted') {
+      return 'Response was stopped before the agent finished'
+    }
+    if (lastRequestMessage?.role === 'tool') {
+      if (
+        lastRequestMessage.toolCalls.some(
+          (toolCall) =>
+            toolCall.response.status === ToolCallResponseStatus.Aborted,
+        )
+      ) {
+        return 'Response was stopped before the agent finished'
+      }
+      if (
+        lastRequestMessage.toolCalls.some(
+          (toolCall) =>
+            toolCall.response.status === ToolCallResponseStatus.Rejected,
+        )
+      ) {
+        return 'Agent paused after a tool request was rejected'
+      }
+    }
+    return 'Agent paused before finishing the response'
+  }, [showContinueResponseButton, pauseReason, lastRequestMessage])
+
   const handleContinueResponse = useCallback(() => {
     if (!lastRequestMessage) return
     setInlineError(null)
+    clearPauseReason?.()
     submitChatMutation.mutate({
       chatMessages: chatMessages.slice(
         0,
@@ -915,6 +957,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       conversationId: currentConversationId,
     })
   }, [
+    clearPauseReason,
     submitChatMutation,
     chatMessages,
     lastRequestMessage,
@@ -1194,10 +1237,17 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           )}
           {showContinueResponseButton && (
             <div className="smtcmp-continue-response-button-container">
+              {continuePauseNotice && (
+                <div className="smtcmp-continue-response-banner" role="status">
+                  <Info size={15} aria-hidden="true" />
+                  <span>{continuePauseNotice}</span>
+                </div>
+              )}
               <button
                 className="smtcmp-continue-response-button"
                 onClick={handleContinueResponse}
               >
+                <Play size={14} aria-hidden="true" />
                 <div>Continue Response</div>
               </button>
             </div>

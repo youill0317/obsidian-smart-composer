@@ -131,3 +131,43 @@ it('rejects unsafe cmd.exe metacharacters for direct batch arguments', async () 
     manager.prepare({ cliId, args: ['line1\nline2'] }),
   ).rejects.toThrow(/line breaks/i)
 })
+
+it('scopes session allowlists to a single conversation and cliId', async () => {
+  const { manager, cliId } = setup()
+  const request = { cliId, args: ['append', 'path=note.md', 'content=text'] }
+
+  expect((await manager.prepare(request, false, 'conv-1')).automatic).toBe(
+    false,
+  )
+
+  manager.allowForConversation(cliId, 'conv-1')
+
+  expect((await manager.prepare(request, false, 'conv-1')).automatic).toBe(true)
+  expect((await manager.prepare(request, false, 'conv-2')).automatic).toBe(
+    false,
+  )
+  expect((await manager.prepare(request)).automatic).toBe(false)
+
+  // Previously approved execution (with automatic: false) still executes cleanly
+  const approvedBeforeAllow = {
+    ...(await manager.prepare(request, false, 'conv-2')),
+    automatic: false,
+  }
+  run.mockResolvedValue({
+    stdout: 'ok',
+    stderr: '',
+    exitCode: 0,
+    signal: null,
+    truncated: false,
+  })
+  const result = await manager.execute(
+    'session-allow-1',
+    request,
+    approvedBeforeAllow,
+    undefined,
+    false,
+    'conv-1',
+  )
+  expect(result.status).toBe(Status.Success)
+  expect(run).toHaveBeenCalledTimes(1)
+})
