@@ -14,6 +14,7 @@ const CURRENT_SCHEMA_VERSION = 3
 const SUPPORTED_SCHEMA_VERSION = 2
 const CHAT_HISTORY_DIR = '.smtcmp_chat_histories'
 const CHAT_LIST_FILE = 'chat_list.json'
+const CHAT_ID_PATTERN = /^[A-Za-z0-9_-]+$/
 
 export class ChatConversationManager {
   private app: App
@@ -59,8 +60,8 @@ export class ChatConversationManager {
   async saveChatConversation(
     chatConversation: ChatConversation,
   ): Promise<void> {
-    await this.ensureChatConversationDir()
     const filePath = this.getChatConversationPath(chatConversation.id)
+    await this.ensureChatConversationDir()
     await this.app.vault.adapter.write(
       filePath,
       JSON.stringify(chatConversation),
@@ -119,6 +120,9 @@ export class ChatConversationManager {
   }
 
   private getChatConversationPath(id: string): string {
+    if (typeof id !== 'string' || !CHAT_ID_PATTERN.test(id)) {
+      throw new Error(`Invalid chat conversation ID: ${String(id)}`)
+    }
     return normalizePath(`${CHAT_HISTORY_DIR}/${id}.json`)
   }
 }
