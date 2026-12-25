@@ -13,7 +13,7 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 import { formatMessages } from '../../utils/llm/request'
 
-import { BaseLLMProvider } from './base'
+import { BaseLLMProvider, ProviderEmbeddingOptions } from './base'
 import {
   LLMBaseUrlNotSetException,
   LLMRateLimitExceededException,
@@ -44,20 +44,7 @@ export class OpenAICompatibleProvider extends BaseLLMProvider<
     request: LLMRequestNonStreaming,
     options?: LLMOptions,
   ): Promise<LLMResponseNonStreaming> {
-    if (model.providerType !== 'openai-compatible') {
-      throw new Error('Model is not an OpenAI Compatible model')
-    }
-
-    if (!this.provider.baseUrl) {
-      throw new LLMBaseUrlNotSetException(
-        `Provider ${this.provider.id} base URL is missing. Please set it in settings menu.`,
-      )
-    }
-
-    const formattedRequest = {
-      ...request,
-      messages: formatMessages(request.messages),
-    }
+    const formattedRequest = this.prepareRequest(model, request)
     return this.adapter.generateResponse(this.client, formattedRequest, options)
   }
 
@@ -66,6 +53,13 @@ export class OpenAICompatibleProvider extends BaseLLMProvider<
     request: LLMRequestStreaming,
     options?: LLMOptions,
   ): Promise<AsyncIterable<LLMResponseStreaming>> {
+    const formattedRequest = this.prepareRequest(model, request)
+    return this.adapter.streamResponse(this.client, formattedRequest, options)
+  }
+
+  private prepareRequest<
+    T extends LLMRequestNonStreaming | LLMRequestStreaming,
+  >(model: ChatModel, request: T): T {
     if (model.providerType !== 'openai-compatible') {
       throw new Error('Model is not an OpenAI Compatible model')
     }
@@ -76,25 +70,18 @@ export class OpenAICompatibleProvider extends BaseLLMProvider<
       )
     }
 
-    const formattedRequest = {
+    return {
       ...request,
       messages: formatMessages(request.messages),
     }
-    return this.adapter.streamResponse(this.client, formattedRequest, options)
   }
 
   async getEmbedding(
     model: string,
     text: string,
-    options?: { dimensions?: number },
+    options?: ProviderEmbeddingOptions,
   ): Promise<number[]> {
-    const embedding = await this.client.embeddings.create({
-      model: model,
-      input: text,
-      encoding_format: 'float',
-      ...(options?.dimensions && { dimensions: options.dimensions }),
-    })
-    return embedding.data[0].embedding
+    return this.adapter.getEmbedding(this.client, model, text, options)
   }
 
   override async getEmbeddings(

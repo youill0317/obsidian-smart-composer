@@ -1,3 +1,5 @@
+import { Platform } from 'obsidian'
+
 import { Annotation } from '../../types/llm/response'
 import { fetchUrlTitle } from '../fetch-utils'
 
@@ -14,6 +16,10 @@ export function fetchAnnotationTitles(
   annotations: Annotation[],
   onFetchUrlTitle: (url: string, title: string | null) => void,
 ) {
+  if (!Platform.isDesktop) {
+    return
+  }
+
   annotations
     .filter(
       (annotation) =>

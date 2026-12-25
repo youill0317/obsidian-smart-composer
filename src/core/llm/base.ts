@@ -68,11 +68,15 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
     options?: LLMOptions,
   ): Promise<AsyncIterable<LLMResponseStreaming>>
 
-  abstract getEmbedding(
-    model: string,
-    text: string,
-    options?: ProviderEmbeddingOptions,
-  ): Promise<number[]>
+  async getEmbedding(
+    _model: string,
+    _text: string,
+    _options?: ProviderEmbeddingOptions,
+  ): Promise<number[]> {
+    throw new Error(
+      `Provider ${this.provider.id} does not support embeddings. Please use a different provider.`,
+    )
+  }
 
   async getEmbeddings(
     model: string,

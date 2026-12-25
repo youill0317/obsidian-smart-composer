@@ -1,6 +1,6 @@
-import { ChevronDown, ChevronUp } from 'lucide-react'
 import { ReactNode, memo, useEffect, useRef, useState } from 'react'
 
+import { Disclosure } from '../common/Disclosure'
 import DotLoader from '../common/DotLoader'
 
 import { ObsidianMarkdown } from './ObsidianMarkdown'
@@ -13,7 +13,6 @@ const AssistantMessageReasoning = memo(function AssistantMessageReasoning({
   // Shown next to the label while the response is generated
   stats?: ReactNode
 }) {
-  const [isExpanded, setIsExpanded] = useState(false)
   const [showLoader, setShowLoader] = useState(false)
   const previousReasoning = useRef(reasoning)
 
@@ -32,27 +31,21 @@ const AssistantMessageReasoning = memo(function AssistantMessageReasoning({
   }, [reasoning])
 
   return (
-    <div className="smtcmp-assistant-message-metadata">
-      <div
-        className="smtcmp-assistant-message-metadata-toggle"
-        onClick={() => setIsExpanded(!isExpanded)}
-      >
+    <Disclosure
+      className="smtcmp-assistant-message-metadata"
+      triggerClassName="smtcmp-assistant-message-metadata-toggle"
+      panelClassName="smtcmp-assistant-message-metadata-content"
+      chevron="trailing"
+      chevronClassName="smtcmp-assistant-message-metadata-toggle-icon"
+      trigger={
         <span>
           Reasoning {showLoader && <DotLoader />}
           {stats}
         </span>
-        {isExpanded ? (
-          <ChevronUp className="smtcmp-assistant-message-metadata-toggle-icon" />
-        ) : (
-          <ChevronDown className="smtcmp-assistant-message-metadata-toggle-icon" />
-        )}
-      </div>
-      {isExpanded && (
-        <div className="smtcmp-assistant-message-metadata-content">
-          <ObsidianMarkdown content={reasoning} scale="xs" />
-        </div>
-      )}
-    </div>
+      }
+    >
+      <ObsidianMarkdown content={reasoning} scale="xs" />
+    </Disclosure>
   )
 })
 

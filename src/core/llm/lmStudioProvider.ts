@@ -12,7 +12,7 @@ import {
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 
-import { BaseLLMProvider } from './base'
+import { BaseLLMProvider, ProviderEmbeddingOptions } from './base'
 import { LLMRateLimitExceededException } from './exception'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 
@@ -59,15 +59,9 @@ export class LmStudioProvider extends BaseLLMProvider<
   async getEmbedding(
     model: string,
     text: string,
-    options?: { dimensions?: number },
+    options?: ProviderEmbeddingOptions,
   ): Promise<number[]> {
-    const embedding = await this.client.embeddings.create({
-      model: model,
-      input: text,
-      encoding_format: 'float',
-      ...(options?.dimensions && { dimensions: options.dimensions }),
-    })
-    return embedding.data[0].embedding
+    return this.adapter.getEmbedding(this.client, model, text, options)
   }
 
   override async getEmbeddings(
