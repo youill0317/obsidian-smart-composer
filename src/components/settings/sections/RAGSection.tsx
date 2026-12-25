@@ -1,9 +1,17 @@
+import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
 import { App } from 'obsidian'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { RECOMMENDED_MODELS_FOR_EMBEDDING } from '../../../constants'
 import { useSettings } from '../../../contexts/settings-context'
+import { getEmbeddingProviderReadiness } from '../../../core/rag/embeddingProvider'
+import {
+  RAGErrorSummary,
+  formatProviderDisplayName,
+} from '../../../core/rag/ragErrors'
 import SmartComposerPlugin from '../../../main'
 import { findFilesMatchingPatterns } from '../../../utils/glob-utils'
+import { IndexProgress } from '../../chat-view/QueryProgress'
 import { ObsidianButton } from '../../common/ObsidianButton'
 import { ObsidianDropdown } from '../../common/ObsidianDropdown'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
@@ -20,9 +28,105 @@ type RAGSectionProps = {
 
 export function RAGSection({ app, plugin }: RAGSectionProps) {
   const { settings, setSettings } = useSettings()
+  const [indexedChunkCount, setIndexedChunkCount] = useState<number | null>(
+    null,
+  )
+  const [isIndexing, setIsIndexing] = useState(false)
+  const [indexProgress, setIndexProgress] = useState<IndexProgress | null>(null)
+  const [lastError, setLastError] = useState<RAGErrorSummary | null>(null)
+
+  const readiness = useMemo(
+    () => getEmbeddingProviderReadiness(settings),
+    [settings],
+  )
+
+  const refreshStats = useCallback(async () => {
+    try {
+      const vectorManager = await plugin.getVectorManager()
+      const stats = await vectorManager.getEmbeddingStats()
+      const activeStat = stats.find(
+        (stat) => stat.model === settings.embeddingModelId,
+      )
+      setIndexedChunkCount(activeStat?.rowCount ?? 0)
+    } catch {
+      setIndexedChunkCount(null)
+    }
+  }, [plugin, settings.embeddingModelId])
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const vectorManager = await plugin.getVectorManager()
+        const stats = await vectorManager.getEmbeddingStats()
+        if (cancelled) return
+        const activeStat = stats.find(
+          (stat) => stat.model === settings.embeddingModelId,
+        )
+        setIndexedChunkCount(activeStat?.rowCount ?? 0)
+      } catch {
+        if (!cancelled) {
+          setIndexedChunkCount(null)
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [plugin, settings.embeddingModelId])
+
+  useEffect(() => {
+    if (plugin.consumePendingSettingsSection('rag')) {
+      requestAnimationFrame(() => {
+        document
+          .getElementById('smtcmp-rag-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      })
+    }
+  }, [plugin])
+
+  const handleRunIndex = async (reindexAll: boolean) => {
+    if (isIndexing) return
+    setIsIndexing(true)
+    setIndexProgress(null)
+    setLastError(null)
+    try {
+      const { error } = await plugin.runVaultIndex({
+        reindexAll,
+        showNotice: false,
+        onProgress: (progress) => {
+          setIndexProgress(progress)
+        },
+      })
+      if (error) {
+        setLastError(error)
+      }
+    } finally {
+      setIsIndexing(false)
+      setIndexProgress(null)
+      await refreshStats()
+    }
+  }
+
+  const progressPercent =
+    indexProgress && indexProgress.totalChunks > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (indexProgress.completedChunks / indexProgress.totalChunks) * 100,
+          ),
+        )
+      : 0
+
+  const errorProviderDisplay = lastError
+    ? formatProviderDisplayName({
+        providerId: lastError.providerId,
+        providerLabel: lastError.providerLabel,
+      })
+    : undefined
 
   return (
-    <div className="smtcmp-settings-section">
+    <div id="smtcmp-rag-section" className="smtcmp-settings-section">
       <div className="smtcmp-settings-header">RAG</div>
 
       <ObsidianSetting
@@ -38,13 +142,132 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
             ]),
           )}
           onChange={async (value) => {
+            setLastError(null)
             await setSettings((current) => ({
               ...current,
               embeddingModelId: value,
+              ragOptions: {
+                ...current.ragOptions,
+                embeddingModelManuallySelected: true,
+              },
             }))
           }}
         />
       </ObsidianSetting>
+
+      <div className="smtcmp-rag-status-bar">
+        <div className="smtcmp-rag-status-bar-row">
+          <div className="smtcmp-rag-status-bar-info">
+            <div className="smtcmp-rag-status-bar-title">
+              {readiness.ready ? (
+                <CheckCircle2
+                  size={15}
+                  className="smtcmp-rag-status-icon-ready"
+                />
+              ) : (
+                <AlertCircle
+                  size={15}
+                  className="smtcmp-rag-status-icon-error"
+                />
+              )}
+              <span>{settings.embeddingModelId}</span>
+              <span
+                className={
+                  readiness.ready
+                    ? 'smtcmp-rag-status-badge smtcmp-rag-status-badge-ready'
+                    : 'smtcmp-rag-status-badge smtcmp-rag-status-badge-error'
+                }
+              >
+                {readiness.ready ? 'Ready' : 'Not configured'}
+              </span>
+            </div>
+            <div className="smtcmp-rag-status-bar-detail">
+              {indexedChunkCount === null
+                ? 'Loading index stats...'
+                : indexedChunkCount === 0
+                  ? 'Not indexed yet'
+                  : `${indexedChunkCount.toLocaleString()} chunks indexed`}
+            </div>
+            {!readiness.ready && (
+              <div className="smtcmp-rag-status-bar-error">
+                {readiness.summary.message}
+              </div>
+            )}
+          </div>
+          <div className="smtcmp-rag-status-bar-actions">
+            <ObsidianButton
+              text={isIndexing ? 'Indexing...' : 'Update index'}
+              onClick={() => {
+                void handleRunIndex(false)
+              }}
+              disabled={isIndexing}
+            />
+            <ObsidianButton
+              text="Rebuild index"
+              onClick={() => {
+                void handleRunIndex(true)
+              }}
+              disabled={isIndexing}
+              cta
+            />
+          </div>
+        </div>
+
+        {isIndexing && (
+          <div className="smtcmp-rag-status-progress">
+            <div className="smtcmp-rag-status-progress-text">
+              <Loader2 size={14} className="spinner" />
+              <span>
+                {indexProgress
+                  ? `Indexing ${indexProgress.completedChunks}/${indexProgress.totalChunks} chunks (${indexProgress.totalFiles} ${indexProgress.totalFiles === 1 ? 'file' : 'files'})`
+                  : 'Preparing vault index...'}
+              </span>
+            </div>
+            {indexProgress && indexProgress.totalChunks > 0 && (
+              <div className="smtcmp-rag-status-progress-track">
+                <div
+                  className="smtcmp-rag-status-progress-fill"
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+            )}
+            {indexProgress?.waitingForRateLimit && (
+              <div className="smtcmp-rag-status-rate-limit">
+                Waiting for rate limit to reset...
+              </div>
+            )}
+          </div>
+        )}
+
+        {lastError && (
+          <div className="smtcmp-rag-status-error-box" role="alert">
+            <div className="smtcmp-rag-status-error-title">
+              <AlertCircle size={14} />
+              <span>{lastError.title}</span>
+            </div>
+            <div className="smtcmp-rag-status-error-message">
+              {lastError.message}
+            </div>
+            {(errorProviderDisplay ||
+              lastError.httpStatus ||
+              lastError.failedFileCount) && (
+              <div className="smtcmp-rag-status-error-meta">
+                {[
+                  errorProviderDisplay
+                    ? `Provider: ${errorProviderDisplay}`
+                    : null,
+                  lastError.httpStatus ? `HTTP ${lastError.httpStatus}` : null,
+                  lastError.failedFileCount
+                    ? `${lastError.failedFileCount} ${lastError.failedFileCount === 1 ? 'file' : 'files'} failed`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       <ObsidianSetting
         name="Include patterns"

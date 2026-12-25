@@ -13,12 +13,14 @@ import {
 import { ApplyView } from './ApplyView'
 import { ChatView } from './ChatView'
 import { ChatProps } from './components/chat-view/Chat'
+import { IndexProgress } from './components/chat-view/QueryProgress'
 import { InstallerUpdateRequiredModal } from './components/modals/InstallerUpdateRequiredModal'
 import { APPLY_VIEW_TYPE, CHAT_VIEW_TYPE } from './constants'
 import { CliManager } from './core/cli/cliManager'
 import { McpManager } from './core/mcp/mcpManager'
 import { OcrConverter, isPdf } from './core/ocr/ocrConverter'
 import { RAGEngine } from './core/rag/ragEngine'
+import { RAGErrorSummary, classifyRAGError } from './core/rag/ragErrors'
 import { ToolManager } from './core/tools/toolManager'
 import { TranscriptionService } from './core/transcription/transcriptionService'
 import { VoiceNoteGenerator } from './core/transcription/voiceNoteGenerator'
@@ -35,6 +37,7 @@ import {
   SmartComposerSettings,
 } from './settings/schema/setting.types'
 import { SmartComposerSettingTab } from './settings/SettingTab'
+import { UpdateVaultIndexResult } from './types/embedding'
 import { getMentionableBlockData } from './utils/obsidian'
 
 export default class SmartComposerPlugin extends Plugin {
@@ -60,6 +63,7 @@ export default class SmartComposerPlugin extends Plugin {
   private vectorManagerInitPromise: Promise<VectorManager> | null = null
   private ragEngineInitPromise: Promise<RAGEngine> | null = null
   private timeoutIds: ReturnType<typeof setTimeout>[] = [] // Use ReturnType instead of number
+  private pendingSettingsSection: 'rag' | null = null
 
   async onload() {
     await this.loadSettings()
@@ -105,34 +109,7 @@ export default class SmartComposerPlugin extends Plugin {
       id: 'rebuild-vault-index',
       name: 'Rebuild entire vault index',
       callback: async () => {
-        const notice = new Notice('Rebuilding vault index...', 0)
-        try {
-          const ragEngine = await this.getRAGEngine()
-          await ragEngine.updateVaultIndex(
-            { reindexAll: true },
-            (queryProgress) => {
-              if (queryProgress.type === 'indexing') {
-                const { completedChunks, totalChunks } =
-                  queryProgress.indexProgress
-                notice.setMessage(
-                  `Indexing chunks: ${completedChunks} / ${totalChunks}${
-                    queryProgress.indexProgress.waitingForRateLimit
-                      ? '\n(waiting for rate limit to reset)'
-                      : ''
-                  }`,
-                )
-              }
-            },
-          )
-          notice.setMessage('Rebuilding vault index complete')
-        } catch (error) {
-          console.error(error)
-          notice.setMessage('Rebuilding vault index failed')
-        } finally {
-          this.registerTimeout(() => {
-            notice.hide()
-          }, 1000)
-        }
+        await this.runVaultIndex({ reindexAll: true, showNotice: true })
       },
     })
 
@@ -140,34 +117,7 @@ export default class SmartComposerPlugin extends Plugin {
       id: 'update-vault-index',
       name: 'Update index for modified files',
       callback: async () => {
-        const notice = new Notice('Updating vault index...', 0)
-        try {
-          const ragEngine = await this.getRAGEngine()
-          await ragEngine.updateVaultIndex(
-            { reindexAll: false },
-            (queryProgress) => {
-              if (queryProgress.type === 'indexing') {
-                const { completedChunks, totalChunks } =
-                  queryProgress.indexProgress
-                notice.setMessage(
-                  `Indexing chunks: ${completedChunks} / ${totalChunks}${
-                    queryProgress.indexProgress.waitingForRateLimit
-                      ? '\n(waiting for rate limit to reset)'
-                      : ''
-                  }`,
-                )
-              }
-            },
-          )
-          notice.setMessage('Vault index updated')
-        } catch (error) {
-          console.error(error)
-          notice.setMessage('Vault index update failed')
-        } finally {
-          this.registerTimeout(() => {
-            notice.hide()
-          }, 1000)
-        }
+        await this.runVaultIndex({ reindexAll: false, showNotice: true })
       },
     })
 
@@ -257,6 +207,97 @@ export default class SmartComposerPlugin extends Plugin {
       this.settingsChangeListeners = this.settingsChangeListeners.filter(
         (l) => l !== listener,
       )
+    }
+  }
+
+  openSettings(section?: 'rag') {
+    this.pendingSettingsSection = section ?? null
+    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
+    this.app.setting.open()
+    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
+    this.app.setting.openTabById('smart-composer')
+    if (section === 'rag') {
+      requestAnimationFrame(() => {
+        const el = document.getElementById('smtcmp-rag-section')
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          this.pendingSettingsSection = null
+        }
+      })
+    }
+  }
+
+  consumePendingSettingsSection(section: 'rag'): boolean {
+    if (this.pendingSettingsSection === section) {
+      this.pendingSettingsSection = null
+      return true
+    }
+    return false
+  }
+
+  async runVaultIndex(options: {
+    reindexAll: boolean
+    showNotice?: boolean
+    onProgress?: (progress: IndexProgress) => void
+  }): Promise<{
+    result?: UpdateVaultIndexResult
+    error?: RAGErrorSummary
+  }> {
+    const notice = options.showNotice
+      ? new Notice(
+          options.reindexAll
+            ? 'Rebuilding vault index...'
+            : 'Updating vault index...',
+          0,
+        )
+      : null
+    let noticeDurationMs = 1500
+    try {
+      const ragEngine = await this.getRAGEngine()
+      const result = await ragEngine.updateVaultIndex(
+        { reindexAll: options.reindexAll },
+        (queryProgress) => {
+          if (queryProgress.type === 'indexing') {
+            options.onProgress?.(queryProgress.indexProgress)
+            if (notice) {
+              const { completedChunks, totalChunks } =
+                queryProgress.indexProgress
+              notice.setMessage(
+                `Indexing chunks: ${completedChunks} / ${totalChunks}${
+                  queryProgress.indexProgress.waitingForRateLimit
+                    ? '\n(waiting for rate limit to reset)'
+                    : ''
+                }`,
+              )
+            }
+          }
+        },
+      )
+      if (result.errorSummary) {
+        noticeDurationMs = 5000
+        notice?.setMessage(result.errorSummary.message)
+        return { result, error: result.errorSummary }
+      }
+      notice?.setMessage(
+        options.reindexAll
+          ? 'Rebuilding vault index complete'
+          : 'Vault index updated',
+      )
+      return { result }
+    } catch (error) {
+      console.error(error)
+      const summary = classifyRAGError(error, {
+        modelId: this.settings.embeddingModelId,
+      })
+      noticeDurationMs = 5000
+      notice?.setMessage(summary.message)
+      return { error: summary }
+    } finally {
+      if (notice) {
+        this.registerTimeout(() => {
+          notice.hide()
+        }, noticeDurationMs)
+      }
     }
   }
 

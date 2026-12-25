@@ -19,6 +19,7 @@ import {
   useSettings,
 } from '../../../contexts/settings-context'
 import { getEmbeddingModelClient } from '../../../core/rag/embedding'
+import { classifyRAGError } from '../../../core/rag/ragErrors'
 import SmartComposerPlugin from '../../../main'
 import { EmbeddingDbStats } from '../../../types/embedding'
 import { IndexProgress } from '../../chat-view/QueryProgress'
@@ -112,7 +113,7 @@ function EmbeddingDbManageModalComponent() {
         embeddingModelId: modelId,
       })
 
-      await (
+      const result = await (
         await getVectorManager()
       ).updateVaultIndex(
         embeddingModel,
@@ -130,9 +131,13 @@ function EmbeddingDbManageModalComponent() {
           })
         },
       )
+      if (result.errorSummary) {
+        new Notice(result.errorSummary.message)
+      }
     } catch (error) {
       console.error(error)
-      new Notice('Failed to rebuild index')
+      const summary = classifyRAGError(error, { modelId })
+      new Notice(summary.message)
     } finally {
       setIndexProgressMap((prev) => {
         const newMap = new Map(prev)

@@ -15,6 +15,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { ApplyViewState } from '../../ApplyView'
 import { APPLY_VIEW_TYPE } from '../../constants'
 import { useApp } from '../../contexts/app-context'
+import { usePlugin } from '../../contexts/plugin-context'
 import { useRAG } from '../../contexts/rag-context'
 import { useSettings } from '../../contexts/settings-context'
 import {
@@ -23,6 +24,7 @@ import {
   LLMBaseUrlNotSetException,
 } from '../../core/llm/exception'
 import { getChatModelClient } from '../../core/llm/manager'
+import { classifyRAGError } from '../../core/rag/ragErrors'
 import { useChatHistory } from '../../hooks/useChatHistory'
 import {
   AssistantToolMessageGroup,
@@ -97,6 +99,7 @@ export type ChatProps = {
 
 const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const app = useApp()
+  const plugin = usePlugin()
   const { settings, setSettings } = useSettings()
   const { getRAGEngine } = useRAG()
 
@@ -142,6 +145,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const [queryProgress, setQueryProgress] = useState<QueryProgressState>({
     type: 'idle',
   })
+  const [failedSubmission, setFailedSubmission] = useState<{
+    message: ChatUserMessage
+    useVaultSearch?: boolean
+  } | null>(null)
   // The state React last rendered can lag behind these two.
   const latestChatMessagesRef = useRef(chatMessages)
   const currentConversationIdRef = useRef(currentConversationId)
@@ -262,6 +269,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       setQueryProgress({
         type: 'idle',
       })
+      setFailedSubmission(null)
     } catch (error) {
       new Notice('Failed to load conversation')
       console.error('Failed to load conversation', error)
@@ -300,6 +308,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setQueryProgress({
       type: 'idle',
     })
+    setFailedSubmission(null)
   }
 
   // A message that is already in the chat replaces itself and all after it.
@@ -313,6 +322,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setQueryProgress({
       type: 'idle',
     })
+    setFailedSubmission(null)
 
     // Update the chat history to show the new user message
     updateChatMessages((prev) => {
@@ -324,36 +334,50 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     })
 
     const messagesToSend = latestChatMessagesRef.current
-    const compiledMessages = await Promise.all(
-      messagesToSend.map(async (chatMessage) => {
-        if (chatMessage.role !== 'user') return chatMessage
-        if (chatMessage.id === message.id) {
-          return {
-            ...chatMessage,
-            ...(await promptGenerator.compileUserMessage({
-              message: chatMessage,
-              previousMessages: messagesToSend.slice(0, -1),
-              useVaultSearch,
-              onQueryProgressChange: (state) => {
-                if (isRequestCurrent(requestGeneration)) {
-                  setQueryProgress(state)
-                }
-              },
-            })),
+    let compiledMessages: ChatMessage[]
+    try {
+      compiledMessages = await Promise.all(
+        messagesToSend.map(async (chatMessage) => {
+          if (chatMessage.role !== 'user') return chatMessage
+          if (chatMessage.id === message.id) {
+            return {
+              ...chatMessage,
+              ...(await promptGenerator.compileUserMessage({
+                message: chatMessage,
+                previousMessages: messagesToSend.slice(0, -1),
+                useVaultSearch,
+                onQueryProgressChange: (state) => {
+                  if (isRequestCurrent(requestGeneration)) {
+                    setQueryProgress(state)
+                  }
+                },
+              })),
+            }
           }
-        }
-        if (!chatMessage.promptContent) {
-          // Ensure all user messages have prompt content
-          // This is a fallback for cases where compilation was missed earlier in the process
-          const { promptContent, similaritySearchResults } =
-            await promptGenerator.compileUserMessagePrompt({
-              message: chatMessage,
-            })
-          return { ...chatMessage, promptContent, similaritySearchResults }
-        }
-        return chatMessage
-      }),
-    )
+          if (!chatMessage.promptContent) {
+            // Ensure all user messages have prompt content
+            // This is a fallback for cases where compilation was missed earlier in the process
+            const { promptContent, similaritySearchResults } =
+              await promptGenerator.compileUserMessagePrompt({
+                message: chatMessage,
+              })
+            return { ...chatMessage, promptContent, similaritySearchResults }
+          }
+          return chatMessage
+        }),
+      )
+    } catch (error) {
+      if (!isRequestCurrent(requestGeneration)) return
+      const summary = classifyRAGError(error, {
+        modelId: settings.embeddingModelId,
+      })
+      setFailedSubmission({ message, useVaultSearch })
+      setQueryProgress({
+        type: 'error',
+        error: summary,
+      })
+      return
+    }
 
     // Live voice, a new submission or a conversation switch took over.
     if (!isRequestCurrent(requestGeneration)) return
@@ -773,7 +797,32 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
               />
             ),
           )}
-          <QueryProgress state={queryProgress} />
+          <QueryProgress
+            state={queryProgress}
+            onOpenSettings={() => {
+              plugin.openSettings('rag')
+            }}
+            onRetry={
+              failedSubmission
+                ? () => {
+                    void handleUserMessageSubmit(
+                      failedSubmission.message,
+                      failedSubmission.useVaultSearch,
+                    )
+                  }
+                : undefined
+            }
+            onSendWithoutVaultSearch={
+              failedSubmission?.useVaultSearch
+                ? () => {
+                    void handleUserMessageSubmit(
+                      failedSubmission.message,
+                      false,
+                    )
+                  }
+                : undefined
+            }
+          />
           {showContinueResponseButton && (
             <div className="smtcmp-continue-response-button-container">
               <button
