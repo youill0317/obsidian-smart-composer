@@ -6,8 +6,7 @@ on:
       - '*'
 
 permissions:
-  contents: write # create the release and push the version-bump branch
-  pull-requests: write # open the version-bump PR
+  contents: read
 
 jobs:
   build:
@@ -23,15 +22,50 @@ jobs:
 
       - name: Set Tag variable
         run: |
-          echo "TAG=${{ github.ref_name }}" >> $GITHUB_ENV
+          echo "TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
 
       - name: Bump version
-        run: npm run version $TAG
+        run: npm run version "$TAG"
 
       - name: Build plugin
         run: |
           npm ci
           npm run build
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-assets
+          path: |
+            main.js
+            manifest.json
+            styles.css
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and push the version-bump branch
+      pull-requests: write # open the version-bump PR
+
+    steps:
+      - uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
+
+      - name: Use Node.js
+        uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3
+        with:
+          node-version: '18.x'
+
+      - name: Set Tag variable
+        run: |
+          echo "TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+
+      - name: Download release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release-assets
 
       - name: Create release
         env:
@@ -40,7 +74,12 @@ jobs:
           tag="${GITHUB_REF#refs/tags/}"
           gh release create "$tag" \
             --title="$tag" \
-            main.js manifest.json styles.css
+            "${{ runner.temp }}/release-assets/main.js" \
+            "${{ runner.temp }}/release-assets/manifest.json" \
+            "${{ runner.temp }}/release-assets/styles.css"
+
+      - name: Bump version
+        run: node version-bump.mjs "$TAG"
 
       - name: Create Pull Request
         uses: peter-evans/create-pull-request@4e1beaa7521e8b457b572c090b25bd3db56bf1c5 # v5
