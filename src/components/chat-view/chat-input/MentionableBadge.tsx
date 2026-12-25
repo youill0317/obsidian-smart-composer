@@ -22,7 +22,7 @@ function BadgeBase({
   onClick,
   isFocused,
 }: PropsWithChildren<{
-  onDelete: () => void
+  onDelete?: () => void
   onClick: () => void
   isFocused: boolean
 }>) {
@@ -32,15 +32,17 @@ function BadgeBase({
       onClick={onClick}
     >
       {children}
-      <div
-        className="smtcmp-chat-user-input-file-badge-delete"
-        onClick={(evt) => {
-          evt.stopPropagation()
-          onDelete()
-        }}
-      >
-        <X size={12} />
-      </div>
+      {onDelete && (
+        <div
+          className="smtcmp-chat-user-input-file-badge-delete"
+          onClick={(evt) => {
+            evt.stopPropagation()
+            onDelete()
+          }}
+        >
+          <X size={12} />
+        </div>
+      )}
     </div>
   )
 }
@@ -52,7 +54,7 @@ function FileBadge({
   isFocused,
 }: {
   mentionable: MentionableFile
-  onDelete: () => void
+  onDelete?: () => void
   onClick: () => void
   isFocused: boolean
 }) {
@@ -79,7 +81,7 @@ function FolderBadge({
   isFocused,
 }: {
   mentionable: MentionableFolder
-  onDelete: () => void
+  onDelete?: () => void
   onClick: () => void
   isFocused: boolean
 }) {
@@ -107,7 +109,7 @@ function VaultBadge({
   isFocused,
 }: {
   mentionable: MentionableVault
-  onDelete: () => void
+  onDelete?: () => void
   onClick: () => void
   isFocused: boolean
 }) {
@@ -132,11 +134,13 @@ function CurrentFileBadge({
   onDelete,
   onClick,
   isFocused,
+  hideCurrentFileToggle = false,
 }: {
   mentionable: MentionableCurrentFile
-  onDelete: () => void
+  onDelete?: () => void
   onClick: () => void
   isFocused: boolean
+  hideCurrentFileToggle?: boolean
 }) {
   const { settings, setSettings } = useSettings()
 
@@ -156,6 +160,8 @@ function CurrentFileBadge({
   )
 
   const Icon = getMentionableIcon(mentionable)
+  const isExcluded =
+    !hideCurrentFileToggle && !settings.chatOptions.includeCurrentFileContent
   return mentionable.file ? (
     <BadgeBase onDelete={onDelete} onClick={onClick} isFocused={isFocused}>
       <div className="smtcmp-chat-user-input-file-badge-name">
@@ -165,34 +171,32 @@ function CurrentFileBadge({
             className="smtcmp-chat-user-input-file-badge-name-icon"
           />
         )}
-        <span
-          className={clsx(
-            !settings.chatOptions.includeCurrentFileContent &&
-              'smtcmp-excluded-content',
-          )}
-        >
+        <span className={clsx(isExcluded && 'smtcmp-excluded-content')}>
           {mentionable.file.name}
         </span>
       </div>
-      <div
-        className={clsx(
-          'smtcmp-chat-user-input-file-badge-name-suffix',
-          !settings.chatOptions.includeCurrentFileContent &&
-            'smtcmp-excluded-content',
-        )}
-      >
-        {' (Current File)'}
-      </div>
-      <div
-        className="smtcmp-chat-user-input-file-badge-eye"
-        onClick={handleCurrentFileToggle}
-      >
-        {settings.chatOptions.includeCurrentFileContent ? (
-          <Eye size={12} />
-        ) : (
-          <EyeOff size={12} />
-        )}
-      </div>
+      {!hideCurrentFileToggle && (
+        <>
+          <div
+            className={clsx(
+              'smtcmp-chat-user-input-file-badge-name-suffix',
+              isExcluded && 'smtcmp-excluded-content',
+            )}
+          >
+            {' (Current File)'}
+          </div>
+          <div
+            className="smtcmp-chat-user-input-file-badge-eye"
+            onClick={handleCurrentFileToggle}
+          >
+            {settings.chatOptions.includeCurrentFileContent ? (
+              <Eye size={12} />
+            ) : (
+              <EyeOff size={12} />
+            )}
+          </div>
+        </>
+      )}
     </BadgeBase>
   ) : null
 }
@@ -204,7 +208,7 @@ function BlockBadge({
   isFocused,
 }: {
   mentionable: MentionableBlock
-  onDelete: () => void
+  onDelete?: () => void
   onClick: () => void
   isFocused: boolean
 }) {
@@ -234,7 +238,7 @@ function UrlBadge({
   isFocused,
 }: {
   mentionable: MentionableUrl
-  onDelete: () => void
+  onDelete?: () => void
   onClick: () => void
   isFocused: boolean
 }) {
@@ -261,7 +265,7 @@ function ImageBadge({
   isFocused,
 }: {
   mentionable: MentionableImage
-  onDelete: () => void
+  onDelete?: () => void
   onClick: () => void
   isFocused: boolean
 }) {
@@ -286,18 +290,23 @@ export default function MentionableBadge({
   onDelete,
   onClick,
   isFocused = false,
+  readOnly = false,
+  hideCurrentFileToggle = false,
 }: {
   mentionable: Mentionable
-  onDelete: () => void
+  onDelete?: () => void
   onClick: () => void
   isFocused?: boolean
+  readOnly?: boolean
+  hideCurrentFileToggle?: boolean
 }) {
+  const effectiveOnDelete = readOnly ? undefined : onDelete
   switch (mentionable.type) {
     case 'file':
       return (
         <FileBadge
           mentionable={mentionable}
-          onDelete={onDelete}
+          onDelete={effectiveOnDelete}
           onClick={onClick}
           isFocused={isFocused}
         />
@@ -306,7 +315,7 @@ export default function MentionableBadge({
       return (
         <FolderBadge
           mentionable={mentionable}
-          onDelete={onDelete}
+          onDelete={effectiveOnDelete}
           onClick={onClick}
           isFocused={isFocused}
         />
@@ -315,7 +324,7 @@ export default function MentionableBadge({
       return (
         <VaultBadge
           mentionable={mentionable}
-          onDelete={onDelete}
+          onDelete={effectiveOnDelete}
           onClick={onClick}
           isFocused={isFocused}
         />
@@ -324,16 +333,17 @@ export default function MentionableBadge({
       return (
         <CurrentFileBadge
           mentionable={mentionable}
-          onDelete={onDelete}
+          onDelete={effectiveOnDelete}
           onClick={onClick}
           isFocused={isFocused}
+          hideCurrentFileToggle={readOnly || hideCurrentFileToggle}
         />
       )
     case 'block':
       return (
         <BlockBadge
           mentionable={mentionable}
-          onDelete={onDelete}
+          onDelete={effectiveOnDelete}
           onClick={onClick}
           isFocused={isFocused}
         />
@@ -342,7 +352,7 @@ export default function MentionableBadge({
       return (
         <UrlBadge
           mentionable={mentionable}
-          onDelete={onDelete}
+          onDelete={effectiveOnDelete}
           onClick={onClick}
           isFocused={isFocused}
         />
@@ -351,7 +361,7 @@ export default function MentionableBadge({
       return (
         <ImageBadge
           mentionable={mentionable}
-          onDelete={onDelete}
+          onDelete={effectiveOnDelete}
           onClick={onClick}
           isFocused={isFocused}
         />
