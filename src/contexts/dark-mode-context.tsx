@@ -3,6 +3,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useState,
 } from 'react'
 
@@ -30,8 +31,10 @@ export function DarkModeProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const value = useMemo(() => ({ isDarkMode }), [isDarkMode])
+
   return (
-    <DarkModeContext.Provider value={{ isDarkMode }}>
+    <DarkModeContext.Provider value={value}>
       {children}
     </DarkModeContext.Provider>
   )
