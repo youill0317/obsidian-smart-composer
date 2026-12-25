@@ -40,6 +40,7 @@ export type LexicalContentEditableProps = {
   initialEditorState?: InitialEditorStateType
   autoFocus?: boolean
   contentEditableClassName?: string
+  ariaLabel?: string
   plugins?: {
     onEnter?: {
       onVaultChat: () => void
@@ -61,6 +62,7 @@ export default function LexicalContentEditable({
   initialEditorState,
   autoFocus = false,
   contentEditableClassName = 'obsidian-default-textarea',
+  ariaLabel,
   plugins,
 }: LexicalContentEditableProps) {
   const app = useApp()
@@ -113,6 +115,7 @@ export default function LexicalContentEditable({
             style={{
               background: 'transparent',
             }}
+            ariaLabel={ariaLabel}
             onFocus={onFocus}
             ref={contentEditableRef}
           />

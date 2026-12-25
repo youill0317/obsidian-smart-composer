@@ -271,6 +271,7 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
           onMentionNodeMutation={handleMentionNodeMutation}
           onCreateImageMentionables={handleCreateImageMentionables}
           autoFocus={autoFocus}
+          ariaLabel="Chat message"
           plugins={{
             onEnter: {
               onVaultChat: () => {

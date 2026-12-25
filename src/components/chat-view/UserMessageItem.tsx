@@ -421,6 +421,7 @@ function UserMessageInlineEditor({
         editorRef={editorRef}
         contentEditableRef={contentEditableRef}
         contentEditableClassName="smtcmp-user-message-edit-textarea"
+        ariaLabel="Edit message"
         onChange={setDraftContent}
         onMentionNodeMutation={handleMentionNodeMutation}
         onCreateImageMentionables={handleCreateImageMentionables}
