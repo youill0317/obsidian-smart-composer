@@ -131,6 +131,24 @@ export function isPublicIpAddress(ip: string): boolean {
   return false
 }
 
+export function toSafeHttpUrl(url: string): string | null {
+  if (typeof url !== 'string') return null
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null
+  }
+  return parsed.href
+}
+
+export function isHttpUrl(url: string): boolean {
+  return toSafeHttpUrl(url) !== null
+}
+
 // URLs from user mentions and model output must not reach the local machine
 // or private network through the plugin.
 export function isPublicHttpUrl(url: string): boolean {

@@ -9,10 +9,52 @@ import { Platform } from 'obsidian'
 import {
   MAX_RESPONSE_BYTES,
   fetchUrlTitle,
+  isHttpUrl,
   isPublicHttpUrl,
   isPublicIpAddress,
   requestPublicUrl,
+  toSafeHttpUrl,
 } from './fetch-utils'
+
+describe('toSafeHttpUrl and isHttpUrl', () => {
+  it('accepts valid http and https URLs', () => {
+    expect(toSafeHttpUrl('https://example.com/safe-reference')).toBe(
+      'https://example.com/safe-reference',
+    )
+    expect(toSafeHttpUrl('http://example.com/path?a=1#b')).toBe(
+      'http://example.com/path?a=1#b',
+    )
+    expect(toSafeHttpUrl('  https://example.com/trimmed  ')).toBe(
+      'https://example.com/trimmed',
+    )
+    expect(toSafeHttpUrl('HTTP://LOCALHOST:3000/docs')).toBe(
+      'http://localhost:3000/docs',
+    )
+    expect(isHttpUrl('https://example.com/safe-reference')).toBe(true)
+    expect(isHttpUrl('http://127.0.0.1:8080/page')).toBe(true)
+  })
+
+  it.each([
+    'javascript:void("CANARY_SCHEME_CHECK")',
+    'JAVASCRIPT:alert(1)',
+    '  javascript:alert(1) ',
+    '   JaVaScRiPt:alert(1) ',
+    'java\tscript:alert(1)',
+    'java\nscript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'file:///tmp/canary-scheme-check',
+    'obsidian://open?vault=my-vault',
+    'vbscript:msgbox(1)',
+    '/relative/path',
+    'example.com/no-scheme',
+    '',
+    '   ',
+    'not a url',
+  ])('rejects disallowed or malformed URL: %p', (url) => {
+    expect(toSafeHttpUrl(url)).toBeNull()
+    expect(isHttpUrl(url)).toBe(false)
+  })
+})
 
 it('only fetches public web links from notes', () => {
   expect(isPublicHttpUrl('https://example.com/page')).toBe(true)
