@@ -1,4 +1,4 @@
-import { Book, CircleStop, History, Plus } from 'lucide-react'
+import { Book, CircleStop, Download, History, Plus } from 'lucide-react'
 import { App, Notice, apiVersion } from 'obsidian'
 import {
   forwardRef,
@@ -59,7 +59,7 @@ import {
   classifyError,
   isAuthConfigException,
 } from '../../utils/diagnostics/error-classifier'
-import { readTFileContent } from '../../utils/obsidian'
+import { openMarkdownFile, readTFileContent } from '../../utils/obsidian'
 import { confirmAsync } from '../modals/ConfirmModal'
 import { ErrorModal } from '../modals/ErrorModal'
 import { TemplateSectionModal } from '../modals/TemplateSectionModal'
@@ -140,6 +140,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     deleteConversation,
     getChatMessagesById,
     updateConversationTitle,
+    togglePinConversation,
+    toggleArchiveConversation,
+    exportConversationToMarkdown,
     chatList,
   } = useChatHistory()
   const promptGenerator = useMemo(() => {
@@ -304,6 +307,48 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       )
     }
   }, [saveConversation])
+
+  const handleExportConversation = useCallback(async () => {
+    if (latestChatMessagesRef.current.length === 0) {
+      new Notice('No messages to export')
+      return
+    }
+    try {
+      await saveCurrentConversation()
+      const exportedFile = await exportConversationToMarkdown(
+        currentConversationIdRef.current,
+        {
+          exportFolder: settings.chatOptions.exportFolder,
+          includeThinking: settings.chatOptions.includeThinkingInExport,
+        },
+      )
+      if (!exportedFile) {
+        new Notice('Failed to export conversation')
+        return
+      }
+
+      const fragment = document.createDocumentFragment()
+      fragment.appendText('Exported chat to ')
+      const link = fragment.createEl('a', {
+        text: exportedFile.path,
+        href: '#',
+      })
+      link.addEventListener('click', (event) => {
+        event.preventDefault()
+        openMarkdownFile(app, exportedFile.path)
+      })
+      new Notice(fragment, 6000)
+    } catch (error) {
+      new Notice('Failed to export conversation')
+      console.error('Failed to export conversation', error)
+    }
+  }, [
+    app,
+    exportConversationToMarkdown,
+    saveCurrentConversation,
+    settings.chatOptions.exportFolder,
+    settings.chatOptions.includeThinkingInExport,
+  ])
 
   const [applyingBlockId, setApplyingBlockId] = useState<string | null>(null)
   const activeApplyRef = useRef<{
@@ -897,6 +942,17 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           >
             <Plus size={18} />
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              void handleExportConversation()
+            }}
+            disabled={chatMessages.length === 0}
+            className="clickable-icon"
+            aria-label="Export to Markdown"
+          >
+            <Download size={18} />
+          </button>
           <ChatListDropdown
             chatList={chatList}
             currentConversationId={currentConversationId}
@@ -905,6 +961,16 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
               await handleLoadConversation(conversationId)
             }}
             onDelete={async (conversationId) => {
+              const target = chatList.find((chat) => chat.id === conversationId)
+              const confirmed = await confirmAsync(app, {
+                title: 'Delete conversation',
+                message: target
+                  ? `Delete "${target.title}"?`
+                  : 'Delete this conversation?',
+                ctaText: 'Delete',
+              })
+              if (!confirmed) return false
+
               await deleteConversation(conversationId)
               if (conversationId === currentConversationId) {
                 const nextConversation = chatList.find(
@@ -916,9 +982,16 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                   handleNewChat()
                 }
               }
+              return true
             }}
             onUpdateTitle={async (conversationId, newTitle) => {
               await updateConversationTitle(conversationId, newTitle)
+            }}
+            onTogglePin={async (conversationId) => {
+              await togglePinConversation(conversationId)
+            }}
+            onToggleArchive={async (conversationId) => {
+              await toggleArchiveConversation(conversationId)
             }}
           >
             <History size={18} />

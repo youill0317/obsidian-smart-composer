@@ -2,35 +2,39 @@ import * as Tooltip from '@radix-ui/react-tooltip'
 import { Check, CopyIcon, RotateCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
+import { useApp } from '../../contexts/app-context'
 import {
   AssistantToolMessageGroup,
   ChatAssistantMessage,
 } from '../../types/chat'
 import { ChatModel } from '../../types/chat-model.types'
 import { ResponseUsage } from '../../types/llm/response'
+import { formatAssistantContentToMarkdown } from '../../utils/chat/export-markdown'
 import { calculateMessageGroupCost } from '../../utils/llm/price-calculator'
 
 import LLMResponseInfoPopover from './LLMResponseInfoPopover'
 import { getToolMessageContent } from './ToolMessage'
 
 function CopyButton({ messages }: { messages: AssistantToolMessageGroup }) {
+  const app = useApp()
   const [copied, setCopied] = useState(false)
 
-  const content = useMemo(() => {
-    return messages
-      .map((message) => {
+  const handleCopy = async () => {
+    const formattedParts = await Promise.all(
+      messages.map(async (message) => {
         switch (message.role) {
           case 'assistant':
-            return message.content === '' ? null : message.content
+            if (message.content === '') return null
+            return await formatAssistantContentToMarkdown(message.content, {
+              app,
+              includeThinking: false,
+            })
           case 'tool':
             return getToolMessageContent(message)
         }
-      })
-      .filter(Boolean)
-      .join('\n\n')
-  }, [messages])
-
-  const handleCopy = async () => {
+      }),
+    )
+    const content = formattedParts.filter(Boolean).join('\n\n')
     await navigator.clipboard.writeText(content)
     setCopied(true)
     setTimeout(() => {
