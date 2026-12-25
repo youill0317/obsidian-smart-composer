@@ -11,6 +11,7 @@ export default function MarkdownCodeComponent({
   onApply,
   onCancelApply,
   isApplying,
+  applyCharsReceived,
   language,
   filename,
   children,
@@ -18,6 +19,7 @@ export default function MarkdownCodeComponent({
   onApply: (blockToApply: string, filename?: string) => void
   onCancelApply?: () => void
   isApplying: boolean
+  applyCharsReceived?: number
   language?: string
   filename?: string
 }>) {
@@ -49,7 +51,11 @@ export default function MarkdownCodeComponent({
           aria-disabled="true"
         >
           <Loader2 className="spinner" size={14} />
-          <span>Applying...</span>
+          <span>
+            {applyCharsReceived && applyCharsReceived > 0
+              ? `Applying... (${applyCharsReceived.toLocaleString()} chars)`
+              : 'Applying...'}
+          </span>
         </button>
         <button
           className="clickable-icon smtcmp-code-block-header-button"

@@ -381,6 +381,130 @@ describe('applyChangesToFile', () => {
       },
     })
   })
+
+  it('streams via providerClient.streamResponse, reports incremental progress, and forwards AbortSignal', async () => {
+    const controller = new AbortController()
+    const chunks = [
+      {
+        id: 'chunk-1',
+        model: 'gpt-4o',
+        object: 'chat.completion.chunk' as const,
+        choices: [
+          {
+            finish_reason: null,
+            delta: { content: '```notes/target.md\n# Updated' },
+          },
+        ],
+      },
+      {
+        id: 'chunk-2',
+        model: 'gpt-4o',
+        object: 'chat.completion.chunk' as const,
+        choices: [
+          {
+            finish_reason: 'stop',
+            delta: { content: '\nBody\n```' },
+          },
+        ],
+      },
+    ]
+
+    const streamResponse = jest.fn().mockResolvedValue(
+      (async function* () {
+        for (const chunk of chunks) {
+          yield chunk
+        }
+      })(),
+    )
+    const generateResponse = jest.fn()
+    const providerClient = {
+      streamResponse,
+      generateResponse,
+    } as unknown as BaseLLMProvider<LLMProvider>
+    const model = {
+      id: 'test-model',
+      providerId: 'openai',
+      providerType: 'openai',
+      model: 'gpt-4o',
+    } as ChatModel
+
+    const progressUpdates: number[] = []
+    const result = await applyChangesToFile({
+      blockToApply: '# Updated',
+      currentFile: makeTFile('notes/target.md'),
+      currentFileContent: '# Original\nBody',
+      chatMessages: [],
+      providerClient,
+      model,
+      signal: controller.signal,
+      onProgress: (chars) => progressUpdates.push(chars),
+    })
+
+    expect(streamResponse).toHaveBeenCalledWith(
+      model,
+      expect.objectContaining({ stream: true }),
+      { signal: controller.signal },
+    )
+    expect(generateResponse).not.toHaveBeenCalled()
+    expect(progressUpdates).toEqual([28, 37])
+    expect(result).toMatchObject({
+      content: '# Updated\nBody',
+      finishReason: 'stop',
+      truncationWarning: undefined,
+    })
+  })
+
+  it('aborts mid-stream when AbortSignal is triggered', async () => {
+    const controller = new AbortController()
+    const streamResponse = jest.fn().mockResolvedValue(
+      (async function* () {
+        yield {
+          id: 'chunk-1',
+          model: 'gpt-4o',
+          object: 'chat.completion.chunk' as const,
+          choices: [
+            {
+              finish_reason: null,
+              delta: { content: '```notes/target.md\n# Part 1' },
+            },
+          ],
+        }
+        controller.abort()
+        yield {
+          id: 'chunk-2',
+          model: 'gpt-4o',
+          object: 'chat.completion.chunk' as const,
+          choices: [
+            {
+              finish_reason: 'stop',
+              delta: { content: '\n# Part 2\n```' },
+            },
+          ],
+        }
+      })(),
+    )
+    const providerClient = {
+      streamResponse,
+    } as unknown as BaseLLMProvider<LLMProvider>
+    const model = {
+      id: 'test-model',
+      providerId: 'openai',
+      providerType: 'openai',
+      model: 'gpt-4o',
+    } as ChatModel
+
+    await expect(
+      applyChangesToFile({
+        blockToApply: '# Part 1',
+        currentFile: makeTFile('notes/target.md'),
+        currentFileContent: '# Original',
+        chatMessages: [],
+        providerClient,
+        model,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+  })
 })
 
 describe('isAbortError', () => {

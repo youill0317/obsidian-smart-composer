@@ -306,6 +306,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   }, [saveConversation])
 
   const [applyingBlockId, setApplyingBlockId] = useState<string | null>(null)
+  const [applyCharsReceived, setApplyCharsReceived] = useState(0)
   const activeApplyRef = useRef<{
     id: number
     blockId: string
@@ -319,6 +320,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       activeApplyRef.current = null
     }
     setApplyingBlockId(null)
+    setApplyCharsReceived(0)
   }, [])
 
   useEffect(() => {
@@ -557,6 +559,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       const requestId = ++nextApplyRequestIdRef.current
       activeApplyRef.current = { id: requestId, blockId, controller }
       setApplyingBlockId(blockId)
+      setApplyCharsReceived(0)
 
       const isCurrent = () =>
         activeApplyRef.current?.id === requestId && !controller.signal.aborted
@@ -591,6 +594,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           providerClient,
           model,
           signal: controller.signal,
+          onProgress: (charsReceived) => {
+            if (isCurrent()) {
+              setApplyCharsReceived(charsReceived)
+            }
+          },
         })
         if (!isCurrent()) {
           return
@@ -663,6 +671,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         if (activeApplyRef.current?.id === requestId) {
           activeApplyRef.current = null
           setApplyingBlockId(null)
+          setApplyCharsReceived(0)
         }
       }
     },
@@ -980,6 +989,14 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                   )}
                 conversationId={currentConversationId}
                 applyingBlockId={applyingBlockId}
+                applyCharsReceived={
+                  applyingBlockId !== null &&
+                  messageOrGroup.some((message) =>
+                    applyingBlockId.startsWith(`${message.id}:`),
+                  )
+                    ? applyCharsReceived
+                    : undefined
+                }
                 onApply={handleApply}
                 onCancelApply={cancelActiveApply}
                 onToolCallUpdate={handleToolCallUpdate}
