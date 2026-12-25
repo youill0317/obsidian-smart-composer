@@ -1,8 +1,11 @@
+import { PROVIDER_TYPES_INFO } from '../../constants'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
 import { EmbeddingModelClient } from '../../types/embedding'
 import { LLMProvider } from '../../types/provider.types'
 import { BaseLLMProvider } from '../llm/base'
 import { getProviderClient } from '../llm/manager'
+
+import { validateEmbeddingProviderSetup } from './embeddingProvider'
 
 export const getEmbeddingModelClient = ({
   settings,
@@ -18,6 +21,13 @@ export const getEmbeddingModelClient = ({
     throw new Error(`Embedding model ${embeddingModelId} not found`)
   }
 
+  const provider = settings.providers.find(
+    (item) => item.id === embeddingModel.providerId,
+  )
+  const providerLabel = provider
+    ? PROVIDER_TYPES_INFO[provider.type].label
+    : undefined
+
   const providerClient: BaseLLMProvider<LLMProvider> = getProviderClient({
     settings,
     providerId: embeddingModel.providerId,
@@ -29,6 +39,11 @@ export const getEmbeddingModelClient = ({
   return {
     id: embeddingModel.id,
     dimension: expectedDimension,
+    providerId: embeddingModel.providerId,
+    providerLabel,
+    validateReady: () => {
+      validateEmbeddingProviderSetup(settings, embeddingModelId)
+    },
     getEmbedding: async (text, options) => {
       const embedding = await providerClient.getEmbedding(
         embeddingModel.model,

@@ -13,6 +13,13 @@ const mockedGetProviderClient = getProviderClient as jest.MockedFunction<
 
 function makeSettings(): SmartComposerSettings {
   return {
+    providers: [
+      {
+        id: 'openai',
+        type: 'openai',
+        apiKey: 'sk-test',
+      },
+    ],
     embeddingModels: [
       {
         id: 'openai/text-embedding-3-small',

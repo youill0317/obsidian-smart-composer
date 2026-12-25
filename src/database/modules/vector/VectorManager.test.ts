@@ -2,37 +2,15 @@ import { App, TFile } from 'obsidian'
 
 import {
   LLMAPIKeyInvalidException,
+  LLMAPIKeyNotSetException,
+  LLMBaseUrlNotSetException,
   LLMRateLimitExceededException,
 } from '../../../core/llm/exception'
+import { RAGException, RAGSetupException } from '../../../core/rag/ragErrors'
 import { EmbeddingModelClient } from '../../../types/embedding'
 
 import { VectorManager } from './VectorManager'
 import { VectorStorageAdapter, VectorStore } from './VectorStore'
-
-const errorModalOpenMock = jest.fn()
-const errorModalInstances: {
-  title: string
-  message: string
-  log?: string
-  options?: unknown
-}[] = []
-
-jest.mock('../../../components/modals/ErrorModal', () => ({
-  ErrorModal: jest
-    .fn()
-    .mockImplementation(
-      (
-        _app: unknown,
-        title: string,
-        message: string,
-        log?: string,
-        options?: unknown,
-      ) => {
-        errorModalInstances.push({ title, message, log, options })
-        return { open: errorModalOpenMock }
-      },
-    ),
-}))
 
 jest.mock('exponential-backoff', () => ({
   backOff: async <T>(
@@ -57,7 +35,9 @@ jest.mock('exponential-backoff', () => ({
   },
 }))
 
-function memoryAdapter(): VectorStorageAdapter {
+function memoryAdapter(options?: {
+  failWrite?: boolean
+}): VectorStorageAdapter {
   const files = new Map<string, ArrayBuffer>()
   const folders = new Set<string>()
   return {
@@ -70,6 +50,9 @@ function memoryAdapter(): VectorStorageAdapter {
       folders: [],
     }),
     writeBinary: async (path, data) => {
+      if (options?.failWrite) {
+        throw new Error('Disk full')
+      }
       files.set(path, data.slice(0))
     },
     readBinary: async (path) => {
@@ -101,12 +84,20 @@ function createMockApp(fileContents: Record<string, string>): App {
   } as unknown as App
 }
 
-describe('VectorManager.updateVaultIndex', () => {
-  beforeEach(() => {
-    errorModalOpenMock.mockClear()
-    errorModalInstances.length = 0
-  })
+function createModel(
+  overrides: Partial<EmbeddingModelClient> = {},
+): EmbeddingModelClient {
+  return {
+    id: 'openai/text-embedding-3-small',
+    dimension: 3,
+    providerId: 'openai',
+    providerLabel: 'OpenAI',
+    getEmbedding: async () => [0.1, 0.2, 0.3],
+    ...overrides,
+  }
+}
 
+describe('VectorManager.updateVaultIndex', () => {
   it('uses batched getEmbeddings instead of per-chunk getEmbedding for 500 chunks', async () => {
     const fileContents: Record<string, string> = {}
     for (let i = 0; i < 500; i++) {
@@ -134,7 +125,7 @@ describe('VectorManager.updateVaultIndex', () => {
     }
 
     const progressUpdates: number[] = []
-    await manager.updateVaultIndex(
+    const result = await manager.updateVaultIndex(
       model,
       {
         chunkSize: 1000,
@@ -151,6 +142,8 @@ describe('VectorManager.updateVaultIndex', () => {
     expect(getEmbeddingMock).not.toHaveBeenCalled()
     expect(progressUpdates[0]).toBe(0)
     expect(progressUpdates[progressUpdates.length - 1]).toBe(500)
+    expect(result.indexedFiles).toBe(500)
+    expect(result.failedFiles).toEqual([])
 
     const index = await store.getIndex(model)
     expect(index.paths()).toHaveLength(500)
@@ -185,7 +178,7 @@ describe('VectorManager.updateVaultIndex', () => {
       getEmbeddings: getEmbeddingsMock,
     }
 
-    await manager.updateVaultIndex(model, {
+    const result = await manager.updateVaultIndex(model, {
       chunkSize: 1000,
       excludePatterns: [],
       includePatterns: [],
@@ -193,12 +186,13 @@ describe('VectorManager.updateVaultIndex', () => {
 
     expect(getEmbeddingsMock).toHaveBeenCalledTimes(1)
     expect(getEmbeddingMock).toHaveBeenCalledTimes(3)
+    expect(result.indexedFiles).toBe(2)
+    expect(result.failedFiles).toHaveLength(1)
+    expect(result.failedFiles[0].path).toBe('notes/bad.md')
 
     const index = await store.getIndex(model)
     expect(index.paths().sort()).toEqual(['notes/good-1.md', 'notes/good-2.md'])
     expect(index.getMtime('notes/bad.md')).toBeUndefined()
-    // Healthy chunks succeeded in the batch, so no abort modal should open
-    expect(errorModalOpenMock).not.toHaveBeenCalled()
   })
 
   it('aborts immediately on fatal credential errors without falling back to per-chunk calls', async () => {
@@ -221,16 +215,16 @@ describe('VectorManager.updateVaultIndex', () => {
       getEmbeddings: getEmbeddingsMock,
     }
 
-    await manager.updateVaultIndex(model, {
-      chunkSize: 1000,
-      excludePatterns: [],
-      includePatterns: [],
-    })
+    await expect(
+      manager.updateVaultIndex(model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+      }),
+    ).rejects.toThrow(LLMAPIKeyInvalidException)
 
     expect(getEmbeddingsMock).toHaveBeenCalledTimes(1)
     expect(getEmbeddingMock).not.toHaveBeenCalled()
-    expect(errorModalOpenMock).toHaveBeenCalledTimes(1)
-    expect(errorModalInstances[0].options).toEqual({ showSettingsButton: true })
   })
 
   it('does not fall back to per-chunk calls when rate-limit retries are exhausted', async () => {
@@ -249,19 +243,194 @@ describe('VectorManager.updateVaultIndex', () => {
     const model: EmbeddingModelClient = {
       id: 'openai/test-model',
       dimension: 3,
+      providerId: 'openai',
+      providerLabel: 'OpenAI',
       getEmbedding: getEmbeddingMock,
       getEmbeddings: getEmbeddingsMock,
     }
 
-    await manager.updateVaultIndex(model, {
+    let caught: unknown
+    try {
+      await manager.updateVaultIndex(model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+      })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(RAGException)
+    expect((caught as RAGException).summary.code).toBe('rate-limit')
+    expect((caught as RAGException).summary.failedFileCount).toBe(2)
+    // 8 attempts via backOff, zero fallback calls to getEmbedding
+    expect(getEmbeddingsMock).toHaveBeenCalledTimes(8)
+    expect(getEmbeddingMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('VectorManager error propagation and classification', () => {
+  it('validates provider readiness even when filesToIndex is empty', async () => {
+    const app = createMockApp({})
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel({
+      validateReady: () => {
+        throw new RAGSetupException({
+          code: 'provider-not-configured',
+          title: 'Embedding provider not configured',
+          message: 'Voyage AI API key is missing.',
+          providerId: 'voyage',
+          providerLabel: 'Voyage AI',
+          modelId: 'voyage/voyage-4',
+          canOpenSettings: true,
+          canRetry: true,
+        })
+      },
+    })
+
+    await expect(
+      manager.updateVaultIndex(model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+      }),
+    ).rejects.toThrow(RAGSetupException)
+  })
+
+  it.each([
+    [
+      'LLMAPIKeyNotSetException',
+      new LLMAPIKeyNotSetException('API key missing'),
+      LLMAPIKeyNotSetException,
+    ],
+    [
+      'LLMAPIKeyInvalidException',
+      new LLMAPIKeyInvalidException('API key invalid'),
+      LLMAPIKeyInvalidException,
+    ],
+    [
+      'LLMBaseUrlNotSetException',
+      new LLMBaseUrlNotSetException('Base URL missing'),
+      LLMBaseUrlNotSetException,
+    ],
+  ])(
+    're-throws %s instead of swallowing it',
+    async (_name, error, ErrorCls) => {
+      const app = createMockApp({ 'note.md': 'Hello world' })
+      const store = new VectorStore(memoryAdapter())
+      const manager = new VectorManager(app, store)
+      const model = createModel({
+        getEmbedding: async () => {
+          throw error
+        },
+      })
+
+      await expect(
+        manager.updateVaultIndex(model, {
+          chunkSize: 1000,
+          excludePatterns: [],
+          includePatterns: [],
+        }),
+      ).rejects.toThrow(ErrorCls)
+    },
+  )
+
+  it('classifies total-batch rate-limit failures with provider, status 429, and affected file count', async () => {
+    const app = createMockApp({
+      'a.md': 'First note content',
+      'b.md': 'Second note content',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const progressEvents: { waitingForRateLimit?: boolean }[] = []
+    const model = createModel({
+      providerId: 'voyage',
+      providerLabel: 'Voyage AI',
+      getEmbedding: async () => {
+        throw new LLMRateLimitExceededException('Rate limit exceeded')
+      },
+    })
+
+    let caught: unknown
+    try {
+      await manager.updateVaultIndex(
+        model,
+        {
+          chunkSize: 1000,
+          excludePatterns: [],
+          includePatterns: [],
+        },
+        (progress) => progressEvents.push(progress),
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(RAGException)
+    const summary = (caught as RAGException).summary
+    expect(summary.code).toBe('rate-limit')
+    expect(summary.providerLabel).toBe('Voyage AI')
+    expect(summary.httpStatus).toBe(429)
+    expect(summary.failedFileCount).toBe(2)
+    expect(progressEvents.some((e) => e.waitingForRateLimit)).toBe(true)
+  })
+
+  it('returns structured partial failure summary while saving succeeded files', async () => {
+    const app = createMockApp({
+      'ok.md': 'Valid note',
+      'bad.md': 'Failing note',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel({
+      getEmbedding: async (text) => {
+        if (text.includes('Failing')) {
+          const err = new Error('Upstream server error') as Error & {
+            status?: number
+          }
+          err.status = 500
+          throw err
+        }
+        return [1, 0, 0]
+      },
+    })
+
+    const result = await manager.updateVaultIndex(model, {
       chunkSize: 1000,
       excludePatterns: [],
       includePatterns: [],
     })
 
-    // 8 attempts via backOff, zero fallback calls to getEmbedding
-    expect(getEmbeddingsMock).toHaveBeenCalledTimes(8)
-    expect(getEmbeddingMock).not.toHaveBeenCalled()
-    expect(errorModalOpenMock).toHaveBeenCalledTimes(1)
+    expect(result.indexedFiles).toBe(1)
+    expect(result.failedFiles).toHaveLength(1)
+    expect(result.failedFiles[0].path).toBe('bad.md')
+    expect(result.errorSummary).toBeDefined()
+    expect(result.errorSummary?.providerLabel).toBe('OpenAI')
+    expect(result.errorSummary?.httpStatus).toBe(500)
+    expect(result.errorSummary?.failedFileCount).toBe(1)
+  })
+
+  it('throws structured RAGException when vector index save fails', async () => {
+    const app = createMockApp({ 'a.md': 'Hello world' })
+    const store = new VectorStore(memoryAdapter({ failWrite: true }))
+    const manager = new VectorManager(app, store)
+    const model = createModel()
+
+    let caught: unknown
+    try {
+      await manager.updateVaultIndex(model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+      })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(RAGException)
+    const summary = (caught as RAGException).summary
+    expect(summary.code).toBe('save-failed')
+    expect(summary.reason).toContain('Disk full')
   })
 })

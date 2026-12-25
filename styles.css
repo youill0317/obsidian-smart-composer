@@ -959,6 +959,186 @@ button.smtcmp-chat-input-model-select {
   color: var(--text-faint);
 }
 
+.smtcmp-rag-error-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  padding: var(--size-4-3);
+  margin: var(--size-4-2) 0;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--background-modifier-error);
+  background-color: var(--background-secondary);
+  font-size: var(--font-ui-small);
+}
+
+.smtcmp-rag-error-card-header {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  font-weight: var(--font-semibold);
+  color: var(--text-error);
+}
+
+.smtcmp-rag-error-card-message {
+  margin: 0;
+  color: var(--text-normal);
+  line-height: 1.4;
+}
+
+.smtcmp-rag-error-card-meta {
+  margin: 0;
+  font-size: var(--font-smallest);
+  color: var(--text-muted);
+}
+
+.smtcmp-rag-error-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+  margin-top: var(--size-4-1);
+}
+
+.smtcmp-rag-status-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  padding: var(--size-4-3);
+  margin: var(--size-4-2) 0 var(--size-4-3);
+  border-radius: var(--radius-m);
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-secondary);
+}
+
+.smtcmp-rag-status-bar-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--size-4-3);
+  flex-wrap: wrap;
+}
+
+.smtcmp-rag-status-bar-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  flex: 1 1 240px;
+}
+
+.smtcmp-rag-status-bar-title {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  font-weight: var(--font-semibold);
+  font-size: var(--font-ui-small);
+}
+
+.smtcmp-rag-status-icon-ready {
+  color: var(--text-success);
+  flex-shrink: 0;
+}
+
+.smtcmp-rag-status-icon-error {
+  color: var(--text-error);
+  flex-shrink: 0;
+}
+
+.smtcmp-rag-status-badge {
+  font-size: var(--font-smallest);
+  font-weight: var(--font-medium);
+  padding: 1px var(--size-4-2);
+  border-radius: var(--radius-s);
+}
+
+.smtcmp-rag-status-badge-ready {
+  color: var(--text-success);
+  background-color: var(--background-modifier-success);
+}
+
+.smtcmp-rag-status-badge-error {
+  color: var(--text-error);
+  background-color: var(--background-modifier-error-hover);
+}
+
+.smtcmp-rag-status-bar-detail {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.smtcmp-rag-status-bar-error {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-error);
+}
+
+.smtcmp-rag-status-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  flex-shrink: 0;
+}
+
+.smtcmp-rag-status-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  padding-top: var(--size-4-1);
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.smtcmp-rag-status-progress-text {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.smtcmp-rag-status-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-s);
+  background-color: var(--background-modifier-border);
+  overflow: hidden;
+}
+
+.smtcmp-rag-status-progress-fill {
+  height: 100%;
+  background-color: var(--interactive-accent);
+  transition: width 0.2s ease;
+}
+
+.smtcmp-rag-status-rate-limit {
+  font-size: var(--font-smallest);
+  color: var(--text-warning);
+}
+
+.smtcmp-rag-status-error-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  padding: var(--size-4-2);
+  border-radius: var(--radius-s);
+  border: 1px solid var(--background-modifier-error);
+  background-color: var(--background-primary);
+  font-size: var(--font-ui-smaller);
+}
+
+.smtcmp-rag-status-error-title {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  font-weight: var(--font-semibold);
+  color: var(--text-error);
+}
+
+.smtcmp-rag-status-error-message {
+  color: var(--text-normal);
+}
+
+.smtcmp-rag-status-error-meta {
+  font-size: var(--font-smallest);
+  color: var(--text-muted);
+}
+
 .smtcmp-dot-loader {
   display: inline-block;
   text-align: left;
@@ -1137,6 +1317,11 @@ button.smtcmp-chat-input-model-select {
   display: flex;
   align-items: center;
   justify-content: end;
+
+  button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
 
   /* button {
     display: flex;
@@ -2157,6 +2342,67 @@ button.smtcmp-chat-input-model-select {
   display: flex;
   align-items: center;
   gap: var(--size-4-1);
+}
+
+.smtcmp-chat-error-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  margin: var(--size-4-2) 0;
+  padding: var(--size-4-3);
+  border-radius: var(--radius-m);
+  border: 1px solid var(--background-modifier-error);
+  background-color: var(--background-secondary);
+  font-size: var(--font-ui-smaller);
+}
+
+.smtcmp-chat-error-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+}
+
+.smtcmp-chat-error-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  color: var(--text-error);
+  font-weight: var(--font-semibold);
+}
+
+.smtcmp-chat-error-card-icon {
+  flex-shrink: 0;
+}
+
+.smtcmp-chat-error-card-dismiss {
+  flex-shrink: 0;
+}
+
+.smtcmp-chat-error-card-message {
+  color: var(--text-normal);
+  line-height: var(--line-height-tight);
+  word-break: break-word;
+}
+
+.smtcmp-chat-error-card-guidance {
+  color: var(--text-muted);
+  line-height: var(--line-height-tight);
+}
+
+.smtcmp-chat-error-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding-top: var(--size-2-1);
+}
+
+.smtcmp-chat-error-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  font-size: var(--font-ui-smaller);
 }
 
 /* Voice notes & Live voice */

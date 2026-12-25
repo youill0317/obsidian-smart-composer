@@ -4,7 +4,7 @@ import { App, normalizePath, requestUrl } from 'obsidian'
 
 import { PGLITE_DB_PATH } from '../constants'
 
-import { PGLiteAbortedException } from './exception'
+import { DatabaseException, PGLiteAbortedException } from './exception'
 import migrations from './migrations.json'
 import { LegacyTemplateManager } from './modules/template/TemplateManager'
 
@@ -26,11 +26,11 @@ export class DatabaseManager {
     this.dbPath = dbPath
   }
 
-  static async create(app: App): Promise<DatabaseManager> {
+  static async create(app: App): Promise<DatabaseManager | null> {
     const dbManager = new DatabaseManager(app, normalizePath(PGLITE_DB_PATH))
     dbManager.db = await dbManager.loadExistingDatabase()
     if (!dbManager.db) {
-      dbManager.db = await dbManager.createNewDatabase()
+      return null
     }
     await dbManager.migrateDatabase()
 
@@ -78,34 +78,6 @@ export class DatabaseManager {
     await this.pgClient.query('VACUUM FULL;')
   }
 
-  private async createNewDatabase() {
-    try {
-      const { fsBundle, wasmModule, vectorExtensionBundlePath } =
-        await this.loadPGliteResources()
-      this.pgClient = await PGlite.create({
-        fsBundle: fsBundle,
-        wasmModule: wasmModule,
-        extensions: {
-          vector: vectorExtensionBundlePath,
-        },
-      })
-      const db = drizzle(this.pgClient)
-      return db
-    } catch (error) {
-      console.log('createNewDatabase error', error)
-      if (
-        error instanceof Error &&
-        error.message.includes(
-          'Aborted(). Build with -sASSERTIONS for more info.',
-        )
-      ) {
-        // This error occurs when using an outdated Obsidian installer version
-        throw new PGLiteAbortedException()
-      }
-      throw error
-    }
-  }
-
   private async loadExistingDatabase(): Promise<PgliteDatabase | null> {
     const databaseFileExists = await this.app.vault.adapter.exists(this.dbPath)
     if (!databaseFileExists) {
@@ -126,7 +98,7 @@ export class DatabaseManager {
       })
       return drizzle(this.pgClient)
     } catch (error) {
-      console.log('loadExistingDatabase error', error)
+      console.error('loadExistingDatabase error', error)
       if (
         error instanceof Error &&
         error.message.includes(
@@ -136,8 +108,11 @@ export class DatabaseManager {
         // This error occurs when using an outdated Obsidian installer version
         throw new PGLiteAbortedException()
       }
-      // The archive cannot be read. It is left as it is.
-      return null
+      // The archive cannot be read. Leave it untouched on disk and report the failure.
+      const reason = error instanceof Error ? error.message : String(error)
+      throw new DatabaseException(
+        `Failed to open legacy database archive "${this.dbPath}": ${reason}`,
+      )
     }
   }
 
