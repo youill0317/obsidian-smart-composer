@@ -208,6 +208,149 @@ button.smtcmp-disclosure-trigger {
     flex-direction: column;
     gap: var(--size-4-1);
   }
+
+  .smtcmp-chat-message-dimmed {
+    opacity: 0.45;
+    transition: opacity 0.15s ease-in-out;
+  }
+}
+
+.smtcmp-user-message-bubble {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  background: var(--background-modifier-form-field);
+  border: var(--input-border-width) solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  padding: var(--size-4-2) var(--size-4-3);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  user-select: text;
+}
+
+.smtcmp-user-message-bubble-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+}
+
+.smtcmp-user-message-bubble-pills {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: var(--size-4-1);
+  flex: 1;
+  min-width: 0;
+}
+
+.smtcmp-user-message-bubble-body {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+}
+
+.smtcmp-user-message-bubble-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+  line-height: var(--line-height-normal);
+  user-select: text;
+}
+
+.smtcmp-user-message-bubble-paragraph {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.smtcmp-user-message-mention {
+  background-color: var(--tag-background);
+  color: var(--tag-color);
+  padding: 0 var(--size-2-1);
+  border-radius: var(--radius-s);
+  word-break: break-all;
+}
+
+.smtcmp-user-message-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-1);
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.15s ease-in-out;
+}
+
+.smtcmp-user-message-bubble:hover .smtcmp-user-message-actions,
+.smtcmp-user-message-bubble:focus-within .smtcmp-user-message-actions,
+.smtcmp-user-message-actions--visible {
+  opacity: 1;
+}
+
+.smtcmp-user-message-edit {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  -webkit-app-region: no-drag;
+  background: var(--background-modifier-form-field);
+  border: var(--input-border-width) solid var(--interactive-accent);
+  border-radius: var(--radius-s);
+  padding: var(--size-4-2) var(--size-4-3);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+}
+
+.smtcmp-user-message-edit-textarea {
+  -webkit-app-region: no-drag;
+  background: transparent;
+  color: var(--text-normal);
+  font-family: inherit;
+  font-size: var(--font-ui-small);
+  line-height: var(--line-height-normal);
+  outline: none;
+  min-height: 2.5em;
+  max-height: 200px;
+  overflow-y: auto;
+  padding: var(--size-2-1) 0;
+}
+
+.smtcmp-user-message-edit-warning {
+  border-left: 2px solid var(--text-warning);
+  background-color: color-mix(in srgb, var(--text-warning) 10%, transparent);
+  color: var(--text-normal);
+  font-size: var(--font-smallest);
+  padding: var(--size-2-2) var(--size-4-2);
+  border-radius: 0 var(--radius-s) var(--radius-s) 0;
+}
+
+.smtcmp-user-message-edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--size-4-2);
+}
+
+.smtcmp-user-message-edit-cancel {
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--background-modifier-hover);
+    color: var(--text-normal);
+  }
+}
+
+.smtcmp-user-message-edit-save {
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
 }
 
 .obsidian-default-textarea {

@@ -39,6 +39,7 @@ export type LexicalContentEditableProps = {
   onCreateImageMentionables?: (mentionables: MentionableImage[]) => void
   initialEditorState?: InitialEditorStateType
   autoFocus?: boolean
+  contentEditableClassName?: string
   ariaLabel?: string
   plugins?: {
     onEnter?: {
@@ -60,6 +61,7 @@ export default function LexicalContentEditable({
   onCreateImageMentionables,
   initialEditorState,
   autoFocus = false,
+  contentEditableClassName = 'obsidian-default-textarea',
   ariaLabel,
   plugins,
 }: LexicalContentEditableProps) {
@@ -109,7 +111,7 @@ export default function LexicalContentEditable({
       <RichTextPlugin
         contentEditable={
           <ContentEditable
-            className="obsidian-default-textarea"
+            className={contentEditableClassName}
             style={{
               background: 'transparent',
             }}

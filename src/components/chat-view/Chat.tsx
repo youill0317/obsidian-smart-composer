@@ -170,7 +170,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       : null,
   )
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
-  const [focusedMessageId, setFocusedMessageId] = useState<string | null>(null)
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [currentConversationId, setCurrentConversationId] =
     useState<string>(uuidv4())
   const [queryProgress, setQueryProgress] = useState<QueryProgressState>({
@@ -193,7 +193,16 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       return groupAssistantAndToolMessages(chatMessages)
     }, [chatMessages])
 
-  const chatUserInputRefs = useRef<Map<string, ChatUserInputRef>>(new Map())
+  const editingGroupIndex = useMemo(() => {
+    if (!editingMessageId) return -1
+    return groupedChatMessages.findIndex(
+      (messageOrGroup) =>
+        !Array.isArray(messageOrGroup) &&
+        messageOrGroup.id === editingMessageId,
+    )
+  }, [editingMessageId, groupedChatMessages])
+
+  const bottomComposerRef = useRef<ChatUserInputRef>(null)
   const chatMessagesRef = useRef<HTMLDivElement>(null)
 
   const { autoScrollToBottom, forceScrollToBottom } = useAutoScroll({
@@ -274,11 +283,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     // Sent attachments leave the input, as with a typed message. The current
     // file stays, as in a new input.
     onInputMentionablesSent: (sent) => {
-      chatUserInputRefs.current
-        .get(inputMessage.id)
-        ?.removeMentionables(
-          sent.filter((mentionable) => mentionable.type !== 'current-file'),
-        )
+      bottomComposerRef.current?.removeMentionables(
+        sent.filter((mentionable) => mentionable.type !== 'current-file'),
+      )
     },
     onQueryProgressChange: setQueryProgress,
     promptGenerator,
@@ -288,17 +295,6 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     autoScrollToBottom,
   })
   const { end: endLiveVoice } = liveVoice
-
-  const registerChatUserInputRef = (
-    id: string,
-    ref: ChatUserInputRef | null,
-  ) => {
-    if (ref) {
-      chatUserInputRefs.current.set(id, ref)
-    } else {
-      chatUserInputRefs.current.delete(id)
-    }
-  }
 
   const saveCurrentConversation = useCallback(async () => {
     if (latestChatMessagesRef.current.length > 0) {
@@ -357,10 +353,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       abortActiveStreams()
       currentConversationIdRef.current = conversationId
       setCurrentConversationId(conversationId)
+      setEditingMessageId(null)
       updateChatMessages(() => conversation)
       const newInputMessage = getNewInputMessage(app)
       setInputMessage(newInputMessage)
-      setFocusedMessageId(newInputMessage.id)
       setQueryProgress({
         type: 'idle',
       })
@@ -385,6 +381,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     const newConversationId = uuidv4()
     currentConversationIdRef.current = newConversationId
     setCurrentConversationId(newConversationId)
+    setEditingMessageId(null)
     updateChatMessages(() => [])
     const newInputMessage = getNewInputMessage(app)
     if (selectedBlock) {
@@ -401,7 +398,6 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       )
     }
     setInputMessage(newInputMessage)
-    setFocusedMessageId(newInputMessage.id)
     setQueryProgress({
       type: 'idle',
     })
@@ -812,11 +808,6 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   ])
 
   useEffect(() => {
-    setFocusedMessageId(inputMessage.id)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  useEffect(() => {
     const updateConversationAsync = async () => {
       try {
         if (chatMessages.length > 0) {
@@ -830,45 +821,25 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     updateConversationAsync()
   }, [currentConversationId, chatMessages, createOrUpdateConversation])
 
-  // Updates the currentFile of the focused message (input or chat history)
-  // This happens when active file changes or focused message changes
+  // Updates the currentFile of the bottom composer when the active file changes
   const handleActiveFileChange = useCallback(() => {
     const activeFile = app.workspace.getActiveFile()
     if (!activeFile) return
-    if (!focusedMessageId) return
 
     const mentionable: MentionableCurrentFile = {
       type: 'current-file',
       file: activeFile,
     }
-    const withActiveFile = (message: ChatUserMessage): ChatUserMessage => ({
-      ...message,
+    setInputMessage((prevInputMessage) => ({
+      ...prevInputMessage,
       mentionables: [
         mentionable,
-        ...message.mentionables.filter(
-          (mentionable) => mentionable.type !== 'current-file',
+        ...prevInputMessage.mentionables.filter(
+          (m) => m.type !== 'current-file',
         ),
       ],
-    })
-
-    // The input also follows while an earlier message has the focus, unless the
-    // mention was removed from it.
-    setInputMessage((prevInputMessage) =>
-      prevInputMessage.id === focusedMessageId ||
-      prevInputMessage.mentionables.some((m) => m.type === 'current-file')
-        ? withActiveFile(prevInputMessage)
-        : prevInputMessage,
-    )
-    if (inputMessage.id !== focusedMessageId) {
-      updateChatMessages((prevChatHistory) =>
-        prevChatHistory.map((message) =>
-          message.id === focusedMessageId && message.role === 'user'
-            ? withActiveFile(message)
-            : message,
-        ),
-      )
-    }
-  }, [app.workspace, focusedMessageId, inputMessage.id, updateChatMessages])
+    }))
+  }, [app.workspace])
 
   useEffect(() => {
     app.workspace.on('active-leaf-change', handleActiveFileChange)
@@ -888,57 +859,29 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         ...selectedBlock,
       }
 
-      setAddedBlockKey(getMentionableKey(serializeMentionable(mentionable)))
+      const mentionableKey = getMentionableKey(
+        serializeMentionable(mentionable),
+      )
+      setAddedBlockKey(mentionableKey)
 
-      if (focusedMessageId === inputMessage.id) {
-        setInputMessage((prevInputMessage) => {
-          const mentionableKey = getMentionableKey(
-            serializeMentionable(mentionable),
+      setInputMessage((prevInputMessage) => {
+        // Check if mentionable already exists
+        if (
+          prevInputMessage.mentionables.some(
+            (m) =>
+              getMentionableKey(serializeMentionable(m)) === mentionableKey,
           )
-          // Check if mentionable already exists
-          if (
-            prevInputMessage.mentionables.some(
-              (m) =>
-                getMentionableKey(serializeMentionable(m)) === mentionableKey,
-            )
-          ) {
-            return prevInputMessage
-          }
-          return {
-            ...prevInputMessage,
-            mentionables: [...prevInputMessage.mentionables, mentionable],
-          }
-        })
-      } else {
-        updateChatMessages((prevChatHistory) =>
-          prevChatHistory.map((message) => {
-            if (message.id === focusedMessageId && message.role === 'user') {
-              const mentionableKey = getMentionableKey(
-                serializeMentionable(mentionable),
-              )
-              // Check if mentionable already exists
-              if (
-                message.mentionables.some(
-                  (m) =>
-                    getMentionableKey(serializeMentionable(m)) ===
-                    mentionableKey,
-                )
-              ) {
-                return message
-              }
-              return {
-                ...message,
-                mentionables: [...message.mentionables, mentionable],
-              }
-            }
-            return message
-          }),
-        )
-      }
+        ) {
+          return prevInputMessage
+        }
+        return {
+          ...prevInputMessage,
+          mentionables: [...prevInputMessage.mentionables, mentionable],
+        }
+      })
     },
     focusMessage: () => {
-      if (!focusedMessageId) return
-      chatUserInputRefs.current.get(focusedMessageId)?.focus()
+      bottomComposerRef.current?.focus()
     },
   }))
 
@@ -993,51 +936,35 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       </div>
       <div className="smtcmp-chat-messages-container">
         <div className="smtcmp-chat-messages" ref={chatMessagesRef}>
-          {groupedChatMessages.map((messageOrGroup, index) =>
-            !Array.isArray(messageOrGroup) ? (
+          {groupedChatMessages.map((messageOrGroup, index) => {
+            const isDimmed =
+              editingGroupIndex !== -1 && index > editingGroupIndex
+            const item = !Array.isArray(messageOrGroup) ? (
               <UserMessageItem
                 key={messageOrGroup.id}
                 message={messageOrGroup}
-                chatUserInputRef={(ref) =>
-                  registerChatUserInputRef(messageOrGroup.id, ref)
-                }
-                onInputChange={(content) => {
-                  updateChatMessages((prevChatHistory) =>
-                    prevChatHistory.map((msg) =>
-                      msg.role === 'user' && msg.id === messageOrGroup.id
-                        ? {
-                            ...msg,
-                            content,
-                          }
-                        : msg,
-                    ),
-                  )
+                isEditing={editingMessageId === messageOrGroup.id}
+                hasLaterMessages={index < groupedChatMessages.length - 1}
+                onEditStart={() => {
+                  setEditingMessageId(messageOrGroup.id)
                 }}
-                onSubmit={(content, useVaultSearch) => {
+                onEditCancel={() => {
+                  setEditingMessageId(null)
+                }}
+                onEditSave={(content, mentionables) => {
                   if (editorStateToPlainText(content).trim() === '') return
+                  setEditingMessageId(null)
                   handleUserMessageSubmit(
                     {
                       role: 'user',
-                      content: content,
+                      content,
                       promptContent: null,
                       id: messageOrGroup.id,
-                      mentionables: messageOrGroup.mentionables,
+                      mentionables,
                     },
-                    useVaultSearch,
+                    false,
                   )
-                  chatUserInputRefs.current.get(inputMessage.id)?.focus()
-                }}
-                onFocus={() => {
-                  setFocusedMessageId(messageOrGroup.id)
-                }}
-                onMentionablesChange={(mentionables) => {
-                  updateChatMessages((prevChatHistory) =>
-                    prevChatHistory.map((msg) =>
-                      msg.id === messageOrGroup.id
-                        ? { ...msg, mentionables }
-                        : msg,
-                    ),
-                  )
+                  bottomComposerRef.current?.focus()
                 }}
               />
             ) : (
@@ -1072,8 +999,19 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                     : undefined
                 }
               />
-            ),
-          )}
+            )
+
+            return isDimmed ? (
+              <div
+                key={`dimmed-${!Array.isArray(messageOrGroup) ? messageOrGroup.id : (messageOrGroup.at(0)?.id ?? index)}`}
+                className="smtcmp-chat-message-dimmed"
+              >
+                {item}
+              </div>
+            ) : (
+              item
+            )
+          })}
           <QueryProgress
             state={queryProgress}
             onOpenSettings={() => {
@@ -1142,7 +1080,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       {liveVoice.isActive && <LiveVoicePanel {...liveVoice.panelProps} />}
       <ChatUserInput
         key={inputMessage.id} // this is needed to clear the editor when the user submits a new message
-        ref={(ref) => registerChatUserInputRef(inputMessage.id, ref)}
+        ref={bottomComposerRef}
         initialSerializedEditorState={inputMessage.content}
         onChange={(content) => {
           setInputMessage((prevInputMessage) => ({
@@ -1153,11 +1091,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         onSubmit={(content, useVaultSearch) => {
           if (editorStateToPlainText(content).trim() === '') return
           if (conversationLoadRef.current) return
+          setEditingMessageId(null)
           handleUserMessageSubmit({ ...inputMessage, content }, useVaultSearch)
           setInputMessage(getNewInputMessage(app))
-        }}
-        onFocus={() => {
-          setFocusedMessageId(inputMessage.id)
         }}
         mentionables={inputMessage.mentionables}
         setMentionables={(mentionables) => {
