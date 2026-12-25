@@ -1,4 +1,4 @@
-import * as childProcess from 'child_process'
+import childProcess from 'child_process'
 import { EventEmitter } from 'events'
 
 import { CliExecution } from '../../types/cli.types'
