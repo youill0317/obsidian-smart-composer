@@ -1,6 +1,6 @@
-import React, { useCallback, useMemo } from 'react'
+import { memo, useCallback, useMemo } from 'react'
 
-import { ChatAssistantMessage, ChatMessage } from '../../types/chat'
+import { ChatAssistantMessage } from '../../types/chat'
 import {
   ParsedTagContent,
   isReferenceBlock,
@@ -13,16 +13,15 @@ import MarkdownReferenceBlock from './MarkdownReferenceBlock'
 import { ObsidianMarkdown } from './ObsidianMarkdown'
 
 export type ApplyBlockRequest = {
+  messageId: string
   blockId: string
   blockToApply: string
   filename?: string
-  chatMessages: ChatMessage[]
 }
 
 export default function AssistantMessageContent({
   messageId,
   content,
-  contextMessages,
   handleApply,
   onCancelApply,
   applyingBlockId,
@@ -30,7 +29,6 @@ export default function AssistantMessageContent({
 }: {
   messageId: string
   content: ChatAssistantMessage['content']
-  contextMessages: ChatMessage[]
   handleApply: (request: ApplyBlockRequest) => void
   onCancelApply: () => void
   applyingBlockId: string | null
@@ -39,13 +37,13 @@ export default function AssistantMessageContent({
   const onApply = useCallback(
     (blockId: string, blockToApply: string, filename?: string) => {
       handleApply({
+        messageId,
         blockId,
         blockToApply,
         filename,
-        chatMessages: contextMessages,
       })
     },
-    [handleApply, contextMessages],
+    [handleApply, messageId],
   )
 
   return (
@@ -61,7 +59,7 @@ export default function AssistantMessageContent({
   )
 }
 
-const AssistantTextRenderer = React.memo(function AssistantTextRenderer({
+const AssistantTextRenderer = memo(function AssistantTextRenderer({
   messageId,
   onApply,
   onCancelApply,
