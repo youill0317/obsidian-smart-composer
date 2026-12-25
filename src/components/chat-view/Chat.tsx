@@ -1,3 +1,4 @@
+import { SerializedEditorState } from 'lexical'
 import { Book, CircleStop, Download, History, Plus } from 'lucide-react'
 import { App, Notice, apiVersion } from 'obsidian'
 import {
@@ -27,6 +28,7 @@ import {
   ChatUserMessage,
 } from '../../types/chat'
 import {
+  Mentionable,
   MentionableBlock,
   MentionableBlockData,
   MentionableCurrentFile,
@@ -45,7 +47,10 @@ import {
   getLastRequestMessage,
   mergeCompiledMessages,
 } from '../../utils/chat/merge-response-messages'
-import { groupAssistantAndToolMessages } from '../../utils/chat/message-groups'
+import {
+  getContextMessagesForMessage,
+  groupAssistantAndToolMessages,
+} from '../../utils/chat/message-groups'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
 import { isToolCallFinished } from '../../utils/chat/tool-calls'
 import {
@@ -190,10 +195,18 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   // Set while a conversation loads, so it also tells whether a load is in
   // progress. Each load sets its own object, and an older load is dropped.
   const conversationLoadRef = useRef<object | null>(null)
+  const previousGroupedChatMessagesRef = useRef<
+    (ChatUserMessage | AssistantToolMessageGroup)[]
+  >([])
 
   const groupedChatMessages: (ChatUserMessage | AssistantToolMessageGroup)[] =
     useMemo(() => {
-      return groupAssistantAndToolMessages(chatMessages)
+      const nextGroups = groupAssistantAndToolMessages(
+        chatMessages,
+        previousGroupedChatMessagesRef.current,
+      )
+      previousGroupedChatMessagesRef.current = nextGroups
+      return nextGroups
     }, [chatMessages])
 
   const editingGroupIndex = useMemo(() => {
@@ -592,10 +605,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   const handleApply = useCallback(
     async ({
+      messageId,
       blockId,
       blockToApply,
       filename,
-      chatMessages,
     }: ApplyBlockRequest) => {
       setInlineError(null)
       cancelActiveApply()
@@ -631,11 +644,16 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           setSettings,
         })
 
+        const contextMessages = getContextMessagesForMessage(
+          latestChatMessagesRef.current,
+          messageId,
+        )
+
         const applyResult = await applyChangesToFile({
           blockToApply,
           currentFile: targetFile,
           currentFileContent: originalContent,
-          chatMessages,
+          chatMessages: contextMessages,
           providerClient,
           model,
           signal: controller.signal,
@@ -702,10 +720,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             kind: 'apply',
             classified: sanitizeClassifiedError(classified),
             retryPayload: {
+              messageId,
               blockId,
               blockToApply,
               filename,
-              chatMessages,
             },
           })
           requestAnimationFrame(() => {
@@ -751,8 +769,48 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     }
   }
 
-  const handleRegenerate = (group: AssistantToolMessageGroup) => {
-    if (submitChatMutation.isPending) return
+  const liveVoiceRef = useRef(liveVoice)
+  liveVoiceRef.current = liveVoice
+  const submitChatMutateRef = useRef(submitChatMutation.mutate)
+  submitChatMutateRef.current = submitChatMutation.mutate
+  const isSubmitPendingRef = useRef(submitChatMutation.isPending)
+  isSubmitPendingRef.current = submitChatMutation.isPending
+  const handleUserMessageSubmitRef = useRef(handleUserMessageSubmit)
+  handleUserMessageSubmitRef.current = handleUserMessageSubmit
+
+  const handleUserMessageEditStart = useCallback((messageId: string) => {
+    setEditingMessageId(messageId)
+  }, [])
+
+  const handleUserMessageEditCancel = useCallback(() => {
+    setEditingMessageId(null)
+  }, [])
+
+  const handleUserMessageEditSave = useCallback(
+    (
+      messageId: string,
+      content: SerializedEditorState,
+      mentionables: Mentionable[],
+    ) => {
+      if (editorStateToPlainText(content).trim() === '') return
+      setEditingMessageId(null)
+      void handleUserMessageSubmitRef.current(
+        {
+          role: 'user',
+          content,
+          promptContent: null,
+          id: messageId,
+          mentionables,
+        },
+        false,
+      )
+      bottomComposerRef.current?.focus()
+    },
+    [],
+  )
+
+  const handleRegenerate = useCallback((group: AssistantToolMessageGroup) => {
+    if (isSubmitPendingRef.current) return
     const firstGroupMessage = group[0]
     if (!firstGroupMessage) return
 
@@ -772,53 +830,55 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     }
     if (!precedingUserMessage) return
 
-    void handleUserMessageSubmit({
+    void handleUserMessageSubmitRef.current({
       ...precedingUserMessage,
       promptContent: null,
     })
-  }
+  }, [])
 
-  const handleToolCallUpdate: ToolCallUpdateHandler = (
-    messageId,
-    toolCallId,
-    response,
-  ) => {
-    const messages = latestChatMessagesRef.current
-    const message = messages.find(
-      (m): m is ChatToolMessage => m.id === messageId && m.role === 'tool',
-    )
-    const toolCall = message?.toolCalls.find((t) => t.request.id === toolCallId)
-    // The result of a stopped call comes late, maybe into another conversation.
-    if (!message || !toolCall || isToolCallFinished(toolCall.response)) return
+  const handleToolCallUpdate: ToolCallUpdateHandler = useCallback(
+    (messageId, toolCallId, response) => {
+      const messages = latestChatMessagesRef.current
+      const message = messages.find(
+        (m): m is ChatToolMessage => m.id === messageId && m.role === 'tool',
+      )
+      const toolCall = message?.toolCalls.find(
+        (t) => t.request.id === toolCallId,
+      )
+      // The result of a stopped call comes late, maybe into another conversation.
+      if (!message || !toolCall || isToolCallFinished(toolCall.response)) return
 
-    const updatedMessage: ChatToolMessage = {
-      ...message,
-      toolCalls: message.toolCalls.map((t) =>
-        t === toolCall ? { ...t, response } : t,
-      ),
-    }
-    updateChatMessages((prev) =>
-      prev.map((m) => (m === message ? updatedMessage : m)),
-    )
+      const updatedMessage: ChatToolMessage = {
+        ...message,
+        toolCalls: message.toolCalls.map((t) =>
+          t === toolCall ? { ...t, response } : t,
+        ),
+      }
+      updateChatMessages((prev) =>
+        prev.map((m) => (m === message ? updatedMessage : m)),
+      )
 
-    // A response that is still being generated goes on from these calls.
-    if (isResponding()) return
-    // Resume the chat automatically if the request ends with this tool message
-    // and all tool calls have completed. Live voice follows its own requests.
-    const continuation = getContinuation(
-      latestChatMessagesRef.current,
-      messageId,
-    )
-    if (liveVoice.handleToolMessage(updatedMessage, continuation)) return
-    if (!continuation) return
-    submitChatMutation.mutate({
-      chatMessages: continuation,
-      conversationId: currentConversationIdRef.current,
-    })
-    requestAnimationFrame(() => {
-      forceScrollToBottom()
-    })
-  }
+      // A response that is still being generated goes on from these calls.
+      if (isResponding()) return
+      // Resume the chat automatically if the request ends with this tool message
+      // and all tool calls have completed. Live voice follows its own requests.
+      const continuation = getContinuation(
+        latestChatMessagesRef.current,
+        messageId,
+      )
+      if (liveVoiceRef.current.handleToolMessage(updatedMessage, continuation))
+        return
+      if (!continuation) return
+      submitChatMutateRef.current({
+        chatMessages: continuation,
+        conversationId: currentConversationIdRef.current,
+      })
+      requestAnimationFrame(() => {
+        forceScrollToBottom()
+      })
+    },
+    [forceScrollToBottom, isResponding, updateChatMessages],
+  )
 
   // What the chat model answers. Live voice turns after it are answered by the
   // voice.
@@ -1018,90 +1078,73 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       </div>
       <div className="smtcmp-chat-messages-container">
         <div className="smtcmp-chat-messages" ref={chatMessagesRef}>
-          {groupedChatMessages.map((messageOrGroup, index) => {
-            const isDimmed =
-              editingGroupIndex !== -1 && index > editingGroupIndex
-            const item = !Array.isArray(messageOrGroup) ? (
-              <UserMessageItem
-                key={messageOrGroup.id}
-                message={messageOrGroup}
-                isEditing={editingMessageId === messageOrGroup.id}
-                hasLaterMessages={index < groupedChatMessages.length - 1}
-                onEditStart={() => {
-                  setEditingMessageId(messageOrGroup.id)
-                }}
-                onEditCancel={() => {
-                  setEditingMessageId(null)
-                }}
-                onEditSave={(content, mentionables) => {
-                  if (editorStateToPlainText(content).trim() === '') return
-                  setEditingMessageId(null)
-                  handleUserMessageSubmit(
-                    {
-                      role: 'user',
-                      content,
-                      promptContent: null,
-                      id: messageOrGroup.id,
-                      mentionables,
-                    },
-                    false,
-                  )
-                  bottomComposerRef.current?.focus()
-                }}
-              />
-            ) : (
-              <AssistantToolMessageGroupItem
-                key={messageOrGroup.at(0)?.id}
-                messages={messageOrGroup}
-                contextMessages={groupedChatMessages
-                  .slice(0, index + 1)
-                  .flatMap((messageOrGroup): ChatMessage[] =>
-                    !Array.isArray(messageOrGroup)
-                      ? [messageOrGroup]
-                      : messageOrGroup,
-                  )}
-                conversationId={currentConversationId}
-                applyingBlockId={applyingBlockId}
-                applyCharsReceived={
-                  applyingBlockId !== null &&
-                  messageOrGroup.some((message) =>
-                    applyingBlockId.startsWith(`${message.id}:`),
-                  )
-                    ? applyCharsReceived
-                    : undefined
-                }
-                onApply={handleApply}
-                onCancelApply={cancelActiveApply}
-                onToolCallUpdate={handleToolCallUpdate}
-                onRegenerate={() => handleRegenerate(messageOrGroup)}
-                isRegenerateDisabled={
-                  submitChatMutation.isPending ||
-                  !groupedChatMessages
-                    .slice(0, index)
-                    .some((item) => !Array.isArray(item))
-                }
-                streamStartedAt={
-                  submitChatMutation.isPending &&
-                  messageOrGroup.some(
-                    (message) => message === lastRequestMessage,
-                  )
-                    ? submitChatMutation.submittedAt
-                    : undefined
-                }
-              />
-            )
+          {(() => {
+            let hasSeenUserMessage = false
+            return groupedChatMessages.map((messageOrGroup, index) => {
+              const isDimmed =
+                editingGroupIndex !== -1 && index > editingGroupIndex
+              const isUserMessage = !Array.isArray(messageOrGroup)
+              const hasPrecedingUserMessage = hasSeenUserMessage
+              if (isUserMessage) {
+                hasSeenUserMessage = true
+              }
 
-            return isDimmed ? (
-              <div
-                key={`dimmed-${!Array.isArray(messageOrGroup) ? messageOrGroup.id : (messageOrGroup.at(0)?.id ?? index)}`}
-                className="smtcmp-chat-message-dimmed"
-              >
-                {item}
-              </div>
-            ) : (
-              item
-            )
-          })}
+              const isApplyingInGroup =
+                !isUserMessage &&
+                applyingBlockId !== null &&
+                messageOrGroup.some((message) =>
+                  applyingBlockId.startsWith(`${message.id}:`),
+                )
+
+              const item = isUserMessage ? (
+                <UserMessageItem
+                  key={messageOrGroup.id}
+                  message={messageOrGroup}
+                  isEditing={editingMessageId === messageOrGroup.id}
+                  hasLaterMessages={index < groupedChatMessages.length - 1}
+                  onEditStart={handleUserMessageEditStart}
+                  onEditCancel={handleUserMessageEditCancel}
+                  onEditSave={handleUserMessageEditSave}
+                />
+              ) : (
+                <AssistantToolMessageGroupItem
+                  key={messageOrGroup.at(0)?.id}
+                  messages={messageOrGroup}
+                  conversationId={currentConversationId}
+                  applyingBlockId={isApplyingInGroup ? applyingBlockId : null}
+                  applyCharsReceived={
+                    isApplyingInGroup ? applyCharsReceived : undefined
+                  }
+                  onApply={handleApply}
+                  onCancelApply={cancelActiveApply}
+                  onToolCallUpdate={handleToolCallUpdate}
+                  onRegenerate={handleRegenerate}
+                  isRegenerateDisabled={
+                    submitChatMutation.isPending || !hasPrecedingUserMessage
+                  }
+                  streamStartedAt={
+                    submitChatMutation.isPending &&
+                    messageOrGroup.some(
+                      (message) => message === lastRequestMessage,
+                    )
+                      ? submitChatMutation.submittedAt
+                      : undefined
+                  }
+                />
+              )
+
+              return isDimmed ? (
+                <div
+                  key={`dimmed-${isUserMessage ? messageOrGroup.id : (messageOrGroup.at(0)?.id ?? index)}`}
+                  className="smtcmp-chat-message-dimmed"
+                >
+                  {item}
+                </div>
+              ) : (
+                item
+              )
+            })
+          })()}
           <QueryProgress
             state={queryProgress}
             onOpenSettings={() => {
