@@ -81,22 +81,7 @@ export class AnthropicProvider extends BaseLLMProvider<
     request: LLMRequestNonStreaming,
     options?: LLMOptions,
   ): Promise<LLMResponseNonStreaming> {
-    if (model.providerType !== 'anthropic') {
-      throw new Error('Model is not a Anthropic model')
-    }
-
-    if (!this.client.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
-
-    const { body } = AnthropicProvider.buildRequest(
-      model,
-      request,
-      await this.getMaxTokens(model, request, options),
-      false,
-    )
+    const { body } = await this.prepareRequest(model, request, options, false)
 
     try {
       // Streamed even here: the SDK rejects non-streaming requests whose
@@ -107,42 +92,7 @@ export class AnthropicProvider extends BaseLLMProvider<
 
       return AnthropicProvider.parseNonStreamingResponse(response)
     } catch (error) {
-      if (error instanceof Anthropic.AuthenticationError) {
-        // Anthropic's CORS Policy Change (March 2025)
-        // Issue: https://github.com/glowingjade/obsidian-smart-composer/issues/286
-        //
-        // Anthropic recently changed their CORS policy for new individual accounts:
-        // - New individual accounts now have CORS restrictions by default
-        // - The error occurs even with valid API keys and anthropic-dangerous-direct-browser-access: true
-        // - The error message contains "CORS requests are not allowed for this Organization"
-        //
-        // Solution: Users need to create an organization in their Anthropic account
-        if (
-          error.message.includes(
-            'CORS requests are not allowed for this Organization',
-          )
-        ) {
-          throw new LLMAPIKeyInvalidException(
-            `Provider ${this.provider.id} is experiencing a CORS issue. This is a known issue with new individual Anthropic accounts.
-
-To resolve this issue:
-
-1. Go to https://console.anthropic.com/settings/organization
-2. Create a new organization
-3. Your API key should work properly after creating an organization
-
-For more information, please refer to the following issue:
-https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
-            error,
-          )
-        }
-        throw new LLMAPIKeyInvalidException(
-          `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
-          error,
-        )
-      }
-
-      throw error
+      this.handleRequestError(error)
     }
   }
 
@@ -151,20 +101,10 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
     request: LLMRequestStreaming,
     options?: LLMOptions,
   ): Promise<AsyncIterable<LLMResponseStreaming>> {
-    if (model.providerType !== 'anthropic') {
-      throw new Error('Model is not a Anthropic model')
-    }
-
-    if (!this.client.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
-
-    const { body, headers } = AnthropicProvider.buildRequest(
+    const { body, headers } = await this.prepareRequest(
       model,
       request,
-      await this.getMaxTokens(model, request, options),
+      options,
       true,
     )
 
@@ -176,23 +116,55 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
 
       return AnthropicProvider.streamResponseGenerator(stream)
     } catch (error) {
-      if (error instanceof Anthropic.AuthenticationError) {
-        // Anthropic's CORS Policy Change (March 2025)
-        // Issue: https://github.com/glowingjade/obsidian-smart-composer/issues/286
-        //
-        // Anthropic recently changed their CORS policy for new individual accounts:
-        // - New individual accounts now have CORS restrictions by default
-        // - The error occurs even with valid API keys and anthropic-dangerous-direct-browser-access: true
-        // - The error message contains "CORS requests are not allowed for this Organization"
-        //
-        // Solution: Users need to create an organization in their Anthropic account
-        if (
-          error.message.includes(
-            'CORS requests are not allowed for this Organization',
-          )
-        ) {
-          throw new LLMAPIKeyInvalidException(
-            `Provider ${this.provider.id} is experiencing a CORS issue. This is a known issue with new individual Anthropic accounts.
+      this.handleRequestError(error)
+    }
+  }
+
+  private async prepareRequest(
+    model: ChatModel,
+    request: LLMRequest,
+    options: LLMOptions | undefined,
+    compaction: boolean,
+  ): Promise<{
+    body: MessageCreateParamsBase
+    headers?: Record<string, string>
+  }> {
+    if (model.providerType !== 'anthropic') {
+      throw new Error('Model is not a Anthropic model')
+    }
+
+    if (!this.client.apiKey) {
+      throw new LLMAPIKeyNotSetException(
+        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
+      )
+    }
+
+    return AnthropicProvider.buildRequest(
+      model,
+      request,
+      await this.getMaxTokens(model, request, options),
+      compaction,
+    )
+  }
+
+  private handleRequestError(error: unknown): never {
+    if (error instanceof Anthropic.AuthenticationError) {
+      // Anthropic's CORS Policy Change (March 2025)
+      // Issue: https://github.com/glowingjade/obsidian-smart-composer/issues/286
+      //
+      // Anthropic recently changed their CORS policy for new individual accounts:
+      // - New individual accounts now have CORS restrictions by default
+      // - The error occurs even with valid API keys and anthropic-dangerous-direct-browser-access: true
+      // - The error message contains "CORS requests are not allowed for this Organization"
+      //
+      // Solution: Users need to create an organization in their Anthropic account
+      if (
+        error.message.includes(
+          'CORS requests are not allowed for this Organization',
+        )
+      ) {
+        throw new LLMAPIKeyInvalidException(
+          `Provider ${this.provider.id} is experiencing a CORS issue. This is a known issue with new individual Anthropic accounts.
 
 To resolve this issue:
 
@@ -202,17 +174,16 @@ To resolve this issue:
 
 For more information, please refer to the following issue:
 https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
-            error,
-          )
-        }
-        throw new LLMAPIKeyInvalidException(
-          `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
           error,
         )
       }
-
-      throw error
+      throw new LLMAPIKeyInvalidException(
+        `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+        error,
+      )
     }
+
+    throw error
   }
 
   // Only conversation requests are compacted: a one-shot request needs its
