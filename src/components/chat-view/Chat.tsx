@@ -68,6 +68,11 @@ import { ApplyBlockRequest } from './AssistantMessageContent'
 import AssistantToolMessageGroupItem from './AssistantToolMessageGroupItem'
 import ChatUserInput, { ChatUserInputRef } from './chat-input/ChatUserInput'
 import { editorStateToPlainText } from './chat-input/utils/editor-state-to-plain-text'
+import {
+  clearConversationDraft,
+  restoreConversationDraft,
+  saveConversationDraft,
+} from './chatDrafts'
 import ChatErrorCard from './ChatErrorCard'
 import { ChatListDropdown } from './ChatListDropdown'
 import { LiveVoicePanel } from './LiveVoicePanel'
@@ -184,9 +189,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     useVaultSearch?: boolean
   } | null>(null)
   const [inlineError, setInlineError] = useState<InlineChatError | null>(null)
-  // The state React last rendered can lag behind these two.
+  // The state React last rendered can lag behind these refs.
   const latestChatMessagesRef = useRef(chatMessages)
+  const latestInputMessageRef = useRef(inputMessage)
   const currentConversationIdRef = useRef(currentConversationId)
+  const draftsByConversationIdRef = useRef<Map<string, ChatUserMessage>>(
+    new Map(),
+  )
   // Set while a conversation loads, so it also tells whether a load is in
   // progress. Each load sets its own object, and an older load is dropped.
   const conversationLoadRef = useRef<object | null>(null)
@@ -216,6 +225,20 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     (updater: (messages: ChatMessage[]) => ChatMessage[]) => {
       latestChatMessagesRef.current = updater(latestChatMessagesRef.current)
       setChatMessages(latestChatMessagesRef.current)
+    },
+    [],
+  )
+
+  const updateInputMessage = useCallback(
+    (
+      updater: ChatUserMessage | ((prev: ChatUserMessage) => ChatUserMessage),
+    ) => {
+      const next =
+        typeof updater === 'function'
+          ? updater(latestInputMessageRef.current)
+          : updater
+      latestInputMessageRef.current = next
+      setInputMessage(next)
     },
     [],
   )
@@ -376,7 +399,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     }
   }, [cancelActiveApply, endLiveVoice, saveCurrentConversation])
 
-  const handleLoadConversation = async (conversationId: string) => {
+  const handleLoadConversation = async (
+    conversationId: string,
+    options?: { skipSaveCurrentDraft?: boolean },
+  ) => {
     const load = {}
     conversationLoadRef.current = load
     try {
@@ -398,12 +424,23 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       // Drop anything started for the previous conversation during the load.
       cancelActiveApply()
       abortActiveStreams()
+      if (!options?.skipSaveCurrentDraft) {
+        saveConversationDraft(
+          draftsByConversationIdRef.current,
+          currentConversationIdRef.current,
+          latestInputMessageRef.current,
+        )
+      }
       currentConversationIdRef.current = conversationId
       setCurrentConversationId(conversationId)
       setEditingMessageId(null)
       updateChatMessages(() => conversation)
-      const newInputMessage = getNewInputMessage(app)
-      setInputMessage(newInputMessage)
+      const restoredInputMessage = restoreConversationDraft(
+        draftsByConversationIdRef.current,
+        conversationId,
+        () => getNewInputMessage(app),
+      )
+      updateInputMessage(restoredInputMessage)
       setQueryProgress({
         type: 'idle',
       })
@@ -419,12 +456,22 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     }
   }
 
-  const handleNewChat = (selectedBlock?: MentionableBlockData) => {
+  const handleNewChat = (
+    selectedBlock?: MentionableBlockData,
+    options?: { skipSaveCurrentDraft?: boolean },
+  ) => {
     conversationLoadRef.current = null
     cancelActiveApply()
     endLiveVoice()
     abortActiveStreams()
     saveCurrentConversation().catch(notifySaveError)
+    if (!options?.skipSaveCurrentDraft) {
+      saveConversationDraft(
+        draftsByConversationIdRef.current,
+        currentConversationIdRef.current,
+        latestInputMessageRef.current,
+      )
+    }
     const newConversationId = uuidv4()
     currentConversationIdRef.current = newConversationId
     setCurrentConversationId(newConversationId)
@@ -444,7 +491,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         getMentionableKey(serializeMentionable(mentionableBlock)),
       )
     }
-    setInputMessage(newInputMessage)
+    updateInputMessage(newInputMessage)
     setQueryProgress({
       type: 'idle',
     })
@@ -884,7 +931,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       type: 'current-file',
       file: activeFile,
     }
-    setInputMessage((prevInputMessage) => ({
+    updateInputMessage((prevInputMessage) => ({
       ...prevInputMessage,
       mentionables: [
         mentionable,
@@ -893,7 +940,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         ),
       ],
     }))
-  }, [app.workspace])
+  }, [app.workspace, updateInputMessage])
 
   useEffect(() => {
     app.workspace.on('active-leaf-change', handleActiveFileChange)
@@ -918,7 +965,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       )
       setAddedBlockKey(mentionableKey)
 
-      setInputMessage((prevInputMessage) => {
+      updateInputMessage((prevInputMessage) => {
         // Check if mentionable already exists
         if (
           prevInputMessage.mentionables.some(
@@ -981,14 +1028,20 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
               if (!confirmed) return false
 
               await deleteConversation(conversationId)
-              if (conversationId === currentConversationId) {
+              clearConversationDraft(
+                draftsByConversationIdRef.current,
+                conversationId,
+              )
+              if (conversationId === currentConversationIdRef.current) {
                 const nextConversation = chatList.find(
                   (chat) => chat.id !== conversationId,
                 )
                 if (nextConversation) {
-                  void handleLoadConversation(nextConversation.id)
+                  void handleLoadConversation(nextConversation.id, {
+                    skipSaveCurrentDraft: true,
+                  })
                 } else {
-                  handleNewChat()
+                  handleNewChat(undefined, { skipSaveCurrentDraft: true })
                 }
               }
               return true
@@ -1173,7 +1226,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         ref={bottomComposerRef}
         initialSerializedEditorState={inputMessage.content}
         onChange={(content) => {
-          setInputMessage((prevInputMessage) => ({
+          updateInputMessage((prevInputMessage) => ({
             ...prevInputMessage,
             content,
           }))
@@ -1182,12 +1235,19 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           if (editorStateToPlainText(content).trim() === '') return
           if (conversationLoadRef.current) return
           setEditingMessageId(null)
-          handleUserMessageSubmit({ ...inputMessage, content }, useVaultSearch)
-          setInputMessage(getNewInputMessage(app))
+          clearConversationDraft(
+            draftsByConversationIdRef.current,
+            currentConversationIdRef.current,
+          )
+          handleUserMessageSubmit(
+            { ...latestInputMessageRef.current, content },
+            useVaultSearch,
+          )
+          updateInputMessage(getNewInputMessage(app))
         }}
         mentionables={inputMessage.mentionables}
         setMentionables={(mentionables) => {
-          setInputMessage((prevInputMessage) => ({
+          updateInputMessage((prevInputMessage) => ({
             ...prevInputMessage,
             mentionables,
           }))
