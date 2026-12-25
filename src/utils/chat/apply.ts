@@ -229,6 +229,7 @@ export const applyChangesToFile = async ({
   providerClient,
   model,
   signal,
+  onProgress,
 }: {
   blockToApply: string
   currentFile: TFile
@@ -237,6 +238,7 @@ export const applyChangesToFile = async ({
   providerClient: BaseLLMProvider<LLMProvider>
   model: ChatModel
   signal?: AbortSignal
+  onProgress?: (charsReceived: number) => void
 }): Promise<ApplyChangesResult | null> => {
   const requestMessages: RequestMessage[] = [
     {
@@ -254,23 +256,65 @@ export const applyChangesToFile = async ({
     },
   ]
 
-  const response = await providerClient.generateResponse(
-    model,
-    {
-      model: model.model,
-      messages: requestMessages,
-      stream: false,
-    },
-    signal ? { signal } : undefined,
-  )
+  let responseContent = ''
+  let finishReason: string | null = null
 
-  const choice = response.choices[0]
-  const responseContent = choice?.message.content
+  if (typeof providerClient.streamResponse === 'function') {
+    if (signal?.aborted) {
+      const abortError = new Error('Apply aborted')
+      abortError.name = 'AbortError'
+      throw abortError
+    }
+
+    const stream = await providerClient.streamResponse(
+      model,
+      {
+        model: model.model,
+        messages: requestMessages,
+        stream: true,
+      },
+      signal ? { signal } : undefined,
+    )
+
+    for await (const chunk of stream) {
+      if (signal?.aborted) {
+        const abortError = new Error('Apply aborted')
+        abortError.name = 'AbortError'
+        throw abortError
+      }
+      const choice = chunk.choices[0]
+      const deltaContent = choice?.delta?.content
+      if (deltaContent) {
+        responseContent += deltaContent
+        onProgress?.(responseContent.length)
+      }
+      if (choice?.finish_reason) {
+        finishReason = choice.finish_reason
+      }
+    }
+  } else {
+    const response = await providerClient.generateResponse(
+      model,
+      {
+        model: model.model,
+        messages: requestMessages,
+        stream: false,
+      },
+      signal ? { signal } : undefined,
+    )
+
+    const choice = response.choices[0]
+    responseContent = choice?.message.content ?? ''
+    finishReason = choice?.finish_reason ?? null
+    if (responseContent) {
+      onProgress?.(responseContent.length)
+    }
+  }
+
   if (!responseContent) {
     return null
   }
 
-  const finishReason = choice.finish_reason ?? null
   const content = extractApplyResponseContent(responseContent, currentFile.path)
   const truncationWarning = detectApplyTruncation({
     originalContent: currentFileContent,
