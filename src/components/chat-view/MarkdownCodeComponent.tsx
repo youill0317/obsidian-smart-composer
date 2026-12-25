@@ -1,7 +1,6 @@
 import { Check, CopyIcon, Eye, Loader2, Play, X } from 'lucide-react'
 import { PropsWithChildren, useMemo, useState } from 'react'
 
-import { useDarkModeContext } from '../../contexts/dark-mode-context'
 import { FileLinkButton } from '../common/FileLinkButton'
 
 import { ObsidianMarkdown } from './ObsidianMarkdown'
@@ -23,8 +22,6 @@ export default function MarkdownCodeComponent({
   language?: string
   filename?: string
 }>) {
-  const { isDarkMode } = useDarkModeContext()
-
   const [isPreviewMode, setIsPreviewMode] = useState(true)
   const [copied, setCopied] = useState(false)
 
@@ -126,7 +123,6 @@ export default function MarkdownCodeComponent({
         </div>
       ) : (
         <MemoizedSyntaxHighlighterWrapper
-          isDarkMode={isDarkMode}
           language={language}
           hasFilename={!!filename}
           wrapLines={wrapLines}

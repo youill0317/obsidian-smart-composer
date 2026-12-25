@@ -1,5 +1,5 @@
-import { App, Keymap, MarkdownRenderer } from 'obsidian'
-import { memo, useCallback, useEffect, useRef } from 'react'
+import { App, Component, Keymap, MarkdownRenderer } from 'obsidian'
+import { memo, useEffect, useRef } from 'react'
 
 import { useApp } from '../../contexts/app-context'
 import { useChatView } from '../../contexts/chat-view-context'
@@ -7,6 +7,46 @@ import { useChatView } from '../../contexts/chat-view-context'
 type ObsidianMarkdownProps = {
   content: string
   scale?: 'xs' | 'sm' | 'base'
+}
+
+async function renderMarkdownContent({
+  app,
+  chatView,
+  content,
+  containerEl,
+  isCancelled,
+}: {
+  app: App
+  chatView: Component
+  content: string
+  containerEl: HTMLElement
+  isCancelled: () => boolean
+}) {
+  const sourcePath = app.workspace.getActiveFile()?.path ?? ''
+  const renderTarget =
+    containerEl.ownerDocument?.createElement('div') ?? containerEl
+
+  if (renderTarget === containerEl) {
+    containerEl.innerHTML = ''
+  }
+
+  await MarkdownRenderer.render(
+    app,
+    content,
+    renderTarget,
+    sourcePath,
+    chatView,
+  )
+
+  if (isCancelled()) {
+    return
+  }
+
+  if (renderTarget !== containerEl) {
+    containerEl.replaceChildren(...Array.from(renderTarget.childNodes))
+  }
+
+  setupMarkdownLinks(app, containerEl, sourcePath)
 }
 
 /**
@@ -24,28 +64,29 @@ const ObsidianMarkdown = memo(function ObsidianMarkdown({
   const chatView = useChatView()
   const containerRef = useRef<HTMLDivElement>(null)
 
-  const renderMarkdown = useCallback(async () => {
-    if (containerRef.current) {
-      containerRef.current.innerHTML = ''
-      await MarkdownRenderer.render(
-        app,
-        content,
-        containerRef.current,
-        app.workspace.getActiveFile()?.path ?? '',
-        chatView,
-      )
+  useEffect(() => {
+    let cancelled = false
+    const containerEl = containerRef.current
+    if (!containerEl) {
+      return
+    }
 
-      setupMarkdownLinks(
-        app,
-        containerRef.current,
-        app.workspace.getActiveFile()?.path ?? '',
-      )
+    void renderMarkdownContent({
+      app,
+      chatView,
+      content,
+      containerEl,
+      isCancelled: () => cancelled || containerRef.current !== containerEl,
+    }).catch((err) => {
+      if (!cancelled) {
+        console.error('Failed to render markdown:', err)
+      }
+    })
+
+    return () => {
+      cancelled = true
     }
   }, [app, content, chatView])
-
-  useEffect(() => {
-    renderMarkdown()
-  }, [renderMarkdown])
 
   return (
     <div
@@ -132,13 +173,25 @@ function ObsidianCodeBlock({
   content,
   language,
   scale = 'sm',
+  wrapLines = false,
+  className,
 }: {
   content: string
   language?: string
   scale?: 'xs' | 'sm' | 'base'
+  wrapLines?: boolean
+  className?: string
 }) {
+  const containerClassName = [
+    'smtcmp-obsidian-code-block',
+    wrapLines ? 'smtcmp-obsidian-code-block-wrap' : '',
+    className ?? '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+
   return (
-    <div className="smtcmp-obsidian-code-block">
+    <div className={containerClassName}>
       <ObsidianMarkdown
         content={formatCodeBlockMarkdown(content, language)}
         scale={scale}
@@ -147,4 +200,4 @@ function ObsidianCodeBlock({
   )
 }
 
-export { ObsidianCodeBlock, ObsidianMarkdown }
+export { ObsidianCodeBlock, ObsidianMarkdown, renderMarkdownContent }
