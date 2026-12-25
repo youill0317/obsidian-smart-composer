@@ -203,4 +203,39 @@ describe('RAGEngine preflight validation and error propagation', () => {
       }),
     )
   })
+
+  it('clears embeddingModel and logs a warning in setSettings when the selected embedding model is missing', async () => {
+    const settings = createSettings()
+    const updateVaultIndex = jest.fn()
+    const performSimilaritySearch = jest.fn()
+    const vectorManager = {
+      updateVaultIndex,
+      performSimilaritySearch,
+    } as unknown as VectorManager
+
+    const engine = new RAGEngine({} as App, settings, vectorManager)
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+
+    try {
+      const brokenSettings = createSettings({
+        embeddingModels: [],
+        embeddingModelId: 'deleted/embedding-model',
+      })
+
+      expect(() => engine.setSettings(brokenSettings)).not.toThrow()
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Failed to initialize embedding model "deleted/embedding-model":',
+        expect.any(Error),
+      )
+
+      await expect(engine.updateVaultIndex()).rejects.toThrow(RAGSetupException)
+      await expect(engine.processQuery({ query: 'hello' })).rejects.toThrow(
+        RAGSetupException,
+      )
+      expect(updateVaultIndex).not.toHaveBeenCalled()
+      expect(performSimilaritySearch).not.toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
 })

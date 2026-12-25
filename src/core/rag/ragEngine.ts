@@ -70,7 +70,11 @@ export class RAGEngine {
         settings,
         embeddingModelId: settings.embeddingModelId,
       })
-    } catch {
+    } catch (error) {
+      console.warn(
+        `Failed to initialize embedding model "${settings.embeddingModelId}":`,
+        error,
+      )
       return null
     }
   }

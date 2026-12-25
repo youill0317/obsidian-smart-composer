@@ -1,6 +1,6 @@
 import { backOff } from 'exponential-backoff'
 import { RecursiveCharacterTextSplitter } from 'langchain/text_splitter'
-import { minimatch } from 'minimatch'
+import { Minimatch } from 'minimatch'
 import { App, TFile } from 'obsidian'
 
 import { IndexProgress } from '../../../components/chat-view/QueryProgress'
@@ -28,6 +28,7 @@ import {
 import { chunkArray } from '../../../utils/common/chunk-array'
 import { diagnosticsBuffer } from '../../../utils/diagnostics/diagnostics'
 import { classifyError } from '../../../utils/diagnostics/error-classifier'
+import { compileGlobPatterns, matchesAnyGlob } from '../../../utils/glob-utils'
 
 import {
   EmbeddedChunk,
@@ -201,15 +202,17 @@ export class VectorManager {
     const indexedFileCount = index.fileCount
     const indexedChunkCount = index.chunkCount
     const matchesScope = createScopeMatcher(options.scope)
+    const compiledPatterns: CompiledIndexPatterns = {
+      excludeMatchers: compileGlobPatterns(options.excludePatterns),
+      includeMatchers: compileGlobPatterns(options.includePatterns),
+    }
     const candidateFiles = this.app.vault
       .getMarkdownFiles()
-      .filter((file) =>
-        matchesIndexPatterns(file.path, {
-          excludePatterns: options.excludePatterns,
-          includePatterns: options.includePatterns,
-        }),
+      .filter(
+        (file) =>
+          matchesScope(file.path) &&
+          matchesIndexPatterns(file.path, compiledPatterns),
       )
-      .filter((file) => matchesScope(file.path))
 
     let staleCount = 0
     let unindexedCount = 0
@@ -249,21 +252,23 @@ export class VectorManager {
       modelId: embeddingModel.id,
     }
     const index = await this.store.getIndex(embeddingModel)
+    const compiledPatterns: CompiledIndexPatterns = {
+      excludeMatchers: compileGlobPatterns(options.excludePatterns),
+      includeMatchers: compileGlobPatterns(options.includePatterns),
+    }
     let filesToIndex: TFile[]
     if (options.reindexAll) {
       filesToIndex = await this.getFilesToIndex({
         index,
-        excludePatterns: options.excludePatterns,
-        includePatterns: options.includePatterns,
+        compiledPatterns,
         reindexAll: true,
       })
       index.clear()
     } else {
-      this.deleteStaleVectors(index, options)
+      this.deleteStaleVectors(index, compiledPatterns)
       filesToIndex = await this.getFilesToIndex({
         index,
-        excludePatterns: options.excludePatterns,
-        includePatterns: options.includePatterns,
+        compiledPatterns,
         scope: options.scope,
       })
       index.deleteFiles(filesToIndex.map((file) => file.path))
@@ -705,7 +710,7 @@ export class VectorManager {
   // patterns no longer allow, so they cannot be retrieved.
   private deleteStaleVectors(
     index: ModelVectorIndex,
-    patterns: { excludePatterns: string[]; includePatterns: string[] },
+    patterns: CompiledIndexPatterns,
   ) {
     index.deleteFiles(
       index
@@ -720,25 +725,24 @@ export class VectorManager {
 
   private async getFilesToIndex({
     index,
-    excludePatterns,
-    includePatterns,
+    compiledPatterns,
     reindexAll,
     scope,
   }: {
     index: ModelVectorIndex
-    excludePatterns: string[]
-    includePatterns: string[]
+    compiledPatterns: CompiledIndexPatterns
     reindexAll?: boolean
     scope?: { files: string[]; folders: string[] }
   }): Promise<TFile[]> {
     const matchesScope = createScopeMatcher(scope)
     let filesToIndex = this.app.vault
       .getMarkdownFiles()
-      .filter((file) =>
-        matchesIndexPatterns(file.path, { excludePatterns, includePatterns }),
+      // Same scope semantics as the similarity search; check scope before glob matching.
+      .filter(
+        (file) =>
+          matchesScope(file.path) &&
+          matchesIndexPatterns(file.path, compiledPatterns),
       )
-      // Same scope semantics as the similarity search.
-      .filter((file) => matchesScope(file.path))
 
     if (reindexAll) {
       return filesToIndex
@@ -774,18 +778,19 @@ export class VectorManager {
   }
 }
 
+type CompiledIndexPatterns = {
+  excludeMatchers: Minimatch[]
+  includeMatchers: Minimatch[]
+}
+
 function matchesIndexPatterns(
   filePath: string,
-  {
-    excludePatterns,
-    includePatterns,
-  }: { excludePatterns: string[]; includePatterns: string[] },
+  { excludeMatchers, includeMatchers }: CompiledIndexPatterns,
 ): boolean {
-  if (excludePatterns.some((pattern) => minimatch(filePath, pattern))) {
+  if (matchesAnyGlob(filePath, excludeMatchers)) {
     return false
   }
   return (
-    includePatterns.length === 0 ||
-    includePatterns.some((pattern) => minimatch(filePath, pattern))
+    includeMatchers.length === 0 || matchesAnyGlob(filePath, includeMatchers)
   )
 }
