@@ -106,6 +106,19 @@ export abstract class AbstractJsonRepository<T, M> {
     return JSON.parse(content) as T
   }
 
+  protected async writeFile(fileName: string, row: T): Promise<void> {
+    const filePath = this.resolvePath(fileName)
+    const content = JSON.stringify(row, null, 2)
+    await this.app.vault.adapter.write(filePath, content)
+  }
+
+  protected async deleteIfExists(fileName: string): Promise<boolean> {
+    const filePath = this.resolvePath(fileName)
+    if (!(await this.app.vault.adapter.exists(filePath))) return false
+    await this.app.vault.adapter.remove(filePath)
+    return true
+  }
+
   public async delete(fileName: string): Promise<void> {
     const filePath = this.resolvePath(fileName)
     if (await this.app.vault.adapter.exists(filePath)) {

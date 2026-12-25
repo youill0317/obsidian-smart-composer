@@ -6,6 +6,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { editorStateToPlainText } from '../components/chat-view/chat-input/utils/editor-state-to-plain-text'
 import { useApp } from '../contexts/app-context'
 import {
+  compareChatMetadata,
+  toChatMetadata,
+} from '../database/json/chat/ChatManager'
+import {
   ChatConversation,
   ChatConversationMetadata,
 } from '../database/json/chat/types'
@@ -50,6 +54,14 @@ type UseChatHistory = {
   ) => Promise<TFile | null>
   chatList: ChatConversationMetadata[]
 }
+
+export const upsertChatMetadata = (
+  list: ChatConversationMetadata[],
+  metadata: ChatConversationMetadata,
+): ChatConversationMetadata[] =>
+  [...list.filter((item) => item.id !== metadata.id), metadata].sort(
+    compareChatMetadata,
+  )
 
 export function useChatHistory(): UseChatHistory {
   const app = useApp()
@@ -121,8 +133,10 @@ export function useChatHistory(): UseChatHistory {
         })
       }
       pendingSaves.current.set(id, { serialized, write })
+      let savedConversation: ChatConversation | null
       try {
-        if (!(await write)) return
+        savedConversation = await write
+        if (!savedConversation) return
         storedIdsRef.current.add(id)
         snapshotRef.current = { id, serialized }
       } finally {
@@ -131,9 +145,10 @@ export function useChatHistory(): UseChatHistory {
         }
       }
 
-      await fetchChatList()
+      const metadata = toChatMetadata(savedConversation)
+      setChatList((prevList) => upsertChatMetadata(prevList, metadata))
     },
-    [chatManager, fetchChatList],
+    [chatManager],
   )
 
   const createOrUpdateConversation = useMemo(

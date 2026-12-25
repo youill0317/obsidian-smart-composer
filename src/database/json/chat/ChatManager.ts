@@ -15,6 +15,43 @@ import {
 // 255-byte file name limit of common file systems.
 const MAX_ENCODED_TITLE_LENGTH = 180
 
+const MAX_CACHED_CONVERSATIONS = 32
+
+const CHAT_FILE_NAME_REGEX = new RegExp(
+  `^v${CHAT_SCHEMA_VERSION}_(.+)_(\\d+)(?:_(p|a|pa))?_([0-9a-f-]+)\\.json$`,
+)
+
+type ChatCacheEntry = {
+  metadata: ChatConversationMetadata
+  fileName: string
+}
+
+type ChatCacheState = {
+  loaded: boolean
+  entries: Map<string, ChatCacheEntry>
+  conversations: Map<string, ChatConversation>
+}
+
+const chatCacheByApp = new WeakMap<App, ChatCacheState>()
+
+export const compareChatMetadata = (
+  a: ChatConversationMetadata,
+  b: ChatConversationMetadata,
+): number =>
+  Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
+  b.updatedAt - a.updatedAt
+
+export const toChatMetadata = (
+  chat: ChatConversation,
+): ChatConversationMetadata => ({
+  id: chat.id,
+  schemaVersion: chat.schemaVersion,
+  title: chat.title,
+  updatedAt: chat.updatedAt,
+  ...(chat.pinned ? { pinned: true } : {}),
+  ...(chat.archived ? { archived: true } : {}),
+})
+
 // Cuts at whole characters, since half of a surrogate pair cannot be encoded.
 const fitTitleToFileName = (title: string): string => {
   let fitted = ''
@@ -35,6 +72,14 @@ export class ChatManager extends AbstractJsonRepository<
     super(app, `${ROOT_DIR}/${CHAT_DIR}`)
   }
 
+  public invalidateCache(): void {
+    const state = chatCacheByApp.get(this.app)
+    if (!state) return
+    state.loaded = false
+    state.entries.clear()
+    state.conversations.clear()
+  }
+
   protected generateFileName(chat: ChatConversation): string {
     // Format: v{schemaVersion}_{title}_{updatedAt}[_{flags}]_{id}.json
     const encodedTitle = encodeURIComponent(chat.title)
@@ -45,10 +90,7 @@ export class ChatManager extends AbstractJsonRepository<
 
   protected parseFileName(fileName: string): ChatConversationMetadata | null {
     // Parse: v{schemaVersion}_{title}_{updatedAt}[_{flags}]_{id}.json
-    const regex = new RegExp(
-      `^v${CHAT_SCHEMA_VERSION}_(.+)_(\\d+)(?:_(p|a|pa))?_([0-9a-f-]+)\\.json$`,
-    )
-    const match = fileName.match(regex)
+    const match = fileName.match(CHAT_FILE_NAME_REGEX)
     if (!match) return null
 
     const title = decodeURIComponent(match[1])
@@ -86,26 +128,45 @@ export class ChatManager extends AbstractJsonRepository<
     newChat.title = fitTitleToFileName(newChat.title)
 
     return this.enqueue(async () => {
+      const state = this.getCacheState()
+      await this.ensureCacheLoaded(state)
+
       // A create decided before an earlier create of the same chat finished
       // updates that chat rather than adding a second file for it.
-      const chat = await this.readById(newChat.id)
-      if (chat) {
-        const updatedChat: ChatConversation = {
-          ...chat,
-          messages: newChat.messages,
-          updatedAt: Date.now(),
+      if (state.entries.has(newChat.id)) {
+        const existing = await this.readEntryById(newChat.id, true)
+        if (existing) {
+          const updatedChat: ChatConversation = {
+            ...existing.chat,
+            messages: newChat.messages,
+            updatedAt: Date.now(),
+          }
+          await this.writeFile(existing.fileName, updatedChat)
+          state.entries.set(updatedChat.id, {
+            metadata: toChatMetadata(updatedChat),
+            fileName: existing.fileName,
+          })
+          this.setCachedConversation(state, updatedChat)
+          return updatedChat
         }
-        await this.update(chat, updatedChat)
-        return updatedChat
       }
 
       await this.create(newChat)
+      const fileName = this.generateFileName(newChat)
+      state.entries.set(newChat.id, {
+        metadata: toChatMetadata(newChat),
+        fileName,
+      })
+      this.setCachedConversation(state, newChat)
       return newChat
     })
   }
 
   public async findById(id: string): Promise<ChatConversation | null> {
-    return this.enqueue(() => this.readById(id))
+    return this.enqueue(async () => {
+      const existing = await this.readEntryById(id, false)
+      return existing ? existing.chat : null
+    })
   }
 
   public async updateChat(
@@ -115,8 +176,10 @@ export class ChatManager extends AbstractJsonRepository<
     >,
   ): Promise<ChatConversation | null> {
     return this.enqueue(async () => {
-      const chat = await this.readById(id)
-      if (!chat) return null
+      const existing = await this.readEntryById(id, true)
+      if (!existing) return null
+
+      const { chat, fileName: existingFileName } = existing
 
       if (updates.title !== undefined && updates.title.length === 0) {
         throw new EmptyChatTitleException()
@@ -133,40 +196,173 @@ export class ChatManager extends AbstractJsonRepository<
         updatedChat.title = fitTitleToFileName(updates.title)
       }
 
-      await this.update(chat, updatedChat)
+      const titleChanged =
+        updates.title !== undefined && updatedChat.title !== chat.title
+      const flagsChanged =
+        Boolean(updatedChat.pinned) !== Boolean(chat.pinned) ||
+        Boolean(updatedChat.archived) !== Boolean(chat.archived)
+
+      const nextFileName =
+        titleChanged || flagsChanged
+          ? this.generateFileName(updatedChat)
+          : existingFileName
+
+      await this.writeFile(nextFileName, updatedChat)
+      if (nextFileName !== existingFileName) {
+        await this.delete(existingFileName)
+      }
+
+      const state = this.getCacheState()
+      state.entries.set(updatedChat.id, {
+        metadata: toChatMetadata(updatedChat),
+        fileName: nextFileName,
+      })
+      this.setCachedConversation(state, updatedChat)
+
       return updatedChat
     })
   }
 
   public async deleteChat(id: string): Promise<boolean> {
     return this.enqueue(async () => {
-      const allMetadata = await this.listMetadata()
-      const targetMetadata = allMetadata.find((meta) => meta.id === id)
-      if (!targetMetadata) return false
+      const state = this.getCacheState()
+      let refreshed = await this.ensureCacheLoaded(state)
+      let entry = state.entries.get(id)
 
-      await this.delete(targetMetadata.fileName)
-      return true
+      if (!entry && !refreshed) {
+        await this.refreshCache(state)
+        refreshed = true
+        entry = state.entries.get(id)
+      }
+
+      if (!entry) return false
+
+      let deleted = await this.deleteIfExists(entry.fileName)
+      if (!deleted && !refreshed) {
+        await this.refreshCache(state)
+        entry = state.entries.get(id)
+        if (entry) {
+          deleted = await this.deleteIfExists(entry.fileName)
+        }
+      }
+
+      state.entries.delete(id)
+      state.conversations.delete(id)
+      return deleted
     })
   }
 
   public async listChats(): Promise<ChatConversationMetadata[]> {
     return this.enqueue(async () => {
-      const metadata = await this.listMetadata()
-      return metadata.sort(
-        (a, b) =>
-          Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
-          b.updatedAt - a.updatedAt,
-      )
+      const state = this.getCacheState()
+      await this.ensureCacheLoaded(state)
+      return Array.from(state.entries.values(), (entry) => ({
+        ...entry.metadata,
+      })).sort(compareChatMetadata)
     })
   }
 
-  // Runs inside a queued operation; queuing it again would wait for itself.
-  private async readById(id: string): Promise<ChatConversation | null> {
+  private getCacheState(): ChatCacheState {
+    let state = chatCacheByApp.get(this.app)
+    if (!state) {
+      state = {
+        loaded: false,
+        entries: new Map(),
+        conversations: new Map(),
+      }
+      chatCacheByApp.set(this.app, state)
+    }
+    return state
+  }
+
+  private setCachedConversation(
+    state: ChatCacheState,
+    chat: ChatConversation,
+  ): void {
+    state.conversations.delete(chat.id)
+    state.conversations.set(chat.id, chat)
+    if (state.conversations.size > MAX_CACHED_CONVERSATIONS) {
+      const oldestEntry = state.conversations.keys().next()
+      if (!oldestEntry.done) {
+        state.conversations.delete(oldestEntry.value)
+      }
+    }
+  }
+
+  private async refreshCache(state: ChatCacheState): Promise<void> {
     const allMetadata = await this.listMetadata()
-    const targetMetadata = allMetadata.find((meta) => meta.id === id)
+    state.entries.clear()
+    state.conversations.clear()
+    for (const { fileName, ...metadata } of allMetadata) {
+      const existing = state.entries.get(metadata.id)
+      if (!existing || metadata.updatedAt >= existing.metadata.updatedAt) {
+        state.entries.set(metadata.id, { metadata, fileName })
+      }
+    }
+    state.loaded = true
+  }
 
-    if (!targetMetadata) return null
+  private async ensureCacheLoaded(state: ChatCacheState): Promise<boolean> {
+    if (state.loaded) return false
+    await this.refreshCache(state)
+    return true
+  }
 
-    return this.read(targetMetadata.fileName)
+  private async tryReadFile(
+    fileName: string,
+  ): Promise<ChatConversation | null> {
+    try {
+      return await this.read(fileName)
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        throw error
+      }
+      return null
+    }
+  }
+
+  // Runs inside a queued operation; queuing it again would wait for itself.
+  private async readEntryById(
+    id: string,
+    useConversationCache: boolean,
+  ): Promise<{ chat: ChatConversation; fileName: string } | null> {
+    const state = this.getCacheState()
+    if (useConversationCache && state.loaded) {
+      const entry = state.entries.get(id)
+      const cached = state.conversations.get(id)
+      if (entry && cached) {
+        return { chat: cached, fileName: entry.fileName }
+      }
+    }
+
+    let refreshed = await this.ensureCacheLoaded(state)
+    let entry = state.entries.get(id)
+
+    if (!entry && !refreshed) {
+      await this.refreshCache(state)
+      refreshed = true
+      entry = state.entries.get(id)
+    }
+
+    if (!entry) return null
+
+    let chat = await this.tryReadFile(entry.fileName)
+    if (!chat && !refreshed) {
+      await this.refreshCache(state)
+      refreshed = true
+      entry = state.entries.get(id)
+      if (!entry) return null
+      chat = await this.tryReadFile(entry.fileName)
+    }
+
+    if (!chat) {
+      state.entries.delete(id)
+      state.conversations.delete(id)
+      return null
+    }
+
+    entry.metadata = toChatMetadata(chat)
+    this.setCachedConversation(state, chat)
+    return { chat, fileName: entry.fileName }
   }
 }

@@ -12,21 +12,55 @@ jest.mock('path-browserify', () => ({
 
 // Vault adapter over a map of file paths to contents. Every call yields, so
 // calls that are not queued interleave.
-const createMemoryApp = () => {
+const createMemoryApp = (options?: { throwOnMissingRead?: boolean }) => {
   const files = new Map<string, string>()
+  const counts = {
+    exists: 0,
+    read: 0,
+    write: 0,
+    remove: 0,
+    list: 0,
+  }
+  const resetCounts = () => {
+    counts.exists = 0
+    counts.read = 0
+    counts.write = 0
+    counts.remove = 0
+    counts.list = 0
+  }
   const adapter = {
-    exists: async (filePath: string) => files.has(filePath),
+    exists: async (filePath: string) => {
+      counts.exists++
+      return files.has(filePath)
+    },
     mkdir: async () => {},
-    read: async (filePath: string) => files.get(filePath) ?? '',
+    read: async (filePath: string) => {
+      counts.read++
+      const content = files.get(filePath)
+      if (content === undefined && options?.throwOnMissingRead) {
+        throw new Error(`ENOENT: ${filePath}`)
+      }
+      return content ?? ''
+    },
     write: async (filePath: string, content: string) => {
+      counts.write++
       files.set(filePath, content)
     },
     remove: async (filePath: string) => {
+      counts.remove++
       files.delete(filePath)
     },
-    list: async () => ({ files: [...files.keys()], folders: [] }),
+    list: async () => {
+      counts.list++
+      return { files: [...files.keys()], folders: [] }
+    },
   }
-  return { app: { vault: { adapter } } as unknown as App, files }
+  return {
+    app: { vault: { adapter } } as unknown as App,
+    files,
+    counts,
+    resetCounts,
+  }
 }
 
 const message: SerializedChatMessage = {
@@ -123,4 +157,169 @@ it('preserves v1 filenames for legacy chats and round-trips pinned/archived flag
     archived: true,
   })
   expect((await manager.findById(legacyId))?.archived).toBe(true)
+})
+
+it('writes steady-state message updates in place with 1 write and 0 scans/reads/removes', async () => {
+  const { app, files, counts, resetCounts } = createMemoryApp()
+  const manager = new ChatManager(app)
+  let now = 1000
+  const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+    now += 1000
+    return now
+  })
+
+  try {
+    const other = await manager.createChat({ title: 'Other chat' })
+    const active = await manager.createChat({ title: 'Active chat' })
+    const initialFilePath = [...files.keys()].find((p) => p.includes(active.id))
+    expect(initialFilePath).toBeDefined()
+
+    await manager.listChats()
+    resetCounts()
+
+    const secondMessage: SerializedChatMessage = {
+      role: 'assistant',
+      content: 'Updated reply',
+      id: 'message-2',
+    }
+
+    const firstUpdate = await manager.updateChat(active.id, {
+      messages: [message],
+    })
+    const secondUpdate = await manager.updateChat(active.id, {
+      messages: [message, secondMessage],
+    })
+
+    expect(counts).toEqual({
+      exists: 0,
+      read: 0,
+      write: 2,
+      remove: 0,
+      list: 0,
+    })
+    expect(files.size).toBe(2)
+    expect(files.has(initialFilePath ?? '')).toBe(true)
+    expect(secondUpdate?.updatedAt).toBeGreaterThan(firstUpdate?.updatedAt ?? 0)
+
+    const cachedList = await manager.listChats()
+    expect(counts.list).toBe(0)
+    expect(cachedList.map((c) => c.id)).toEqual([active.id, other.id])
+    expect(cachedList[0].updatedAt).toBe(secondUpdate?.updatedAt)
+
+    manager.invalidateCache()
+    await manager.listChats()
+    expect(counts.list).toBe(1)
+  } finally {
+    nowSpy.mockRestore()
+  }
+})
+
+it('removes the original on-disk file when renaming after an in-place message update', async () => {
+  const { app, files } = createMemoryApp()
+  const manager = new ChatManager(app)
+  const created = await manager.createChat({ title: 'Initial title' })
+
+  const nowSpy = jest
+    .spyOn(Date, 'now')
+    .mockReturnValue(created.updatedAt + 5000)
+  try {
+    await manager.updateChat(created.id, { messages: [message] })
+    expect(files.size).toBe(1)
+
+    nowSpy.mockReturnValue(created.updatedAt + 10000)
+    const renamed = await manager.updateChat(created.id, {
+      title: 'Renamed title',
+    })
+
+    expect(renamed?.title).toBe('Renamed title')
+    expect(files.size).toBe(1)
+    expect([...files.keys()][0]).toContain('Renamed%20title')
+  } finally {
+    nowSpy.mockRestore()
+  }
+})
+
+it('recovers from an external rename with a single fallback rescan', async () => {
+  const { app, files, counts, resetCounts } = createMemoryApp({
+    throwOnMissingRead: true,
+  })
+  const manager = new ChatManager(app)
+  const created = await manager.createChat({ title: 'Original' })
+  const oldPath = [...files.keys()][0]
+  const raw = files.get(oldPath) ?? '{}'
+
+  // Simulate another synced device renaming the file externally.
+  files.delete(oldPath)
+  const syncedPath = `.smtcmp_json_db/chats/v1_Synced%20Title_${created.updatedAt + 1000}_${created.id}.json`
+  files.set(
+    syncedPath,
+    JSON.stringify({
+      ...JSON.parse(raw),
+      title: 'Synced Title',
+      updatedAt: created.updatedAt + 1000,
+    }),
+  )
+
+  resetCounts()
+  const found = await manager.findById(created.id)
+  expect(found?.title).toBe('Synced Title')
+  expect(counts.list).toBe(1)
+})
+
+it('recovers from an external deletion without throwing or recreating the chat', async () => {
+  const { app, files, counts, resetCounts } = createMemoryApp({
+    throwOnMissingRead: true,
+  })
+  const chatId = '22222222-2222-2222-2222-222222222222'
+  const filePath = `.smtcmp_json_db/chats/v1_Synced%20Chat_1000_${chatId}.json`
+  files.set(
+    filePath,
+    JSON.stringify({
+      id: chatId,
+      title: 'Synced Chat',
+      messages: [],
+      createdAt: 1000,
+      updatedAt: 1000,
+      schemaVersion: 1,
+    }),
+  )
+
+  const manager = new ChatManager(app)
+  // Warm metadata cache without loading the conversation body.
+  expect((await manager.listChats()).map((c) => c.id)).toEqual([chatId])
+
+  // Simulate external deletion by another synced device.
+  files.delete(filePath)
+  resetCounts()
+
+  const result = await manager.updateChat(chatId, { messages: [message] })
+  expect(result).toBeNull()
+  expect(counts.list).toBe(1)
+  expect(files.size).toBe(0)
+})
+
+it('discovers an externally created chat file on cache miss with a single rescan', async () => {
+  const { app, files, counts, resetCounts } = createMemoryApp()
+  const manager = new ChatManager(app)
+  await manager.listChats()
+
+  const externalId = '33333333-3333-3333-3333-333333333333'
+  const externalPath = `.smtcmp_json_db/chats/v1_Remote%20Chat_2000_${externalId}.json`
+  files.set(
+    externalPath,
+    JSON.stringify({
+      id: externalId,
+      title: 'Remote Chat',
+      messages: [message],
+      createdAt: 2000,
+      updatedAt: 2000,
+      schemaVersion: 1,
+    }),
+  )
+
+  resetCounts()
+  const found = await manager.findById(externalId)
+  expect(found?.title).toBe('Remote Chat')
+  expect(found?.messages).toEqual([message])
+  expect(counts.list).toBe(1)
 })
