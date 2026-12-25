@@ -20,6 +20,7 @@ const modelLimits = new Map<string, Promise<number | undefined>>()
 // TODO: do these really have to be class? why not just function?
 export abstract class BaseLLMProvider<P extends LLMProvider> {
   protected static readonly MODEL_LIMIT_LOOKUP_TIMEOUT_MS = 3000
+  protected static readonly DEFAULT_EMBEDDING_CONCURRENCY = 4
 
   protected readonly provider: P
   constructor(provider: P) {
@@ -75,5 +76,34 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
     throw new Error(
       `Provider ${this.provider.id} does not support embeddings. Please use a different provider.`,
     )
+  }
+
+  async getEmbeddings(
+    model: string,
+    texts: string[],
+    options?: ProviderEmbeddingOptions,
+  ): Promise<number[][]> {
+    if (texts.length === 0) {
+      return []
+    }
+    const results = new Array<number[]>(texts.length)
+    let nextIndex = 0
+    const workerCount = Math.min(
+      BaseLLMProvider.DEFAULT_EMBEDDING_CONCURRENCY,
+      texts.length,
+    )
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextIndex < texts.length) {
+          const currentIndex = nextIndex++
+          results[currentIndex] = await this.getEmbedding(
+            model,
+            texts[currentIndex],
+            options,
+          )
+        }
+      }),
+    )
+    return results
   }
 }

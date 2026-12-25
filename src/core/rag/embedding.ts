@@ -33,17 +33,18 @@ export const getEmbeddingModelClient = ({
     providerId: embeddingModel.providerId,
   })
 
+  const expectedDimension =
+    embeddingModel.outputDimension ?? embeddingModel.dimension
+
   return {
     id: embeddingModel.id,
-    dimension: embeddingModel.outputDimension ?? embeddingModel.dimension,
+    dimension: expectedDimension,
     providerId: embeddingModel.providerId,
     providerLabel,
     validateReady: () => {
       validateEmbeddingProviderSetup(settings, embeddingModelId)
     },
     getEmbedding: async (text, options) => {
-      const expectedDimension =
-        embeddingModel.outputDimension ?? embeddingModel.dimension
       const embedding = await providerClient.getEmbedding(
         embeddingModel.model,
         text,
@@ -58,6 +59,32 @@ export const getEmbeddingModelClient = ({
         )
       }
       return embedding
+    },
+    getEmbeddings: async (texts, options) => {
+      if (texts.length === 0) {
+        return []
+      }
+      const embeddings = await providerClient.getEmbeddings(
+        embeddingModel.model,
+        texts,
+        {
+          dimensions: embeddingModel.outputDimension,
+          purpose: options?.purpose,
+        },
+      )
+      if (embeddings.length !== texts.length) {
+        throw new Error(
+          `Embedding count mismatch: expected ${texts.length}, got ${embeddings.length}`,
+        )
+      }
+      for (const embedding of embeddings) {
+        if (embedding.length !== expectedDimension) {
+          throw new Error(
+            `Embedding dimension mismatch: expected ${expectedDimension}, got ${embedding.length}`,
+          )
+        }
+      }
+      return embeddings
     },
   }
 }

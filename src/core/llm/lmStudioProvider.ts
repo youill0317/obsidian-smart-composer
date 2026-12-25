@@ -13,6 +13,7 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 
 import { BaseLLMProvider, ProviderEmbeddingOptions } from './base'
+import { LLMRateLimitExceededException } from './exception'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 
 export class LmStudioProvider extends BaseLLMProvider<
@@ -61,5 +62,33 @@ export class LmStudioProvider extends BaseLLMProvider<
     options?: ProviderEmbeddingOptions,
   ): Promise<number[]> {
     return this.adapter.getEmbedding(this.client, model, text, options)
+  }
+
+  override async getEmbeddings(
+    model: string,
+    texts: string[],
+    options?: { dimensions?: number },
+  ): Promise<number[][]> {
+    if (texts.length === 0) {
+      return []
+    }
+    try {
+      const embedding = await this.client.embeddings.create({
+        model: model,
+        input: texts,
+        encoding_format: 'float',
+        ...(options?.dimensions && { dimensions: options.dimensions }),
+      })
+      return [...embedding.data]
+        .sort((a, b) => a.index - b.index)
+        .map((item) => item.embedding)
+    } catch (error) {
+      if (error.status === 429) {
+        throw new LLMRateLimitExceededException(
+          'LM Studio API rate limit exceeded. Please try again later.',
+        )
+      }
+      throw error
+    }
   }
 }

@@ -1,4 +1,3 @@
-import { useMutation } from '@tanstack/react-query'
 import { Book, CircleStop, History, Plus } from 'lucide-react'
 import { App, Notice, apiVersion } from 'obsidian'
 import {
@@ -32,7 +31,11 @@ import {
   MentionableBlockData,
   MentionableCurrentFile,
 } from '../../types/mentionable'
-import { applyChangesToFile } from '../../utils/chat/apply'
+import {
+  applyChangesToFile,
+  isAbortError,
+  resolveApplyTargetFile,
+} from '../../utils/chat/apply'
 import {
   getMentionableKey,
   serializeMentionable,
@@ -57,9 +60,11 @@ import {
   isAuthConfigException,
 } from '../../utils/diagnostics/error-classifier'
 import { readTFileContent } from '../../utils/obsidian'
+import { confirmAsync } from '../modals/ConfirmModal'
 import { ErrorModal } from '../modals/ErrorModal'
 import { TemplateSectionModal } from '../modals/TemplateSectionModal'
 
+import { ApplyBlockRequest } from './AssistantMessageContent'
 import AssistantToolMessageGroupItem from './AssistantToolMessageGroupItem'
 import ChatUserInput, { ChatUserInputRef } from './chat-input/ChatUserInput'
 import { editorStateToPlainText } from './chat-input/utils/editor-state-to-plain-text'
@@ -89,10 +94,7 @@ type InlineChatError =
   | {
       kind: 'apply'
       classified: ClassifiedError
-      retryPayload: {
-        blockToApply: string
-        chatMessages: ChatMessage[]
-      }
+      retryPayload: ApplyBlockRequest
     }
 
 const notifySaveError = (error: unknown) => {
@@ -303,17 +305,35 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     }
   }, [saveConversation])
 
+  const [applyingBlockId, setApplyingBlockId] = useState<string | null>(null)
+  const activeApplyRef = useRef<{
+    id: number
+    blockId: string
+    controller: AbortController
+  } | null>(null)
+  const nextApplyRequestIdRef = useRef(0)
+
+  const cancelActiveApply = useCallback(() => {
+    if (activeApplyRef.current) {
+      activeApplyRef.current.controller.abort()
+      activeApplyRef.current = null
+    }
+    setApplyingBlockId(null)
+  }, [])
+
   useEffect(() => {
     return () => {
+      cancelActiveApply()
       endLiveVoice()
       saveCurrentConversation().catch(notifySaveError)
     }
-  }, [endLiveVoice, saveCurrentConversation])
+  }, [cancelActiveApply, endLiveVoice, saveCurrentConversation])
 
   const handleLoadConversation = async (conversationId: string) => {
     const load = {}
     conversationLoadRef.current = load
     try {
+      cancelActiveApply()
       endLiveVoice()
       abortActiveStreams()
       try {
@@ -329,6 +349,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         throw new Error('Conversation not found')
       }
       // Drop anything started for the previous conversation during the load.
+      cancelActiveApply()
       abortActiveStreams()
       currentConversationIdRef.current = conversationId
       setCurrentConversationId(conversationId)
@@ -353,6 +374,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   const handleNewChat = (selectedBlock?: MentionableBlockData) => {
     conversationLoadRef.current = null
+    cancelActiveApply()
     endLiveVoice()
     abortActiveStreams()
     saveCurrentConversation().catch(notifySaveError)
@@ -521,98 +543,137 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     })
   }
 
-  const applyMutation = useMutation({
-    mutationFn: async ({
-      blockToApply,
-      chatMessages,
-    }: {
-      blockToApply: string
-      chatMessages: ChatMessage[]
-    }) => {
-      const activeFile = app.workspace.getActiveFile()
-      if (!activeFile) {
-        throw new Error(
-          'No file is currently open to apply changes. Please open a file and try again.',
-        )
-      }
-      const activeFileContent = await readTFileContent(activeFile, app)
-
-      const { providerClient, model } = getChatModelClient({
-        modelId: settings.applyModelId,
-        settings,
-        setSettings,
-      })
-
-      const updatedFileContent = await applyChangesToFile({
-        blockToApply,
-        currentFile: activeFile,
-        currentFileContent: activeFileContent,
-        chatMessages,
-        providerClient,
-        model,
-      })
-      if (!updatedFileContent) {
-        throw new Error('Failed to apply changes')
-      }
-
-      await app.workspace.getLeaf(true).setViewState({
-        type: APPLY_VIEW_TYPE,
-        active: true,
-        state: {
-          file: activeFile,
-          originalContent: activeFileContent,
-          newContent: updatedFileContent,
-        } satisfies ApplyViewState,
-      })
-    },
-    onError: (error, variables) => {
-      const classified = classifyError(error)
-      const applyModel = settings.chatModels.find(
-        (m) => m.id === settings.applyModelId,
-      )
-      diagnosticsBuffer.recordError(
-        {
-          source: 'apply',
-          category: classified.category,
-          providerType: applyModel?.providerType,
-          modelId: settings.applyModelId,
-          message:
-            error instanceof Error ? error.message : String(error ?? 'Unknown'),
-        },
-        collectKnownSecrets(settings),
-      )
-      if (isAuthConfigException(error) && error instanceof Error) {
-        new ErrorModal(
-          app,
-          'Error',
-          error.message,
-          'rawError' in error && error.rawError instanceof Error
-            ? error.rawError.message
-            : undefined,
-          {
-            showSettingsButton: true,
-          },
-        ).open()
-      } else {
-        console.error('Failed to apply changes', error)
-        setInlineError({
-          kind: 'apply',
-          classified: sanitizeClassifiedError(classified),
-          retryPayload: variables,
-        })
-        requestAnimationFrame(() => {
-          autoScrollToBottom()
-        })
-      }
-    },
-  })
-
   const handleApply = useCallback(
-    (blockToApply: string, chatMessages: ChatMessage[]) => {
+    async ({
+      blockId,
+      blockToApply,
+      filename,
+      chatMessages,
+    }: ApplyBlockRequest) => {
       setInlineError(null)
-      applyMutation.mutate({ blockToApply, chatMessages })
+      cancelActiveApply()
+
+      const controller = new AbortController()
+      const requestId = ++nextApplyRequestIdRef.current
+      activeApplyRef.current = { id: requestId, blockId, controller }
+      setApplyingBlockId(blockId)
+
+      const isCurrent = () =>
+        activeApplyRef.current?.id === requestId && !controller.signal.aborted
+
+      try {
+        const targetFile = await resolveApplyTargetFile({
+          app,
+          filename,
+          confirmFallback: (options) => confirmAsync(app, options),
+        })
+        if (!targetFile || !isCurrent()) {
+          return
+        }
+
+        const originalContent = await readTFileContent(targetFile, app)
+        const originalMtime = targetFile.stat.mtime
+        if (!isCurrent()) {
+          return
+        }
+
+        const { providerClient, model } = getChatModelClient({
+          modelId: settings.applyModelId,
+          settings,
+          setSettings,
+        })
+
+        const applyResult = await applyChangesToFile({
+          blockToApply,
+          currentFile: targetFile,
+          currentFileContent: originalContent,
+          chatMessages,
+          providerClient,
+          model,
+          signal: controller.signal,
+        })
+        if (!isCurrent()) {
+          return
+        }
+        if (!applyResult?.content) {
+          throw new Error('Failed to apply changes')
+        }
+
+        await app.workspace.getLeaf(true).setViewState({
+          type: APPLY_VIEW_TYPE,
+          active: true,
+          state: {
+            file: targetFile,
+            originalContent,
+            originalMtime,
+            newContent: applyResult.content,
+            truncationWarning: applyResult.truncationWarning,
+          } satisfies ApplyViewState,
+        })
+      } catch (error) {
+        if (!isCurrent() || isAbortError(error)) {
+          return
+        }
+        const classified = classifyError(error)
+        const applyModel = settings.chatModels.find(
+          (m) => m.id === settings.applyModelId,
+        )
+        diagnosticsBuffer.recordError(
+          {
+            source: 'apply',
+            category: classified.category,
+            providerType: applyModel?.providerType,
+            modelId: settings.applyModelId,
+            message:
+              error instanceof Error
+                ? error.message
+                : String(error ?? 'Unknown'),
+          },
+          collectKnownSecrets(settings),
+        )
+        if (isAuthConfigException(error) && error instanceof Error) {
+          new ErrorModal(
+            app,
+            'Error',
+            error.message,
+            'rawError' in error && error.rawError instanceof Error
+              ? error.rawError.message
+              : undefined,
+            {
+              showSettingsButton: true,
+            },
+          ).open()
+        } else {
+          console.error('Failed to apply changes', error)
+          setInlineError({
+            kind: 'apply',
+            classified: sanitizeClassifiedError(classified),
+            retryPayload: {
+              blockId,
+              blockToApply,
+              filename,
+              chatMessages,
+            },
+          })
+          requestAnimationFrame(() => {
+            autoScrollToBottom()
+          })
+        }
+      } finally {
+        if (activeApplyRef.current?.id === requestId) {
+          activeApplyRef.current = null
+          setApplyingBlockId(null)
+        }
+      }
     },
-    [applyMutation],
+    [
+      app,
+      autoScrollToBottom,
+      cancelActiveApply,
+      sanitizeClassifiedError,
+      settings,
+      setSettings,
+    ],
   )
 
   const handleRetryError = () => {
@@ -621,7 +682,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setInlineError(null)
 
     if (currentError.kind === 'apply') {
-      applyMutation.mutate(currentError.retryPayload)
+      void handleApply(currentError.retryPayload)
       return
     }
     if (currentError.retryPayload) {
@@ -918,8 +979,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                       : messageOrGroup,
                   )}
                 conversationId={currentConversationId}
-                isApplying={applyMutation.isPending}
+                applyingBlockId={applyingBlockId}
                 onApply={handleApply}
+                onCancelApply={cancelActiveApply}
                 onToolCallUpdate={handleToolCallUpdate}
                 onRegenerate={() => handleRegenerate(messageOrGroup)}
                 isRegenerateDisabled={
@@ -989,7 +1051,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
               }
               isRetrying={
                 inlineError.kind === 'apply'
-                  ? applyMutation.isPending
+                  ? applyingBlockId !== null
                   : submitChatMutation.isPending
               }
               onOpenSettings={handleOpenSettings}
