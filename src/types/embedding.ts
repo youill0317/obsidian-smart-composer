@@ -11,6 +11,10 @@ export type EmbeddingModelClient = {
     text: string,
     options?: EmbeddingRequestOptions,
   ) => Promise<number[]>
+  getEmbeddings?: (
+    texts: string[],
+    options?: EmbeddingRequestOptions,
+  ) => Promise<number[][]>
 }
 
 export type EmbeddingDbStats = {
