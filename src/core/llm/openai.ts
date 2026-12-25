@@ -162,6 +162,39 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
       throw error
     }
   }
+
+  override async getEmbeddings(
+    model: string,
+    texts: string[],
+    options?: { dimensions?: number },
+  ): Promise<number[][]> {
+    if (texts.length === 0) {
+      return []
+    }
+    if (!this.client.apiKey) {
+      throw new LLMAPIKeyNotSetException(
+        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
+      )
+    }
+
+    try {
+      const embedding = await this.client.embeddings.create({
+        model: model,
+        input: texts,
+        ...(options?.dimensions && { dimensions: options.dimensions }),
+      })
+      return [...embedding.data]
+        .sort((a, b) => a.index - b.index)
+        .map((item) => item.embedding)
+    } catch (error) {
+      if (error.status === 429) {
+        throw new LLMRateLimitExceededException(
+          'OpenAI API rate limit exceeded. Please try again later.',
+        )
+      }
+      throw error
+    }
+  }
 }
 
 function getReasoningEffort(
