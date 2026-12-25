@@ -1,11 +1,17 @@
 name: CI
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   check:
@@ -16,7 +22,8 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3
         with:
-          node-version: '20'
+          node-version-file: '.nvmrc'
+          cache: 'npm'
       - run: npm ci
       - name: Type check
         run: npm run type:check
@@ -34,7 +41,8 @@ jobs:
       - uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
       - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3
         with:
-          node-version: '20'
+          node-version-file: '.nvmrc'
+          cache: 'npm'
       - run: npm ci
       - name: Test Windows CLI execution
         run: npx jest --runInBand src/core/cli/cli.test.ts
