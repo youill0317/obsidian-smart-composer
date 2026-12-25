@@ -57,6 +57,74 @@ describe('assembleDiffContent', () => {
       ]),
     ).toBe('# Title\nnew\nfooter')
   })
+
+  it('assembles resolved hunk decisions and applies modifiedValue for pending hunks', () => {
+    expect(
+      assembleDiffContent([
+        { type: 'unchanged', value: '# Title' },
+        {
+          type: 'modified',
+          originalValue: 'orig 1',
+          modifiedValue: 'ai 1',
+          decision: 'accepted',
+        },
+        {
+          type: 'modified',
+          originalValue: 'orig 2',
+          modifiedValue: 'ai 2',
+          decision: 'rejected',
+        },
+        {
+          type: 'modified',
+          originalValue: 'orig 3',
+          modifiedValue: 'ai 3',
+          decision: 'both',
+        },
+        {
+          type: 'modified',
+          originalValue: 'orig 4',
+          modifiedValue: 'ai 4',
+          decision: 'pending',
+        },
+      ]),
+    ).toBe('# Title\nai 1\norig 2\norig 3\nai 3\nai 4')
+  })
+
+  it('omits empty sides without inserting blank lines on pure insertions and deletions', () => {
+    // Pure insertion rejected (Keep Original) -> omits inserted line cleanly
+    expect(
+      assembleDiffContent([
+        { type: 'unchanged', value: 'Line 1' },
+        {
+          type: 'modified',
+          originalValue: undefined,
+          modifiedValue: 'Line 2',
+          decision: 'rejected',
+        },
+        { type: 'unchanged', value: 'Line 3' },
+      ]),
+    ).toBe('Line 1\nLine 3')
+
+    // Pure deletion accepted (Use AI Edit) -> omits deleted line cleanly
+    expect(
+      assembleDiffContent([
+        { type: 'unchanged', value: 'Line 1' },
+        {
+          type: 'modified',
+          originalValue: 'Line 2',
+          modifiedValue: undefined,
+          decision: 'accepted',
+        },
+        { type: 'unchanged', value: 'Line 3' },
+      ]),
+    ).toBe('Line 1\nLine 3')
+  })
+
+  it('returns original text when there are zero modified hunks', () => {
+    expect(
+      assembleDiffContent([{ type: 'unchanged', value: 'Same\nContent' }]),
+    ).toBe('Same\nContent')
+  })
 })
 
 describe('checkExternalFileStatus', () => {

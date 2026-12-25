@@ -1,4 +1,11 @@
-import { DiffBlock, createDiffBlocks } from './diff'
+import {
+  DiffBlock,
+  countHunkStates,
+  createDiffBlocks,
+  getHunkDecision,
+  getResolvedHunkValue,
+  setHunkDecision,
+} from './diff'
 
 describe('createDiffBlocks', () => {
   it('computes inline word-level segments for single-line prose edits', () => {
@@ -130,5 +137,127 @@ describe('createDiffBlocks', () => {
     const content = 'Paragraph one\n\nParagraph two'
     const blocks = createDiffBlocks(content, content)
     expect(blocks).toEqual([{ type: 'unchanged', value: content }])
+  })
+})
+
+describe('non-destructive hunk review state', () => {
+  it('defaults omitted decision to pending and preserves original/modified data across decisions and undo', () => {
+    const initial = createDiffBlocks(
+      'The quick brown fox.',
+      'The quick red fox.',
+    )
+    expect(initial).toHaveLength(1)
+    const first = initial[0]
+    if (first.type !== 'modified') {
+      throw new Error('Expected modified block')
+    }
+    expect(getHunkDecision(first)).toBe('pending')
+
+    const accepted = setHunkDecision(initial, 0, 'accepted')
+    const acceptedBlock = accepted[0]
+    if (acceptedBlock.type !== 'modified') {
+      throw new Error('Expected modified block')
+    }
+    expect(getHunkDecision(acceptedBlock)).toBe('accepted')
+    expect(acceptedBlock.originalValue).toBe(first.originalValue)
+    expect(acceptedBlock.modifiedValue).toBe(first.modifiedValue)
+    expect(acceptedBlock.originalSegments).toEqual(first.originalSegments)
+    expect(acceptedBlock.modifiedSegments).toEqual(first.modifiedSegments)
+
+    const rejected = setHunkDecision(accepted, 0, 'rejected')
+    expect(
+      rejected[0].type === 'modified' ? getHunkDecision(rejected[0]) : null,
+    ).toBe('rejected')
+
+    const both = setHunkDecision(rejected, 0, 'both')
+    expect(both[0].type === 'modified' ? getHunkDecision(both[0]) : null).toBe(
+      'both',
+    )
+
+    // Undo restores pending state with original diff data intact
+    const undone = setHunkDecision(both, 0, 'pending')
+    const undoneBlock = undone[0]
+    if (undoneBlock.type !== 'modified') {
+      throw new Error('Expected modified block')
+    }
+    expect(getHunkDecision(undoneBlock)).toBe('pending')
+    expect(undoneBlock.originalValue).toBe('The quick brown fox.')
+    expect(undoneBlock.modifiedValue).toBe('The quick red fox.')
+    expect(undoneBlock.originalSegments).toEqual(first.originalSegments)
+    expect(undoneBlock.modifiedSegments).toEqual(first.modifiedSegments)
+  })
+
+  it('ignores unchanged blocks and out-of-range indices in setHunkDecision', () => {
+    const blocks: DiffBlock[] = [{ type: 'unchanged', value: 'Hello' }]
+    expect(setHunkDecision(blocks, 0, 'accepted')).toBe(blocks)
+    expect(setHunkDecision(blocks, 5, 'accepted')).toBe(blocks)
+  })
+
+  it('resolves hunk values accurately for each decision', () => {
+    const base = {
+      type: 'modified' as const,
+      originalValue: 'old line',
+      modifiedValue: 'new line',
+    }
+    expect(getResolvedHunkValue({ ...base, decision: 'pending' })).toBe(
+      'new line',
+    )
+    expect(getResolvedHunkValue({ ...base, decision: 'accepted' })).toBe(
+      'new line',
+    )
+    expect(getResolvedHunkValue({ ...base, decision: 'rejected' })).toBe(
+      'old line',
+    )
+    expect(getResolvedHunkValue({ ...base, decision: 'both' })).toBe(
+      'old line\nnew line',
+    )
+
+    // Pure insertion rejected -> undefined
+    expect(
+      getResolvedHunkValue({
+        type: 'modified',
+        originalValue: undefined,
+        modifiedValue: 'added',
+        decision: 'rejected',
+      }),
+    ).toBeUndefined()
+
+    // Pure deletion accepted -> undefined
+    expect(
+      getResolvedHunkValue({
+        type: 'modified',
+        originalValue: 'removed',
+        modifiedValue: undefined,
+        decision: 'accepted',
+      }),
+    ).toBeUndefined()
+  })
+
+  it('counts total, pending, and resolved hunks accurately', () => {
+    const blocks: DiffBlock[] = [
+      { type: 'unchanged', value: 'Header' },
+      {
+        type: 'modified',
+        originalValue: 'a',
+        modifiedValue: 'b',
+        decision: 'accepted',
+      },
+      { type: 'unchanged', value: 'Middle' },
+      {
+        type: 'modified',
+        originalValue: 'c',
+        modifiedValue: 'd',
+      },
+    ]
+    expect(countHunkStates(blocks)).toEqual({
+      total: 2,
+      pending: 1,
+      resolved: 1,
+    })
+    expect(countHunkStates([{ type: 'unchanged', value: 'Only' }])).toEqual({
+      total: 0,
+      pending: 0,
+      resolved: 0,
+    })
   })
 })

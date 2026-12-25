@@ -1,6 +1,6 @@
 import { App, TFile } from 'obsidian'
 
-import { DiffBlock } from '../../utils/chat/diff'
+import { DiffBlock, getResolvedHunkValue } from '../../utils/chat/diff'
 import { readTFileContent } from '../../utils/obsidian'
 
 export type ExternalFileStatus = 'clean' | 'modified' | 'deleted'
@@ -13,14 +13,17 @@ export type GuardedWriteResult =
   | { status: 'error'; error: unknown }
 
 export const assembleDiffContent = (diff: DiffBlock[]): string => {
-  return diff
-    .map((diffBlock) => {
-      if (diffBlock.type === 'modified') {
-        return diffBlock.modifiedValue
-      }
-      return diffBlock.value
-    })
-    .join('\n')
+  const parts: string[] = []
+  for (const diffBlock of diff) {
+    const value =
+      diffBlock.type === 'modified'
+        ? getResolvedHunkValue(diffBlock)
+        : diffBlock.value
+    if (value !== undefined) {
+      parts.push(value)
+    }
+  }
+  return parts.join('\n')
 }
 
 export const checkExternalFileStatus = async ({

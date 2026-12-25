@@ -9,18 +9,91 @@ export type DiffSegment = {
   changed: boolean
 }
 
-export type DiffBlock =
-  | {
-      type: 'unchanged'
-      value: string
+export type HunkDecision = 'pending' | 'accepted' | 'rejected' | 'both'
+
+export type UnchangedDiffBlock = {
+  type: 'unchanged'
+  value: string
+}
+
+export type ModifiedDiffBlock = {
+  type: 'modified'
+  originalValue?: string
+  modifiedValue?: string
+  originalSegments?: DiffSegment[]
+  modifiedSegments?: DiffSegment[]
+  decision?: HunkDecision
+}
+
+export type DiffBlock = UnchangedDiffBlock | ModifiedDiffBlock
+
+export function getHunkDecision(block: ModifiedDiffBlock): HunkDecision {
+  return block.decision ?? 'pending'
+}
+
+export function setHunkDecision(
+  blocks: DiffBlock[],
+  index: number,
+  decision: HunkDecision,
+): DiffBlock[] {
+  const target = blocks[index]
+  if (!target || target.type !== 'modified') {
+    return blocks
+  }
+  if (getHunkDecision(target) === decision) {
+    return blocks
+  }
+  return [
+    ...blocks.slice(0, index),
+    {
+      ...target,
+      decision,
+    },
+    ...blocks.slice(index + 1),
+  ]
+}
+
+export function getResolvedHunkValue(
+  block: ModifiedDiffBlock,
+): string | undefined {
+  const decision = getHunkDecision(block)
+  switch (decision) {
+    case 'rejected':
+      return block.originalValue
+    case 'both': {
+      const parts = [block.originalValue, block.modifiedValue].filter(
+        (value): value is string => value !== undefined && value.length > 0,
+      )
+      return parts.length > 0 ? parts.join('\n') : undefined
     }
-  | {
-      type: 'modified'
-      originalValue?: string
-      modifiedValue?: string
-      originalSegments?: DiffSegment[]
-      modifiedSegments?: DiffSegment[]
+    case 'accepted':
+    case 'pending':
+    default:
+      return block.modifiedValue
+  }
+}
+
+export function countHunkStates(blocks: DiffBlock[]): {
+  total: number
+  pending: number
+  resolved: number
+} {
+  let total = 0
+  let pending = 0
+  for (const block of blocks) {
+    if (block.type === 'modified') {
+      total += 1
+      if (getHunkDecision(block) === 'pending') {
+        pending += 1
+      }
     }
+  }
+  return {
+    total,
+    pending,
+    resolved: total - pending,
+  }
+}
 
 type TextRange = {
   startLineNumber: number

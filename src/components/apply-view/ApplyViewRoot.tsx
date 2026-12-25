@@ -1,13 +1,12 @@
 import {
   AlertTriangle,
-  CheckIcon,
   ChevronDown,
   ChevronUp,
   CopyIcon,
+  Info,
   RefreshCw,
-  X,
 } from 'lucide-react'
-import { Notice, TAbstractFile, TFile, getIcon } from 'obsidian'
+import { Notice, TAbstractFile, TFile } from 'obsidian'
 import {
   forwardRef,
   useCallback,
@@ -19,7 +18,15 @@ import {
 
 import { ApplyViewState } from '../../ApplyView'
 import { useApp } from '../../contexts/app-context'
-import { DiffBlock, DiffSegment, createDiffBlocks } from '../../utils/chat/diff'
+import {
+  DiffBlock,
+  DiffSegment,
+  HunkDecision,
+  createDiffBlocks,
+  getHunkDecision,
+  getResolvedHunkValue,
+  setHunkDecision,
+} from '../../utils/chat/diff'
 import { readTFileContent } from '../../utils/obsidian'
 import { confirmAsync } from '../modals/ConfirmModal'
 
@@ -30,6 +37,29 @@ import {
   executeGuardedApplyWrite,
 } from './apply-guards'
 
+export function getDecisionBadgeLabel(
+  decision: Exclude<HunkDecision, 'pending'>,
+): string {
+  switch (decision) {
+    case 'accepted':
+      return 'Used AI Edit'
+    case 'rejected':
+      return 'Kept Original'
+    case 'both':
+      return 'Kept Both'
+  }
+}
+
+export function getPrimaryActionLabel(
+  pendingCount: number,
+  isSaving: boolean,
+): string {
+  if (isSaving) {
+    return 'Saving...'
+  }
+  return pendingCount > 0 ? 'Apply All Remaining' : 'Save Changes'
+}
+
 export default function ApplyViewRoot({
   state,
   close,
@@ -39,8 +69,6 @@ export default function ApplyViewRoot({
   close: () => void
   onFileRenamed?: (file: TFile) => void
 }) {
-  const acceptIcon = getIcon('check')
-  const rejectIcon = getIcon('x')
   const [currentDiffIndex, setCurrentDiffIndex] = useState(0)
   const diffBlockRefs = useRef<(HTMLDivElement | null)[]>([])
   const scrollerRef = useRef<HTMLDivElement>(null)
@@ -59,13 +87,14 @@ export default function ApplyViewRoot({
   const [isSaving, setIsSaving] = useState(false)
   const isSavingRef = useRef(false)
 
-  const [diff, setDiff] = useState<DiffBlock[]>(
+  const [diff, setDiff] = useState<DiffBlock[]>(() =>
     createDiffBlocks(state.originalContent, state.newContent),
   )
+
   const modifiedBlockIndices = useMemo(
     () =>
       diff.reduce<number[]>((acc, block, index) => {
-        if (block.type !== 'unchanged') {
+        if (block.type === 'modified') {
           acc.push(index)
         }
         return acc
@@ -73,26 +102,44 @@ export default function ApplyViewRoot({
     [diff],
   )
 
+  const pendingBlockIndices = useMemo(
+    () =>
+      diff.reduce<number[]>((acc, block, index) => {
+        if (block.type === 'modified' && getHunkDecision(block) === 'pending') {
+          acc.push(index)
+        }
+        return acc
+      }, []),
+    [diff],
+  )
+
+  const resolvedCount = modifiedBlockIndices.length - pendingBlockIndices.length
+  const hasNoChanges = modifiedBlockIndices.length === 0
+  const effectiveDiffIndex =
+    pendingBlockIndices.length > 0
+      ? Math.min(currentDiffIndex, pendingBlockIndices.length - 1)
+      : 0
+
   const scrollToDiffBlock = useCallback(
     (index: number) => {
-      if (index >= 0 && index < modifiedBlockIndices.length) {
-        const element = diffBlockRefs.current[modifiedBlockIndices[index]]
+      if (index >= 0 && index < pendingBlockIndices.length) {
+        const element = diffBlockRefs.current[pendingBlockIndices[index]]
         if (element) {
           element.scrollIntoView({ block: 'start' })
           setCurrentDiffIndex(index)
         }
       }
     },
-    [modifiedBlockIndices],
+    [pendingBlockIndices],
   )
 
   const handlePrevDiff = useCallback(() => {
-    scrollToDiffBlock(currentDiffIndex - 1)
-  }, [currentDiffIndex, scrollToDiffBlock])
+    scrollToDiffBlock(effectiveDiffIndex - 1)
+  }, [effectiveDiffIndex, scrollToDiffBlock])
 
   const handleNextDiff = useCallback(() => {
-    scrollToDiffBlock(currentDiffIndex + 1)
-  }, [currentDiffIndex, scrollToDiffBlock])
+    scrollToDiffBlock(effectiveDiffIndex + 1)
+  }, [effectiveDiffIndex, scrollToDiffBlock])
 
   // Check if the target note changed or was deleted while the LLM call ran.
   useEffect(() => {
@@ -266,91 +313,24 @@ export default function ApplyViewRoot({
     }
   }
 
-  const handleReject = async () => {
+  const handleDiscard = async () => {
+    if (resolvedCount > 0) {
+      const confirmed = await confirmAsync(app, {
+        title: 'Discard review progress?',
+        message: `You have reviewed ${resolvedCount} ${resolvedCount === 1 ? 'change' : 'changes'}. Discarding will close this view without saving.`,
+        ctaText: 'Discard',
+      })
+      if (!confirmed) return
+    }
     close()
   }
 
-  const acceptCurrentBlock = (index: number) => {
-    setDiff((prevDiff) => {
-      const currentPart = prevDiff[index]
-
-      if (currentPart.type === 'unchanged') {
-        // Should not happen
-        return prevDiff
-      }
-
-      if (!currentPart.originalValue) {
-        return [...prevDiff.slice(0, index), ...prevDiff.slice(index + 1)]
-      }
-
-      const newPart: DiffBlock =
-        currentPart.type === 'modified'
-          ? {
-              type: 'unchanged',
-              value: currentPart.originalValue,
-            }
-          : currentPart
-
-      return [
-        ...prevDiff.slice(0, index),
-        newPart,
-        ...prevDiff.slice(index + 1),
-      ]
-    })
-  }
-
-  const acceptIncomingBlock = (index: number) => {
-    setDiff((prevDiff) => {
-      const currentPart = prevDiff[index]
-
-      if (currentPart.type === 'unchanged') {
-        // Should not happen
-        return prevDiff
-      }
-
-      if (!currentPart.modifiedValue) {
-        return [...prevDiff.slice(0, index), ...prevDiff.slice(index + 1)]
-      }
-
-      const newPart: DiffBlock =
-        currentPart.type === 'modified'
-          ? {
-              type: 'unchanged',
-              value: currentPart.modifiedValue,
-            }
-          : currentPart
-
-      return [
-        ...prevDiff.slice(0, index),
-        newPart,
-        ...prevDiff.slice(index + 1),
-      ]
-    })
-  }
-
-  const acceptBothBlocks = (index: number) => {
-    setDiff((prevDiff) => {
-      const currentPart = prevDiff[index]
-
-      if (currentPart.type === 'unchanged') {
-        // Should not happen
-        return prevDiff
-      }
-
-      const newPart: DiffBlock = {
-        type: 'unchanged',
-        value: [currentPart.originalValue, currentPart.modifiedValue]
-          .filter(Boolean)
-          .join('\n'),
-      }
-
-      return [
-        ...prevDiff.slice(0, index),
-        newPart,
-        ...prevDiff.slice(index + 1),
-      ]
-    })
-  }
+  const updateBlockDecision = useCallback(
+    (index: number, decision: HunkDecision) => {
+      setDiff((prevDiff) => setHunkDecision(prevDiff, index, decision))
+    },
+    [],
+  )
 
   const updateCurrentDiffFromScroll = useCallback(() => {
     const scroller = scrollerRef.current
@@ -360,9 +340,9 @@ export default function ApplyViewRoot({
     const scrollerTop = scrollerRect.top
     const visibleThreshold = 10 // pixels from top to consider element "visible"
 
-    // Find the first visible diff block
-    for (let i = 0; i < modifiedBlockIndices.length; i++) {
-      const element = diffBlockRefs.current[modifiedBlockIndices[i]]
+    // Find the first visible pending diff block
+    for (let i = 0; i < pendingBlockIndices.length; i++) {
+      const element = diffBlockRefs.current[pendingBlockIndices[i]]
       if (!element) continue
 
       const rect = element.getBoundingClientRect()
@@ -374,7 +354,7 @@ export default function ApplyViewRoot({
         break
       }
     }
-  }, [modifiedBlockIndices])
+  }, [pendingBlockIndices])
 
   useEffect(() => {
     const scroller = scrollerRef.current
@@ -389,14 +369,21 @@ export default function ApplyViewRoot({
   }, [updateCurrentDiffFromScroll])
 
   useEffect(() => {
-    if (modifiedBlockIndices.length > 0) {
+    if (pendingBlockIndices.length > 0) {
       scrollToDiffBlock(0)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const hasBanners =
-    state.truncationWarning !== undefined || externalStatus !== 'clean'
+    hasNoChanges ||
+    state.truncationWarning !== undefined ||
+    externalStatus !== 'clean'
+
+  const primaryActionLabel = getPrimaryActionLabel(
+    pendingBlockIndices.length,
+    isSaving,
+  )
 
   return (
     <div id="smtcmp-apply-view">
@@ -408,43 +395,50 @@ export default function ApplyViewRoot({
           <div className="view-actions">
             <div className="smtcmp-diff-navigation">
               <button
+                type="button"
                 className="clickable-icon"
                 onClick={handlePrevDiff}
-                disabled={currentDiffIndex <= 0}
-                aria-label="Previous diff"
+                disabled={
+                  pendingBlockIndices.length === 0 || effectiveDiffIndex <= 0
+                }
+                aria-label="Previous pending hunk"
               >
                 <ChevronUp size={14} />
               </button>
-              <span>
-                {modifiedBlockIndices.length > 0
-                  ? `${currentDiffIndex + 1} of ${modifiedBlockIndices.length}`
-                  : '0 of 0'}
+              <span className="smtcmp-diff-pending-count">
+                {`${pendingBlockIndices.length} of ${modifiedBlockIndices.length} pending`}
               </span>
               <button
+                type="button"
                 className="clickable-icon"
                 onClick={handleNextDiff}
-                disabled={currentDiffIndex >= modifiedBlockIndices.length - 1}
-                aria-label="Next diff"
+                disabled={
+                  pendingBlockIndices.length === 0 ||
+                  effectiveDiffIndex >= pendingBlockIndices.length - 1
+                }
+                aria-label="Next pending hunk"
               >
                 <ChevronDown size={14} />
               </button>
             </div>
             <button
-              className="clickable-icon view-action"
-              aria-label="Accept changes"
+              type="button"
+              className="smtcmp-apply-primary-btn"
+              aria-label={primaryActionLabel}
               onClick={handleAccept}
-              disabled={isSaving || externalStatus === 'deleted'}
+              disabled={
+                isSaving || externalStatus === 'deleted' || hasNoChanges
+              }
             >
-              {acceptIcon && <CheckIcon size={14} />}
-              {isSaving ? 'Saving...' : 'Accept'}
+              {primaryActionLabel}
             </button>
             <button
-              className="clickable-icon view-action"
-              aria-label="Cancel apply"
-              onClick={handleReject}
+              type="button"
+              className="smtcmp-apply-secondary-btn"
+              aria-label={hasNoChanges ? 'Close apply view' : 'Discard changes'}
+              onClick={hasNoChanges ? close : handleDiscard}
             >
-              {rejectIcon && <X size={14} />}
-              Cancel
+              {hasNoChanges ? 'Close' : 'Discard'}
             </button>
           </div>
         </div>
@@ -452,6 +446,24 @@ export default function ApplyViewRoot({
 
       {hasBanners && (
         <div className="smtcmp-apply-banners">
+          {hasNoChanges && (
+            <div className="smtcmp-apply-banner is-info" role="status">
+              <div className="smtcmp-apply-banner-message">
+                <Info size={16} />
+                <span>No changes to apply</span>
+              </div>
+              <div className="smtcmp-apply-banner-actions">
+                <button
+                  type="button"
+                  onClick={close}
+                  aria-label="Close apply view"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          )}
+
           {state.truncationWarning && (
             <div className="smtcmp-apply-banner is-warning" role="alert">
               <div className="smtcmp-apply-banner-message">
@@ -472,6 +484,7 @@ export default function ApplyViewRoot({
               </div>
               <div className="smtcmp-apply-banner-actions">
                 <button
+                  type="button"
                   onClick={handleReloadDiff}
                   disabled={isSaving}
                   aria-label="Reload diff"
@@ -480,6 +493,7 @@ export default function ApplyViewRoot({
                   Reload diff
                 </button>
                 <button
+                  type="button"
                   onClick={handleCopyProposed}
                   aria-label="Copy proposed content"
                 >
@@ -487,6 +501,7 @@ export default function ApplyViewRoot({
                   Copy proposed
                 </button>
                 <button
+                  type="button"
                   className="mod-warning"
                   onClick={handleOverwriteAnyway}
                   disabled={isSaving}
@@ -508,13 +523,18 @@ export default function ApplyViewRoot({
               </div>
               <div className="smtcmp-apply-banner-actions">
                 <button
+                  type="button"
                   onClick={handleCopyProposed}
                   aria-label="Copy proposed content"
                 >
                   <CopyIcon size={12} />
                   Copy proposed
                 </button>
-                <button onClick={handleReject} aria-label="Close apply view">
+                <button
+                  type="button"
+                  onClick={close}
+                  aria-label="Close apply view"
+                >
                   Close
                 </button>
               </div>
@@ -538,9 +558,9 @@ export default function ApplyViewRoot({
                   <DiffBlockView
                     key={index}
                     block={block}
-                    onAcceptIncoming={() => acceptIncomingBlock(index)}
-                    onAcceptCurrent={() => acceptCurrentBlock(index)}
-                    onAcceptBoth={() => acceptBothBlocks(index)}
+                    onDecision={(decision) =>
+                      updateBlockDecision(index, decision)
+                    }
                     ref={(el) => {
                       diffBlockRefs.current[index] = el
                     }}
@@ -578,54 +598,95 @@ const DiffBlockView = forwardRef<
   HTMLDivElement,
   {
     block: DiffBlock
-    onAcceptIncoming: () => void
-    onAcceptCurrent: () => void
-    onAcceptBoth: () => void
+    onDecision: (decision: HunkDecision) => void
   }
->(({ block: part, onAcceptIncoming, onAcceptCurrent, onAcceptBoth }, ref) => {
+>(({ block: part, onDecision }, ref) => {
   if (part.type === 'unchanged') {
     return (
-      <div className="smtcmp-diff-block">
+      <div className="smtcmp-diff-block smtcmp-diff-block-unchanged">
         <div style={{ width: '100%' }}>{part.value}</div>
       </div>
     )
-  } else if (part.type === 'modified') {
+  }
+
+  const decision = getHunkDecision(part)
+
+  if (decision !== 'pending') {
+    const resolvedValue = getResolvedHunkValue(part)
     return (
-      <div className="smtcmp-diff-block-container" ref={ref}>
-        {part.originalValue && part.originalValue.length > 0 && (
-          <div className="smtcmp-diff-block removed">
-            <div style={{ width: '100%' }}>
-              {renderDiffContent(
-                part.originalValue,
-                part.originalSegments,
-                'smtcmp-diff-inline-removed',
-              )}
-            </div>
-          </div>
-        )}
-        {part.modifiedValue && part.modifiedValue.length > 0 && (
-          <div className="smtcmp-diff-block added">
-            <div style={{ width: '100%' }}>
-              {renderDiffContent(
-                part.modifiedValue,
-                part.modifiedSegments,
-                'smtcmp-diff-inline-added',
-              )}
-            </div>
-          </div>
-        )}
-        <div className="smtcmp-diff-block-actions">
-          <button onClick={onAcceptIncoming} className="smtcmp-accept">
-            Accept Incoming
+      <div className="smtcmp-diff-block-container is-resolved" ref={ref}>
+        <div className="smtcmp-diff-block-resolved-header">
+          <span className="smtcmp-diff-decision-badge">
+            {getDecisionBadgeLabel(decision)}
+          </span>
+          <button
+            type="button"
+            onClick={() => onDecision('pending')}
+            className="smtcmp-diff-action-btn smtcmp-undo"
+          >
+            Undo
           </button>
-          <button onClick={onAcceptCurrent} className="smtcmp-exclude">
-            Accept Current
-          </button>
-          <button onClick={onAcceptBoth}>Accept Both</button>
+        </div>
+        <div className="smtcmp-diff-block smtcmp-diff-block-resolved-content">
+          {resolvedValue !== undefined ? (
+            <div style={{ width: '100%' }}>{resolvedValue}</div>
+          ) : (
+            <div className="smtcmp-diff-block-removed-note">Lines removed</div>
+          )}
         </div>
       </div>
     )
   }
+
+  return (
+    <div className="smtcmp-diff-block-container" ref={ref}>
+      <div className="smtcmp-diff-block-actions">
+        <button
+          type="button"
+          onClick={() => onDecision('accepted')}
+          className="smtcmp-diff-action-btn smtcmp-accept"
+        >
+          Use AI Edit
+        </button>
+        <button
+          type="button"
+          onClick={() => onDecision('rejected')}
+          className="smtcmp-diff-action-btn smtcmp-exclude"
+        >
+          Keep Original
+        </button>
+        <button
+          type="button"
+          onClick={() => onDecision('both')}
+          className="smtcmp-diff-action-btn smtcmp-both"
+        >
+          Keep Both
+        </button>
+      </div>
+      {part.originalValue && part.originalValue.length > 0 && (
+        <div className="smtcmp-diff-block removed">
+          <div style={{ width: '100%' }}>
+            {renderDiffContent(
+              part.originalValue,
+              part.originalSegments,
+              'smtcmp-diff-inline-removed',
+            )}
+          </div>
+        </div>
+      )}
+      {part.modifiedValue && part.modifiedValue.length > 0 && (
+        <div className="smtcmp-diff-block added">
+          <div style={{ width: '100%' }}>
+            {renderDiffContent(
+              part.modifiedValue,
+              part.modifiedSegments,
+              'smtcmp-diff-inline-added',
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
 })
 
 DiffBlockView.displayName = 'DiffBlockView'
