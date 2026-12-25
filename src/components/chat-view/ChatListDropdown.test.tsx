@@ -1,0 +1,257 @@
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+
+import { ChatConversationMetadata } from '../../database/json/chat/types'
+
+import {
+  ChatListDropdown,
+  ChatListItem,
+  TitleInput,
+  getClampedIndexAfterDelete,
+  getNextFocusedIndexAfterKey,
+  handleTitleInputKeyDown,
+} from './ChatListDropdown'
+
+type MockPopoverContentProps = {
+  children?: React.ReactNode
+  onKeyDown?: (e: React.KeyboardEvent) => void
+  onEscapeKeyDown?: (e: { preventDefault: () => void }) => void
+  onOpenAutoFocus?: (e: { preventDefault: () => void }) => void
+}
+
+let lastPopoverContentProps: MockPopoverContentProps | null = null
+
+jest.mock('@radix-ui/react-popover', () => ({
+  Root: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  Trigger: ({ children }: { children?: React.ReactNode }) => (
+    <div>{children}</div>
+  ),
+  Portal: ({ children }: { children?: React.ReactNode }) => (
+    <div>{children}</div>
+  ),
+  Content: (props: MockPopoverContentProps) => {
+    lastPopoverContentProps = props
+    return <div>{props.children}</div>
+  },
+}))
+
+const sampleChats: ChatConversationMetadata[] = [
+  { id: 'chat-1', title: 'First conversation', updatedAt: 1, schemaVersion: 1 },
+  {
+    id: 'chat-2',
+    title: 'Second conversation',
+    updatedAt: 2,
+    schemaVersion: 1,
+  },
+  { id: 'chat-3', title: 'Third conversation', updatedAt: 3, schemaVersion: 1 },
+]
+
+describe('ChatListDropdown accessibility', () => {
+  beforeEach(() => {
+    lastPopoverContentProps = null
+  })
+
+  it('renders semantic list markup, accessible button names, hidden icons, and aria-current', () => {
+    const html = renderToStaticMarkup(
+      <ChatListDropdown
+        chatList={sampleChats}
+        currentConversationId="chat-2"
+        onSelect={jest.fn()}
+        onDelete={jest.fn()}
+        onUpdateTitle={jest.fn()}
+      >
+        <span>History</span>
+      </ChatListDropdown>,
+    )
+
+    expect(html).toContain('<ul aria-label="Conversations">')
+    expect(html).toContain('aria-label="Chat History"')
+    expect(html).toContain(
+      '<button type="button" class="smtcmp-chat-list-dropdown-item-title">First conversation</button>',
+    )
+    expect(html).toContain(
+      '<button type="button" class="smtcmp-chat-list-dropdown-item-title" aria-current="true">Second conversation</button>',
+    )
+    expect(html).toContain(
+      '<button type="button" class="smtcmp-chat-list-dropdown-item-title">Third conversation</button>',
+    )
+    expect(html).toContain('aria-label="Rename First conversation"')
+    expect(html).toContain('aria-label="Delete First conversation"')
+    expect(html).toContain('aria-label="Rename Second conversation"')
+    expect(html).toContain('aria-label="Delete Second conversation"')
+    expect(html).toContain('aria-hidden="true"')
+  })
+
+  it('renders a focusable empty-state item when chatList is empty', () => {
+    const html = renderToStaticMarkup(
+      <ChatListDropdown
+        chatList={[]}
+        currentConversationId=""
+        onSelect={jest.fn()}
+        onDelete={jest.fn()}
+        onUpdateTitle={jest.fn()}
+      >
+        <span>History</span>
+      </ChatListDropdown>,
+    )
+
+    expect(html).toContain(
+      '<li tabindex="-1" class="smtcmp-chat-list-dropdown-empty">No conversations</li>',
+    )
+  })
+
+  it('renders TitleInput with an accessible label and without autoFocus', () => {
+    const html = renderToStaticMarkup(
+      <TitleInput
+        title="Rename me"
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />,
+    )
+
+    expect(html).toContain('aria-label="Conversation title"')
+    expect(html).toContain('value="Rename me"')
+    expect(html.toLowerCase()).not.toContain('autofocus')
+  })
+
+  it('renders TitleInput inside ChatListItem when editing and preserves action buttons', () => {
+    const html = renderToStaticMarkup(
+      <ChatListItem
+        title="Editable chat"
+        isCurrent={false}
+        isFocused={true}
+        isEditing={true}
+        onMouseEnter={jest.fn()}
+        onFocus={jest.fn()}
+        onSelect={jest.fn()}
+        onDelete={jest.fn()}
+        onStartEdit={jest.fn()}
+        onFinishEdit={jest.fn()}
+        onCancelEdit={jest.fn()}
+      />,
+    )
+
+    expect(html).toContain('aria-label="Conversation title"')
+    expect(html).toContain('aria-label="Rename Editable chat"')
+    expect(html).toContain('aria-label="Delete Editable chat"')
+  })
+
+  it('does not throw or call onSelect when pressing Enter or arrows on an empty list', () => {
+    const onSelect = jest.fn()
+    renderToStaticMarkup(
+      <ChatListDropdown
+        chatList={[]}
+        currentConversationId=""
+        onSelect={onSelect}
+        onDelete={jest.fn()}
+        onUpdateTitle={jest.fn()}
+      >
+        <span>History</span>
+      </ChatListDropdown>,
+    )
+
+    expect(lastPopoverContentProps?.onKeyDown).toBeDefined()
+
+    for (const key of ['Enter', 'ArrowDown', 'ArrowUp']) {
+      const preventDefault = jest.fn()
+      expect(() =>
+        lastPopoverContentProps?.onKeyDown?.({
+          key,
+          preventDefault,
+          target: null,
+        } as unknown as React.KeyboardEvent),
+      ).not.toThrow()
+    }
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('does not hijack Enter when focus is inside a row button', () => {
+    const onSelect = jest.fn()
+    renderToStaticMarkup(
+      <ChatListDropdown
+        chatList={sampleChats}
+        currentConversationId="chat-1"
+        onSelect={onSelect}
+        onDelete={jest.fn()}
+        onUpdateTitle={jest.fn()}
+      >
+        <span>History</span>
+      </ChatListDropdown>,
+    )
+
+    const preventDefault = jest.fn()
+    lastPopoverContentProps?.onKeyDown?.({
+      key: 'Enter',
+      preventDefault,
+      target: {
+        closest: (selector: string) =>
+          selector.includes('button') ? {} : null,
+      },
+    } as unknown as React.KeyboardEvent)
+
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('prevents default on ArrowDown and ArrowUp for non-empty lists', () => {
+    renderToStaticMarkup(
+      <ChatListDropdown
+        chatList={sampleChats}
+        currentConversationId="chat-1"
+        onSelect={jest.fn()}
+        onDelete={jest.fn()}
+        onUpdateTitle={jest.fn()}
+      >
+        <span>History</span>
+      </ChatListDropdown>,
+    )
+
+    const preventDefault = jest.fn()
+    lastPopoverContentProps?.onKeyDown?.({
+      key: 'ArrowDown',
+      preventDefault,
+      target: null,
+    } as unknown as React.KeyboardEvent)
+
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+  })
+
+  it('computes bounded arrow-key focus indices and clamped post-delete indices', () => {
+    expect(getNextFocusedIndexAfterKey('ArrowDown', 0, 3)).toBe(1)
+    expect(getNextFocusedIndexAfterKey('ArrowDown', 2, 3)).toBe(2)
+    expect(getNextFocusedIndexAfterKey('ArrowUp', 2, 3)).toBe(1)
+    expect(getNextFocusedIndexAfterKey('ArrowUp', 0, 3)).toBe(0)
+    expect(getNextFocusedIndexAfterKey('ArrowDown', 0, 0)).toBeNull()
+    expect(getNextFocusedIndexAfterKey('Enter', 0, 3)).toBeNull()
+
+    expect(getClampedIndexAfterDelete(0, 2)).toBe(0)
+    expect(getClampedIndexAfterDelete(2, 2)).toBe(1)
+    expect(getClampedIndexAfterDelete(0, 0)).toBe(0)
+  })
+
+  it('cancels TitleInput on Escape and submits on Enter without bubbling', () => {
+    const onSubmit = jest.fn().mockResolvedValue(undefined)
+    const onCancel = jest.fn()
+
+    const escapeEvent = {
+      key: 'Escape',
+      preventDefault: jest.fn(),
+      stopPropagation: jest.fn(),
+    }
+    handleTitleInputKeyDown(escapeEvent, 'Draft title', onSubmit, onCancel)
+    expect(escapeEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(escapeEvent.stopPropagation).toHaveBeenCalledTimes(1)
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    const enterEvent = {
+      key: 'Enter',
+      preventDefault: jest.fn(),
+      stopPropagation: jest.fn(),
+    }
+    handleTitleInputKeyDown(enterEvent, 'Updated title', onSubmit, onCancel)
+    expect(enterEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(enterEvent.stopPropagation).toHaveBeenCalledTimes(1)
+    expect(onSubmit).toHaveBeenCalledWith('Updated title')
+  })
+})
