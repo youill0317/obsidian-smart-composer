@@ -2,16 +2,7 @@ import clsx from 'clsx'
 import { PropsWithChildren, useCallback } from 'react'
 
 import { useSettings } from '../../../contexts/settings-context'
-import {
-  Mentionable,
-  MentionableBlock,
-  MentionableCurrentFile,
-  MentionableFile,
-  MentionableFolder,
-  MentionableImage,
-  MentionableUrl,
-  MentionableVault,
-} from '../../../types/mentionable'
+import { Mentionable, MentionableCurrentFile } from '../../../types/mentionable'
 
 import { ComposerBadge, ComposerBadgeVisibilityToggle } from './ComposerBadge'
 import { getMentionableIcon } from './utils/get-metionable-icon'
@@ -44,55 +35,48 @@ function BadgeBase({
   )
 }
 
-function FileBadge({
-  mentionable,
-  onDelete,
-  onClick,
-  isFocused,
-}: {
-  mentionable: MentionableFile
-  onDelete?: () => void
-  onClick: () => void
-  isFocused: boolean
-}) {
-  const Icon = getMentionableIcon(mentionable)
-  return (
-    <BadgeBase
-      onDelete={onDelete}
-      deleteAriaLabel={`Remove ${mentionable.file.name}`}
-      onClick={onClick}
-      isFocused={isFocused}
-    >
-      <span className="smtcmp-chat-user-input-file-badge-name">
-        {Icon && (
-          <Icon
-            size={12}
-            className="smtcmp-chat-user-input-file-badge-name-icon"
-            aria-hidden="true"
-          />
-        )}
-        <span>{mentionable.file.name}</span>
-      </span>
-    </BadgeBase>
-  )
+type StaticMentionable = Exclude<Mentionable, MentionableCurrentFile>
+
+function getStaticMentionableBadgeText(mentionable: StaticMentionable): {
+  label: string
+  suffix?: string
+} {
+  switch (mentionable.type) {
+    case 'file':
+      return { label: mentionable.file.name }
+    case 'folder':
+      return { label: mentionable.folder.name }
+    case 'vault':
+      return { label: 'Vault' }
+    case 'block':
+      return {
+        label: mentionable.file.name,
+        suffix: ` (${mentionable.startLine}:${mentionable.endLine})`,
+      }
+    case 'url':
+      return { label: mentionable.url }
+    case 'image':
+      return { label: mentionable.name }
+  }
 }
 
-function FolderBadge({
+function StaticMentionableBadge({
   mentionable,
   onDelete,
   onClick,
   isFocused,
 }: {
-  mentionable: MentionableFolder
+  mentionable: StaticMentionable
   onDelete?: () => void
   onClick: () => void
   isFocused: boolean
 }) {
   const Icon = getMentionableIcon(mentionable)
+  const { label, suffix } = getStaticMentionableBadgeText(mentionable)
   return (
     <BadgeBase
       onDelete={onDelete}
-      deleteAriaLabel={`Remove ${mentionable.folder.name}`}
+      deleteAriaLabel={`Remove ${label}${suffix ?? ''}`}
       onClick={onClick}
       isFocused={isFocused}
     >
@@ -104,42 +88,13 @@ function FolderBadge({
             aria-hidden="true"
           />
         )}
-        <span>{mentionable.folder.name}</span>
+        <span>{label}</span>
       </span>
-    </BadgeBase>
-  )
-}
-
-function VaultBadge({
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  mentionable,
-  onDelete,
-  onClick,
-  isFocused,
-}: {
-  mentionable: MentionableVault
-  onDelete?: () => void
-  onClick: () => void
-  isFocused: boolean
-}) {
-  const Icon = getMentionableIcon(mentionable)
-  return (
-    <BadgeBase
-      onDelete={onDelete}
-      deleteAriaLabel="Remove Vault"
-      onClick={onClick}
-      isFocused={isFocused}
-    >
-      <span className="smtcmp-chat-user-input-file-badge-name">
-        {Icon && (
-          <Icon
-            size={12}
-            className="smtcmp-chat-user-input-file-badge-name-icon"
-            aria-hidden="true"
-          />
-        )}
-        <span>Vault</span>
-      </span>
+      {suffix && (
+        <span className="smtcmp-chat-user-input-file-badge-name-suffix">
+          {suffix}
+        </span>
+      )}
     </BadgeBase>
   )
 }
@@ -215,108 +170,6 @@ function CurrentFileBadge({
   ) : null
 }
 
-function BlockBadge({
-  mentionable,
-  onDelete,
-  onClick,
-  isFocused,
-}: {
-  mentionable: MentionableBlock
-  onDelete?: () => void
-  onClick: () => void
-  isFocused: boolean
-}) {
-  const Icon = getMentionableIcon(mentionable)
-  return (
-    <BadgeBase
-      onDelete={onDelete}
-      deleteAriaLabel={`Remove ${mentionable.file.name} (${mentionable.startLine}:${mentionable.endLine})`}
-      onClick={onClick}
-      isFocused={isFocused}
-    >
-      <span className="smtcmp-chat-user-input-file-badge-name">
-        {Icon && (
-          <Icon
-            size={12}
-            className="smtcmp-chat-user-input-file-badge-name-icon"
-            aria-hidden="true"
-          />
-        )}
-        <span>{mentionable.file.name}</span>
-      </span>
-      <span className="smtcmp-chat-user-input-file-badge-name-suffix">
-        {` (${mentionable.startLine}:${mentionable.endLine})`}
-      </span>
-    </BadgeBase>
-  )
-}
-
-function UrlBadge({
-  mentionable,
-  onDelete,
-  onClick,
-  isFocused,
-}: {
-  mentionable: MentionableUrl
-  onDelete?: () => void
-  onClick: () => void
-  isFocused: boolean
-}) {
-  const Icon = getMentionableIcon(mentionable)
-  return (
-    <BadgeBase
-      onDelete={onDelete}
-      deleteAriaLabel={`Remove ${mentionable.url}`}
-      onClick={onClick}
-      isFocused={isFocused}
-    >
-      <span className="smtcmp-chat-user-input-file-badge-name">
-        {Icon && (
-          <Icon
-            size={12}
-            className="smtcmp-chat-user-input-file-badge-name-icon"
-            aria-hidden="true"
-          />
-        )}
-        <span>{mentionable.url}</span>
-      </span>
-    </BadgeBase>
-  )
-}
-
-function ImageBadge({
-  mentionable,
-  onDelete,
-  onClick,
-  isFocused,
-}: {
-  mentionable: MentionableImage
-  onDelete?: () => void
-  onClick: () => void
-  isFocused: boolean
-}) {
-  const Icon = getMentionableIcon(mentionable)
-  return (
-    <BadgeBase
-      onDelete={onDelete}
-      deleteAriaLabel={`Remove ${mentionable.name}`}
-      onClick={onClick}
-      isFocused={isFocused}
-    >
-      <span className="smtcmp-chat-user-input-file-badge-name">
-        {Icon && (
-          <Icon
-            size={12}
-            className="smtcmp-chat-user-input-file-badge-name-icon"
-            aria-hidden="true"
-          />
-        )}
-        <span>{mentionable.name}</span>
-      </span>
-    </BadgeBase>
-  )
-}
-
 export default function MentionableBadge({
   mentionable,
   onDelete,
@@ -333,70 +186,24 @@ export default function MentionableBadge({
   hideCurrentFileToggle?: boolean
 }) {
   const effectiveOnDelete = readOnly ? undefined : onDelete
-  switch (mentionable.type) {
-    case 'file':
-      return (
-        <FileBadge
-          mentionable={mentionable}
-          onDelete={effectiveOnDelete}
-          onClick={onClick}
-          isFocused={isFocused}
-        />
-      )
-    case 'folder':
-      return (
-        <FolderBadge
-          mentionable={mentionable}
-          onDelete={effectiveOnDelete}
-          onClick={onClick}
-          isFocused={isFocused}
-        />
-      )
-    case 'vault':
-      return (
-        <VaultBadge
-          mentionable={mentionable}
-          onDelete={effectiveOnDelete}
-          onClick={onClick}
-          isFocused={isFocused}
-        />
-      )
-    case 'current-file':
-      return (
-        <CurrentFileBadge
-          mentionable={mentionable}
-          onDelete={effectiveOnDelete}
-          onClick={onClick}
-          isFocused={isFocused}
-          hideCurrentFileToggle={readOnly || hideCurrentFileToggle}
-        />
-      )
-    case 'block':
-      return (
-        <BlockBadge
-          mentionable={mentionable}
-          onDelete={effectiveOnDelete}
-          onClick={onClick}
-          isFocused={isFocused}
-        />
-      )
-    case 'url':
-      return (
-        <UrlBadge
-          mentionable={mentionable}
-          onDelete={effectiveOnDelete}
-          onClick={onClick}
-          isFocused={isFocused}
-        />
-      )
-    case 'image':
-      return (
-        <ImageBadge
-          mentionable={mentionable}
-          onDelete={effectiveOnDelete}
-          onClick={onClick}
-          isFocused={isFocused}
-        />
-      )
+  if (mentionable.type === 'current-file') {
+    return (
+      <CurrentFileBadge
+        mentionable={mentionable}
+        onDelete={effectiveOnDelete}
+        onClick={onClick}
+        isFocused={isFocused}
+        hideCurrentFileToggle={readOnly || hideCurrentFileToggle}
+      />
+    )
   }
+
+  return (
+    <StaticMentionableBadge
+      mentionable={mentionable}
+      onDelete={effectiveOnDelete}
+      onClick={onClick}
+      isFocused={isFocused}
+    />
+  )
 }
