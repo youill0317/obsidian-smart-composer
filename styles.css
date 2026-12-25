@@ -1,3 +1,45 @@
+/* Shared accessible button primitives (Disclosure & FileLinkButton) */
+button.smtcmp-disclosure-trigger,
+button.smtcmp-file-link-button {
+  appearance: none;
+  background-color: transparent;
+  background-image: none;
+  border: 0;
+  border-radius: var(--radius-s);
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  height: auto;
+  justify-content: flex-start;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    background-color: transparent;
+    box-shadow: none;
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+    transition: box-shadow 0.15s ease-in-out;
+  }
+}
+
+button.smtcmp-disclosure-trigger {
+  width: 100%;
+}
+
+.smtcmp-disclosure-chevron {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .smtcmp-chat-header {
   display: flex;
   justify-content: space-between;
@@ -547,9 +589,10 @@ input[type='text'].smtcmp-chat-list-dropdown-item-title-input {
   height: calc(var(--size-4-8) - var(--size-4-1));
 }
 
-.smtcmp-code-block-header-filename {
-  padding-left: var(--size-4-2);
+.smtcmp-code-block-header .smtcmp-code-block-header-filename {
+  padding: 0 var(--size-4-1) 0 var(--size-4-2);
   font-size: var(--font-medium);
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1029,6 +1072,7 @@ button.smtcmp-chat-input-model-select {
     display: flex;
     align-items: center;
     justify-content: start;
+    width: 100%;
     gap: var(--size-4-2);
     padding: var(--size-4-1);
     border-radius: var(--radius-s);
@@ -1404,7 +1448,7 @@ button.smtcmp-chat-input-model-select {
   gap: var(--size-2-1);
 }
 
-.smtcmp-assistant-message-metadata-toggle {
+.smtcmp-assistant-message-metadata .smtcmp-assistant-message-metadata-toggle {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1554,7 +1598,7 @@ button.smtcmp-chat-input-model-select {
   font-size: var(--font-ui-small);
 }
 
-.smtcmp-toolcall-header {
+.smtcmp-toolcall .smtcmp-toolcall-header {
   padding: var(--size-2-3) var(--size-4-1);
   display: flex;
   align-items: center;

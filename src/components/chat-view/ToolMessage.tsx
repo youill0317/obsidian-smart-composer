@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { Check, ChevronDown, ChevronRight, Loader2, X } from 'lucide-react'
+import { Check, Loader2, X } from 'lucide-react'
 import { memo, useCallback, useMemo, useRef, useState } from 'react'
 
 import { useSettings } from '../../contexts/settings-context'
@@ -14,6 +14,7 @@ import {
   ToolCallResponseStatus,
 } from '../../types/tool-call.types'
 import { getToolCallExecutionId } from '../../utils/chat/tool-calls'
+import { Disclosure } from '../common/Disclosure'
 import { SplitButton } from '../common/SplitButton'
 
 import { ObsidianCodeBlock } from './ObsidianMarkdown'
@@ -162,62 +163,63 @@ function ToolCallItem({
 
   return (
     <div className="smtcmp-toolcall">
-      <div
-        onClick={() => setIsOpen(!isOpen)}
-        className="smtcmp-toolcall-header"
-      >
-        <div className="smtcmp-toolcall-header-icon">
-          {isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-        </div>
-        <div className="smtcmp-toolcall-header-content">
-          <span>{STATUS_LABELS[response.status] || 'Unknown'}</span>
-          <span>&nbsp;&nbsp;</span>
-          {description ? (
-            <span>{description}</span>
-          ) : (
-            <span className="smtcmp-toolcall-header-tool-name">
-              {serverName ? `${serverName}:${toolName}` : toolName}
+      <Disclosure
+        open={isOpen}
+        onOpenChange={setIsOpen}
+        triggerClassName="smtcmp-toolcall-header"
+        panelClassName="smtcmp-toolcall-content"
+        chevron="leading"
+        chevronClassName="smtcmp-toolcall-header-icon"
+        trigger={
+          <>
+            <span className="smtcmp-toolcall-header-content">
+              <span>{STATUS_LABELS[response.status] || 'Unknown'}</span>
+              <span>&nbsp;&nbsp;</span>
+              {description ? (
+                <span>{description}</span>
+              ) : (
+                <span className="smtcmp-toolcall-header-tool-name">
+                  {serverName ? `${serverName}:${toolName}` : toolName}
+                </span>
+              )}
             </span>
-          )}
+            <span className="smtcmp-toolcall-header-icon smtcmp-toolcall-header-icon--status">
+              <StatusIcon status={response.status} decorative />
+            </span>
+          </>
+        }
+      >
+        <div className="smtcmp-toolcall-content-section">
+          <div>Parameters:</div>
+          <ObsidianCodeBlock
+            language="json"
+            content={
+              'execution' in response && response.execution
+                ? JSON.stringify(
+                    response.execution,
+                    (key, value: unknown) =>
+                      key === 'configuration' || key === 'automatic'
+                        ? undefined
+                        : value,
+                    2,
+                  )
+                : parameters
+            }
+          />
         </div>
-        <div className="smtcmp-toolcall-header-icon smtcmp-toolcall-header-icon--status">
-          <StatusIcon status={response.status} />
-        </div>
-      </div>
-      {isOpen && (
-        <div className="smtcmp-toolcall-content">
+        {response.status === ToolCallResponseStatus.Success && (
           <div className="smtcmp-toolcall-content-section">
-            <div>Parameters:</div>
-            <ObsidianCodeBlock
-              language="json"
-              content={
-                'execution' in response && response.execution
-                  ? JSON.stringify(
-                      response.execution,
-                      (key, value: unknown) =>
-                        key === 'configuration' || key === 'automatic'
-                          ? undefined
-                          : value,
-                      2,
-                    )
-                  : parameters
-              }
-            />
+            <div>Result:</div>
+            <ObsidianCodeBlock content={response.data.text} />
           </div>
-          {response.status === ToolCallResponseStatus.Success && (
-            <div className="smtcmp-toolcall-content-section">
-              <div>Result:</div>
-              <ObsidianCodeBlock content={response.data.text} />
-            </div>
-          )}
-          {response.status === ToolCallResponseStatus.Error && (
-            <div className="smtcmp-toolcall-content-section">
-              <div>Error:</div>
-              <ObsidianCodeBlock content={response.error} />
-            </div>
-          )}
-        </div>
-      )}
+        )}
+        {response.status === ToolCallResponseStatus.Error && (
+          <div className="smtcmp-toolcall-content-section">
+            <div>Error:</div>
+            <ObsidianCodeBlock content={response.error} />
+          </div>
+        )}
+      </Disclosure>
       {(response.status === ToolCallResponseStatus.PendingApproval ||
         response.status === ToolCallResponseStatus.Running) && (
         <div className="smtcmp-toolcall-footer">
@@ -377,18 +379,49 @@ function useToolCall(
   }
 }
 
-export function StatusIcon({ status }: { status: ToolCallResponseStatus }) {
+const STATUS_ICON_LABELS: Partial<Record<ToolCallResponseStatus, string>> = {
+  [ToolCallResponseStatus.Error]: 'Failed',
+  [ToolCallResponseStatus.Rejected]: 'Rejected',
+  [ToolCallResponseStatus.Aborted]: 'Aborted',
+  [ToolCallResponseStatus.Running]: 'Running',
+  [ToolCallResponseStatus.Success]: 'Succeeded',
+}
+
+export function StatusIcon({
+  status,
+  decorative = false,
+}: {
+  status: ToolCallResponseStatus
+  decorative?: boolean
+}) {
+  const label = STATUS_ICON_LABELS[status]
+  const accessibilityProps = decorative
+    ? { 'aria-hidden': true as const }
+    : { role: 'img' as const, 'aria-label': label }
+
   switch (status) {
     case ToolCallResponseStatus.PendingApproval:
       return null
     case ToolCallResponseStatus.Rejected:
     case ToolCallResponseStatus.Aborted:
     case ToolCallResponseStatus.Error:
-      return <X size={16} style={{ color: 'var(--text-error)' }} />
+      return (
+        <X
+          size={16}
+          style={{ color: 'var(--text-error)' }}
+          {...accessibilityProps}
+        />
+      )
     case ToolCallResponseStatus.Running:
-      return <Loader2 size={16} className="spinner" />
+      return <Loader2 size={16} className="spinner" {...accessibilityProps} />
     case ToolCallResponseStatus.Success:
-      return <Check size={16} style={{ color: 'var(--text-success)' }} />
+      return (
+        <Check
+          size={16}
+          style={{ color: 'var(--text-success)' }}
+          {...accessibilityProps}
+        />
+      )
     default:
       return null
   }
