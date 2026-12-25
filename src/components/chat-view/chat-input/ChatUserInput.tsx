@@ -1,5 +1,7 @@
+import clsx from 'clsx'
 import { $nodesOfType, LexicalEditor, SerializedEditorState } from 'lexical'
 import {
+  DragEvent,
   forwardRef,
   useCallback,
   useEffect,
@@ -14,6 +16,11 @@ import {
   MentionableImage,
   SerializedMentionable,
 } from '../../../types/mentionable'
+import {
+  hasDraggableVaultItems,
+  isPotentialVaultDrag,
+  resolveVaultDropMentionables,
+} from '../../../utils/chat/drag-drop'
 import {
   deserializeMentionable,
   getMentionableKey,
@@ -73,7 +80,9 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
     const editorRef = useRef<LexicalEditor | null>(null)
     const contentEditableRef = useRef<HTMLDivElement>(null)
     const containerRef = useRef<HTMLDivElement>(null)
+    const dragCounterRef = useRef(0)
 
+    const [isDragOver, setIsDragOver] = useState(false)
     const [displayedMentionableKey, setDisplayedMentionableKey] = useState<
       string | null
     >(addedBlockKey ?? null)
@@ -151,27 +160,36 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
       }
     }
 
-    const handleCreateImageMentionables = useCallback(
-      (mentionableImages: MentionableImage[]) => {
-        const newMentionableImages = mentionableImages.filter(
-          (m) =>
-            !mentionables.some(
-              (mentionable) =>
-                getMentionableKey(serializeMentionable(mentionable)) ===
-                getMentionableKey(serializeMentionable(m)),
-            ),
+    const addMentionables = useCallback(
+      (incomingMentionables: Mentionable[]) => {
+        const existingKeys = new Set(
+          mentionables.map((mentionable) =>
+            getMentionableKey(serializeMentionable(mentionable)),
+          ),
         )
-        if (newMentionableImages.length === 0) return
-        setMentionables([...mentionables, ...newMentionableImages])
+        const newMentionables: Mentionable[] = []
+        for (const incoming of incomingMentionables) {
+          const key = getMentionableKey(serializeMentionable(incoming))
+          if (existingKeys.has(key)) continue
+          existingKeys.add(key)
+          newMentionables.push(incoming)
+        }
+        if (newMentionables.length === 0) return
+        setMentionables([...mentionables, ...newMentionables])
         setDisplayedMentionableKey(
           getMentionableKey(
-            serializeMentionable(
-              newMentionableImages[newMentionableImages.length - 1],
-            ),
+            serializeMentionable(newMentionables[newMentionables.length - 1]),
           ),
         )
       },
       [mentionables, setMentionables],
+    )
+
+    const handleCreateImageMentionables = useCallback(
+      (mentionableImages: MentionableImage[]) => {
+        addMentionables(mentionableImages)
+      },
+      [addMentionables],
     )
 
     const removeMentionables = (removed: Mentionable[]) => {
@@ -212,8 +230,67 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
       content && onSubmit(content, options.useVaultSearch)
     }
 
+    const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
+      if (!isPotentialVaultDrag(app, event.dataTransfer)) return
+      dragCounterRef.current += 1
+      setIsDragOver(true)
+    }
+
+    const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+      if (hasDraggableVaultItems(app)) {
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'copy'
+        return
+      }
+      if (isPotentialVaultDrag(app, event.dataTransfer)) {
+        event.preventDefault()
+        return
+      }
+      const types = Array.from(event.dataTransfer.types)
+      if (
+        !contentEditableRef.current?.contains(event.target as Node) &&
+        types.includes('text/plain') &&
+        !types.includes('Files')
+      ) {
+        event.preventDefault()
+      }
+    }
+
+    const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+      if (!isPotentialVaultDrag(app, event.dataTransfer)) return
+      dragCounterRef.current = Math.max(0, dragCounterRef.current - 1)
+      if (dragCounterRef.current === 0) {
+        setIsDragOver(false)
+      }
+    }
+
+    const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+      dragCounterRef.current = 0
+      setIsDragOver(false)
+
+      const droppedMentionables = resolveVaultDropMentionables(
+        app,
+        event.dataTransfer,
+      )
+      if (droppedMentionables.length === 0) return
+
+      event.preventDefault()
+      event.stopPropagation()
+      addMentionables(droppedMentionables)
+    }
+
     return (
-      <div className="smtcmp-chat-user-input-container" ref={containerRef}>
+      <div
+        className={clsx(
+          'smtcmp-chat-user-input-container',
+          isDragOver && 'smtcmp-chat-user-input-container--drag-over',
+        )}
+        ref={containerRef}
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
         <div className="smtcmp-chat-user-input-files">
           <ToolBadge />
           {mentionables.map((m) => (

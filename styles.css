@@ -411,6 +411,14 @@ button.smtcmp-disclosure-trigger {
     box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
     transition: box-shadow 0.15s ease-in-out;
   }
+
+  &.smtcmp-chat-user-input-container--drag-over {
+    border-color: var(--interactive-accent);
+    box-shadow: 0 0 0 2px var(--interactive-accent);
+    transition:
+      border-color 0.15s ease-in-out,
+      box-shadow 0.15s ease-in-out;
+  }
 }
 
 .smtcmp-chat-user-input-files {

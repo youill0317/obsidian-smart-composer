@@ -55,8 +55,43 @@ type IndexedFile = {
   norms: Float32Array
 }
 
+type SearchMatch = {
+  file: IndexedFile
+  chunk: number
+  similarity: number
+}
+
 // Search results need an id that is unique within a session (React key).
 let nextChunkId = 1
+
+// Compiles scope filters once so hot loops avoid repeated linear file scans
+// and per-check folder prefix allocations. Empty scope lists mean the whole vault.
+export function createScopeMatcher(
+  scope?: SearchScope,
+): (path: string) => boolean {
+  if (!scope || (scope.files.length === 0 && scope.folders.length === 0)) {
+    return () => true
+  }
+  const fileSet = scope.files.length > 0 ? new Set(scope.files) : null
+  const folderPrefixes =
+    scope.folders.length > 0
+      ? scope.folders.map((folder) => `${folder}/`)
+      : null
+
+  return (path: string) => {
+    if (fileSet?.has(path)) {
+      return true
+    }
+    if (folderPrefixes) {
+      for (const prefix of folderPrefixes) {
+        if (path.startsWith(prefix)) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+}
 
 // Empty scope lists mean the whole vault.
 export function isInScope(path: string, scope?: SearchScope): boolean {
@@ -66,6 +101,43 @@ export function isInScope(path: string, scope?: SearchScope): boolean {
     scope.files.includes(path) ||
     scope.folders.some((folder) => path.startsWith(`${folder}/`))
   )
+}
+
+function pushMinHeap(heap: SearchMatch[], item: SearchMatch) {
+  let index = heap.length
+  heap.push(item)
+  while (index > 0) {
+    const parentIndex = (index - 1) >> 1
+    const parent = heap[parentIndex]
+    if (item.similarity >= parent.similarity) {
+      break
+    }
+    heap[index] = parent
+    index = parentIndex
+  }
+  heap[index] = item
+}
+
+function siftDownMinHeap(heap: SearchMatch[], index: number) {
+  const length = heap.length
+  const item = heap[index]
+  for (;;) {
+    const left = (index << 1) + 1
+    if (left >= length) {
+      break
+    }
+    const right = left + 1
+    const smallest =
+      right < length && heap[right].similarity < heap[left].similarity
+        ? right
+        : left
+    if (item.similarity <= heap[smallest].similarity) {
+      break
+    }
+    heap[index] = heap[smallest]
+    index = smallest
+  }
+  heap[index] = item
 }
 
 function shardOf(path: string): number {
@@ -372,14 +444,24 @@ export class ModelVectorIndex {
         `Query embedding has ${queryVector.length} dimensions, expected ${dimension}`,
       )
     }
+    const limit = Math.floor(options.limit)
+    if (!(limit > 0)) {
+      return []
+    }
     let queryNorm = 0
-    for (const value of queryVector) queryNorm += value * value
+    for (let i = 0; i < dimension; i++) {
+      const value = queryVector[i]
+      queryNorm += value * value
+    }
     queryNorm = Math.sqrt(queryNorm)
+    if (queryNorm === 0) {
+      return []
+    }
 
-    const matches: { file: IndexedFile; chunk: number; similarity: number }[] =
-      []
-    for (const file of this.files.values()) {
-      if (!isInScope(file.path, options.scope)) continue
+    const topMatches: SearchMatch[] = []
+    let minThreshold = options.minSimilarity
+
+    const scoreFile = (file: IndexedFile) => {
       const { vectors, norms } = file
       for (let c = 0; c < norms.length; c++) {
         let dot = 0
@@ -389,25 +471,57 @@ export class ModelVectorIndex {
         }
         // Zero vectors give NaN, which never passes the threshold.
         const similarity = dot / (norms[c] * queryNorm)
-        if (similarity > options.minSimilarity) {
-          matches.push({ file, chunk: c, similarity })
+        if (similarity > minThreshold) {
+          if (topMatches.length < limit) {
+            pushMinHeap(topMatches, { file, chunk: c, similarity })
+            if (topMatches.length === limit) {
+              minThreshold = topMatches[0].similarity
+            }
+          } else {
+            const root = topMatches[0]
+            root.file = file
+            root.chunk = c
+            root.similarity = similarity
+            siftDownMinHeap(topMatches, 0)
+            minThreshold = topMatches[0].similarity
+          }
         }
       }
     }
-    matches.sort((a, b) => b.similarity - a.similarity)
 
-    return matches
-      .slice(0, options.limit)
-      .map(({ file, chunk, similarity }) => ({
-        id: file.chunks[chunk].id,
-        path: file.path,
-        mtime: file.mtime,
-        content: file.chunks[chunk].content,
-        model: this.model,
-        dimension,
-        metadata: file.chunks[chunk].metadata,
-        similarity,
-      }))
+    const scope = options.scope
+    if (scope && scope.files.length > 0 && scope.folders.length === 0) {
+      for (const path of new Set(scope.files)) {
+        const file = this.files.get(path)
+        if (file) {
+          scoreFile(file)
+        }
+      }
+    } else if (scope && (scope.files.length > 0 || scope.folders.length > 0)) {
+      const matchesScope = createScopeMatcher(scope)
+      for (const file of this.files.values()) {
+        if (matchesScope(file.path)) {
+          scoreFile(file)
+        }
+      }
+    } else {
+      for (const file of this.files.values()) {
+        scoreFile(file)
+      }
+    }
+
+    topMatches.sort((a, b) => b.similarity - a.similarity)
+
+    return topMatches.map(({ file, chunk, similarity }) => ({
+      id: file.chunks[chunk].id,
+      path: file.path,
+      mtime: file.mtime,
+      content: file.chunks[chunk].content,
+      model: this.model,
+      dimension,
+      metadata: file.chunks[chunk].metadata,
+      similarity,
+    }))
   }
 
   // Writes the shards changed since the last flush. Flushes run one at a
@@ -419,22 +533,36 @@ export class ModelVectorIndex {
   }
 
   private async writeDirtyShards() {
+    if (this.dirtyShards.size === 0) {
+      return
+    }
     const shards = [...this.dirtyShards].sort((a, b) => a - b)
     this.dirtyShards.clear()
+
+    const filesByShard: (IndexedFile[] | undefined)[] = new Array(SHARD_COUNT)
+    for (const shard of shards) {
+      filesByShard[shard] = []
+    }
+    for (const file of this.files.values()) {
+      filesByShard[file.shard]?.push(file)
+    }
+
+    let dirEnsured = false
     try {
       for (const shard of shards) {
         const filePath = normalizePath(`${this.dir}/${shardFileName(shard)}`)
-        const files = [...this.files.values()].filter(
-          (file) => file.shard === shard,
-        )
+        const files = filesByShard[shard] ?? []
         if (files.length === 0) {
           if (await this.adapter.exists(filePath)) {
             await this.adapter.remove(filePath)
           }
           continue
         }
-        if (!(await this.adapter.exists(this.dir))) {
-          await this.adapter.mkdir(this.dir)
+        if (!dirEnsured) {
+          if (!(await this.adapter.exists(this.dir))) {
+            await this.adapter.mkdir(this.dir)
+          }
+          dirEnsured = true
         }
         await this.adapter.writeBinary(
           filePath,
