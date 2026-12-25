@@ -1,6 +1,6 @@
 import { useMutation } from '@tanstack/react-query'
 import { Book, CircleStop, History, Plus } from 'lucide-react'
-import { App, Notice } from 'obsidian'
+import { App, Notice, apiVersion } from 'obsidian'
 import {
   forwardRef,
   useCallback,
@@ -15,14 +15,11 @@ import { v4 as uuidv4 } from 'uuid'
 import { ApplyViewState } from '../../ApplyView'
 import { APPLY_VIEW_TYPE } from '../../constants'
 import { useApp } from '../../contexts/app-context'
+import { usePlugin } from '../../contexts/plugin-context'
 import { useRAG } from '../../contexts/rag-context'
 import { useSettings } from '../../contexts/settings-context'
-import {
-  LLMAPIKeyInvalidException,
-  LLMAPIKeyNotSetException,
-  LLMBaseUrlNotSetException,
-} from '../../core/llm/exception'
 import { getChatModelClient } from '../../core/llm/manager'
+import { RAGException, classifyRAGError } from '../../core/rag/ragErrors'
 import { useChatHistory } from '../../hooks/useChatHistory'
 import {
   AssistantToolMessageGroup,
@@ -48,6 +45,17 @@ import {
 import { groupAssistantAndToolMessages } from '../../utils/chat/message-groups'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
 import { isToolCallFinished } from '../../utils/chat/tool-calls'
+import {
+  buildDiagnosticsReport,
+  collectKnownSecrets,
+  diagnosticsBuffer,
+  redactText,
+} from '../../utils/diagnostics/diagnostics'
+import {
+  ClassifiedError,
+  classifyError,
+  isAuthConfigException,
+} from '../../utils/diagnostics/error-classifier'
 import { readTFileContent } from '../../utils/obsidian'
 import { ErrorModal } from '../modals/ErrorModal'
 import { TemplateSectionModal } from '../modals/TemplateSectionModal'
@@ -55,14 +63,37 @@ import { TemplateSectionModal } from '../modals/TemplateSectionModal'
 import AssistantToolMessageGroupItem from './AssistantToolMessageGroupItem'
 import ChatUserInput, { ChatUserInputRef } from './chat-input/ChatUserInput'
 import { editorStateToPlainText } from './chat-input/utils/editor-state-to-plain-text'
+import ChatErrorCard from './ChatErrorCard'
 import { ChatListDropdown } from './ChatListDropdown'
 import { LiveVoicePanel } from './LiveVoicePanel'
 import QueryProgress, { QueryProgressState } from './QueryProgress'
 import { ToolCallUpdateHandler } from './ToolMessage'
 import { useAutoScroll } from './useAutoScroll'
-import { useChatStreamManager } from './useChatStreamManager'
+import {
+  SubmitChatVariables,
+  useChatStreamManager,
+} from './useChatStreamManager'
 import { useLiveVoice } from './useLiveVoice'
 import UserMessageItem from './UserMessageItem'
+
+type InlineChatError =
+  | {
+      kind: 'chat'
+      classified: ClassifiedError
+      retryPayload?: SubmitChatVariables
+      retryUserMessage?: {
+        message: ChatUserMessage
+        useVaultSearch?: boolean
+      }
+    }
+  | {
+      kind: 'apply'
+      classified: ClassifiedError
+      retryPayload: {
+        blockToApply: string
+        chatMessages: ChatMessage[]
+      }
+    }
 
 const notifySaveError = (error: unknown) => {
   new Notice('Failed to save chat history')
@@ -97,6 +128,7 @@ export type ChatProps = {
 
 const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const app = useApp()
+  const plugin = usePlugin()
   const { settings, setSettings } = useSettings()
   const { getRAGEngine } = useRAG()
 
@@ -142,6 +174,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const [queryProgress, setQueryProgress] = useState<QueryProgressState>({
     type: 'idle',
   })
+  const [failedSubmission, setFailedSubmission] = useState<{
+    message: ChatUserMessage
+    useVaultSearch?: boolean
+  } | null>(null)
+  const [inlineError, setInlineError] = useState<InlineChatError | null>(null)
   // The state React last rendered can lag behind these two.
   const latestChatMessagesRef = useRef(chatMessages)
   const currentConversationIdRef = useRef(currentConversationId)
@@ -178,6 +215,49 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     [],
   )
 
+  const sanitizeClassifiedError = useCallback(
+    (classified: ClassifiedError): ClassifiedError => {
+      const knownSecrets = collectKnownSecrets(settings)
+      return {
+        ...classified,
+        message: redactText(classified.message, knownSecrets),
+      }
+    },
+    [settings],
+  )
+
+  const handleOpenSettings = useCallback(() => {
+    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
+    app.setting.open()
+    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
+    app.setting.openTabById('smart-composer')
+  }, [app])
+
+  const handleCopyDiagnostics = useCallback(async () => {
+    const report = buildDiagnosticsReport({
+      pluginVersion: plugin.manifest.version,
+      obsidianVersion: apiVersion,
+      settings,
+      recentErrors: diagnosticsBuffer.getEntries(),
+    })
+    await navigator.clipboard.writeText(report)
+    new Notice('Diagnostics copied to clipboard')
+  }, [plugin.manifest.version, settings])
+
+  const handleStreamError = useCallback(
+    (classified: ClassifiedError, variables: SubmitChatVariables) => {
+      setInlineError({
+        kind: 'chat',
+        classified: sanitizeClassifiedError(classified),
+        retryPayload: variables,
+      })
+      requestAnimationFrame(() => {
+        autoScrollToBottom()
+      })
+    },
+    [autoScrollToBottom, sanitizeClassifiedError],
+  )
+
   const {
     abortActiveStreams,
     stopActiveStreams,
@@ -189,6 +269,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     latestChatMessagesRef,
     autoScrollToBottom,
     promptGenerator,
+    onStreamError: handleStreamError,
   })
 
   const liveVoice = useLiveVoice({
@@ -258,6 +339,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       setQueryProgress({
         type: 'idle',
       })
+      setFailedSubmission(null)
+      setInlineError(null)
     } catch (error) {
       new Notice('Failed to load conversation')
       console.error('Failed to load conversation', error)
@@ -296,6 +379,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setQueryProgress({
       type: 'idle',
     })
+    setFailedSubmission(null)
+    setInlineError(null)
   }
 
   // A message that is already in the chat replaces itself and all after it.
@@ -309,6 +394,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setQueryProgress({
       type: 'idle',
     })
+    setFailedSubmission(null)
+    setInlineError(null)
 
     // Update the chat history to show the new user message
     updateChatMessages((prev) => {
@@ -320,36 +407,105 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     })
 
     const messagesToSend = latestChatMessagesRef.current
-    const compiledMessages = await Promise.all(
-      messagesToSend.map(async (chatMessage) => {
-        if (chatMessage.role !== 'user') return chatMessage
-        if (chatMessage.id === message.id) {
-          return {
-            ...chatMessage,
-            ...(await promptGenerator.compileUserMessage({
-              message: chatMessage,
-              previousMessages: messagesToSend.slice(0, -1),
-              useVaultSearch,
-              onQueryProgressChange: (state) => {
-                if (isRequestCurrent(requestGeneration)) {
-                  setQueryProgress(state)
-                }
-              },
-            })),
+    let compiledMessages: ChatMessage[]
+    try {
+      compiledMessages = await Promise.all(
+        messagesToSend.map(async (chatMessage) => {
+          if (chatMessage.role !== 'user') return chatMessage
+          if (chatMessage.id === message.id) {
+            return {
+              ...chatMessage,
+              ...(await promptGenerator.compileUserMessage({
+                message: chatMessage,
+                previousMessages: messagesToSend.slice(0, -1),
+                useVaultSearch,
+                onQueryProgressChange: (state) => {
+                  if (isRequestCurrent(requestGeneration)) {
+                    setQueryProgress(state)
+                  }
+                },
+              })),
+            }
           }
-        }
-        if (!chatMessage.promptContent) {
-          // Ensure all user messages have prompt content
-          // This is a fallback for cases where compilation was missed earlier in the process
-          const { promptContent, similaritySearchResults } =
-            await promptGenerator.compileUserMessagePrompt({
-              message: chatMessage,
-            })
-          return { ...chatMessage, promptContent, similaritySearchResults }
-        }
-        return chatMessage
-      }),
-    )
+          if (!chatMessage.promptContent) {
+            // Ensure all user messages have prompt content
+            // This is a fallback for cases where compilation was missed earlier in the process
+            const { promptContent, similaritySearchResults } =
+              await promptGenerator.compileUserMessagePrompt({
+                message: chatMessage,
+              })
+            return { ...chatMessage, promptContent, similaritySearchResults }
+          }
+          return chatMessage
+        }),
+      )
+    } catch (error) {
+      if (!isRequestCurrent(requestGeneration)) return
+      const classified = classifyError(error)
+      if (useVaultSearch || error instanceof RAGException) {
+        const activeEmbeddingModel = settings.embeddingModels.find(
+          (m) => m.id === settings.embeddingModelId,
+        )
+        diagnosticsBuffer.recordError(
+          {
+            source: 'vector',
+            category: classified.category,
+            providerType: activeEmbeddingModel?.providerType,
+            modelId: settings.embeddingModelId,
+            message:
+              error instanceof Error
+                ? error.message
+                : String(error ?? 'Unknown'),
+          },
+          collectKnownSecrets(settings),
+        )
+        const summary = classifyRAGError(error, {
+          modelId: settings.embeddingModelId,
+        })
+        setFailedSubmission({ message, useVaultSearch })
+        setQueryProgress({
+          type: 'error',
+          error: summary,
+        })
+        return
+      }
+      setQueryProgress({ type: 'idle' })
+      const activeChatModel = settings.chatModels.find(
+        (m) => m.id === settings.chatModelId,
+      )
+      diagnosticsBuffer.recordError(
+        {
+          source: 'chat',
+          category: classified.category,
+          providerType: activeChatModel?.providerType,
+          modelId: settings.chatModelId,
+          message:
+            error instanceof Error ? error.message : String(error ?? 'Unknown'),
+        },
+        collectKnownSecrets(settings),
+      )
+      if (isAuthConfigException(error) && error instanceof Error) {
+        new ErrorModal(
+          app,
+          'Error',
+          error.message,
+          'rawError' in error && error.rawError instanceof Error
+            ? error.rawError.message
+            : undefined,
+          {
+            showSettingsButton: true,
+          },
+        ).open()
+      } else {
+        console.error('Failed to compile message', error)
+        setInlineError({
+          kind: 'chat',
+          classified: sanitizeClassifiedError(classified),
+          retryUserMessage: { message, useVaultSearch },
+        })
+      }
+      return
+    }
 
     // Live voice, a new submission or a conversation switch took over.
     if (!isRequestCurrent(requestGeneration)) return
@@ -409,28 +565,103 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         } satisfies ApplyViewState,
       })
     },
-    onError: (error) => {
-      if (
-        error instanceof LLMAPIKeyNotSetException ||
-        error instanceof LLMAPIKeyInvalidException ||
-        error instanceof LLMBaseUrlNotSetException
-      ) {
-        new ErrorModal(app, 'Error', error.message, error.rawError?.message, {
-          showSettingsButton: true,
-        }).open()
+    onError: (error, variables) => {
+      const classified = classifyError(error)
+      const applyModel = settings.chatModels.find(
+        (m) => m.id === settings.applyModelId,
+      )
+      diagnosticsBuffer.recordError(
+        {
+          source: 'apply',
+          category: classified.category,
+          providerType: applyModel?.providerType,
+          modelId: settings.applyModelId,
+          message:
+            error instanceof Error ? error.message : String(error ?? 'Unknown'),
+        },
+        collectKnownSecrets(settings),
+      )
+      if (isAuthConfigException(error) && error instanceof Error) {
+        new ErrorModal(
+          app,
+          'Error',
+          error.message,
+          'rawError' in error && error.rawError instanceof Error
+            ? error.rawError.message
+            : undefined,
+          {
+            showSettingsButton: true,
+          },
+        ).open()
       } else {
-        new Notice(error.message)
         console.error('Failed to apply changes', error)
+        setInlineError({
+          kind: 'apply',
+          classified: sanitizeClassifiedError(classified),
+          retryPayload: variables,
+        })
+        requestAnimationFrame(() => {
+          autoScrollToBottom()
+        })
       }
     },
   })
 
   const handleApply = useCallback(
     (blockToApply: string, chatMessages: ChatMessage[]) => {
+      setInlineError(null)
       applyMutation.mutate({ blockToApply, chatMessages })
     },
     [applyMutation],
   )
+
+  const handleRetryError = () => {
+    if (!inlineError) return
+    const currentError = inlineError
+    setInlineError(null)
+
+    if (currentError.kind === 'apply') {
+      applyMutation.mutate(currentError.retryPayload)
+      return
+    }
+    if (currentError.retryPayload) {
+      submitChatMutation.mutate(currentError.retryPayload)
+      return
+    }
+    if (currentError.retryUserMessage) {
+      void handleUserMessageSubmit(
+        currentError.retryUserMessage.message,
+        currentError.retryUserMessage.useVaultSearch,
+      )
+    }
+  }
+
+  const handleRegenerate = (group: AssistantToolMessageGroup) => {
+    if (submitChatMutation.isPending) return
+    const firstGroupMessage = group[0]
+    if (!firstGroupMessage) return
+
+    const messages = latestChatMessagesRef.current
+    const groupStartIndex = messages.findIndex(
+      (message) => message.id === firstGroupMessage.id,
+    )
+    if (groupStartIndex <= 0) return
+
+    let precedingUserMessage: ChatUserMessage | null = null
+    for (let i = groupStartIndex - 1; i >= 0; i--) {
+      const candidate = messages[i]
+      if (candidate.role === 'user') {
+        precedingUserMessage = candidate
+        break
+      }
+    }
+    if (!precedingUserMessage) return
+
+    void handleUserMessageSubmit({
+      ...precedingUserMessage,
+      promptContent: null,
+    })
+  }
 
   const handleToolCallUpdate: ToolCallUpdateHandler = (
     messageId,
@@ -500,6 +731,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   const handleContinueResponse = useCallback(() => {
     if (!lastRequestMessage) return
+    setInlineError(null)
     submitChatMutation.mutate({
       chatMessages: chatMessages.slice(
         0,
@@ -689,6 +921,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                 isApplying={applyMutation.isPending}
                 onApply={handleApply}
                 onToolCallUpdate={handleToolCallUpdate}
+                onRegenerate={() => handleRegenerate(messageOrGroup)}
+                isRegenerateDisabled={
+                  submitChatMutation.isPending ||
+                  !groupedChatMessages
+                    .slice(0, index)
+                    .some((item) => !Array.isArray(item))
+                }
                 streamStartedAt={
                   submitChatMutation.isPending &&
                   messageOrGroup.some(
@@ -711,7 +950,53 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
               item
             )
           })}
-          <QueryProgress state={queryProgress} />
+          <QueryProgress
+            state={queryProgress}
+            onOpenSettings={() => {
+              plugin.openSettings('rag')
+            }}
+            onRetry={
+              failedSubmission
+                ? () => {
+                    void handleUserMessageSubmit(
+                      failedSubmission.message,
+                      failedSubmission.useVaultSearch,
+                    )
+                  }
+                : undefined
+            }
+            onSendWithoutVaultSearch={
+              failedSubmission?.useVaultSearch
+                ? () => {
+                    void handleUserMessageSubmit(
+                      failedSubmission.message,
+                      false,
+                    )
+                  }
+                : undefined
+            }
+          />
+          {inlineError && (
+            <ChatErrorCard
+              kind={inlineError.kind}
+              classified={inlineError.classified}
+              onRetry={
+                inlineError.kind === 'apply' ||
+                inlineError.retryPayload ||
+                inlineError.retryUserMessage
+                  ? handleRetryError
+                  : undefined
+              }
+              isRetrying={
+                inlineError.kind === 'apply'
+                  ? applyMutation.isPending
+                  : submitChatMutation.isPending
+              }
+              onOpenSettings={handleOpenSettings}
+              onCopyDiagnostics={handleCopyDiagnostics}
+              onDismiss={() => setInlineError(null)}
+            />
+          )}
           {showContinueResponseButton && (
             <div className="smtcmp-continue-response-button-container">
               <button

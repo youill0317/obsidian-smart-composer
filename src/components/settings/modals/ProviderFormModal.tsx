@@ -2,6 +2,7 @@ import { App, Notice } from 'obsidian'
 import { useState } from 'react'
 
 import { PLAN_PROVIDER_TYPES, PROVIDER_TYPES_INFO } from '../../../constants'
+import { resolveAutoMatchedEmbeddingModel } from '../../../core/rag/embeddingProvider'
 import SmartComposerPlugin from '../../../main'
 import {
   LLMProvider,
@@ -67,6 +68,11 @@ function ProviderFormComponent({
   )
 
   const handleSubmit = async () => {
+    let autoMatchedModel: {
+      embeddingModelId: string
+      providerLabel?: string
+    } | null = null
+
     if (provider) {
       const newProviders = [...plugin.settings.providers]
       const currentProviderIndex = newProviders.findIndex(
@@ -86,21 +92,42 @@ function ProviderFormComponent({
         return
       }
 
-      await plugin.setSettings((current) => ({
-        ...current,
-        providers: current.providers.map((item) =>
-          item.id === formData.id
-            ? {
-                ...formData,
-                apiKey: apiKeyChanged ? formData.apiKey : item.apiKey,
-                credentialsSecretId:
-                  apiKeyChanged && !formData.apiKey
-                    ? undefined
-                    : item.credentialsSecretId,
-              }
-            : item,
-        ),
-      }))
+      await plugin.setSettings((current) => {
+        let savedProvider: LLMProvider | null = null
+        const providers = current.providers.map((item) => {
+          if (item.id !== formData.id) return item
+          savedProvider = {
+            ...formData,
+            apiKey: apiKeyChanged ? formData.apiKey : item.apiKey,
+            credentialsSecretId:
+              apiKeyChanged && !formData.apiKey
+                ? undefined
+                : item.credentialsSecretId,
+          }
+          return savedProvider
+        })
+        const nextSettings = {
+          ...current,
+          providers,
+        }
+        if (savedProvider) {
+          const match = resolveAutoMatchedEmbeddingModel(
+            nextSettings,
+            savedProvider,
+          )
+          if (match.switched) {
+            autoMatchedModel = {
+              embeddingModelId: match.embeddingModelId,
+              providerLabel: match.providerLabel,
+            }
+            return {
+              ...nextSettings,
+              embeddingModelId: match.embeddingModelId,
+            }
+          }
+        }
+        return nextSettings
+      })
     } else {
       if (
         plugin.settings.providers.some((p: LLMProvider) => p.id === formData.id)
@@ -117,10 +144,34 @@ function ProviderFormComponent({
         return
       }
 
-      await plugin.setSettings((current) => ({
-        ...current,
-        providers: [...current.providers, formData],
-      }))
+      await plugin.setSettings((current) => {
+        const nextSettings = {
+          ...current,
+          providers: [...current.providers, formData],
+        }
+        const match = resolveAutoMatchedEmbeddingModel(nextSettings, formData)
+        if (match.switched) {
+          autoMatchedModel = {
+            embeddingModelId: match.embeddingModelId,
+            providerLabel: match.providerLabel,
+          }
+          return {
+            ...nextSettings,
+            embeddingModelId: match.embeddingModelId,
+          }
+        }
+        return nextSettings
+      })
+    }
+
+    if (autoMatchedModel) {
+      const matched = autoMatchedModel as {
+        embeddingModelId: string
+        providerLabel?: string
+      }
+      new Notice(
+        `Embedding model automatically switched to ${matched.embeddingModelId}${matched.providerLabel ? ` (${matched.providerLabel})` : ''}.`,
+      )
     }
 
     onClose()

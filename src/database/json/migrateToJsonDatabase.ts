@@ -1,5 +1,6 @@
 import { App, normalizePath } from 'obsidian'
 
+import { PGLITE_DB_PATH } from '../../constants'
 import { ChatConversationManager } from '../../utils/chat/chatHistoryManager'
 import { DatabaseManager } from '../DatabaseManager'
 import { DuplicateTemplateException } from '../exception'
@@ -14,6 +15,10 @@ async function hasMigrationCompleted(app: App): Promise<boolean> {
 }
 
 async function markMigrationCompleted(app: App): Promise<void> {
+  const rootDir = normalizePath(ROOT_DIR)
+  if (!(await app.vault.adapter.exists(rootDir))) {
+    await app.vault.adapter.mkdir(rootDir)
+  }
   const markerPath = normalizePath(`${ROOT_DIR}/${INITIAL_MIGRATION_MARKER}`)
   await app.vault.adapter.write(
     markerPath,
@@ -63,9 +68,16 @@ async function transferChatHistoryFromLegacy(app: App): Promise<void> {
 
 async function transferTemplatesFromDrizzle(
   app: App,
-  getDbManager: () => Promise<DatabaseManager>,
+  getDbManager: () => Promise<DatabaseManager | null>,
 ): Promise<void> {
+  if (!(await app.vault.adapter.exists(normalizePath(PGLITE_DB_PATH)))) {
+    return
+  }
+
   const dbManager = await getDbManager()
+  if (!dbManager) {
+    return
+  }
   const jsonTemplateManager = new TemplateManager(app)
   const drizzleTemplateManager = dbManager.getTemplateManager()
 
@@ -105,7 +117,7 @@ async function transferTemplatesFromDrizzle(
 // The legacy database is only opened when the migration still has to run.
 export async function migrateToJsonDatabase(
   app: App,
-  getDbManager: () => Promise<DatabaseManager>,
+  getDbManager: () => Promise<DatabaseManager | null>,
   onMigrationComplete?: () => void,
 ): Promise<void> {
   if (await hasMigrationCompleted(app)) {

@@ -41,21 +41,7 @@ export class PerplexityProvider extends BaseLLMProvider<
     request: LLMRequestNonStreaming,
     options?: LLMOptions,
   ): Promise<LLMResponseNonStreaming> {
-    if (model.providerType !== 'perplexity') {
-      throw new Error('Model is not a Perplexity model')
-    }
-    if (!this.client.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
-
-    const formattedRequest = {
-      ...request,
-      web_search_options:
-        model.web_search_options as LLMRequestNonStreaming['web_search_options'],
-    }
-
+    const formattedRequest = this.prepareRequest(model, request)
     return this.adapter.generateResponse(this.client, formattedRequest, options)
   }
 
@@ -64,6 +50,13 @@ export class PerplexityProvider extends BaseLLMProvider<
     request: LLMRequestStreaming,
     options?: LLMOptions,
   ): Promise<AsyncIterable<LLMResponseStreaming>> {
+    const formattedRequest = this.prepareRequest(model, request)
+    return this.adapter.streamResponse(this.client, formattedRequest, options)
+  }
+
+  private prepareRequest<
+    T extends LLMRequestNonStreaming | LLMRequestStreaming,
+  >(model: ChatModel, request: T): T {
     if (model.providerType !== 'perplexity') {
       throw new Error('Model is not a Perplexity model')
     }
@@ -73,22 +66,9 @@ export class PerplexityProvider extends BaseLLMProvider<
       )
     }
 
-    const formattedRequest = {
+    return {
       ...request,
-      web_search_options:
-        model.web_search_options as LLMRequestStreaming['web_search_options'],
+      web_search_options: model.web_search_options as T['web_search_options'],
     }
-
-    return this.adapter.streamResponse(this.client, formattedRequest, options)
-  }
-
-  async getEmbedding(
-    _model: string,
-    _text: string,
-    _options?: { dimensions?: number },
-  ): Promise<number[]> {
-    throw new Error(
-      `Provider ${this.provider.id} does not support embeddings. Please use a different provider.`,
-    )
   }
 }

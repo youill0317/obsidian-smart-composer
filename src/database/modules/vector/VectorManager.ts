@@ -4,19 +4,31 @@ import { minimatch } from 'minimatch'
 import { App, TFile } from 'obsidian'
 
 import { IndexProgress } from '../../../components/chat-view/QueryProgress'
-import { ErrorModal } from '../../../components/modals/ErrorModal'
 import {
   LLMAPIKeyInvalidException,
   LLMAPIKeyNotSetException,
   LLMBaseUrlNotSetException,
   LLMRateLimitExceededException,
 } from '../../../core/llm/exception'
+import {
+  RAGException,
+  RAGFailedFile,
+  RAGSetupException,
+  classifyRAGError,
+  deduplicateFailedFiles,
+  extractHttpStatus,
+  formatProviderDisplayName,
+  isRateLimitError,
+} from '../../../core/rag/ragErrors'
 import { VectorMetaData } from '../../../database/schema'
 import {
   EmbeddingDbStats,
   EmbeddingModelClient,
+  UpdateVaultIndexResult,
 } from '../../../types/embedding'
 import { chunkArray } from '../../../utils/common/chunk-array'
+import { diagnosticsBuffer } from '../../../utils/diagnostics/diagnostics'
+import { classifyError } from '../../../utils/diagnostics/error-classifier'
 
 import {
   EmbeddedChunk,
@@ -33,23 +45,50 @@ type ContentChunk = {
   metadata: VectorMetaData
 }
 
+type FailedChunkRecord = {
+  path: string
+  metadata: VectorMetaData
+  error: string
+  rawError?: unknown
+}
+
 export class VectorManager {
   private app: App
   private store: VectorStore
 
-  private async requestSave(index: ModelVectorIndex) {
+  private async requestSave(
+    index: ModelVectorIndex,
+    embeddingModel?: EmbeddingModelClient,
+  ) {
     try {
       await index.flush()
     } catch (error) {
-      new ErrorModal(
-        this.app,
-        'Error: save failed',
-        'Failed to save the vector database changes. Please report this issue to the developer.',
-        error instanceof Error ? error.message : 'Unknown error',
+      const reason = error instanceof Error ? error.message : 'Unknown error'
+      const classified = classifyError(error)
+      diagnosticsBuffer.recordError({
+        source: 'vector',
+        category: classified.category,
+        modelId: embeddingModel?.id,
+        message: reason,
+      })
+      const providerName = formatProviderDisplayName({
+        providerId: embeddingModel?.providerId,
+        providerLabel: embeddingModel?.providerLabel,
+      })
+      throw new RAGException(
         {
-          showReportBugButton: true,
+          code: 'save-failed',
+          title: 'Failed to save vault index',
+          message: `Failed to save vector index${providerName ? ` for ${providerName}` : ''}: ${reason}`,
+          providerId: embeddingModel?.providerId,
+          providerLabel: embeddingModel?.providerLabel,
+          modelId: embeddingModel?.id,
+          reason,
+          canOpenSettings: false,
+          canRetry: true,
         },
-      ).open()
+        error,
+      )
     }
   }
 
@@ -84,7 +123,12 @@ export class VectorManager {
       scope?: { files: string[]; folders: string[] }
     },
     updateProgress?: (indexProgress: IndexProgress) => void,
-  ): Promise<void> {
+  ): Promise<UpdateVaultIndexResult> {
+    const errorContext = {
+      providerId: embeddingModel.providerId,
+      providerLabel: embeddingModel.providerLabel,
+      modelId: embeddingModel.id,
+    }
     const index = await this.store.getIndex(embeddingModel)
     let filesToIndex: TFile[]
     if (options.reindexAll) {
@@ -107,9 +151,12 @@ export class VectorManager {
     }
 
     if (filesToIndex.length === 0) {
+      // Validate provider readiness even when zero files need indexing so
+      // missing credentials fail cleanly before query embedding runs.
+      embeddingModel.validateReady?.()
       // Persists the deletions above; writes nothing if there were none.
-      await this.requestSave(index)
-      return
+      await this.requestSave(index, embeddingModel)
+      return { indexedFiles: 0, failedFiles: [] }
     }
 
     const textSplitter = RecursiveCharacterTextSplitter.fromLanguage(
@@ -124,7 +171,7 @@ export class VectorManager {
       },
     )
 
-    const failedFiles: { path: string; error: string }[] = []
+    const failedFiles: RAGFailedFile[] = []
     const contentChunks = (
       await Promise.all(
         filesToIndex.map(async (file) => {
@@ -160,25 +207,23 @@ export class VectorManager {
     ).flat()
 
     if (failedFiles.length > 0) {
-      const errorDetails =
-        `Failed to process ${failedFiles.length} file(s):\n\n` +
-        failedFiles
-          .map(({ path, error }) => `File: ${path}\nError: ${error}`)
-          .join('\n\n')
-
-      new ErrorModal(
-        this.app,
-        'Error: chunk embedding failed',
-        `Some files failed to process. Please report this issue to the developer if it persists.`,
-        `[Error Log]\n\n${errorDetails}`,
-        {
-          showReportBugButton: true,
-        },
-      ).open()
+      diagnosticsBuffer.recordError({
+        source: 'vector',
+        category: classifyError(failedFiles[0].error).category,
+        modelId: embeddingModel.id,
+        message: `Failed to process ${failedFiles.length} file(s): ${failedFiles[0].error}`,
+      })
     }
-
     if (contentChunks.length === 0) {
-      throw new Error('All files failed to process. Stopping indexing process.')
+      const uniqueFailed = deduplicateFailedFiles(failedFiles)
+      const primaryReason =
+        uniqueFailed[0]?.error ?? 'No indexable text chunks produced'
+      throw new RAGException(
+        classifyRAGError(new Error(primaryReason), {
+          ...errorContext,
+          failedFiles: uniqueFailed,
+        }),
+      )
     }
 
     updateProgress?.({
@@ -188,6 +233,7 @@ export class VectorManager {
     })
 
     let completedChunks = 0
+    let indexedFilesCount = 0
     // A file is stored only once all of its chunks are embedded, so a file
     // with a failed chunk stays unindexed and is retried by the next update.
     const pendingFiles = new Map<
@@ -207,14 +253,13 @@ export class VectorManager {
       contentChunks.map((chunk, i) => ({ ...chunk, position: positions[i] })),
       100,
     )
-    const failedChunks: {
-      path: string
-      metadata: VectorMetaData
-      error: string
-    }[] = []
+    const failedChunks: FailedChunkRecord[] = []
 
+    let indexingError: unknown = null
+    let saveError: Error | null = null
     try {
       for (const batchChunk of batchChunks) {
+        const batchFailedStartIndex = failedChunks.length
         const embeddingChunks: (
           | (EmbeddedChunk & { path: string; position: number })
           | null
@@ -287,7 +332,8 @@ export class VectorManager {
               if (
                 error instanceof LLMAPIKeyNotSetException ||
                 error instanceof LLMAPIKeyInvalidException ||
-                error instanceof LLMBaseUrlNotSetException
+                error instanceof LLMBaseUrlNotSetException ||
+                error instanceof RAGSetupException
               ) {
                 throw error
               }
@@ -295,6 +341,7 @@ export class VectorManager {
                 path: chunk.path,
                 metadata: chunk.metadata,
                 error: error instanceof Error ? error.message : 'Unknown error',
+                rawError: error,
               })
 
               return null
@@ -305,10 +352,29 @@ export class VectorManager {
         const validEmbeddingChunks = embeddingChunks.filter(
           (chunk) => chunk !== null,
         )
-        // If all chunks in this batch failed, stop processing
+        // If all chunks in this batch failed, stop processing and surface structured error
         if (validEmbeddingChunks.length === 0 && batchChunk.length > 0) {
-          throw new Error(
-            'All chunks in batch failed to embed. Stopping indexing process.',
+          const batchFailures = failedChunks.slice(batchFailedStartIndex)
+          const allFailedFiles = deduplicateFailedFiles([
+            ...failedFiles,
+            ...batchFailures.map(({ path, error }) => ({ path, error })),
+          ])
+          const representativeError =
+            batchFailures.find((item) => isRateLimitError(item.rawError))
+              ?.rawError ??
+            batchFailures.find(
+              (item) => extractHttpStatus(item.rawError) !== undefined,
+            )?.rawError ??
+            batchFailures[0]?.rawError ??
+            new Error(
+              'All chunks in batch failed to embed. Stopping indexing process.',
+            )
+          throw new RAGException(
+            classifyRAGError(representativeError, {
+              ...errorContext,
+              failedFiles: allFailedFiles,
+            }),
+            representativeError,
           )
         }
         for (const { path, position, ...chunk } of validEmbeddingChunks) {
@@ -319,45 +385,73 @@ export class VectorManager {
           if (pending.remaining === 0) {
             index.setFile(path, pending.mtime, pending.chunks)
             pendingFiles.delete(path)
+            indexedFilesCount += 1
           }
         }
       }
     } catch (error) {
-      if (
-        error instanceof LLMAPIKeyNotSetException ||
-        error instanceof LLMAPIKeyInvalidException ||
-        error instanceof LLMBaseUrlNotSetException
-      ) {
-        new ErrorModal(this.app, 'Error', (error as Error).message, undefined, {
-          showSettingsButton: true,
-        }).open()
-      } else {
-        const errorDetails =
-          `Failed to process ${failedChunks.length} file(s):\n\n` +
-          failedChunks
-            .map((chunk) => `File: ${chunk.path}\nError: ${chunk.error}`)
-            .join('\n\n')
-
-        new ErrorModal(
-          this.app,
-          'Error: embedding failed',
-          `The indexing process was interrupted because several files couldn't be processed.
-Please report this issue to the developer if it persists.`,
-          `[Error Log]\n\n${errorDetails}`,
-          {
-            showReportBugButton: true,
-          },
-        ).open()
-      }
+      const classified = classifyError(error)
+      diagnosticsBuffer.recordError({
+        source: 'vector',
+        category: classified.category,
+        modelId: embeddingModel.id,
+        message: error instanceof Error ? error.message : 'Unknown error',
+      })
+      indexingError = error
+      throw error
     } finally {
-      await this.requestSave(index)
+      try {
+        await this.requestSave(index, embeddingModel)
+      } catch (err) {
+        if (indexingError) {
+          console.error('Failed to save vector index after indexing error', err)
+        } else {
+          saveError = err instanceof Error ? err : new Error(String(err))
+        }
+      }
+    }
+
+    if (saveError) {
+      throw saveError
+    }
+
+    const allFailedFiles = deduplicateFailedFiles([
+      ...failedFiles,
+      ...failedChunks.map(({ path, error }) => ({ path, error })),
+    ])
+
+    if (allFailedFiles.length > 0) {
+      const representativeError =
+        failedChunks.find((item) => isRateLimitError(item.rawError))
+          ?.rawError ??
+        failedChunks.find(
+          (item) => extractHttpStatus(item.rawError) !== undefined,
+        )?.rawError ??
+        failedChunks[0]?.rawError ??
+        new Error(allFailedFiles[0].error)
+
+      const errorSummary = classifyRAGError(representativeError, {
+        ...errorContext,
+        failedFiles: allFailedFiles,
+      })
+
+      return {
+        indexedFiles: indexedFilesCount,
+        failedFiles: allFailedFiles,
+        errorSummary,
+      }
+    }
+
+    return {
+      indexedFiles: indexedFilesCount,
+      failedFiles: [],
     }
   }
 
   async clearAllVectors(embeddingModel: EmbeddingModelClient) {
     const index = await this.store.getIndex(embeddingModel)
     index.clear()
-    await this.requestSave(index)
+    await this.requestSave(index, embeddingModel)
   }
 
   // Remove vectors of deleted files and of files the current include/exclude

@@ -1,3 +1,9 @@
+import { AlertCircle } from 'lucide-react'
+
+import {
+  RAGErrorSummary,
+  formatProviderDisplayName,
+} from '../../core/rag/ragErrors'
 import { SelectEmbedding } from '../../database/schema'
 import DotLoader from '../common/DotLoader'
 
@@ -19,6 +25,10 @@ export type QueryProgressState =
       })[]
     }
   | {
+      type: 'error'
+      error: RAGErrorSummary
+    }
+  | {
       type: 'idle'
     }
 
@@ -29,12 +39,20 @@ export type IndexProgress = {
   waitingForRateLimit?: boolean
 }
 
+export type QueryProgressProps = {
+  state: QueryProgressState
+  onOpenSettings?: () => void
+  onRetry?: () => void
+  onSendWithoutVaultSearch?: () => void
+}
+
 // TODO: Update style
 export default function QueryProgress({
   state,
-}: {
-  state: QueryProgressState
-}) {
+  onOpenSettings,
+  onRetry,
+  onSendWithoutVaultSearch,
+}: QueryProgressProps) {
   switch (state.type) {
     case 'idle':
       return null
@@ -86,5 +104,55 @@ export default function QueryProgress({
           ))}
         </div>
       )
+    case 'error': {
+      const { error } = state
+      const providerDisplay = formatProviderDisplayName({
+        providerId: error.providerId,
+        providerLabel: error.providerLabel,
+      })
+      const metadataParts = [
+        providerDisplay ? `Provider: ${providerDisplay}` : null,
+        error.httpStatus ? `HTTP ${error.httpStatus}` : null,
+        error.failedFileCount
+          ? `${error.failedFileCount} ${error.failedFileCount === 1 ? 'file' : 'files'} failed`
+          : null,
+      ].filter((part): part is string => part !== null)
+
+      return (
+        <div className="smtcmp-rag-error-card" role="alert">
+          <div className="smtcmp-rag-error-card-header">
+            <AlertCircle size={16} />
+            <span>{error.title}</span>
+          </div>
+          <p className="smtcmp-rag-error-card-message">{error.message}</p>
+          {metadataParts.length > 0 && (
+            <p className="smtcmp-rag-error-card-meta">
+              {metadataParts.join(' · ')}
+            </p>
+          )}
+          <div className="smtcmp-rag-error-card-actions">
+            {error.canOpenSettings && onOpenSettings && (
+              <button
+                type="button"
+                className="mod-cta"
+                onClick={onOpenSettings}
+              >
+                Open RAG Settings
+              </button>
+            )}
+            {error.canRetry && onRetry && (
+              <button type="button" onClick={onRetry}>
+                Retry Vault Search
+              </button>
+            )}
+            {onSendWithoutVaultSearch && (
+              <button type="button" onClick={onSendWithoutVaultSearch}>
+                Send without Vault Search
+              </button>
+            )}
+          </div>
+        </div>
+      )
+    }
   }
 }

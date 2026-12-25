@@ -43,21 +43,7 @@ export class DeepSeekStudioProvider extends BaseLLMProvider<
     request: LLMRequestNonStreaming,
     options?: LLMOptions,
   ): Promise<LLMResponseNonStreaming> {
-    if (model.providerType !== 'deepseek') {
-      throw new Error('Model is not a DeepSeek model')
-    }
-    if (!this.client.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
-
-    const formattedRequest = {
-      ...request,
-      messages: formatMessages(request.messages),
-      reasoning_effort: getReasoningEffort(model),
-    }
-
+    const formattedRequest = this.prepareRequest(model, request)
     return this.adapter.generateResponse(this.client, formattedRequest, options)
   }
 
@@ -66,6 +52,13 @@ export class DeepSeekStudioProvider extends BaseLLMProvider<
     request: LLMRequestStreaming,
     options?: LLMOptions,
   ): Promise<AsyncIterable<LLMResponseStreaming>> {
+    const formattedRequest = this.prepareRequest(model, request)
+    return this.adapter.streamResponse(this.client, formattedRequest, options)
+  }
+
+  private prepareRequest<
+    T extends LLMRequestNonStreaming | LLMRequestStreaming,
+  >(model: ChatModel, request: T): T {
     if (model.providerType !== 'deepseek') {
       throw new Error('Model is not a DeepSeek model')
     }
@@ -75,13 +68,11 @@ export class DeepSeekStudioProvider extends BaseLLMProvider<
       )
     }
 
-    const formattedRequest = {
+    return {
       ...request,
       messages: formatMessages(request.messages),
       reasoning_effort: getReasoningEffort(model),
     }
-
-    return this.adapter.streamResponse(this.client, formattedRequest, options)
   }
 
   override getContextWindow(model: string): Promise<number | undefined> {
@@ -99,16 +90,6 @@ export class DeepSeekStudioProvider extends BaseLLMProvider<
     // The installed SDK types do not know DeepSeek's `context_window`.
     return (data as { id: string; context_window?: number }[]).find(
       (info) => info.id === model,
-    )
-  }
-
-  async getEmbedding(
-    _model: string,
-    _text: string,
-    _options?: { dimensions?: number },
-  ): Promise<number[]> {
-    throw new Error(
-      `Provider ${this.provider.id} does not support embeddings. Please use a different provider.`,
     )
   }
 }
