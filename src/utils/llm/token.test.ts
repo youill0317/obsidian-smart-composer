@@ -1,6 +1,6 @@
-import path from 'path'
+import * as path from 'path'
 
-import esbuild from 'esbuild'
+import * as esbuild from 'esbuild'
 import { getEncoding } from 'js-tiktoken'
 
 import { tokenCount } from './token'
