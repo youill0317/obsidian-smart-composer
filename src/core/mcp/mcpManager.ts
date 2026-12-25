@@ -28,7 +28,9 @@ export class McpManager {
 
   private settings: SmartComposerSettings
   private unsubscribeFromSettings: () => void
-  private defaultEnv: Record<string, string>
+  private defaultEnv: Readonly<Record<string, string>> | null = null
+  private defaultEnvPromise: Promise<Readonly<Record<string, string>>> | null =
+    null
 
   private servers: McpServerState[] = [] // IMPORTANT: Always use this.updateServers() to update this array
   private activeToolCalls: Map<string, AbortController> = new Map()
@@ -57,10 +59,6 @@ export class McpManager {
       return
     }
 
-    // Get default environment variables
-    const { shellEnvSync } = await import('shell-env')
-    this.defaultEnv = shellEnvSync()
-
     // Create MCP servers
     const servers = await Promise.all(
       this.settings.mcp.servers.map((serverConfig) =>
@@ -85,6 +83,36 @@ export class McpManager {
     this.servers = []
     this.subscribers.clear()
     this.activeToolCalls.clear()
+    this.defaultEnv = null
+    this.defaultEnvPromise = null
+  }
+
+  private async getDefaultEnv(): Promise<Readonly<Record<string, string>>> {
+    if (this.defaultEnv) {
+      return this.defaultEnv
+    }
+
+    if (!this.defaultEnvPromise) {
+      let envPromise: Promise<Readonly<Record<string, string>>> | null = null
+      envPromise = (async () => {
+        try {
+          const { shellEnv } = await import('shell-env')
+          const env = await shellEnv()
+          if (this.defaultEnvPromise === envPromise) {
+            this.defaultEnv = env
+          }
+          return env
+        } catch (error) {
+          if (this.defaultEnvPromise === envPromise) {
+            this.defaultEnvPromise = null
+          }
+          throw error
+        }
+      })()
+      this.defaultEnvPromise = envPromise
+    }
+
+    return this.defaultEnvPromise
   }
 
   public getServers() {
@@ -211,11 +239,12 @@ export class McpManager {
     const client = new Client({ name, version: '1.0.0' })
 
     try {
+      const defaultEnv = await this.getDefaultEnv()
       await client.connect(
         new StdioClientTransport({
           ...serverParams,
           env: {
-            ...this.defaultEnv,
+            ...defaultEnv,
             ...(serverParams.env ?? {}),
           },
         }),

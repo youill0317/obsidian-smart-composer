@@ -59,6 +59,7 @@ export default class SmartComposerPlugin extends Plugin {
   dbManager: DatabaseManager | null = null
   vectorManager: VectorManager | null = null
   ragEngine: RAGEngine | null = null
+  private mcpManagerInitPromise: Promise<McpManager> | null = null
   private dbManagerInitPromise: Promise<DatabaseManager | null> | null = null
   private vectorManagerInitPromise: Promise<VectorManager> | null = null
   private ragEngineInitPromise: Promise<RAGEngine> | null = null
@@ -153,6 +154,7 @@ export default class SmartComposerPlugin extends Plugin {
     this.ragEngine = null
 
     // Promise cleanup
+    this.mcpManagerInitPromise = null
     this.dbManagerInitPromise = null
     this.vectorManagerInitPromise = null
     this.ragEngineInitPromise = null
@@ -562,19 +564,28 @@ export default class SmartComposerPlugin extends Plugin {
       return this.mcpManager
     }
 
-    try {
-      this.mcpManager = new McpManager({
-        settings: this.settings,
-        registerSettingsListener: (
-          listener: (settings: SmartComposerSettings) => void,
-        ) => this.addSettingsChangeListener(listener),
-      })
-      await this.mcpManager.initialize()
-      return this.mcpManager
-    } catch (error) {
-      this.mcpManager = null
-      throw error
+    if (!this.mcpManagerInitPromise) {
+      this.mcpManagerInitPromise = (async () => {
+        const manager = new McpManager({
+          settings: this.settings,
+          registerSettingsListener: (
+            listener: (settings: SmartComposerSettings) => void,
+          ) => this.addSettingsChangeListener(listener),
+        })
+        try {
+          await manager.initialize()
+          this.mcpManager = manager
+          return this.mcpManager
+        } catch (error) {
+          manager.cleanup()
+          this.mcpManager = null
+          this.mcpManagerInitPromise = null
+          throw error
+        }
+      })()
     }
+
+    return this.mcpManagerInitPromise
   }
 
   private registerTimeout(callback: () => void, timeout: number): void {
