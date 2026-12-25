@@ -582,11 +582,13 @@ export class CodexMessageAdapter {
         reasoning,
       }),
       // xAI keeps its cache per server and routes by this key. OpenAI does not
-      // need it, and a key would keep conversations from sharing a prefix. The
-      // installed SDK types predate both fields.
-      ...((this.clientCompaction
-        ? { prompt_cache_key: request.prompt_cache_key }
-        : { context_management: [{ type: 'compaction' }] }) as object),
+      // need it, and a key would keep conversations from sharing a prefix.
+      ...(this.clientCompaction && {
+        prompt_cache_key: request.prompt_cache_key,
+      }),
+      // The installed SDK types predate context_management.
+      ...(!this.clientCompaction &&
+        ({ context_management: [{ type: 'compaction' }] } as object)),
     }
     return body
   }
