@@ -1,4 +1,4 @@
-import { Check, CopyIcon, Eye, Loader2, Play } from 'lucide-react'
+import { Check, CopyIcon, Eye, Loader2, Play, X } from 'lucide-react'
 import { PropsWithChildren, useMemo, useState } from 'react'
 
 import { useApp } from '../../contexts/app-context'
@@ -10,12 +10,14 @@ import { MemoizedSyntaxHighlighterWrapper } from './SyntaxHighlighterWrapper'
 
 export default function MarkdownCodeComponent({
   onApply,
+  onCancelApply,
   isApplying,
   language,
   filename,
   children,
 }: PropsWithChildren<{
-  onApply: (blockToApply: string) => void
+  onApply: (blockToApply: string, filename?: string) => void
+  onCancelApply?: () => void
   isApplying: boolean
   language?: string
   filename?: string
@@ -45,6 +47,38 @@ export default function MarkdownCodeComponent({
       openMarkdownFile(app, filename)
     }
   }
+
+  const renderApplyControls = () =>
+    isApplying ? (
+      <>
+        <button
+          className="clickable-icon smtcmp-code-block-header-button"
+          disabled
+          aria-disabled="true"
+        >
+          <Loader2 className="spinner" size={14} />
+          <span>Applying...</span>
+        </button>
+        <button
+          className="clickable-icon smtcmp-code-block-header-button"
+          onClick={onCancelApply}
+          aria-label="Cancel apply"
+        >
+          <X size={12} />
+          <span>Cancel</span>
+        </button>
+      </>
+    ) : (
+      <button
+        className="clickable-icon smtcmp-code-block-header-button"
+        onClick={() => {
+          onApply(String(children), filename)
+        }}
+      >
+        <Play size={10} />
+        <span>Apply</span>
+      </button>
+    )
 
   return (
     <div className="smtcmp-code-block">
@@ -85,29 +119,7 @@ export default function MarkdownCodeComponent({
               </>
             )}
           </button>
-          <button
-            className="clickable-icon smtcmp-code-block-header-button"
-            onClick={
-              isApplying
-                ? undefined
-                : () => {
-                    onApply(String(children))
-                  }
-            }
-            aria-disabled={isApplying}
-          >
-            {isApplying ? (
-              <>
-                <Loader2 className="spinner" size={14} />
-                <span>Applying...</span>
-              </>
-            ) : (
-              <>
-                <Play size={10} />
-                <span>Apply</span>
-              </>
-            )}
-          </button>
+          {renderApplyControls()}
         </div>
       </div>
       {isPreviewMode ? (
@@ -144,29 +156,7 @@ export default function MarkdownCodeComponent({
               </>
             )}
           </button>
-          <button
-            className="clickable-icon smtcmp-code-block-header-button"
-            onClick={
-              isApplying
-                ? undefined
-                : () => {
-                    onApply(String(children))
-                  }
-            }
-            aria-disabled={isApplying}
-          >
-            {isApplying ? (
-              <>
-                <Loader2 className="spinner" size={14} />
-                <span>Applying...</span>
-              </>
-            ) : (
-              <>
-                <Play size={10} />
-                <span>Apply</span>
-              </>
-            )}
-          </button>
+          {renderApplyControls()}
         </div>
       </div>
     </div>

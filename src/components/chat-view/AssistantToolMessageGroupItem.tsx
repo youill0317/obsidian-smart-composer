@@ -5,7 +5,9 @@ import {
 } from '../../types/chat'
 
 import AssistantMessageAnnotations from './AssistantMessageAnnotations'
-import AssistantMessageContent from './AssistantMessageContent'
+import AssistantMessageContent, {
+  ApplyBlockRequest,
+} from './AssistantMessageContent'
 import AssistantMessageReasoning from './AssistantMessageReasoning'
 import AssistantToolMessageGroupActions from './AssistantToolMessageGroupActions'
 import AssistantWorkGroup, { WorkEntry } from './AssistantWorkGroup'
@@ -16,8 +18,9 @@ export type AssistantToolMessageGroupItemProps = {
   messages: AssistantToolMessageGroup
   contextMessages: ChatMessage[]
   conversationId: string
-  isApplying: boolean // TODO: isApplying should be a boolean for each assistant message
-  onApply: (blockToApply: string, chatMessages: ChatMessage[]) => void
+  applyingBlockId: string | null
+  onApply: (request: ApplyBlockRequest) => void
+  onCancelApply: () => void
   onToolCallUpdate: ToolCallUpdateHandler
   // Set while this group is being generated
   streamStartedAt?: number
@@ -31,8 +34,9 @@ export default function AssistantToolMessageGroupItem({
   messages,
   contextMessages,
   conversationId,
-  isApplying,
+  applyingBlockId,
   onApply,
+  onCancelApply,
   onToolCallUpdate,
   streamStartedAt,
 }: AssistantToolMessageGroupItemProps) {
@@ -96,10 +100,12 @@ export default function AssistantToolMessageGroupItem({
                 />
               )}
               <AssistantMessageContent
+                messageId={message.id}
                 content={message.content}
                 contextMessages={contextMessages}
                 handleApply={onApply}
-                isApplying={isApplying}
+                onCancelApply={onCancelApply}
+                applyingBlockId={applyingBlockId}
               />
             </div>
           )

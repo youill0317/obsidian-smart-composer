@@ -1,4 +1,4 @@
-import { TFile } from 'obsidian'
+import { App, TFile, normalizePath } from 'obsidian'
 
 import { editorStateToPlainText } from '../../components/chat-view/chat-input/utils/editor-state-to-plain-text'
 import { BaseLLMProvider } from '../../core/llm/base'
@@ -14,6 +14,120 @@ import { MentionableBlock, MentionableFile } from '../../types/mentionable'
 import { LLMProvider } from '../../types/provider.types'
 
 const MAX_CHAT_HISTORY_MESSAGES = 10
+
+// 'length' (OpenAI format), 'max_tokens' (Anthropic), 'MAX_TOKENS' (Gemini)
+const CUT_OFF_FINISH_REASON_PATTERN = /^(length|max_tokens)$/i
+const MIN_ORIGINAL_LENGTH_FOR_DROP_CHECK = 200
+const SEVERE_LENGTH_DROP_RATIO = 0.4
+const MAX_PREAMBLE_NON_EMPTY_LINES = 3
+const MAX_PREAMBLE_CHARS = 250
+const MAX_TRAILING_NON_EMPTY_LINES = 2
+const MAX_TRAILING_CHARS = 200
+
+export type ApplyTruncationWarning = {
+  reason: 'finish_reason_length' | 'content_length_drop'
+  finishReason?: string | null
+  originalLength: number
+  newLength: number
+  message: string
+}
+
+export type ApplyChangesResult = {
+  content: string
+  finishReason: string | null
+  truncationWarning?: ApplyTruncationWarning
+}
+
+export type ConfirmFallbackFn = (options: {
+  title: string
+  message: string
+  ctaText?: string
+}) => Promise<boolean>
+
+export const isAbortError = (error: unknown): boolean => {
+  if (!(error instanceof Error)) return false
+  return error.name === 'AbortError' || error.name === 'APIUserAbortError'
+}
+
+export const resolveApplyTargetFile = async ({
+  app,
+  filename,
+  confirmFallback,
+}: {
+  app: App
+  filename?: string
+  confirmFallback: ConfirmFallbackFn
+}): Promise<TFile | null> => {
+  const trimmedFilename = filename?.trim()
+  if (!trimmedFilename) {
+    const activeFile = app.workspace.getActiveFile()
+    if (!activeFile) {
+      throw new Error(
+        'No file is currently open to apply changes. Please open a file and try again.',
+      )
+    }
+    return activeFile
+  }
+
+  const normalizedFilename = normalizePath(trimmedFilename)
+  const resolved = app.vault.getAbstractFileByPath(normalizedFilename)
+  if (resolved instanceof TFile) {
+    return resolved
+  }
+
+  const activeFile = app.workspace.getActiveFile()
+  if (!activeFile) {
+    throw new Error(
+      `Target file "${normalizedFilename}" was not found in the vault.`,
+    )
+  }
+
+  const confirmed = await confirmFallback({
+    title: 'Target file not found',
+    message: `"${normalizedFilename}" was not found in the vault.\nApply changes to the active note "${activeFile.path}" instead?`,
+    ctaText: 'Apply to active note',
+  })
+  return confirmed ? activeFile : null
+}
+
+export const detectApplyTruncation = ({
+  originalContent,
+  newContent,
+  finishReason,
+}: {
+  originalContent: string
+  newContent: string
+  finishReason: string | null
+}): ApplyTruncationWarning | undefined => {
+  const originalLength = originalContent.trim().length
+  const newLength = newContent.trim().length
+
+  if (finishReason && CUT_OFF_FINISH_REASON_PATTERN.test(finishReason)) {
+    return {
+      reason: 'finish_reason_length',
+      finishReason,
+      originalLength,
+      newLength,
+      message: `The model reached its output token limit (${finishReason}). The proposed rewrite may be truncated.`,
+    }
+  }
+
+  if (
+    originalLength >= MIN_ORIGINAL_LENGTH_FOR_DROP_CHECK &&
+    newLength < originalLength * SEVERE_LENGTH_DROP_RATIO
+  ) {
+    const percentRemaining = Math.round((newLength / originalLength) * 100)
+    return {
+      reason: 'content_length_drop',
+      finishReason,
+      originalLength,
+      newLength,
+      message: `The proposed rewrite is much shorter than the original note (${percentRemaining}% of original length: ${newLength} vs ${originalLength} characters) and may be truncated.`,
+    }
+  }
+
+  return undefined
+}
 
 const systemPrompt = `You are an intelligent assistant helping a user apply changes to a markdown file.
 
@@ -114,6 +228,7 @@ export const applyChangesToFile = async ({
   chatMessages,
   providerClient,
   model,
+  signal,
 }: {
   blockToApply: string
   currentFile: TFile
@@ -121,7 +236,8 @@ export const applyChangesToFile = async ({
   chatMessages: ChatMessage[]
   providerClient: BaseLLMProvider<LLMProvider>
   model: ChatModel
-}): Promise<string | null> => {
+  signal?: AbortSignal
+}): Promise<ApplyChangesResult | null> => {
   const requestMessages: RequestMessage[] = [
     {
       role: 'system',
@@ -138,23 +254,124 @@ export const applyChangesToFile = async ({
     },
   ]
 
-  const response = await providerClient.generateResponse(model, {
-    model: model.model,
-    messages: requestMessages,
-    stream: false,
+  const response = await providerClient.generateResponse(
+    model,
+    {
+      model: model.model,
+      messages: requestMessages,
+      stream: false,
+    },
+    signal ? { signal } : undefined,
+  )
+
+  const choice = response.choices[0]
+  const responseContent = choice?.message.content
+  if (!responseContent) {
+    return null
+  }
+
+  const finishReason = choice.finish_reason ?? null
+  const content = extractApplyResponseContent(responseContent, currentFile.path)
+  const truncationWarning = detectApplyTruncation({
+    originalContent: currentFileContent,
+    newContent: content,
+    finishReason,
   })
 
-  const responseContent = response.choices[0].message.content
-  return responseContent ? extractApplyResponseContent(responseContent) : null
+  return {
+    content,
+    finishReason,
+    truncationWarning,
+  }
 }
 
-const extractApplyResponseContent = (response: string) => {
+const MARKDOWN_STRUCTURAL_LINE_PATTERN = /^(#{1,6}\s|---\s*$|[-*+]\s|\d+\.\s|>)/
+
+const isShortConversationalText = (
+  lines: string[],
+  maxNonEmptyLines: number,
+  maxChars: number,
+): boolean => {
+  const nonEmpty = lines.map((l) => l.trim()).filter((l) => l.length > 0)
+  if (nonEmpty.length === 0) return true
+  if (nonEmpty.length > maxNonEmptyLines) return false
+  if (nonEmpty.join('\n').length > maxChars) return false
+  return !nonEmpty.some((line) => MARKDOWN_STRUCTURAL_LINE_PATTERN.test(line))
+}
+
+const isLikelyOuterFenceInfo = (
+  fenceInfo: string,
+  targetFilePath?: string,
+): boolean => {
+  if (fenceInfo === '') return true
+  if (/^(md|markdown)$/i.test(fenceInfo)) return true
+  if (targetFilePath && fenceInfo === targetFilePath) return true
+  if (fenceInfo.endsWith('.md') || fenceInfo.includes('/')) return true
+  return false
+}
+
+export const extractApplyResponseContent = (
+  response: string,
+  targetFilePath?: string,
+): string => {
   const lines = response.split('\n')
-  if (lines[0].startsWith('```')) {
-    lines.shift()
+
+  let openIdx = -1
+  let fenceLength = 0
+  let fenceInfo = ''
+
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].trim().match(/^(`{3,})(.*)$/)
+    if (match) {
+      openIdx = i
+      fenceLength = match[1].length
+      fenceInfo = match[2].trim()
+      break
+    }
   }
-  if (lines[lines.length - 1].startsWith('```')) {
-    lines.pop()
+
+  if (openIdx === -1) {
+    return response
   }
-  return lines.join('\n')
+
+  const preambleLines = lines.slice(0, openIdx)
+  const hasPreamble = preambleLines.some((line) => line.trim().length > 0)
+  if (hasPreamble) {
+    if (
+      !isShortConversationalText(
+        preambleLines,
+        MAX_PREAMBLE_NON_EMPTY_LINES,
+        MAX_PREAMBLE_CHARS,
+      ) ||
+      !isLikelyOuterFenceInfo(fenceInfo, targetFilePath)
+    ) {
+      return response
+    }
+  }
+
+  const closingFencePattern = new RegExp(`^\`{${fenceLength},}\\s*$`)
+  let closeIdx = -1
+  for (let i = lines.length - 1; i > openIdx; i--) {
+    if (closingFencePattern.test(lines[i].trim())) {
+      closeIdx = i
+      break
+    }
+  }
+
+  if (closeIdx !== -1) {
+    const trailingLines = lines.slice(closeIdx + 1)
+    if (
+      !isShortConversationalText(
+        trailingLines,
+        MAX_TRAILING_NON_EMPTY_LINES,
+        MAX_TRAILING_CHARS,
+      )
+    ) {
+      return response
+    }
+    return lines.slice(openIdx + 1, closeIdx).join('\n')
+  }
+
+  // No closing fence (e.g. truncated output): strip the opening wrapper fence.
+  return lines.slice(openIdx + 1).join('\n')
 }
