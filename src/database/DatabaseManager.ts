@@ -69,15 +69,8 @@ export class DatabaseManager {
 
     // WeakMap setup
     const managers = {
-      templateManager: new LegacyTemplateManager(app, dbManager.db),
+      templateManager: new LegacyTemplateManager(dbManager.db),
     }
-
-    // vacuum callback setup
-    const vacuumCallback = dbManager.vacuum.bind(
-      dbManager,
-    ) as () => Promise<void>
-
-    managers.templateManager.setVacuumCallback(vacuumCallback)
 
     DatabaseManager.managers.set(dbManager, managers)
 
@@ -94,21 +87,13 @@ export class DatabaseManager {
     const managers = DatabaseManager.managers.get(this) ?? {}
     if (!managers.templateManager) {
       if (this.db) {
-        managers.templateManager = new LegacyTemplateManager(this.app, this.db)
+        managers.templateManager = new LegacyTemplateManager(this.db)
         DatabaseManager.managers.set(this, managers)
       } else {
         throw new Error('Database is not initialized')
       }
     }
     return managers.templateManager
-  }
-
-  // vacuum the database to release unused space
-  async vacuum() {
-    if (!this.pgClient) {
-      return
-    }
-    await this.pgClient.query('VACUUM FULL;')
   }
 
   private async loadExistingDatabase(): Promise<PgliteDatabase | null> {
