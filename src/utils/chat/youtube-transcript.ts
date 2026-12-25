@@ -19,6 +19,24 @@ export function isYoutubeUrl(url: string) {
   return RE_YOUTUBE.test(url)
 }
 
+export function isAllowedYoutubeCaptionUrl(url: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'https:') return false
+  if (parsed.username || parsed.password) return false
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '')
+  return (
+    host === 'youtube.com' ||
+    host.endsWith('.youtube.com') ||
+    host === 'googlevideo.com' ||
+    host.endsWith('.googlevideo.com')
+  )
+}
+
 export class YoutubeTranscriptError extends Error {
   constructor(message: string) {
     super(`[YoutubeTranscript] 🚨 ${message}`)
@@ -151,14 +169,20 @@ export class YoutubeTranscript {
       )
     }
 
-    const transcriptURL: string = (
-      config?.lang
-        ? captions.captionTracks.find(
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            (track: any) => track.languageCode === config?.lang,
-          )
-        : captions.captionTracks[0]
-    ).baseUrl
+    const selectedTrack = config?.lang
+      ? captions.captionTracks.find(
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (track: any) => track.languageCode === config?.lang,
+        )
+      : captions.captionTracks[0]
+    const transcriptURL: unknown = selectedTrack?.baseUrl
+
+    if (
+      typeof transcriptURL !== 'string' ||
+      !isAllowedYoutubeCaptionUrl(transcriptURL)
+    ) {
+      throw new YoutubeTranscriptNotAvailableError(videoId)
+    }
 
     const transcriptResponse = await requestPublicUrl({
       url: transcriptURL,
