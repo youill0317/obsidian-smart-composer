@@ -61,6 +61,20 @@ describe('Composer accessible primitives', () => {
     expect(uploadHtml).toContain('Image')
   })
 
+  it('adds compact action class and aria-label tooltips to LiveVoiceButton and ImageUploadButton', () => {
+    const liveHtml = renderToStaticMarkup(
+      <LiveVoiceButton isActive={false} onClick={() => {}} />,
+    )
+    expect(liveHtml).toContain('smtcmp-chat-user-input-compact-action')
+    expect(liveHtml).toContain('aria-label="Start Live voice"')
+
+    const uploadHtml = renderToStaticMarkup(
+      <ImageUploadButton onUpload={() => {}} />,
+    )
+    expect(uploadHtml).toContain('smtcmp-chat-user-input-compact-action')
+    expect(uploadHtml).toContain('aria-label="Upload image"')
+  })
+
   it('renders ComposerBadge with sibling native buttons and no nested buttons', () => {
     const html = renderToStaticMarkup(
       <ComposerBadge

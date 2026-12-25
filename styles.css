@@ -160,6 +160,8 @@ button.smtcmp-disclosure-trigger {
   position: relative;
   flex-direction: column;
   height: 100%;
+  container-type: inline-size;
+  container-name: smtcmp-chat;
 
   .smtcmp-stop-gen-btn {
     z-index: 1000;
@@ -432,21 +434,45 @@ button.smtcmp-disclosure-trigger {
 .smtcmp-chat-user-input-controls {
   display: flex;
   flex-direction: row;
+  flex-wrap: wrap;
   gap: var(--size-4-1);
   justify-content: space-between;
   align-items: center;
-  height: var(--size-4-4);
+  min-height: var(--size-4-4);
 
   .smtcmp-chat-user-input-controls__model-select-container {
-    flex-shrink: 1;
+    flex: 1 1 80px;
+    min-width: 80px;
     overflow: hidden;
   }
 
   .smtcmp-chat-user-input-controls__buttons {
     flex-shrink: 0;
+    margin-left: auto;
     display: flex;
+    flex-wrap: wrap;
     gap: var(--size-4-2);
     align-items: center;
+  }
+}
+
+@container smtcmp-chat (max-width: 360px) {
+  .smtcmp-chat-user-input-controls .smtcmp-chat-user-input-controls__buttons {
+    gap: var(--size-4-1);
+  }
+
+  .smtcmp-chat-user-input-controls
+    button.smtcmp-chat-user-input-compact-action {
+    padding: var(--size-2-1);
+    min-width: 24px;
+    min-height: 24px;
+    justify-content: center;
+  }
+
+  .smtcmp-chat-user-input-controls
+    button.smtcmp-chat-user-input-compact-action
+    > span:not(.smtcmp-chat-user-input-submit-button-icons) {
+    display: none;
   }
 }
 
@@ -776,6 +802,18 @@ button.smtcmp-chat-user-input-file-badge-eye {
   border-radius: var(--radius-s);
 }
 
+@media (hover: none), (pointer: coarse) {
+  .smtcmp-popover li .smtcmp-chat-list-dropdown-item-icon {
+    opacity: 0.7;
+  }
+
+  .smtcmp-popover li:active .smtcmp-chat-list-dropdown-item-icon,
+  .smtcmp-popover li.selected .smtcmp-chat-list-dropdown-item-icon,
+  .smtcmp-popover li:focus-within .smtcmp-chat-list-dropdown-item-icon {
+    opacity: 1;
+  }
+}
+
 .smtcmp-chat-list-dropdown-empty {
   background: transparent;
   cursor: default;
@@ -783,8 +821,8 @@ button.smtcmp-chat-user-input-file-badge-eye {
 }
 
 .smtcmp-chat-list-dropdown-content {
-  width: 320px;
-  max-width: 320px;
+  width: min(280px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
 }
 
 .smtcmp-chat-list-dropdown-header {
@@ -924,6 +962,8 @@ input[type='text'].smtcmp-chat-list-dropdown-item-title-input {
   position: relative;
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
+  container-type: inline-size;
+  container-name: smtcmp-code-block;
 }
 
 .smtcmp-code-block code {
@@ -933,6 +973,7 @@ input[type='text'].smtcmp-chat-list-dropdown-item-title-input {
 .smtcmp-code-block-header {
   justify-content: space-between;
   align-items: center;
+  gap: var(--size-4-1);
   font-size: var(--font-smallest);
   display: flex;
   border-bottom: 1px solid var(--background-modifier-border);
@@ -942,6 +983,7 @@ input[type='text'].smtcmp-chat-list-dropdown-item-title-input {
 }
 
 .smtcmp-code-block-header .smtcmp-code-block-header-filename {
+  flex: 1 1 auto;
   padding: 0 var(--size-4-1) 0 var(--size-4-2);
   font-size: var(--font-medium);
   min-width: 0;
@@ -967,6 +1009,7 @@ input[type='text'].smtcmp-chat-list-dropdown-item-title-input {
     height: 100%;
     padding: 0 var(--size-4-2);
     display: flex;
+    align-items: center;
     gap: var(--size-4-1);
     font-size: var(--font-small);
   }
@@ -974,6 +1017,18 @@ input[type='text'].smtcmp-chat-list-dropdown-item-title-input {
   /* Override clickable-icon color */
   .smtcmp-code-block-header-button.clickable-icon {
     color: var(--text-color) !important;
+  }
+}
+
+@container smtcmp-code-block (max-width: 380px) {
+  .smtcmp-code-block-header .smtcmp-code-block-header-button-label {
+    display: none;
+  }
+
+  .smtcmp-code-block-header .smtcmp-code-block-header-button {
+    padding: 0 var(--size-4-1);
+    min-width: 28px;
+    justify-content: center;
   }
 }
 
@@ -1214,6 +1269,7 @@ input[type='text'].smtcmp-chat-list-dropdown-item-title-input {
 }
 
 button.smtcmp-chat-input-model-select {
+  max-width: 100%;
   background-color: transparent !important;
   box-shadow: none !important;
   border: 0 !important;
@@ -1230,6 +1286,7 @@ button.smtcmp-chat-input-model-select {
 
   .smtcmp-chat-input-model-select__model-name {
     flex-shrink: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1721,7 +1778,8 @@ button.smtcmp-chat-input-model-select {
 }
 
 .smtcmp-llm-info-content {
-  width: 320px;
+  width: min(320px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
   display: grid;
   gap: var(--size-4-3);
 }
@@ -1811,6 +1869,11 @@ button.smtcmp-chat-input-model-select {
 }
 
 /* Settings */
+
+.smtcmp-settings-section {
+  container-type: inline-size;
+  container-name: smtcmp-settings;
+}
 
 .smtcmp-settings-section:not(:first-child) {
   margin-top: var(--size-4-10);
@@ -1911,6 +1974,7 @@ button.smtcmp-chat-input-model-select {
 
 .smtcmp-settings-embedding-db-manage-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: end;
   gap: var(--size-4-1);
@@ -2015,7 +2079,8 @@ button.smtcmp-chat-input-model-select {
 }
 
 .smtcmp-error-modal {
-  min-width: 60vw;
+  min-width: min(60vw, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
 }
 
 .smtcmp-error-modal-content {
@@ -2164,8 +2229,8 @@ button.smtcmp-chat-input-model-select {
 }
 
 .smtcmp-mention-popover {
-  width: 360px;
-  max-width: 360px;
+  width: min(360px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
 }
 
 .smtcmp-mention-popover-folder-path {
@@ -2320,6 +2385,7 @@ button.smtcmp-chat-input-model-select {
   display: flex;
   flex-direction: column;
   margin-top: var(--size-4-3);
+  overflow-x: auto;
 }
 
 .smtcmp-mcp-servers-header {
@@ -2374,6 +2440,7 @@ button.smtcmp-chat-input-model-select {
 }
 
 .smtcmp-mcp-server-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2490,6 +2557,56 @@ button.smtcmp-chat-input-model-select {
 .smtcmp-mcp-tool-toggle-label {
   font-size: var(--font-ui-smaller);
   color: var(--text-muted);
+}
+
+@container smtcmp-settings (max-width: 520px) {
+  .smtcmp-settings-desc-container {
+    flex-wrap: wrap;
+    gap: var(--size-4-2);
+  }
+
+  .smtcmp-mcp-servers-header {
+    display: none;
+  }
+
+  .smtcmp-mcp-server {
+    padding: var(--size-4-2) 0;
+  }
+
+  .smtcmp-mcp-server-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--size-4-2);
+    min-height: auto;
+  }
+
+  .smtcmp-mcp-server-name {
+    font-weight: var(--font-medium);
+  }
+
+  .smtcmp-mcp-server-status {
+    justify-content: flex-end;
+  }
+
+  .smtcmp-mcp-server-toggle {
+    justify-content: flex-start;
+  }
+
+  .smtcmp-mcp-server-actions {
+    justify-content: flex-end;
+  }
+}
+
+@container smtcmp-settings (max-width: 480px) {
+  .smtcmp-mcp-tool {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--size-4-2) var(--size-4-4);
+  }
+
+  .smtcmp-mcp-tool-info {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
 }
 
 .smtcmp-plan-connect-waiting {

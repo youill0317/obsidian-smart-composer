@@ -293,8 +293,6 @@ export class CredentialSettingsStore {
             },
       ),
     }
-    this.onSaved(this.settings)
-
     for (const id of removed) {
       try {
         if (!this.storage) throw new Error()
@@ -309,6 +307,11 @@ export class CredentialSettingsStore {
       } finally {
         this.syncedSecrets.delete(id)
       }
+    }
+    try {
+      this.onSaved(this.settings)
+    } catch (error) {
+      console.error('Error in settings onSaved callback:', error)
     }
     if (migrated) {
       this.notify('Smart Composer moved credentials to Keychain.')

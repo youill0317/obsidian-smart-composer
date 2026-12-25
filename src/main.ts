@@ -192,8 +192,18 @@ export default class SmartComposerPlugin extends Plugin {
         new Notice(message)
       },
       (settings) => {
-        this.ragEngine?.setSettings(settings)
-        this.settingsChangeListeners.forEach((listener) => listener(settings))
+        try {
+          this.ragEngine?.setSettings(settings)
+        } catch (error) {
+          console.error('Failed to update RAG engine settings:', error)
+        }
+        for (const listener of [...this.settingsChangeListeners]) {
+          try {
+            listener(settings)
+          } catch (error) {
+            console.error('Error in settings change listener:', error)
+          }
+        }
       },
     )
     await this.credentialStore.load(await this.loadData())

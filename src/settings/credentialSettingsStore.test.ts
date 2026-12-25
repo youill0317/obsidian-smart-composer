@@ -297,3 +297,29 @@ it('does not cache failed keychain writes and retries cleanly on the next update
   expect(disk()).not.toContain(api.apiKey)
   expect(save).toHaveBeenCalledTimes(1)
 })
+
+it('clears removed keychain secrets and resolves even when onSaved throws', async () => {
+  const { storage, save, notify, secrets } = fixture()
+  const onSaved = jest.fn(() => {
+    throw new Error('listener boom')
+  })
+  const consoleErrorSpy = jest
+    .spyOn(console, 'error')
+    .mockImplementation(() => {})
+
+  try {
+    const store = new CredentialSettingsStore(storage, save, notify, onSaved)
+    await store.load({ version: SETTINGS_SCHEMA_VERSION, providers: [api] })
+    onSaved.mockClear()
+
+    await expect(
+      store.update((s) => ({ ...s, providers: [] })),
+    ).resolves.toBeUndefined()
+
+    expect(onSaved).toHaveBeenCalledTimes(1)
+    expect([...secrets.values()]).not.toContain(api.apiKey)
+    expect(consoleErrorSpy).toHaveBeenCalled()
+  } finally {
+    consoleErrorSpy.mockRestore()
+  }
+})
