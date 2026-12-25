@@ -117,6 +117,24 @@ export function ChatSection() {
       </ObsidianSetting>
 
       <ObsidianSetting
+        name="Floating selection toolbar"
+        desc="Show Quick Ask and Add to chat actions when selecting text in the editor."
+      >
+        <ObsidianToggle
+          value={settings.chatOptions.enableSelectionToolbar}
+          onChange={async (value) => {
+            await setSettings((current) => ({
+              ...current,
+              chatOptions: {
+                ...current.chatOptions,
+                enableSelectionToolbar: value,
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
         name="Max auto tool requests"
         desc="Maximum number of consecutive tool calls that can be made automatically without user confirmation. Higher values can significantly increase costs as each tool call consumes additional tokens."
       >

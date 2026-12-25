@@ -1,6 +1,15 @@
+import { StateField } from '@codemirror/state'
+
 export const App = jest.fn()
 export const Editor = jest.fn()
 export const MarkdownView = jest.fn()
+export const editorInfoField = StateField.define<{
+  file: unknown
+  editor: unknown
+}>({
+  create: () => ({ file: null, editor: null }),
+  update: (value) => value,
+})
 export const Notice = jest.fn(() => ({
   setMessage: jest.fn(),
   hide: jest.fn(),

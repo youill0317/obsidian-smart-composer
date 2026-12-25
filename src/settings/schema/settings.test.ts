@@ -60,3 +60,21 @@ it('keeps selected custom models when upgrades introduce the same ids', () => {
     settings.embeddingModels.find((m) => m.id === settings.embeddingModelId),
   ).toMatchObject(embedding)
 })
+
+it('defaults enableSelectionToolbar to true without resetting existing chatOptions', () => {
+  const settings = parseSmartComposerSettings({
+    version: SETTINGS_SCHEMA_VERSION,
+    chatOptions: {
+      includeCurrentFileContent: false,
+      enableTools: false,
+      maxAutoIterations: 3,
+    },
+  })
+
+  expect(settings.chatOptions).toEqual({
+    includeCurrentFileContent: false,
+    enableTools: false,
+    maxAutoIterations: 3,
+    enableSelectionToolbar: true,
+  })
+})

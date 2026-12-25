@@ -1,4 +1,11 @@
-import { $nodesOfType, LexicalEditor, SerializedEditorState } from 'lexical'
+import {
+  $createParagraphNode,
+  $createTextNode,
+  $getRoot,
+  $nodesOfType,
+  LexicalEditor,
+  SerializedEditorState,
+} from 'lexical'
 import {
   forwardRef,
   useCallback,
@@ -37,6 +44,7 @@ import { VaultChatButton } from './VaultChatButton'
 export type ChatUserInputRef = {
   focus: () => void
   removeMentionables: (mentionables: Mentionable[]) => void
+  setPlainText: (text: string) => void
 }
 
 export type ChatUserInputProps = {
@@ -89,6 +97,18 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
         contentEditableRef.current?.focus()
       },
       removeMentionables,
+      setPlainText: (text: string) => {
+        editorRef.current?.update(() => {
+          const root = $getRoot()
+          root.clear()
+          for (const line of text.split('\n')) {
+            const paragraph = $createParagraphNode()
+            paragraph.append($createTextNode(line))
+            root.append(paragraph)
+          }
+          root.selectEnd()
+        })
+      },
     }))
 
     const handleMentionNodeMutation = (

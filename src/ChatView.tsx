@@ -115,6 +115,10 @@ export class ChatView extends ItemView {
     this.chatRef.current?.addSelectionToChat(selectedBlock)
   }
 
+  setPromptText(text: string) {
+    this.chatRef.current?.setPromptText(text)
+  }
+
   focusMessage() {
     this.chatRef.current?.focusMessage()
   }

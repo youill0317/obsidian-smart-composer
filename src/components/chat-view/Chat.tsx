@@ -121,11 +121,13 @@ const getNewInputMessage = (app: App): ChatUserMessage => {
 export type ChatRef = {
   openNewChat: (selectedBlock?: MentionableBlockData) => void
   addSelectionToChat: (selectedBlock: MentionableBlockData) => void
+  setPromptText: (text: string) => void
   focusMessage: () => void
 }
 
 export type ChatProps = {
   selectedBlock?: MentionableBlockData
+  initialPrompt?: string
 }
 
 const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
@@ -850,6 +852,15 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     }
   }, [app.workspace, handleActiveFileChange])
 
+  useEffect(() => {
+    if (!props.initialPrompt) return
+    const promptText = props.initialPrompt
+    requestAnimationFrame(() => {
+      bottomComposerRef.current?.setPlainText(promptText)
+      bottomComposerRef.current?.focus()
+    })
+  }, [props.initialPrompt])
+
   useImperativeHandle(ref, () => ({
     openNewChat: (selectedBlock?: MentionableBlockData) =>
       handleNewChat(selectedBlock),
@@ -879,6 +890,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           mentionables: [...prevInputMessage.mentionables, mentionable],
         }
       })
+    },
+    setPromptText: (text: string) => {
+      bottomComposerRef.current?.setPlainText(text)
     },
     focusMessage: () => {
       bottomComposerRef.current?.focus()

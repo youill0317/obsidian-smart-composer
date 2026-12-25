@@ -117,11 +117,13 @@ export const smartComposerSettingsSchema = z.object({
       includeCurrentFileContent: z.boolean(),
       enableTools: z.boolean(),
       maxAutoIterations: z.number(),
+      enableSelectionToolbar: z.boolean().catch(true),
     })
     .catch({
       includeCurrentFileContent: true,
       enableTools: true,
       maxAutoIterations: 1,
+      enableSelectionToolbar: true,
     }),
 
   // Document OCR options

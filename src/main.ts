@@ -1,5 +1,6 @@
 import {
   Editor,
+  MarkdownFileInfo,
   MarkdownView,
   Menu,
   Notice,
@@ -19,6 +20,10 @@ import { APPLY_VIEW_TYPE, CHAT_VIEW_TYPE } from './constants'
 import { CliManager } from './core/cli/cliManager'
 import { McpManager } from './core/mcp/mcpManager'
 import { OcrConverter, isPdf } from './core/ocr/ocrConverter'
+import {
+  InlineQuickAskController,
+  InlineQuickAskSendToChatPayload,
+} from './core/quick-ask/inlineQuickAskController'
 import { RAGEngine } from './core/rag/ragEngine'
 import { RAGErrorSummary, classifyRAGError } from './core/rag/ragErrors'
 import { ToolManager } from './core/tools/toolManager'
@@ -54,6 +59,7 @@ export default class SmartComposerPlugin extends Plugin {
   settingsChangeListeners: ((newSettings: SmartComposerSettings) => void)[] = []
   toolManager: ToolManager
   ocrConverter: OcrConverter
+  inlineQuickAskController: InlineQuickAskController
   voiceRecordingController: VoiceRecordingController
   mcpManager: McpManager | null = null
   dbManager: DatabaseManager | null = null
@@ -72,6 +78,15 @@ export default class SmartComposerPlugin extends Plugin {
       () => this.getMcpManager(),
     )
     this.ocrConverter = new OcrConverter(this.app, () => this.settings)
+    this.inlineQuickAskController = new InlineQuickAskController({
+      app: this.app,
+      getSettings: () => this.settings,
+      setSettings: (update) => this.setSettings(update),
+      openSettings: () => this.openSettings(),
+      onAddSelectionToChat: (editor, view) =>
+        this.addSelectionToChat(editor, view),
+      onSendToChat: (payload) => this.sendQuickAskToChat(payload),
+    })
     this.voiceRecordingController = new VoiceRecordingController({
       app: this.app,
       statusBarEl: Platform.isMobile ? null : this.addStatusBarItem(),
@@ -122,8 +137,13 @@ export default class SmartComposerPlugin extends Plugin {
     })
 
     this.registerOcrEntryPoints()
+    this.registerQuickAskEntryPoints()
     this.registerTranscriptionEntryPoints()
     this.registerEditorExtension(this.voiceRecordingController.editorExtension)
+    this.registerEditorExtension(this.inlineQuickAskController.editorExtension)
+    this.addSettingsChangeListener(() => {
+      this.inlineQuickAskController?.refreshToolbar()
+    })
     // Voice notes of earlier sessions, once their notes can be found.
     this.app.workspace.onLayoutReady(() => {
       void this.voiceRecordingController.restore()
@@ -146,6 +166,7 @@ export default class SmartComposerPlugin extends Plugin {
     this.timeoutIds.forEach((id) => clearTimeout(id))
     this.timeoutIds = []
 
+    this.inlineQuickAskController?.cleanup()
     this.voiceRecordingController?.cleanup()
 
     // RagEngine cleanup
@@ -355,6 +376,74 @@ export default class SmartComposerPlugin extends Plugin {
     const chatView = leaves[0].view
     chatView.addSelectionToChat(data)
     chatView.focusMessage()
+  }
+
+  async sendQuickAskToChat({
+    selectedBlock,
+    promptText,
+  }: InlineQuickAskSendToChatPayload) {
+    const leaves = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)
+    if (leaves.length === 0 || !(leaves[0].view instanceof ChatView)) {
+      await this.activateChatView({
+        selectedBlock,
+        initialPrompt: promptText,
+      })
+      return
+    }
+
+    await this.app.workspace.revealLeaf(leaves[0])
+
+    const chatView = leaves[0].view
+    if (selectedBlock) {
+      chatView.addSelectionToChat(selectedBlock)
+    }
+    if (promptText) {
+      chatView.setPromptText(promptText)
+    }
+    chatView.focusMessage()
+  }
+
+  private registerQuickAskEntryPoints() {
+    this.addCommand({
+      id: 'open-inline-quick-ask',
+      name: 'Quick ask',
+      editorCallback: (editor: Editor, view: MarkdownView) => {
+        this.inlineQuickAskController.openFromEditor(editor, view)
+      },
+    })
+
+    this.registerEvent(
+      this.app.workspace.on(
+        'editor-menu',
+        (menu: Menu, editor: Editor, info: MarkdownView | MarkdownFileInfo) => {
+          if (!(info instanceof MarkdownView)) return
+
+          menu.addItem((item) =>
+            item
+              .setTitle('Quick Ask')
+              .setIcon('wand-sparkles')
+              .setSection('action')
+              .onClick(() => {
+                this.inlineQuickAskController.openFromEditor(editor, info)
+              }),
+          )
+
+          const hasSelection = editor.getSelection().length > 0
+          menu.addItem((item) => {
+            item
+              .setTitle('Add selection to chat')
+              .setIcon('message-square-plus')
+              .setSection('action')
+              .onClick(() => {
+                void this.addSelectionToChat(editor, info)
+              })
+            if (!hasSelection) {
+              item.setDisabled(true)
+            }
+          })
+        },
+      ),
+    )
   }
 
   private registerOcrEntryPoints() {
