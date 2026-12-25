@@ -257,18 +257,32 @@
   }
 }
 
-.smtcmp-chat-user-input-controls .smtcmp-chat-user-input-submit-button {
+.smtcmp-chat-user-input-controls button.smtcmp-chat-user-input-submit-button {
   display: flex;
   align-items: center;
   gap: var(--size-4-1);
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  border-radius: var(--radius-s);
+  height: auto;
   font-size: var(--font-smallest);
+  font-weight: inherit;
+  line-height: inherit;
   color: var(--text-muted);
   padding: 0 var(--size-2-1);
   cursor: pointer;
   transition: all 0.1s ease-in-out;
 
   &:hover {
+    background: transparent;
+    box-shadow: none;
     color: var(--text-normal);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 2px;
   }
 
   .smtcmp-chat-user-input-submit-button-icons {
@@ -290,7 +304,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: pointer;
 
   &.smtcmp-chat-user-input-file-badge-focused {
     border: 1px solid var(--interactive-accent);
@@ -310,18 +323,89 @@
   background-color: var(--background-modifier-hover);
 }
 
-.smtcmp-chat-user-input-file-badge-delete {
-  height: 100%;
+button.smtcmp-chat-user-input-file-badge-main {
   display: flex;
   align-items: center;
-  color: var(--text-muted);
+  gap: var(--size-2-1);
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  border-radius: var(--radius-s);
+  padding: 0;
+  margin: 0;
+  height: auto;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  color: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  text-align: left;
+
+  &:hover {
+    background: transparent;
+    box-shadow: none;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 0;
+  }
 }
 
-.smtcmp-chat-user-input-file-badge-eye {
-  height: 100%;
+button.smtcmp-chat-user-input-file-badge-delete {
+  height: auto;
   display: flex;
   align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  border-radius: var(--radius-s);
+  padding: 0;
+  margin: 0;
+  color: var(--text-muted);
+  cursor: pointer;
+
+  &:hover {
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-normal);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 0;
+  }
+}
+
+button.smtcmp-chat-user-input-file-badge-eye {
+  height: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  border-radius: var(--radius-s);
+  padding: 0;
   margin: 0 var(--size-2-1) 0 var(--size-4-1);
+  color: inherit;
+  cursor: pointer;
+
+  &:hover {
+    background: transparent;
+    box-shadow: none;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 0;
+  }
 }
 
 .smtcmp-chat-user-input-file-badge-name {
@@ -329,6 +413,7 @@
   flex-direction: row;
   gap: var(--size-2-1);
   flex-grow: 1;
+  min-width: 0;
   overflow: hidden;
   align-items: center;
 }
@@ -346,6 +431,7 @@
 .smtcmp-chat-user-input-file-badge-name-suffix {
   color: var(--text-faint);
   flex-grow: 0;
+  flex-shrink: 0;
 }
 
 .smtcmp-chat-user-input-file-badge-current {
@@ -2074,8 +2160,8 @@ button.smtcmp-voice-note__btn--stop:hover {
   color: var(--text-error);
 }
 
-.smtcmp-chat-user-input-controls .smtcmp-live-button--active,
-.smtcmp-chat-user-input-controls .smtcmp-live-button--active:hover {
+.smtcmp-chat-user-input-controls button.smtcmp-live-button--active,
+.smtcmp-chat-user-input-controls button.smtcmp-live-button--active:hover {
   color: var(--text-error);
 }
 
