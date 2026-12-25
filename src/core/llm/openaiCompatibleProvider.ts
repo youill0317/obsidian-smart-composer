@@ -41,20 +41,7 @@ export class OpenAICompatibleProvider extends BaseLLMProvider<
     request: LLMRequestNonStreaming,
     options?: LLMOptions,
   ): Promise<LLMResponseNonStreaming> {
-    if (model.providerType !== 'openai-compatible') {
-      throw new Error('Model is not an OpenAI Compatible model')
-    }
-
-    if (!this.provider.baseUrl) {
-      throw new LLMBaseUrlNotSetException(
-        `Provider ${this.provider.id} base URL is missing. Please set it in settings menu.`,
-      )
-    }
-
-    const formattedRequest = {
-      ...request,
-      messages: formatMessages(request.messages),
-    }
+    const formattedRequest = this.prepareRequest(model, request)
     return this.adapter.generateResponse(this.client, formattedRequest, options)
   }
 
@@ -63,6 +50,13 @@ export class OpenAICompatibleProvider extends BaseLLMProvider<
     request: LLMRequestStreaming,
     options?: LLMOptions,
   ): Promise<AsyncIterable<LLMResponseStreaming>> {
+    const formattedRequest = this.prepareRequest(model, request)
+    return this.adapter.streamResponse(this.client, formattedRequest, options)
+  }
+
+  private prepareRequest<
+    T extends LLMRequestNonStreaming | LLMRequestStreaming,
+  >(model: ChatModel, request: T): T {
     if (model.providerType !== 'openai-compatible') {
       throw new Error('Model is not an OpenAI Compatible model')
     }
@@ -73,11 +67,10 @@ export class OpenAICompatibleProvider extends BaseLLMProvider<
       )
     }
 
-    const formattedRequest = {
+    return {
       ...request,
       messages: formatMessages(request.messages),
     }
-    return this.adapter.streamResponse(this.client, formattedRequest, options)
   }
 
   async getEmbedding(
