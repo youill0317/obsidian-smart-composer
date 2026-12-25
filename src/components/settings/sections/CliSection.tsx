@@ -26,8 +26,22 @@ import { ObsidianTextArea } from '../../common/ObsidianTextArea'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { ObsidianToggle } from '../../common/ObsidianToggle'
 import { ReactModal } from '../../common/ReactModal'
-import { ConfirmModal } from '../../modals/ConfirmModal'
+import { ConfirmModal, ConfirmModalOptions } from '../../modals/ConfirmModal'
 import { ToolsDisabledBanner } from '../components/ToolsDisabledBanner'
+
+export function buildDeleteCliConfirmOptions(
+  connection: Pick<CliConnection, 'name'>,
+  onConfirm: () => void | Promise<void>,
+): ConfirmModalOptions {
+  return {
+    title: 'Delete CLI Connection',
+    message: `Are you sure you want to delete CLI connection "${connection.name}"?`,
+    ctaText: 'Delete',
+    onConfirm: () => {
+      void onConfirm()
+    },
+  }
+}
 
 type CliTestResult =
   | { state: 'testing' }
@@ -124,16 +138,14 @@ export function CliSection({
     }
   }
   const handleDelete = (connection: CliConnection) => {
-    new ConfirmModal(app, {
-      title: 'Delete CLI Connection',
-      message: `Are you sure you want to delete CLI connection "${connection.name}"?`,
-      ctaText: 'Delete',
-      onConfirm: async () => {
+    new ConfirmModal(
+      app,
+      buildDeleteCliConfirmOptions(connection, async () => {
         await saveConnections((connections) =>
           connections.filter((c) => c.id !== connection.id),
         )
-      },
-    }).open()
+      }),
+    ).open()
   }
 
   return (
