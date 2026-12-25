@@ -12,6 +12,7 @@ import {
   ToolCallResponse,
 } from '../../types/tool-call.types'
 
+import { validateBatchArgs } from './batch-args'
 import { isObsidianReadOnly, validateObsidianArgs } from './obsidian-policy'
 
 // CLI output can be large. Keep only recent results for other open views.
@@ -119,14 +120,7 @@ export class CliManager {
     if (fullArgs.some((arg) => arg.includes('\0'))) {
       throw new Error('NUL is not allowed.')
     }
-    if (
-      /\.(cmd|bat)$/i.test(command) &&
-      fullArgs.some((arg) => /[\r\n]/.test(arg))
-    ) {
-      throw new Error(
-        'Batch arguments cannot contain line breaks. Use stdin if the CLI supports it.',
-      )
-    }
+    validateBatchArgs(command, fullArgs, connection.batchArgumentMode)
     if (connection.preset === 'obsidian') {
       validateObsidianArgs(fullArgs, connection.args)
     }
