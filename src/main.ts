@@ -59,7 +59,7 @@ export default class SmartComposerPlugin extends Plugin {
   dbManager: DatabaseManager | null = null
   vectorManager: VectorManager | null = null
   ragEngine: RAGEngine | null = null
-  private dbManagerInitPromise: Promise<DatabaseManager> | null = null
+  private dbManagerInitPromise: Promise<DatabaseManager | null> | null = null
   private vectorManagerInitPromise: Promise<VectorManager> | null = null
   private ragEngineInitPromise: Promise<RAGEngine> | null = null
   private timeoutIds: ReturnType<typeof setTimeout>[] = [] // Use ReturnType instead of number
@@ -484,7 +484,7 @@ export default class SmartComposerPlugin extends Plugin {
     }
   }
 
-  async getDbManager(): Promise<DatabaseManager> {
+  async getDbManager(): Promise<DatabaseManager | null> {
     if (this.dbManager) {
       return this.dbManager
     }
@@ -517,9 +517,10 @@ export default class SmartComposerPlugin extends Plugin {
       this.vectorManagerInitPromise = (async () => {
         try {
           const store = new VectorStore(this.app.vault.adapter)
-          await migrateVectorsFromPglite(this.app, store, async () =>
-            (await this.getDbManager()).getDb(),
-          )
+          await migrateVectorsFromPglite(this.app, store, async () => {
+            const dbManager = await this.getDbManager()
+            return dbManager?.getDb() ?? null
+          })
           this.vectorManager = new VectorManager(this.app, store)
           return this.vectorManager
         } catch (error) {

@@ -1,6 +1,10 @@
 export const App = jest.fn()
 export const Editor = jest.fn()
 export const MarkdownView = jest.fn()
+export const Notice = jest.fn(() => ({
+  setMessage: jest.fn(),
+  hide: jest.fn(),
+}))
 export const Platform = {
   isDesktop: true,
   isMobile: false,
