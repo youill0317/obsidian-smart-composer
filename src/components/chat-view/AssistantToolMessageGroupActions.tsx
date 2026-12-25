@@ -1,5 +1,5 @@
 import * as Tooltip from '@radix-ui/react-tooltip'
-import { Check, CopyIcon } from 'lucide-react'
+import { Check, CopyIcon, RotateCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
 import {
@@ -127,14 +127,55 @@ function LLMResponseInfoButton({
   )
 }
 
+function RegenerateButton({
+  onRegenerate,
+  disabled,
+}: {
+  onRegenerate?: () => void
+  disabled?: boolean
+}) {
+  const isDisabled = Boolean(disabled) || !onRegenerate
+
+  return (
+    <Tooltip.Provider delayDuration={0}>
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <button
+            type="button"
+            onClick={isDisabled ? undefined : onRegenerate}
+            disabled={isDisabled}
+            className="clickable-icon"
+            aria-label="Regenerate"
+          >
+            <RotateCw size={12} />
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content className="smtcmp-tooltip-content">
+            Regenerate
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
+  )
+}
+
 export default function AssistantToolMessageGroupActions({
   messages,
+  onRegenerate,
+  isRegenerateDisabled,
 }: {
   messages: AssistantToolMessageGroup
+  onRegenerate?: () => void
+  isRegenerateDisabled?: boolean
 }) {
   return (
     <div className="smtcmp-assistant-message-actions">
       <LLMResponseInfoButton messages={messages} />
+      <RegenerateButton
+        onRegenerate={onRegenerate}
+        disabled={isRegenerateDisabled}
+      />
       <CopyButton messages={messages} />
     </div>
   )

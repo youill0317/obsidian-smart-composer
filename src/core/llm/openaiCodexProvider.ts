@@ -115,16 +115,6 @@ export class OpenAICodexProvider extends BaseLLMProvider<
     }
   }
 
-  async getEmbedding(
-    _model: string,
-    _text: string,
-    _options?: { dimensions?: number },
-  ): Promise<number[]> {
-    throw new Error(
-      `Provider ${this.provider.id} does not support embeddings. Please use a different provider.`,
-    )
-  }
-
   private async getAuthHeaders(): Promise<Record<string, string>> {
     const oauth = this.provider.oauth
     const clientId = this.provider.registration?.clientId

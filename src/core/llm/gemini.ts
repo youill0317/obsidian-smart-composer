@@ -1,6 +1,7 @@
 import {
   Content,
   FunctionCall,
+  GenerateContentParameters,
   GenerateContentResponse,
   GoogleGenAI,
   Part,
@@ -15,6 +16,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { ChatModel } from '../../types/chat-model.types'
 import {
   LLMOptions,
+  LLMRequest,
   LLMRequestNonStreaming,
   LLMRequestStreaming,
   RequestMessage,
@@ -66,42 +68,12 @@ export class GeminiProvider extends BaseLLMProvider<
     request: LLMRequestNonStreaming,
     options?: LLMOptions,
   ): Promise<LLMResponseNonStreaming> {
-    if (model.providerType !== 'gemini') {
-      throw new Error('Model is not a Gemini model')
-    }
-
-    if (!this.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
-
-    const systemMessages = request.messages.filter((m) => m.role === 'system')
-    const systemInstruction: string | undefined =
-      systemMessages.length > 0
-        ? systemMessages.map((m) => m.content).join('\n')
-        : undefined
+    this.validateRequest(model)
 
     try {
-      const result = await this.client.models.generateContent({
-        model: request.model,
-        contents: request.messages
-          .map((message) => GeminiProvider.parseRequestMessage(message))
-          .filter((m): m is Content => m !== null),
-        config: {
-          maxOutputTokens: request.max_tokens,
-          temperature: request.temperature,
-          topP: request.top_p,
-          presencePenalty: request.presence_penalty,
-          frequencyPenalty: request.frequency_penalty,
-          systemInstruction: systemInstruction,
-          abortSignal: options?.signal,
-          tools: request.tools?.map((tool) =>
-            GeminiProvider.parseRequestTool(tool),
-          ),
-          thinkingConfig: GeminiProvider.buildThinkingConfig(model),
-        },
-      })
+      const result = await this.client.models.generateContent(
+        this.buildGenerateContentParams(model, request, options),
+      )
 
       const messageId = crypto.randomUUID() // Gemini does not return a message id
       return GeminiProvider.parseNonStreamingResponse(
@@ -110,18 +82,7 @@ export class GeminiProvider extends BaseLLMProvider<
         messageId,
       )
     } catch (error) {
-      const isInvalidApiKey =
-        error.message?.includes('API_KEY_INVALID') ||
-        error.message?.includes('API key not valid')
-
-      if (isInvalidApiKey) {
-        throw new LLMAPIKeyInvalidException(
-          `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
-          error as Error,
-        )
-      }
-
-      throw error
+      this.handleRequestError(error)
     }
   }
 
@@ -130,59 +91,90 @@ export class GeminiProvider extends BaseLLMProvider<
     request: LLMRequestStreaming,
     options?: LLMOptions,
   ): Promise<AsyncIterable<LLMResponseStreaming>> {
-    if (model.providerType !== 'gemini') {
-      throw new Error('Model is not a Gemini model')
-    }
+    this.validateRequest(model)
 
+    try {
+      const stream = await this.client.models.generateContentStream(
+        this.buildGenerateContentParams(model, request, options),
+      )
+
+      const messageId = crypto.randomUUID() // Gemini does not return a message id
+      return this.streamResponseGenerator(stream, request.model, messageId)
+    } catch (error) {
+      this.handleRequestError(error)
+    }
+  }
+
+  private assertApiKey(): void {
     if (!this.apiKey) {
       throw new LLMAPIKeyNotSetException(
         `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
       )
     }
+  }
 
+  private validateRequest(
+    model: ChatModel,
+  ): asserts model is ChatModel & { providerType: 'gemini' } {
+    if (model.providerType !== 'gemini') {
+      throw new Error('Model is not a Gemini model')
+    }
+
+    this.assertApiKey()
+  }
+
+  private buildGenerateContentParams(
+    model: ChatModel & { providerType: 'gemini' },
+    request: LLMRequest,
+    options?: LLMOptions,
+  ): GenerateContentParameters {
     const systemMessages = request.messages.filter((m) => m.role === 'system')
     const systemInstruction: string | undefined =
       systemMessages.length > 0
         ? systemMessages.map((m) => m.content).join('\n')
         : undefined
 
-    try {
-      const stream = await this.client.models.generateContentStream({
-        model: request.model,
-        contents: request.messages
-          .map((message) => GeminiProvider.parseRequestMessage(message))
-          .filter((m): m is Content => m !== null),
-        config: {
-          maxOutputTokens: request.max_tokens,
-          temperature: request.temperature,
-          topP: request.top_p,
-          presencePenalty: request.presence_penalty,
-          frequencyPenalty: request.frequency_penalty,
-          systemInstruction: systemInstruction,
-          abortSignal: options?.signal,
-          tools: request.tools?.map((tool) =>
-            GeminiProvider.parseRequestTool(tool),
-          ),
-          thinkingConfig: GeminiProvider.buildThinkingConfig(model),
-        },
-      })
-
-      const messageId = crypto.randomUUID() // Gemini does not return a message id
-      return this.streamResponseGenerator(stream, request.model, messageId)
-    } catch (error) {
-      const isInvalidApiKey =
-        error.message?.includes('API_KEY_INVALID') ||
-        error.message?.includes('API key not valid')
-
-      if (isInvalidApiKey) {
-        throw new LLMAPIKeyInvalidException(
-          `Gemini API key is invalid. Please update it in settings menu.`,
-          error as Error,
-        )
-      }
-
-      throw error
+    return {
+      model: request.model,
+      contents: request.messages
+        .map((message) => GeminiProvider.parseRequestMessage(message))
+        .filter((m): m is Content => m !== null),
+      config: {
+        maxOutputTokens: request.max_tokens,
+        temperature: request.temperature,
+        topP: request.top_p,
+        presencePenalty: request.presence_penalty,
+        frequencyPenalty: request.frequency_penalty,
+        systemInstruction: systemInstruction,
+        abortSignal: options?.signal,
+        tools: request.tools?.map((tool) =>
+          GeminiProvider.parseRequestTool(tool),
+        ),
+        thinkingConfig: GeminiProvider.buildThinkingConfig(model),
+      },
     }
+  }
+
+  private handleRequestError(error: unknown): never {
+    const message =
+      error instanceof Error
+        ? error.message
+        : typeof (error as { message?: unknown } | null)?.message === 'string'
+          ? (error as { message: string }).message
+          : undefined
+    const isInvalidApiKey =
+      typeof message === 'string' &&
+      (message.includes('API_KEY_INVALID') ||
+        message.includes('API key not valid'))
+
+    if (isInvalidApiKey) {
+      throw new LLMAPIKeyInvalidException(
+        `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+        error as Error,
+      )
+    }
+
+    throw error
   }
 
   private async *streamResponseGenerator(
@@ -558,11 +550,7 @@ export class GeminiProvider extends BaseLLMProvider<
     text: string,
     options?: { dimensions?: number },
   ): Promise<number[]> {
-    if (!this.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
+    this.assertApiKey()
 
     try {
       const response = await this.client.models.embedContent({
