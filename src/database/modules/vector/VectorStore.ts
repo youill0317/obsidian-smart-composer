@@ -306,12 +306,41 @@ export class ModelVectorIndex {
     return count
   }
 
+  get fileCount(): number {
+    return this.files.size
+  }
+
   paths(): string[] {
     return [...this.files.keys()]
   }
 
   getMtime(path: string): number | undefined {
     return this.files.get(path)?.mtime
+  }
+
+  // Returns the normalized mean vector of a file's stored chunks in memory,
+  // or null if the file is not indexed or has no non-zero chunk vectors.
+  getFileVector(path: string): number[] | null {
+    const file = this.files.get(path)
+    if (!file || file.chunks.length === 0) {
+      return null
+    }
+    const dimension = this.dimension
+    const mean = new Float64Array(dimension)
+    let validChunks = 0
+    for (let c = 0; c < file.norms.length; c++) {
+      const norm = file.norms[c]
+      if (!norm || !Number.isFinite(norm)) continue
+      const offset = c * dimension
+      for (let j = 0; j < dimension; j++) {
+        mean[j] += file.vectors[offset + j] / norm
+      }
+      validChunks += 1
+    }
+    if (validChunks === 0) {
+      return null
+    }
+    return Array.from(mean)
   }
 
   // Replaces every chunk of the file.
@@ -364,7 +393,12 @@ export class ModelVectorIndex {
 
   search(
     queryVector: number[],
-    options: { minSimilarity: number; limit: number; scope?: SearchScope },
+    options: {
+      minSimilarity: number
+      limit: number
+      scope?: SearchScope
+      excludePaths?: string[]
+    },
   ): EmbeddingSearchResult[] {
     const dimension = this.dimension
     if (queryVector.length !== dimension) {
@@ -376,9 +410,15 @@ export class ModelVectorIndex {
     for (const value of queryVector) queryNorm += value * value
     queryNorm = Math.sqrt(queryNorm)
 
+    const excluded =
+      options.excludePaths && options.excludePaths.length > 0
+        ? new Set(options.excludePaths)
+        : null
+
     const matches: { file: IndexedFile; chunk: number; similarity: number }[] =
       []
     for (const file of this.files.values()) {
+      if (excluded?.has(file.path)) continue
       if (!isInScope(file.path, options.scope)) continue
       const { vectors, norms } = file
       for (let c = 0; c < norms.length; c++) {
@@ -408,6 +448,20 @@ export class ModelVectorIndex {
         metadata: file.chunks[chunk].metadata,
         similarity,
       }))
+  }
+
+  findRelatedByFile(
+    filePath: string,
+    options: { minSimilarity: number; limit: number; scope?: SearchScope },
+  ): EmbeddingSearchResult[] {
+    const fileVector = this.getFileVector(filePath)
+    if (!fileVector) {
+      return []
+    }
+    return this.search(fileVector, {
+      ...options,
+      excludePaths: [filePath],
+    })
   }
 
   // Writes the shards changed since the last flush. Flushes run one at a

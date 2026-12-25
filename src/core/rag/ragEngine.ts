@@ -2,6 +2,7 @@ import { App } from 'obsidian'
 
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
 import { VectorManager } from '../../database/modules/vector/VectorManager'
+import { EmbeddingSearchResult } from '../../database/modules/vector/VectorStore'
 import { SelectEmbedding } from '../../database/schema'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
 import {
@@ -11,6 +12,26 @@ import {
 
 import { getEmbeddingModelClient } from './embedding'
 import { validateEmbeddingProviderSetup } from './embeddingProvider'
+
+export type VaultIndexStatus = {
+  indexedFileCount: number
+  indexedChunkCount: number
+  staleCount: number
+  unindexedCount: number
+}
+
+export type RelatedNotesResult = {
+  results: EmbeddingSearchResult[]
+  status: 'indexed' | 'stale' | 'unindexed' | 'empty-index' | 'unconfigured'
+  indexedFileCount: number
+  indexedChunkCount: number
+}
+
+export type ReadOnlySearchResult = {
+  results: EmbeddingSearchResult[]
+  indexStatus: VaultIndexStatus | null
+  status: 'ok' | 'empty-index' | 'unconfigured'
+}
 
 // TODO: do we really need this class? It seems like unnecessary abstraction.
 export class RAGEngine {
@@ -144,6 +165,122 @@ export class RAGEngine {
       queryResult,
     })
     return queryResult
+  }
+
+  private getConfiguredEmbeddingModelMeta(): {
+    id: string
+    dimension: number
+  } | null {
+    const model = this.settings.embeddingModels.find(
+      (item) => item.id === this.settings.embeddingModelId,
+    )
+    if (!model) {
+      return null
+    }
+    return {
+      id: model.id,
+      dimension: model.outputDimension ?? model.dimension,
+    }
+  }
+
+  async getIndexStatus(scope?: {
+    files: string[]
+    folders: string[]
+  }): Promise<VaultIndexStatus | null> {
+    const modelMeta = this.getConfiguredEmbeddingModelMeta()
+    if (!modelMeta || !this.vectorManager) {
+      return null
+    }
+    return await this.vectorManager.getIndexStatus(modelMeta, {
+      excludePatterns: this.settings.ragOptions.excludePatterns,
+      includePatterns: this.settings.ragOptions.includePatterns,
+      scope,
+    })
+  }
+
+  async findRelatedNotes({
+    filePath,
+    minSimilarity,
+    limit,
+    scope,
+  }: {
+    filePath: string
+    minSimilarity?: number
+    limit?: number
+    scope?: {
+      files: string[]
+      folders: string[]
+    }
+  }): Promise<RelatedNotesResult> {
+    const modelMeta = this.getConfiguredEmbeddingModelMeta()
+    if (!modelMeta || !this.vectorManager) {
+      return {
+        results: [],
+        status: 'unconfigured',
+        indexedFileCount: 0,
+        indexedChunkCount: 0,
+      }
+    }
+    return await this.vectorManager.findRelatedChunks(filePath, modelMeta, {
+      minSimilarity: minSimilarity ?? this.settings.ragOptions.minSimilarity,
+      limit: limit ?? this.settings.ragOptions.limit,
+      scope,
+    })
+  }
+
+  // Read-only similarity search that never triggers updateVaultIndex.
+  async searchVaultReadOnly({
+    query,
+    scope,
+    minSimilarity,
+    limit,
+    excludePaths,
+  }: {
+    query: string
+    scope?: {
+      files: string[]
+      folders: string[]
+    }
+    minSimilarity?: number
+    limit?: number
+    excludePaths?: string[]
+  }): Promise<ReadOnlySearchResult> {
+    const modelMeta = this.getConfiguredEmbeddingModelMeta()
+    if (!modelMeta || !this.vectorManager) {
+      return {
+        results: [],
+        indexStatus: null,
+        status: 'unconfigured',
+      }
+    }
+
+    const indexStatus = await this.getIndexStatus(scope)
+    if (!indexStatus || indexStatus.indexedChunkCount === 0) {
+      return {
+        results: [],
+        indexStatus,
+        status: 'empty-index',
+      }
+    }
+
+    const embeddingModel = this.ensureEmbeddingModelReady()
+    const queryEmbedding = await this.getQueryEmbedding(query)
+    const results = await this.vectorManager.performSimilaritySearch(
+      queryEmbedding,
+      embeddingModel,
+      {
+        minSimilarity: minSimilarity ?? this.settings.ragOptions.minSimilarity,
+        limit: limit ?? this.settings.ragOptions.limit,
+        scope,
+        excludePaths,
+      },
+    )
+
+    return {
+      results,
+      indexStatus,
+      status: 'ok',
+    }
   }
 
   private async getQueryEmbedding(query: string): Promise<number[]> {

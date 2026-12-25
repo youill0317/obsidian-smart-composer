@@ -19,6 +19,7 @@ import { useRAG } from '../../contexts/rag-context'
 import { useSettings } from '../../contexts/settings-context'
 import { getChatModelClient } from '../../core/llm/manager'
 import { RAGException, classifyRAGError } from '../../core/rag/ragErrors'
+import { EmbeddingSearchResult } from '../../database/modules/vector/VectorStore'
 import { useChatHistory } from '../../hooks/useChatHistory'
 import {
   AssistantToolMessageGroup,
@@ -72,6 +73,7 @@ import ChatErrorCard from './ChatErrorCard'
 import { ChatListDropdown } from './ChatListDropdown'
 import { LiveVoicePanel } from './LiveVoicePanel'
 import QueryProgress, { QueryProgressState } from './QueryProgress'
+import { RelatedNotesPanel } from './RelatedNotesPanel'
 import { ToolCallUpdateHandler } from './ToolMessage'
 import { useAutoScroll } from './useAutoScroll'
 import {
@@ -894,6 +896,43 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     },
   }))
 
+  const handleAddSearchResultToChat = useCallback(
+    (result: EmbeddingSearchResult) => {
+      const file = app.vault.getFileByPath(result.path)
+      if (!file) {
+        new Notice('File not found in vault')
+        return
+      }
+      const mentionable: MentionableBlock = {
+        type: 'block',
+        file,
+        content: result.content,
+        startLine: result.metadata.startLine,
+        endLine: result.metadata.endLine,
+      }
+      const mentionableKey = getMentionableKey(
+        serializeMentionable(mentionable),
+      )
+      setAddedBlockKey(mentionableKey)
+      setInputMessage((prevInputMessage) => {
+        if (
+          prevInputMessage.mentionables.some(
+            (m) =>
+              getMentionableKey(serializeMentionable(m)) === mentionableKey,
+          )
+        ) {
+          return prevInputMessage
+        }
+        return {
+          ...prevInputMessage,
+          mentionables: [...prevInputMessage.mentionables, mentionable],
+        }
+      })
+      bottomComposerRef.current?.focus()
+    },
+    [app.vault],
+  )
+
   return (
     <div className="smtcmp-chat-container">
       <div className="smtcmp-chat-header">
@@ -943,6 +982,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           </button>
         </div>
       </div>
+      <RelatedNotesPanel onAddResultToChat={handleAddSearchResultToChat} />
       <div className="smtcmp-chat-messages-container">
         <div className="smtcmp-chat-messages" ref={chatMessagesRef}>
           {groupedChatMessages.map((messageOrGroup, index) => {

@@ -126,10 +126,109 @@ export class VectorManager {
         files: string[]
         folders: string[]
       }
+      excludePaths?: string[]
     },
   ): Promise<EmbeddingSearchResult[]> {
     const index = await this.store.getIndex(embeddingModel)
     return index.search(queryVector, options)
+  }
+
+  async findRelatedChunks(
+    filePath: string,
+    embeddingModel: { id: string; dimension: number },
+    options: {
+      minSimilarity: number
+      limit: number
+      scope?: {
+        files: string[]
+        folders: string[]
+      }
+    },
+  ): Promise<{
+    results: EmbeddingSearchResult[]
+    status: 'indexed' | 'stale' | 'unindexed' | 'empty-index'
+    indexedFileCount: number
+    indexedChunkCount: number
+  }> {
+    const index = await this.store.getIndex(embeddingModel)
+    const indexedFileCount = index.fileCount
+    const indexedChunkCount = index.chunkCount
+    if (indexedChunkCount === 0) {
+      return {
+        results: [],
+        status: 'empty-index',
+        indexedFileCount,
+        indexedChunkCount,
+      }
+    }
+
+    const indexedMtime = index.getMtime(filePath)
+    if (indexedMtime === undefined) {
+      return {
+        results: [],
+        status: 'unindexed',
+        indexedFileCount,
+        indexedChunkCount,
+      }
+    }
+
+    const file = this.app.vault.getFileByPath(filePath)
+    const status = file && file.stat.mtime > indexedMtime ? 'stale' : 'indexed'
+
+    const results = index.findRelatedByFile(filePath, options)
+    return {
+      results,
+      status,
+      indexedFileCount,
+      indexedChunkCount,
+    }
+  }
+
+  async getIndexStatus(
+    embeddingModel: { id: string; dimension: number },
+    options: {
+      excludePatterns: string[]
+      includePatterns: string[]
+      scope?: { files: string[]; folders: string[] }
+    },
+  ): Promise<{
+    indexedFileCount: number
+    indexedChunkCount: number
+    staleCount: number
+    unindexedCount: number
+  }> {
+    const index = await this.store.getIndex(embeddingModel)
+    const indexedFileCount = index.fileCount
+    const indexedChunkCount = index.chunkCount
+    const candidateFiles = this.app.vault
+      .getMarkdownFiles()
+      .filter((file) =>
+        matchesIndexPatterns(file.path, {
+          excludePatterns: options.excludePatterns,
+          includePatterns: options.includePatterns,
+        }),
+      )
+      .filter((file) => isInScope(file.path, options.scope))
+
+    let staleCount = 0
+    let unindexedCount = 0
+    for (const file of candidateFiles) {
+      const indexedMtime = index.getMtime(file.path)
+      if (indexedMtime === undefined) {
+        if (file.stat.size > 0) {
+          unindexedCount += 1
+        }
+      } else if (file.stat.mtime > indexedMtime) {
+        staleCount += 1
+      }
+    }
+
+    return {
+      indexedFileCount,
+      indexedChunkCount,
+      staleCount,
+      unindexedCount,
+    }
   }
 
   async updateVaultIndex(

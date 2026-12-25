@@ -2811,3 +2811,385 @@ button.clickable-icon.smtcmp-live-panel__btn--end {
   font-weight: var(--font-semibold);
   color: var(--text-muted);
 }
+
+/* Collapsible Related Notes & Semantic Search discovery panel in ChatView */
+.smtcmp-discovery-panel {
+  border: var(--border-width) solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background-color: var(--background-secondary);
+  margin-bottom: var(--size-4-2);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.smtcmp-discovery-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-2-1);
+  padding: var(--size-2-1) var(--size-4-2);
+  min-height: 30px;
+}
+
+button.smtcmp-disclosure-trigger.smtcmp-discovery-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  flex: 1;
+  min-width: 0;
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium);
+  color: var(--text-normal);
+  padding: 2px 0;
+}
+
+.smtcmp-discovery-toggle-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.smtcmp-discovery-toggle-hint {
+  margin-left: auto;
+  font-size: var(--font-ui-smallest);
+  font-weight: var(--font-normal);
+  color: var(--text-faint);
+}
+
+.smtcmp-discovery-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-1);
+  flex-shrink: 0;
+}
+
+.smtcmp-discovery-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  background-color: var(--background-primary);
+  border: var(--border-width) solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  padding: 1px;
+  gap: 1px;
+}
+
+button.smtcmp-discovery-mode-tab {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  border-radius: calc(var(--radius-s) - 1px);
+  padding: 2px 6px;
+  height: auto;
+  font-size: var(--font-ui-smallest);
+  line-height: 1.3;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+button.smtcmp-discovery-mode-tab:hover {
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+  box-shadow: none;
+}
+
+button.smtcmp-discovery-mode-tab.is-active {
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+button.clickable-icon.smtcmp-discovery-icon-btn {
+  padding: 3px;
+  height: 22px;
+  width: 22px;
+  color: var(--text-muted);
+}
+
+button.clickable-icon.smtcmp-discovery-icon-btn.is-active {
+  color: var(--interactive-accent);
+  background-color: var(--background-modifier-hover);
+}
+
+.smtcmp-discovery-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-2);
+  padding: var(--size-2-2) var(--size-4-2) var(--size-4-2);
+  border-top: var(--border-width) solid var(--background-modifier-border);
+}
+
+.smtcmp-discovery-search-form {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-1);
+}
+
+.smtcmp-discovery-search-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+
+.smtcmp-discovery-search-icon {
+  position: absolute;
+  left: 7px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.smtcmp-discovery-search-input {
+  width: 100%;
+  font-size: var(--font-ui-smaller);
+  padding: 4px 24px 4px 24px;
+  height: 28px;
+  border-radius: var(--radius-s);
+  border: var(--border-width) solid var(--background-modifier-border);
+  background-color: var(--background-primary);
+  color: var(--text-normal);
+}
+
+button.clickable-icon.smtcmp-discovery-clear-btn {
+  position: absolute;
+  right: 3px;
+  padding: 2px;
+  height: 18px;
+  width: 18px;
+  color: var(--text-muted);
+}
+
+button.smtcmp-discovery-search-submit {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 var(--size-4-2);
+  font-size: var(--font-ui-smaller);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.smtcmp-discovery-context-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-2-1);
+  min-width: 0;
+}
+
+.smtcmp-discovery-active-file {
+  font-size: var(--font-ui-smallest);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.smtcmp-discovery-filters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-2);
+  padding: var(--size-2-2);
+  border-radius: var(--radius-s);
+  background-color: var(--background-primary);
+  border: var(--border-width) solid var(--background-modifier-border);
+}
+
+.smtcmp-discovery-filter-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--size-2-2);
+}
+
+.smtcmp-discovery-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  font-size: var(--font-ui-smallest);
+  color: var(--text-muted);
+}
+
+.smtcmp-discovery-filter-field select,
+.smtcmp-discovery-filter-field input {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 2px 6px;
+  font-size: var(--font-ui-smaller);
+  border-radius: var(--radius-s);
+  border: var(--border-width) solid var(--background-modifier-border);
+  background-color: var(--background-secondary);
+  color: var(--text-normal);
+}
+
+button.smtcmp-discovery-filter-reset {
+  height: 26px;
+  padding: 0 8px;
+  font-size: var(--font-ui-smallest);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.smtcmp-discovery-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-2-2);
+  padding: var(--size-2-1) var(--size-2-3);
+  border-radius: var(--radius-s);
+  background-color: var(--background-primary);
+  border: var(--border-width) solid var(--background-modifier-border);
+  font-size: var(--font-ui-smallest);
+  color: var(--text-muted);
+}
+
+button.smtcmp-discovery-banner-btn {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 8px;
+  font-size: var(--font-ui-smallest);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.smtcmp-discovery-error {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-1);
+  padding: var(--size-2-2);
+  border-radius: var(--radius-s);
+  border: var(--border-width) solid var(--background-modifier-error);
+  background-color: var(--background-primary);
+  font-size: var(--font-ui-smallest);
+}
+
+.smtcmp-discovery-error-header {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-1);
+  color: var(--text-error);
+  font-weight: var(--font-medium);
+}
+
+.smtcmp-discovery-error-message {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.smtcmp-discovery-results-container {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.smtcmp-discovery-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-1);
+}
+
+.smtcmp-discovery-result-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-2-1);
+  padding: var(--size-2-2);
+  border-radius: var(--radius-s);
+  background-color: var(--background-primary);
+  border: var(--border-width) solid var(--background-modifier-border);
+  transition: background-color 0.12s ease;
+}
+
+.smtcmp-discovery-result-item:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+button.smtcmp-file-link-button.smtcmp-discovery-result-main {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.smtcmp-discovery-result-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--size-2-2);
+  min-width: 0;
+}
+
+.smtcmp-discovery-result-title {
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium);
+  color: var(--text-normal);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.smtcmp-discovery-result-score {
+  flex-shrink: 0;
+  font-size: var(--font-ui-smallest);
+  font-weight: var(--font-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-accent);
+  background-color: var(--background-secondary);
+  padding: 1px 5px;
+  border-radius: var(--radius-s);
+}
+
+.smtcmp-discovery-result-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  font-size: var(--font-ui-smallest);
+  color: var(--text-faint);
+  min-width: 0;
+}
+
+.smtcmp-discovery-result-path {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.smtcmp-discovery-result-lines {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.smtcmp-discovery-result-snippet {
+  margin: 2px 0 0;
+  font-size: var(--font-ui-smallest);
+  line-height: 1.35;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+button.clickable-icon.smtcmp-discovery-add-btn {
+  flex-shrink: 0;
+  padding: 4px;
+  height: 24px;
+  width: 24px;
+  color: var(--text-muted);
+}
+
+button.clickable-icon.smtcmp-discovery-add-btn:hover {
+  color: var(--text-normal);
+}
+
+.smtcmp-discovery-empty {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-faint);
+  padding: var(--size-2-2) 0;
+  text-align: center;
+}
