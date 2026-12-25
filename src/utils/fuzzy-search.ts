@@ -7,7 +7,9 @@ import {
   MentionableVault,
 } from '../types/mentionable'
 
-import { calculateFileDistance, getOpenFiles } from './obsidian'
+import { calculatePathDistanceFromSegments, getOpenFiles } from './obsidian'
+
+const MS_PER_DAY = 1000 * 60 * 60 * 24
 
 export type SearchableMentionable =
   | MentionableFile
@@ -102,70 +104,91 @@ function getEmptyQueryResult(
   searchItems: SearchItem[],
   limit: number,
 ): SearchableMentionable[] {
-  // Sort files based on a custom scoring function
-  const sortedFiles = searchItems.sort((a, b) => {
-    const scoreA = scoreFnWithBoost({
-      searchItem: a,
+  if (limit <= 0) {
+    return []
+  }
+
+  const topItems: SearchItem[] = []
+  const topScores: number[] = []
+
+  for (const item of searchItems) {
+    const score = scoreFnWithBoost({
+      searchItem: item,
       pathScore: 0.5, // Use 0.5 as a base score
       nameScore: 0.5,
     })
-    const scoreB = scoreFnWithBoost({
-      searchItem: b,
-      pathScore: 0.5,
-      nameScore: 0.5,
-    })
-    return scoreB - scoreA // Sort in descending order
-  })
 
-  // Return only the top 'limit' files
-  return sortedFiles
-    .slice(0, limit)
-    .map((item) => searchItemToMentionable(item))
+    const len = topItems.length
+    if (len === limit && score <= topScores[len - 1]) {
+      continue
+    }
+
+    let insertIdx = len < limit ? len : limit - 1
+    while (insertIdx > 0 && topScores[insertIdx - 1] < score) {
+      topItems[insertIdx] = topItems[insertIdx - 1]
+      topScores[insertIdx] = topScores[insertIdx - 1]
+      insertIdx--
+    }
+    topItems[insertIdx] = item
+    topScores[insertIdx] = score
+  }
+
+  return topItems.map((item) => searchItemToMentionable(item))
 }
 
 export function fuzzySearch(app: App, query: string): SearchableMentionable[] {
   const currentFile = app.workspace.getActiveFile()
-  const openFiles = getOpenFiles(app)
+  const currentFilePathSegments = currentFile
+    ? currentFile.path.split('/')
+    : null
+  const openFilePaths = new Set(getOpenFiles(app).map((f) => f.path))
+  const now = Date.now()
 
-  const allSupportedFiles = app.vault.getFiles().filter((file) => {
-    const extension = file.extension
-    return extension === 'md'
-  })
-
-  const allFilesWithMetadata: SearchItem[] = allSupportedFiles.map((file) => ({
-    type: 'file',
-    path: file.path,
-    name: file.name,
-    file,
-    opened: openFiles.some((f) => f.path === file.path),
-    distance: currentFile
-      ? currentFile === file
-        ? null
-        : calculateFileDistance(currentFile, file)
-      : null,
-    daysSinceLastModified:
-      (Date.now() - file.stat.mtime) / (1000 * 60 * 60 * 24),
-  }))
-
+  const allSupportedFiles = app.vault.getMarkdownFiles()
   const allFolders = app.vault.getAllFolders()
-  const allFoldersWithMetadata: SearchItem[] = allFolders.map((folder) => ({
-    type: 'folder',
-    path: folder.path,
-    name: folder.name,
-    folder,
-    distance: currentFile ? calculateFileDistance(currentFile, folder) : null,
-  }))
 
-  const vaultItem: VaultSearchItem = {
+  const searchItems: SearchItem[] = new Array(
+    allSupportedFiles.length + allFolders.length + 1,
+  )
+  let itemIndex = 0
+
+  for (const file of allSupportedFiles) {
+    searchItems[itemIndex++] = {
+      type: 'file',
+      path: file.path,
+      name: file.name,
+      file,
+      opened: openFilePaths.has(file.path),
+      distance:
+        currentFilePathSegments && currentFile !== file
+          ? calculatePathDistanceFromSegments(
+              currentFilePathSegments,
+              file.path,
+            )
+          : null,
+      daysSinceLastModified: (now - file.stat.mtime) / MS_PER_DAY,
+    }
+  }
+
+  for (const folder of allFolders) {
+    searchItems[itemIndex++] = {
+      type: 'folder',
+      path: folder.path,
+      name: folder.name,
+      folder,
+      distance: currentFilePathSegments
+        ? calculatePathDistanceFromSegments(
+            currentFilePathSegments,
+            folder.path,
+          )
+        : null,
+    }
+  }
+
+  searchItems[itemIndex] = {
     type: 'vault',
     path: 'vault',
   }
-
-  const searchItems: SearchItem[] = [
-    ...allFilesWithMetadata,
-    ...allFoldersWithMetadata,
-    vaultItem,
-  ]
 
   if (!query) {
     return getEmptyQueryResult(searchItems, 20)

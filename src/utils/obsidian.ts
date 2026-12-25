@@ -69,31 +69,55 @@ export function getOpenFiles(app: App): TFile[] {
   }
 }
 
+const PATH_SEPARATOR_CODE = 47 // '/'
+
+export function calculatePathDistanceFromSegments(
+  basePathSegments: string[],
+  targetPath: string,
+): number | null {
+  if (basePathSegments.length === 0) {
+    return null
+  }
+
+  const topLevel = basePathSegments[0]
+  const topLevelLen = topLevel.length
+
+  // Check if target is in a different top-level folder without splitting targetPath
+  if (targetPath.length < topLevelLen) {
+    return null
+  }
+  if (targetPath.length === topLevelLen) {
+    if (targetPath !== topLevel) {
+      return null
+    }
+  } else if (
+    targetPath.charCodeAt(topLevelLen) !== PATH_SEPARATOR_CODE ||
+    !targetPath.startsWith(topLevel)
+  ) {
+    return null
+  }
+
+  const path2 = targetPath.split('/')
+
+  let i = 1
+  // Find the common ancestor (index 0 already matched)
+  while (
+    i < basePathSegments.length &&
+    i < path2.length &&
+    basePathSegments[i] === path2[i]
+  ) {
+    i++
+  }
+
+  // Calculate distance from common ancestor to each path
+  return basePathSegments.length - i + (path2.length - i)
+}
+
 export function calculateFileDistance(
   file1: TFile | TFolder,
   file2: TFile | TFolder,
 ): number | null {
-  const path1 = file1.path.split('/')
-  const path2 = file2.path.split('/')
-
-  // Check if files are in different top-level folders
-  if (path1[0] !== path2[0]) {
-    return null
-  }
-
-  let distance = 0
-  let i = 0
-
-  // Find the common ancestor
-  while (i < path1.length && i < path2.length && path1[i] === path2[i]) {
-    i++
-  }
-
-  // Calculate distance from common ancestor to each file
-  distance += path1.length - i
-  distance += path2.length - i
-
-  return distance
+  return calculatePathDistanceFromSegments(file1.path.split('/'), file2.path)
 }
 
 export function openMarkdownFile(
