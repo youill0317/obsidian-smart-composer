@@ -434,3 +434,73 @@ describe('VectorManager error propagation and classification', () => {
     expect(summary.reason).toContain('Disk full')
   })
 })
+
+describe('VectorManager pattern compilation and scope-first filtering', () => {
+  it('applies include/exclude patterns and removes newly excluded files when patterns change', async () => {
+    const app = createMockApp({
+      'notes/keep.md': 'Keep this note',
+      'notes/archive/old.md': 'Archive note',
+      'templates/daily.md': 'Template note',
+      'projects/alpha.md': 'Project note',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel()
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: ['{notes/archive,templates}/**'],
+      includePatterns: ['# active roots', '{notes,projects}/**/*.md'],
+    })
+
+    const index = await store.getIndex(model)
+    expect(index.paths().sort()).toEqual(['notes/keep.md', 'projects/alpha.md'])
+
+    // Narrow includePatterns on the next call; changes must apply immediately
+    // with no stale cache and deleteStaleVectors must remove newly excluded paths.
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: ['{notes/archive,templates}/**'],
+      includePatterns: ['notes/**/*.md'],
+    })
+
+    expect(index.paths().sort()).toEqual(['notes/keep.md'])
+  })
+
+  it('filters by scope before evaluating compiled glob patterns in getFilesToIndex', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 50; i++) {
+      fileContents[`notes/doc-${i}.md`] = `Note content ${i}`
+    }
+
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel()
+
+    const { Minimatch } = await import('minimatch')
+    const matchSpy = jest.spyOn(Minimatch.prototype, 'match')
+
+    try {
+      const result = await manager.updateVaultIndex(model, {
+        chunkSize: 1000,
+        excludePatterns: ['archive/**', 'templates/**'],
+        includePatterns: ['notes/**/*.md', 'projects/**/*.md'],
+        scope: {
+          files: ['notes/doc-1.md', 'notes/doc-2.md'],
+          folders: [],
+        },
+      })
+
+      expect(result.indexedFiles).toBe(2)
+      // Index started empty (0 stale checks), and only the 2 in-scope files
+      // should reach glob matching (2 exclude checks + 1 matching include check each = 6).
+      expect(matchSpy).toHaveBeenCalledTimes(6)
+
+      const index = await store.getIndex(model)
+      expect(index.paths().sort()).toEqual(['notes/doc-1.md', 'notes/doc-2.md'])
+    } finally {
+      matchSpy.mockRestore()
+    }
+  })
+})
