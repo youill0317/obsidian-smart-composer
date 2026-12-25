@@ -4,7 +4,8 @@ import { PropsWithChildren, useEffect, useMemo, useState } from 'react'
 
 import { useApp } from '../../contexts/app-context'
 import { useDarkModeContext } from '../../contexts/dark-mode-context'
-import { openMarkdownFile, readTFileContent } from '../../utils/obsidian'
+import { readTFileContent } from '../../utils/obsidian'
+import { FileLinkButton } from '../common/FileLinkButton'
 
 import { ObsidianMarkdown } from './ObsidianMarkdown'
 import { MemoizedSyntaxHighlighterWrapper } from './SyntaxHighlighterWrapper'
@@ -48,21 +49,18 @@ export default function MarkdownReferenceBlock({
     fetchBlockContent()
   }, [filename, startLine, endLine, app])
 
-  const handleOpenFile = () => {
-    openMarkdownFile(app, filename, startLine)
-  }
-
   return (
     blockContent && (
       <div className={clsx('smtcmp-code-block', filename && 'has-filename')}>
         <div className="smtcmp-code-block-header">
           {filename && (
-            <div
+            <FileLinkButton
+              path={filename}
+              startLine={startLine}
               className="smtcmp-code-block-header-filename"
-              onClick={handleOpenFile}
             >
               {filename}
-            </div>
+            </FileLinkButton>
           )}
           <div className="smtcmp-code-block-header-button-container">
             <button
