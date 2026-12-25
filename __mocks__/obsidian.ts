@@ -5,6 +5,10 @@ export const Notice = jest.fn(() => ({
   setMessage: jest.fn(),
   hide: jest.fn(),
 }))
+export const Platform = {
+  isDesktop: true,
+  isMobile: false,
+}
 export const TFile = jest.fn()
 export const TFolder = jest.fn()
 export const Vault = jest.fn()
