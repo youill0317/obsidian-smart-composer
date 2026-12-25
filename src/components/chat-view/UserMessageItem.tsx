@@ -2,7 +2,7 @@ import * as Tooltip from '@radix-ui/react-tooltip'
 import clsx from 'clsx'
 import { $nodesOfType, LexicalEditor, SerializedEditorState } from 'lexical'
 import { Check, CopyIcon, Pencil } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useApp } from '../../contexts/app-context'
 import { ChatUserMessage } from '../../types/chat'
@@ -33,9 +33,10 @@ export type UserMessageItemProps = {
   message: ChatUserMessage
   isEditing: boolean
   hasLaterMessages: boolean
-  onEditStart: () => void
+  onEditStart: (messageId: string) => void
   onEditCancel: () => void
   onEditSave: (
+    messageId: string,
     content: SerializedEditorState,
     mentionables: Mentionable[],
   ) => void
@@ -460,7 +461,7 @@ function UserMessageInlineEditor({
   )
 }
 
-export default function UserMessageItem({
+const UserMessageItem = memo(function UserMessageItem({
   message,
   isEditing,
   hasLaterMessages,
@@ -468,6 +469,17 @@ export default function UserMessageItem({
   onEditCancel,
   onEditSave,
 }: UserMessageItemProps) {
+  const handleEditStart = useCallback(() => {
+    onEditStart(message.id)
+  }, [onEditStart, message.id])
+
+  const handleEditSave = useCallback(
+    (content: SerializedEditorState, mentionables: Mentionable[]) => {
+      onEditSave(message.id, content, mentionables)
+    },
+    [onEditSave, message.id],
+  )
+
   return (
     <div className="smtcmp-chat-messages-user">
       {isEditing ? (
@@ -476,12 +488,12 @@ export default function UserMessageItem({
           message={message}
           hasLaterMessages={hasLaterMessages}
           onCancel={onEditCancel}
-          onSave={onEditSave}
+          onSave={handleEditSave}
         />
       ) : (
         <UserMessageReadOnlyBubble
           message={message}
-          onEditStart={onEditStart}
+          onEditStart={handleEditStart}
         />
       )}
       {message.similaritySearchResults && (
@@ -491,4 +503,6 @@ export default function UserMessageItem({
       )}
     </div>
   )
-}
+})
+
+export default UserMessageItem

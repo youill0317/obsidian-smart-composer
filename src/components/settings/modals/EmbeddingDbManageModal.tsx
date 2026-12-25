@@ -29,6 +29,7 @@ import SmartComposerPlugin from '../../../main'
 import { EmbeddingDbStats } from '../../../types/embedding'
 import { IndexProgress } from '../../chat-view/QueryProgress'
 import { ReactModal } from '../../common/ReactModal'
+import { ConfirmModal, ConfirmModalOptions } from '../../modals/ConfirmModal'
 import { ErrorModal } from '../../modals/ErrorModal'
 
 export function calculateIndexProgressPercent(
@@ -46,6 +47,23 @@ export function calculateIndexProgressPercent(
     return 0
   }
   return Math.max(0, Math.min(100, Math.round(ratio * 100)))
+}
+
+export function buildRemoveIndexConfirmOptions(
+  stat: Pick<EmbeddingDbStats, 'model' | 'rowCount'>,
+  onConfirm: () => void | Promise<void>,
+): ConfirmModalOptions {
+  const embeddingLabel = stat.rowCount === 1 ? 'embedding' : 'embeddings'
+  return {
+    title: 'Remove Embedding Index',
+    message:
+      `Are you sure you want to remove the embedding index for "${stat.model}"?\n\n` +
+      `This will delete ${stat.rowCount} ${embeddingLabel}. You will need to rebuild the index to use vault search with this model again.`,
+    ctaText: 'Remove',
+    onConfirm: () => {
+      void onConfirm()
+    },
+  }
 }
 
 type EmbeddingDbManagerModalComponentWrapperProps = {
@@ -197,20 +215,25 @@ function EmbeddingDbManageModalComponent() {
     }
   }
 
-  const handleRemoveIndex = async (modelId: string) => {
-    try {
-      const embeddingModel = getEmbeddingModelClient({
-        settings,
-        embeddingModelId: modelId,
-      })
-      await (await getVectorManager()).clearAllVectors(embeddingModel)
-    } catch (error) {
-      console.error(error)
-      const summary = classifyRAGError(error, getErrorContext(modelId))
-      presentError(summary, 'Failed to remove index')
-    } finally {
-      await refetch()
-    }
+  const handleRemoveIndex = (stat: EmbeddingDbStats) => {
+    new ConfirmModal(
+      app,
+      buildRemoveIndexConfirmOptions(stat, async () => {
+        try {
+          const embeddingModel = getEmbeddingModelClient({
+            settings,
+            embeddingModelId: stat.model,
+          })
+          await (await getVectorManager()).clearAllVectors(embeddingModel)
+        } catch (error) {
+          console.error(error)
+          const summary = classifyRAGError(error, getErrorContext(stat.model))
+          presentError(summary, 'Failed to remove index')
+        } finally {
+          await refetch()
+        }
+      }),
+    ).open()
   }
 
   if (isLoading) {
@@ -270,7 +293,7 @@ function EmbeddingDbManageModalComponent() {
                   <button
                     className="clickable-icon"
                     aria-label="Remove index"
-                    onClick={() => handleRemoveIndex(stat.model)}
+                    onClick={() => handleRemoveIndex(stat)}
                   >
                     <Trash2 size={16} />
                   </button>

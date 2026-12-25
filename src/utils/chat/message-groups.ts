@@ -10,10 +10,23 @@ const isLiveVoiceAnswer = (
   message: ChatAssistantMessage | ChatToolMessage,
 ): boolean => message.role === 'assistant' && message.liveVoice === true
 
+export function areMessageGroupsEqual(
+  a: AssistantToolMessageGroup,
+  b: AssistantToolMessageGroup,
+): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
 export function groupAssistantAndToolMessages(
   messages: ChatMessage[],
+  previousGroups?: (ChatUserMessage | AssistantToolMessageGroup)[],
 ): (ChatUserMessage | AssistantToolMessageGroup)[] {
-  return messages.reduce(
+  const nextGroups = messages.reduce(
     (
       acc: (ChatUserMessage | AssistantToolMessageGroup)[],
       message,
@@ -43,4 +56,32 @@ export function groupAssistantAndToolMessages(
     },
     [],
   )
+
+  if (!previousGroups || previousGroups.length === 0) {
+    return nextGroups
+  }
+
+  return nextGroups.map((item, index) => {
+    if (!Array.isArray(item)) return item
+    const prevItem = previousGroups[index]
+    if (Array.isArray(prevItem) && areMessageGroupsEqual(prevItem, item)) {
+      return prevItem
+    }
+    return item
+  })
+}
+
+export function getContextMessagesForMessage(
+  messages: ChatMessage[],
+  messageId: string,
+): ChatMessage[] {
+  const grouped = groupAssistantAndToolMessages(messages)
+  const groupIndex = grouped.findIndex(
+    (item) =>
+      Array.isArray(item) && item.some((message) => message.id === messageId),
+  )
+  if (groupIndex === -1) return messages
+  return grouped
+    .slice(0, groupIndex + 1)
+    .flatMap((item): ChatMessage[] => (Array.isArray(item) ? item : [item]))
 }

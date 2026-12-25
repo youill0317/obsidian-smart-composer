@@ -9,6 +9,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react'
+import { Notice } from 'obsidian'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ChatConversationMetadata } from '../../database/json/chat/types'
@@ -79,33 +80,70 @@ export function filterChatList(
   })
 }
 
+export async function finishConversationRename({
+  title,
+  onUpdateTitle,
+  onCloseEdit,
+}: {
+  title: string
+  onUpdateTitle: (newTitle: string) => Promise<void>
+  onCloseEdit: () => void
+}): Promise<boolean> {
+  const trimmedTitle = title.trim()
+  if (trimmedTitle.length === 0) {
+    new Notice('Conversation title cannot be empty')
+    return false
+  }
+  try {
+    await onUpdateTitle(trimmedTitle)
+    return true
+  } catch (error) {
+    console.error('Failed to rename conversation', error)
+    new Notice('Failed to rename conversation')
+    return false
+  } finally {
+    onCloseEdit()
+  }
+}
+
 export function handleTitleInputKeyDown(
   e: Pick<React.KeyboardEvent, 'key' | 'preventDefault' | 'stopPropagation'>,
   value: string,
   onSubmit: (title: string) => Promise<void>,
   onCancel: () => void,
-) {
+): 'submitted' | 'cancelled' | 'invalid' | 'ignored' {
   e.stopPropagation()
   if (e.key === 'Enter') {
     e.preventDefault()
-    void onSubmit(value)
+    const trimmed = value.trim()
+    if (trimmed.length === 0) {
+      new Notice('Conversation title cannot be empty')
+      return 'invalid'
+    }
+    void onSubmit(trimmed)
+    return 'submitted'
   } else if (e.key === 'Escape') {
     e.preventDefault()
     onCancel()
+    return 'cancelled'
   }
+  return 'ignored'
 }
 
 export function TitleInput({
   title,
   onSubmit,
   onCancel,
+  onBlurCancel,
 }: {
   title: string
   onSubmit: (title: string) => Promise<void>
   onCancel: () => void
+  onBlurCancel?: () => void
 }) {
   const [value, setValue] = useState(title)
   const inputRef = useRef<HTMLInputElement>(null)
+  const finishedRef = useRef(false)
 
   useEffect(() => {
     if (inputRef.current) {
@@ -124,7 +162,28 @@ export function TitleInput({
       className="smtcmp-chat-list-dropdown-item-title-input"
       onClick={(e) => e.stopPropagation()}
       onChange={(e) => setValue(e.target.value)}
-      onKeyDown={(e) => handleTitleInputKeyDown(e, value, onSubmit, onCancel)}
+      onBlur={() => {
+        if (finishedRef.current) return
+        finishedRef.current = true
+        ;(onBlurCancel ?? onCancel)()
+      }}
+      onKeyDown={(e) => {
+        const result = handleTitleInputKeyDown(
+          e,
+          value,
+          async (trimmedTitle) => {
+            finishedRef.current = true
+            await onSubmit(trimmedTitle)
+          },
+          () => {
+            finishedRef.current = true
+            onCancel()
+          },
+        )
+        if (result === 'submitted' || result === 'cancelled') {
+          finishedRef.current = true
+        }
+      }}
       maxLength={100}
     />
   )
@@ -222,6 +281,10 @@ export function ChatListItem({
             restoreFocusTargetRef.current = 'rename'
             onCancelEdit()
             renameButtonRef.current?.focus()
+          }}
+          onBlurCancel={() => {
+            restoreFocusTargetRef.current = null
+            onCancelEdit()
           }}
         />
       ) : (
@@ -600,8 +663,12 @@ export function ChatListDropdown({
                     setEditingId(chat.id)
                   }}
                   onFinishEdit={async (title) => {
-                    await onUpdateTitle(chat.id, title)
-                    setEditingId(null)
+                    await finishConversationRename({
+                      title,
+                      onUpdateTitle: (trimmedTitle) =>
+                        onUpdateTitle(chat.id, trimmedTitle),
+                      onCloseEdit: () => setEditingId(null),
+                    })
                   }}
                   onCancelEdit={() => {
                     setEditingId(null)
