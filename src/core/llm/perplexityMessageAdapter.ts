@@ -18,6 +18,7 @@ import {
   LLMResponseNonStreaming,
   LLMResponseStreaming,
 } from '../../types/llm/response'
+import { isHttpUrl } from '../../utils/fetch-utils'
 
 type SearchResult = { url: string; title?: string }
 type AgentOutput =
@@ -249,16 +250,27 @@ export class PerplexityMessageAdapter {
 
   private annotations(item: AgentOutput): Annotation[] {
     if (item.type === 'search_results') {
-      return item.results.map(({ url, title }) => ({
-        type: 'url_citation',
-        url_citation: { url, title },
-      }))
+      return item.results.flatMap(({ url, title }) =>
+        isHttpUrl(url)
+          ? [
+              {
+                type: 'url_citation',
+                url_citation: { url, title },
+              },
+            ]
+          : [],
+      )
     }
     if (item.type !== 'message') return []
     return item.content.flatMap((part) =>
       part.type === 'output_text'
         ? (part.annotations ?? []).flatMap((annotation) => {
-            if (annotation.type !== 'url_citation') return []
+            if (
+              annotation.type !== 'url_citation' ||
+              !isHttpUrl(annotation.url)
+            ) {
+              return []
+            }
             const { type, ...citation } = annotation
             return [{ type, url_citation: citation }]
           })
@@ -320,7 +332,7 @@ export class PerplexityMessageAdapter {
         const annotation = event.annotation as {
           type: string
         } & Annotation['url_citation']
-        if (annotation.type === 'url_citation') {
+        if (annotation.type === 'url_citation' && isHttpUrl(annotation.url)) {
           const { type: _type, ...citation } = annotation
           delta.annotations = [{ type: 'url_citation', url_citation: citation }]
         }

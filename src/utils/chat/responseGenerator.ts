@@ -17,6 +17,7 @@ import {
   ToolCallRequest,
   ToolCallResponseStatus,
 } from '../../types/tool-call.types'
+import { isHttpUrl } from '../fetch-utils'
 
 import { fetchAnnotationTitles } from './fetch-annotation-titles'
 import { PromptGenerator } from './promptGenerator'
@@ -308,13 +309,18 @@ export class ResponseGenerator {
     const content = chunk.choices[0]?.delta?.content ?? ''
     const reasoning = chunk.choices[0]?.delta?.reasoning
     const toolCalls = chunk.choices[0]?.delta?.tool_calls
-    const annotations = chunk.choices[0]?.delta?.annotations
+    const rawAnnotations = chunk.choices[0]?.delta?.annotations
+    const annotations = rawAnnotations?.filter(
+      (annotation) =>
+        annotation.type === 'url_citation' &&
+        isHttpUrl(annotation.url_citation.url),
+    )
 
     const updatedToolCalls = toolCalls
       ? this.mergeToolCallDeltas(toolCalls, responseToolCalls)
       : responseToolCalls
 
-    if (annotations) {
+    if (annotations && annotations.length > 0) {
       // For annotations with empty titles, fetch the title of the URL and update the chat messages
       fetchAnnotationTitles(annotations, (url, title) => {
         this.updateResponseMessages((messages) =>
@@ -427,11 +433,18 @@ export class ResponseGenerator {
     prevAnnotations?: Annotation[],
     newAnnotations?: Annotation[],
   ): Annotation[] | undefined {
-    if (!prevAnnotations) return newAnnotations
-    if (!newAnnotations) return prevAnnotations
+    const validNewAnnotations = newAnnotations?.filter(
+      (annotation) =>
+        annotation.type === 'url_citation' &&
+        isHttpUrl(annotation.url_citation.url),
+    )
+    if (!validNewAnnotations || validNewAnnotations.length === 0) {
+      return prevAnnotations
+    }
+    if (!prevAnnotations) return validNewAnnotations
 
     const mergedAnnotations = [...prevAnnotations]
-    for (const newAnnotation of newAnnotations) {
+    for (const newAnnotation of validNewAnnotations) {
       if (
         !mergedAnnotations.find(
           (annotation) =>
