@@ -36,6 +36,16 @@ export class OllamaProvider extends BaseLLMProvider<
     })
   }
 
+  override async testConnection(options?: {
+    signal?: AbortSignal
+  }): Promise<void> {
+    await this.client.models.list({
+      signal: options?.signal,
+      timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+      maxRetries: 0,
+    })
+  }
+
   async generateResponse(
     model: ChatModel,
     request: LLMRequestNonStreaming,

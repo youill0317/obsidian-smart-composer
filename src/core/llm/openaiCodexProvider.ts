@@ -70,6 +70,10 @@ export class OpenAICodexProvider extends BaseLLMProvider<
     this.onProviderUpdate = onProviderUpdate
   }
 
+  override async testConnection(): Promise<void> {
+    await this.getAuthHeaders()
+  }
+
   async generateResponse(
     model: ChatModel,
     request: LLMRequestNonStreaming,

@@ -18,6 +18,10 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 
 import { BaseLLMProvider } from './base'
+import {
+  LLMAPIKeyInvalidException,
+  LLMAPIKeyNotSetException,
+} from './exception'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 
 // OpenRouter's context-compression plugin shortens prompts that exceed the
@@ -69,6 +73,40 @@ export class OpenRouterProvider extends BaseLLMProvider<
         : 'https://openrouter.ai/api/v1',
       dangerouslyAllowBrowser: true,
     })
+  }
+
+  override async testConnection(options?: {
+    signal?: AbortSignal
+  }): Promise<void> {
+    if (!this.client.apiKey) {
+      throw new LLMAPIKeyNotSetException(
+        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
+      )
+    }
+    const { signal, cleanup } = this.withConnectionTestTimeout(options?.signal)
+    try {
+      const response = await fetch(
+        `${this.client.baseURL.replace(/\/+$/, '')}/auth/key`,
+        {
+          headers: {
+            Authorization: `Bearer ${this.client.apiKey}`,
+          },
+          signal,
+        },
+      )
+      if (response.status === 401 || response.status === 403) {
+        throw new LLMAPIKeyInvalidException(
+          `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+        )
+      }
+      if (!response.ok) {
+        throw new Error(
+          `OpenRouter connection test failed with status ${response.status}.`,
+        )
+      }
+    } finally {
+      cleanup()
+    }
   }
 
   async generateResponse(

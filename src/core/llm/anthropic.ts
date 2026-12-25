@@ -76,6 +76,28 @@ export class AnthropicProvider extends BaseLLMProvider<
     })
   }
 
+  override async testConnection(options?: {
+    signal?: AbortSignal
+  }): Promise<void> {
+    if (!this.client.apiKey) {
+      throw new LLMAPIKeyNotSetException(
+        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
+      )
+    }
+    try {
+      await this.client.models.list(
+        { limit: 1 },
+        {
+          signal: options?.signal,
+          timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+          maxRetries: 0,
+        },
+      )
+    } catch (error) {
+      this.handleRequestError(error)
+    }
+  }
+
   async generateResponse(
     model: ChatModel,
     request: LLMRequestNonStreaming,

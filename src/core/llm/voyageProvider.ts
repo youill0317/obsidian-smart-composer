@@ -42,6 +42,48 @@ export class VoyageProvider extends BaseLLMProvider<
       : 'https://api.voyageai.com/v1'
   }
 
+  override async testConnection(options?: {
+    signal?: AbortSignal
+  }): Promise<void> {
+    if (!this.apiKey) {
+      throw new LLMAPIKeyNotSetException(
+        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
+      )
+    }
+    const { signal, cleanup } = this.withConnectionTestTimeout(options?.signal)
+    try {
+      const response = await fetch(`${this.baseUrl}/embeddings`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          input: 'test',
+          model: 'voyage-4-lite',
+        }),
+        signal,
+      })
+      if (response.status === 401 || response.status === 403) {
+        throw new LLMAPIKeyInvalidException(
+          `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+        )
+      }
+      if (response.status === 429) {
+        throw new LLMRateLimitExceededException(
+          'Voyage AI API rate limit exceeded. Please try again later.',
+        )
+      }
+      if (!response.ok) {
+        throw new Error(
+          `Voyage AI connection test failed with status ${response.status}.`,
+        )
+      }
+    } finally {
+      cleanup()
+    }
+  }
+
   async generateResponse(
     _model: ChatModel,
     _request: LLMRequestNonStreaming,

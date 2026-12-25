@@ -2,11 +2,7 @@ import { Settings, Trash2 } from 'lucide-react'
 import { App } from 'obsidian'
 import React from 'react'
 
-import {
-  DEFAULT_PROVIDERS,
-  PLAN_PROVIDER_TYPES,
-  PROVIDER_TYPES_INFO,
-} from '../../../constants'
+import { DEFAULT_PROVIDERS, PROVIDER_TYPES_INFO } from '../../../constants'
 import { useSettings } from '../../../contexts/settings-context'
 import { getLiveVoiceModelInfo } from '../../../core/live/liveVoiceTypes'
 import { getEmbeddingModelClient } from '../../../core/rag/embedding'
@@ -27,11 +23,21 @@ type ProvidersSectionProps = {
   plugin: SmartComposerPlugin
 }
 
+export function getProviderTypeLabel(provider: LLMProvider): string {
+  return provider.type === 'openai-plan'
+    ? 'ChatGPT Plan'
+    : PROVIDER_TYPES_INFO[provider.type].label
+}
+
+export function getProviderCredentialLabel(provider: LLMProvider): string {
+  if (provider.type === 'openai-plan') {
+    return provider.oauth?.accessToken ? 'Connected' : 'Connect ChatGPT Plan'
+  }
+  return provider.apiKey ? '••••••••' : 'Set API key'
+}
+
 export function ProvidersSection({ app, plugin }: ProvidersSectionProps) {
   const { settings, setSettings } = useSettings()
-  const apiProviders = settings.providers.filter(
-    (p) => !PLAN_PROVIDER_TYPES.includes(p.type),
-  )
 
   const handleDeleteProvider = async (provider: LLMProvider) => {
     // Get associated models
@@ -131,7 +137,7 @@ export function ProvidersSection({ app, plugin }: ProvidersSectionProps) {
 
       <div className="smtcmp-settings-desc-container">
         <div className="smtcmp-settings-desc">
-          <span>Configure API providers (usage-based billing).</span>
+          <span>Configure providers and API keys.</span>
           <br />
           <a
             href="https://github.com/glowingjade/obsidian-smart-composer/wiki/1.2-Initial-Setup#getting-your-api-key"
@@ -159,22 +165,22 @@ export function ProvidersSection({ app, plugin }: ProvidersSectionProps) {
             <tr>
               <th>ID</th>
               <th>Type</th>
-              <th>API Key</th>
+              <th>Credentials</th>
               <th>Actions</th>
             </tr>
           </thead>
           <tbody>
-            {apiProviders.map((provider) => (
+            {settings.providers.map((provider) => (
               <tr key={provider.id}>
                 <td>{provider.id}</td>
-                <td>{PROVIDER_TYPES_INFO[provider.type].label}</td>
+                <td>{getProviderTypeLabel(provider)}</td>
                 <td
                   className="smtcmp-settings-table-api-key"
                   onClick={() => {
                     new EditProviderModal(app, plugin, provider).open()
                   }}
                 >
-                  {provider.apiKey ? '••••••••' : 'Set API key'}
+                  {getProviderCredentialLabel(provider)}
                 </td>
                 <td>
                   <div className="smtcmp-settings-actions">

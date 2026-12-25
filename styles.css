@@ -2000,6 +2000,21 @@ button.smtcmp-chat-input-model-select {
   text-decoration: underline;
 }
 
+.smtcmp-provider-test-status {
+  margin-top: var(--size-4-2);
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+  white-space: pre-line;
+}
+
+.smtcmp-provider-test-status-success {
+  color: var(--text-success);
+}
+
+.smtcmp-provider-test-status-error {
+  color: var(--text-error);
+}
+
 .smtcmp-error-modal {
   min-width: 60vw;
 }

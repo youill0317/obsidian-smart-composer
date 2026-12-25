@@ -55,6 +55,27 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
     })
   }
 
+  override async testConnection(options?: {
+    signal?: AbortSignal
+  }): Promise<void> {
+    this.assertApiKey()
+    try {
+      await this.client.models.list({
+        signal: options?.signal,
+        timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+        maxRetries: 0,
+      })
+    } catch (error) {
+      if (error instanceof OpenAI.AuthenticationError) {
+        throw new LLMAPIKeyInvalidException(
+          'OpenAI API key is invalid. Please update it in settings menu.',
+          error,
+        )
+      }
+      throw error
+    }
+  }
+
   async generateResponse(
     model: ChatModel,
     request: LLMRequestNonStreaming,

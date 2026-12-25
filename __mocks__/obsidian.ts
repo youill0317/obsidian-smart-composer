@@ -1,6 +1,7 @@
 export const App = jest.fn()
 export const Editor = jest.fn()
 export const MarkdownView = jest.fn()
+export class Modal {}
 export const Notice = jest.fn(() => ({
   setMessage: jest.fn(),
   hide: jest.fn(),

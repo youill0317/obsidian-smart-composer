@@ -63,6 +63,25 @@ export class GeminiProvider extends BaseLLMProvider<
     this.apiKey = provider.apiKey ?? ''
   }
 
+  override async testConnection(options?: {
+    signal?: AbortSignal
+  }): Promise<void> {
+    this.assertApiKey()
+    try {
+      await this.client.models.list({
+        config: {
+          pageSize: 1,
+          abortSignal: options?.signal,
+          httpOptions: {
+            timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+          },
+        },
+      })
+    } catch (error) {
+      this.handleRequestError(error)
+    }
+  }
+
   async generateResponse(
     model: ChatModel,
     request: LLMRequestNonStreaming,

@@ -82,6 +82,23 @@ export class XaiProvider extends BaseLLMProvider<
     })
   }
 
+  override async testConnection(options?: {
+    signal?: AbortSignal
+  }): Promise<void> {
+    const headers = this.getAuthHeaders()
+    const { signal, cleanup } = this.withConnectionTestTimeout(options?.signal)
+    try {
+      await this.fetchFn(`${this.baseUrl}/models`, {
+        headers,
+        signal,
+      })
+    } catch (error) {
+      throw mapAuthError(error)
+    } finally {
+      cleanup()
+    }
+  }
+
   async generateResponse(
     model: ChatModel,
     request: LLMRequestNonStreaming,

@@ -1,3 +1,5 @@
+import OpenAI from 'openai'
+
 import { ChatModel } from '../../types/chat-model.types'
 import {
   LLMOptions,
@@ -11,6 +13,10 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 
 import { BaseLLMProvider } from './base'
+import {
+  LLMAPIKeyInvalidException,
+  LLMAPIKeyNotSetException,
+} from './exception'
 import { MistralMessageAdapter } from './mistralMessageAdapter'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
 
@@ -30,6 +36,31 @@ export class MistralProvider extends BaseLLMProvider<
         : 'https://api.mistral.ai/v1',
       dangerouslyAllowBrowser: true,
     })
+  }
+
+  override async testConnection(options?: {
+    signal?: AbortSignal
+  }): Promise<void> {
+    if (!this.client.apiKey) {
+      throw new LLMAPIKeyNotSetException(
+        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
+      )
+    }
+    try {
+      await this.client.models.list({
+        signal: options?.signal,
+        timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+        maxRetries: 0,
+      })
+    } catch (error) {
+      if (error instanceof OpenAI.AuthenticationError) {
+        throw new LLMAPIKeyInvalidException(
+          `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+          error,
+        )
+      }
+      throw error
+    }
   }
 
   async generateResponse(

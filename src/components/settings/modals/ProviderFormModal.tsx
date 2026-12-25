@@ -1,9 +1,11 @@
 import { App, Notice } from 'obsidian'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { PLAN_PROVIDER_TYPES, PROVIDER_TYPES_INFO } from '../../../constants'
+import { getProviderClient } from '../../../core/llm/manager'
 import { resolveAutoMatchedEmbeddingModel } from '../../../core/rag/embeddingProvider'
 import SmartComposerPlugin from '../../../main'
+import { SmartComposerSettings } from '../../../settings/schema/setting.types'
 import {
   LLMProvider,
   LLMProviderType,
@@ -50,12 +52,63 @@ export class EditProviderModal extends ReactModal<ProviderFormComponentProps> {
   }
 }
 
-function ProviderFormComponent({
+type TestConnectionStatus =
+  | { state: 'idle' }
+  | { state: 'testing' }
+  | { state: 'success'; message: string }
+  | { state: 'error'; message: string }
+
+export function getApiKeyDescription(requireApiKey: boolean): string {
+  return requireApiKey ? 'API key is required' : '(leave blank if not required)'
+}
+
+export async function testProviderConnection({
+  provider,
+  settings,
+  signal,
+}: {
+  provider: LLMProvider
+  settings: SmartComposerSettings
+  signal?: AbortSignal
+}): Promise<void> {
+  const candidateProvider: LLMProvider = {
+    ...provider,
+    id: provider.id.trim() || '__provider-connection-test__',
+  }
+  const validationResult = llmProviderSchema.safeParse(candidateProvider)
+  if (!validationResult.success) {
+    throw new Error(
+      validationResult.error.issues.map((v) => v.message).join('\n'),
+    )
+  }
+
+  const validatedProvider = validationResult.data
+  const draftSettings: SmartComposerSettings = {
+    ...settings,
+    providers: [
+      ...settings.providers.filter((p) => p.id !== validatedProvider.id),
+      validatedProvider,
+    ],
+  }
+
+  const client = getProviderClient({
+    providerId: validatedProvider.id,
+    settings: draftSettings,
+  })
+  await client.testConnection({ signal })
+}
+
+export function ProviderFormComponent({
   plugin,
   provider,
   onClose,
 }: ProviderFormComponentProps) {
   const [apiKeyChanged, setApiKeyChanged] = useState(false)
+  const [testStatus, setTestStatus] = useState<TestConnectionStatus>({
+    state: 'idle',
+  })
+  const testRequestIdRef = useRef(0)
+  const abortControllerRef = useRef<AbortController | null>(null)
   const [formData, setFormData] = useState<LLMProvider>(
     provider
       ? { ...provider }
@@ -66,6 +119,56 @@ function ProviderFormComponent({
           baseUrl: '',
         },
   )
+
+  useEffect(() => {
+    return () => {
+      testRequestIdRef.current += 1
+      abortControllerRef.current?.abort()
+      abortControllerRef.current = null
+    }
+  }, [])
+
+  const invalidateTestConnection = () => {
+    testRequestIdRef.current += 1
+    abortControllerRef.current?.abort()
+    abortControllerRef.current = null
+    setTestStatus((prev) => (prev.state === 'idle' ? prev : { state: 'idle' }))
+  }
+
+  const updateFormData = (updater: (prev: LLMProvider) => LLMProvider) => {
+    invalidateTestConnection()
+    setFormData(updater)
+  }
+
+  const handleTestConnection = async () => {
+    testRequestIdRef.current += 1
+    const requestId = testRequestIdRef.current
+    abortControllerRef.current?.abort()
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+    setTestStatus({ state: 'testing' })
+
+    try {
+      await testProviderConnection({
+        provider: formData,
+        settings: plugin.settings,
+        signal: controller.signal,
+      })
+      if (testRequestIdRef.current !== requestId) return
+      setTestStatus({ state: 'success', message: 'Connection succeeded.' })
+    } catch (error) {
+      if (testRequestIdRef.current !== requestId) return
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Connection test failed.'
+      setTestStatus({ state: 'error', message })
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null
+      }
+    }
+  }
 
   const handleSubmit = async () => {
     let autoMatchedModel: {
@@ -178,6 +281,9 @@ function ProviderFormComponent({
   }
 
   const providerTypeInfo = PROVIDER_TYPES_INFO[formData.type]
+  const isPlanProvider = PLAN_PROVIDER_TYPES.includes(formData.type)
+  const canTestConnection = !isPlanProvider && formData.type !== 'microsoft-ai'
+  const isTesting = testStatus.state === 'testing'
 
   return (
     <>
@@ -192,7 +298,7 @@ function ProviderFormComponent({
               value={formData.id}
               placeholder="my-custom-provider"
               onChange={(value: string) =>
-                setFormData((prev) => ({ ...prev, id: value }))
+                updateFormData((prev) => ({ ...prev, id: value }))
               }
             />
           </ObsidianSetting>
@@ -209,7 +315,7 @@ function ProviderFormComponent({
                   .map(([key, info]) => [key, info.label]),
               )}
               onChange={(value: string) =>
-                setFormData(
+                updateFormData(
                   (prev) =>
                     ({
                       ...prev,
@@ -223,11 +329,11 @@ function ProviderFormComponent({
         </>
       )}
 
-      {!PLAN_PROVIDER_TYPES.includes(formData.type) && (
+      {!isPlanProvider && (
         <>
           <ObsidianSetting
             name="API Key"
-            desc="(leave blank if not required)"
+            desc={getApiKeyDescription(providerTypeInfo.requireApiKey)}
             required={providerTypeInfo.requireApiKey}
           >
             <ObsidianTextInput
@@ -236,7 +342,7 @@ function ProviderFormComponent({
               type="password"
               onChange={(value: string) => {
                 setApiKeyChanged(true)
-                setFormData((prev) => ({ ...prev, apiKey: value }))
+                updateFormData((prev) => ({ ...prev, apiKey: value }))
               }}
             />
           </ObsidianSetting>
@@ -250,7 +356,7 @@ function ProviderFormComponent({
               value={formData.baseUrl ?? ''}
               placeholder="Enter base URL"
               onChange={(value: string) =>
-                setFormData((prev) => ({ ...prev, baseUrl: value }))
+                updateFormData((prev) => ({ ...prev, baseUrl: value }))
               }
             />
           </ObsidianSetting>
@@ -272,7 +378,7 @@ function ProviderFormComponent({
                 ] ?? false
               }
               onChange={(value: boolean) =>
-                setFormData(
+                updateFormData(
                   (prev) =>
                     ({
                       ...prev,
@@ -293,7 +399,7 @@ function ProviderFormComponent({
               }
               placeholder={setting.placeholder}
               onChange={(value: string) =>
-                setFormData(
+                updateFormData(
                   (prev) =>
                     ({
                       ...prev,
@@ -309,18 +415,50 @@ function ProviderFormComponent({
         </ObsidianSetting>
       ))}
 
-      {provider?.id === PROVIDER_TYPES_INFO.openai.defaultProviderId && (
+      {(provider?.type === 'openai-plan' ||
+        provider?.id === PROVIDER_TYPES_INFO.openai.defaultProviderId) && (
         <OpenAIPlanSetting plugin={plugin} />
       )}
 
-      <ObsidianSetting>
-        <ObsidianButton
-          text={provider ? 'Save' : 'Add'}
-          onClick={handleSubmit}
-          cta
-        />
-        <ObsidianButton text="Cancel" onClick={onClose} />
-      </ObsidianSetting>
+      {testStatus.state !== 'idle' && (
+        <div
+          className={
+            testStatus.state === 'success'
+              ? 'smtcmp-provider-test-status smtcmp-provider-test-status-success'
+              : testStatus.state === 'error'
+                ? 'smtcmp-provider-test-status smtcmp-provider-test-status-error'
+                : 'smtcmp-provider-test-status'
+          }
+          role={testStatus.state === 'error' ? 'alert' : 'status'}
+          aria-live="polite"
+        >
+          {testStatus.state === 'testing'
+            ? 'Testing connection...'
+            : testStatus.message}
+        </div>
+      )}
+
+      {isPlanProvider ? (
+        <ObsidianSetting>
+          <ObsidianButton text="Close" onClick={onClose} />
+        </ObsidianSetting>
+      ) : (
+        <ObsidianSetting>
+          {canTestConnection && (
+            <ObsidianButton
+              text={isTesting ? 'Testing...' : 'Test connection'}
+              onClick={handleTestConnection}
+              disabled={isTesting}
+            />
+          )}
+          <ObsidianButton
+            text={provider ? 'Save' : 'Add'}
+            onClick={handleSubmit}
+            cta
+          />
+          <ObsidianButton text="Cancel" onClick={onClose} />
+        </ObsidianSetting>
+      )}
     </>
   )
 }

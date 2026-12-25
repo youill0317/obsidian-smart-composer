@@ -20,11 +20,44 @@ const modelLimits = new Map<string, Promise<number | undefined>>()
 // TODO: do these really have to be class? why not just function?
 export abstract class BaseLLMProvider<P extends LLMProvider> {
   protected static readonly MODEL_LIMIT_LOOKUP_TIMEOUT_MS = 3000
+  protected static readonly CONNECTION_TEST_TIMEOUT_MS = 10_000
   protected static readonly DEFAULT_EMBEDDING_CONCURRENCY = 4
 
   protected readonly provider: P
   constructor(provider: P) {
     this.provider = provider
+  }
+
+  async testConnection(_options?: { signal?: AbortSignal }): Promise<void> {
+    throw new Error(
+      `Provider ${this.provider.id} does not support connection testing.`,
+    )
+  }
+
+  protected withConnectionTestTimeout(signal?: AbortSignal): {
+    signal: AbortSignal
+    cleanup: () => void
+  } {
+    const controller = new AbortController()
+    const onAbort = () => controller.abort(signal?.reason)
+    if (signal) {
+      if (signal.aborted) {
+        controller.abort(signal.reason)
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+    }
+    const timer = setTimeout(
+      () => controller.abort(new Error('Connection test timed out.')),
+      BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+    )
+    return {
+      signal: controller.signal,
+      cleanup: () => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+      },
+    }
   }
 
   // The model's context window from the provider's models API. Providers

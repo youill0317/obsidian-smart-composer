@@ -1,3 +1,5 @@
+import OpenAI from 'openai'
+
 import { ChatModel } from '../../types/chat-model.types'
 import {
   LLMOptions,
@@ -11,7 +13,10 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 
 import { BaseLLMProvider } from './base'
-import { LLMAPIKeyNotSetException } from './exception'
+import {
+  LLMAPIKeyInvalidException,
+  LLMAPIKeyNotSetException,
+} from './exception'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
 import { PerplexityMessageAdapter } from './perplexityMessageAdapter'
 
@@ -34,6 +39,38 @@ export class PerplexityProvider extends BaseLLMProvider<
         baseURL === 'https://api.perplexity.ai' ? `${baseURL}/v1` : baseURL,
       dangerouslyAllowBrowser: true,
     })
+  }
+
+  override async testConnection(options?: {
+    signal?: AbortSignal
+  }): Promise<void> {
+    if (!this.client.apiKey) {
+      throw new LLMAPIKeyNotSetException(
+        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
+      )
+    }
+    try {
+      await this.client.chat.completions.create(
+        {
+          model: 'sonar',
+          messages: [{ role: 'user', content: 'ping' }],
+          max_tokens: 1,
+        },
+        {
+          signal: options?.signal,
+          timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+          maxRetries: 0,
+        },
+      )
+    } catch (error) {
+      if (error instanceof OpenAI.AuthenticationError) {
+        throw new LLMAPIKeyInvalidException(
+          `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+          error,
+        )
+      }
+      throw error
+    }
   }
 
   async generateResponse(

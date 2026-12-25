@@ -15,6 +15,7 @@ import { formatMessages } from '../../utils/llm/request'
 
 import { BaseLLMProvider, ProviderEmbeddingOptions } from './base'
 import {
+  LLMAPIKeyInvalidException,
   LLMBaseUrlNotSetException,
   LLMRateLimitExceededException,
 } from './exception'
@@ -37,6 +38,31 @@ export class OpenAICompatibleProvider extends BaseLLMProvider<
       baseURL: provider.baseUrl ? provider.baseUrl?.replace(/\/+$/, '') : '',
       dangerouslyAllowBrowser: true,
     })
+  }
+
+  override async testConnection(options?: {
+    signal?: AbortSignal
+  }): Promise<void> {
+    if (!this.provider.baseUrl) {
+      throw new LLMBaseUrlNotSetException(
+        `Provider ${this.provider.id} base URL is missing. Please set it in settings menu.`,
+      )
+    }
+    try {
+      await this.client.models.list({
+        signal: options?.signal,
+        timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+        maxRetries: 0,
+      })
+    } catch (error) {
+      if (error instanceof OpenAI.AuthenticationError) {
+        throw new LLMAPIKeyInvalidException(
+          `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+          error,
+        )
+      }
+      throw error
+    }
   }
 
   async generateResponse(
