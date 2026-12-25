@@ -19,7 +19,8 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3
         with:
-          node-version: '18.x'
+          node-version-file: '.nvmrc'
+          cache: 'npm'
 
       - name: Set Tag variable
         run: |
@@ -31,6 +32,8 @@ jobs:
       - name: Build plugin
         run: |
           npm ci
+          npm run type:check
+          npm test
           npm run build
 
       - name: Create release
