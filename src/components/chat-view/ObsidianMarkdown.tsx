@@ -95,6 +95,39 @@ function setupMarkdownLinks(
   })
 }
 
+const SAFE_CODE_BLOCK_LANGUAGE_REGEX = /^[A-Za-z0-9_+-]+$/
+
+function getCodeBlockFence(content: string): string {
+  let maxRun = 0
+  const matches = content.match(/`+/g)
+  if (matches) {
+    for (const match of matches) {
+      if (match.length > maxRun) {
+        maxRun = match.length
+      }
+    }
+  }
+  return '`'.repeat(Math.max(3, maxRun + 1))
+}
+
+function sanitizeCodeBlockLanguage(language?: string): string {
+  if (!language) {
+    return ''
+  }
+  return SAFE_CODE_BLOCK_LANGUAGE_REGEX.test(language) ? language : ''
+}
+
+function formatCodeBlockMarkdown(content: string, language?: string): string {
+  const fence = getCodeBlockFence(content)
+  const safeLanguage = sanitizeCodeBlockLanguage(language)
+  const normalizedContent = content.replace(/\r\n?/g, '\n')
+  const body =
+    normalizedContent.length === 0 || normalizedContent.endsWith('\n')
+      ? normalizedContent
+      : `${normalizedContent}\n`
+  return `${fence}${safeLanguage}\n${body}${fence}`
+}
+
 function ObsidianCodeBlock({
   content,
   language,
@@ -107,7 +140,7 @@ function ObsidianCodeBlock({
   return (
     <div className="smtcmp-obsidian-code-block">
       <ObsidianMarkdown
-        content={`\`\`\`${language ?? ''}\n${content}\n\`\`\``}
+        content={formatCodeBlockMarkdown(content, language)}
         scale={scale}
       />
     </div>
