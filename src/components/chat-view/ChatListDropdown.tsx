@@ -537,6 +537,7 @@ export function ChatListDropdown({
       <Popover.Portal>
         <Popover.Content
           className="smtcmp-popover smtcmp-chat-list-dropdown-content"
+          collisionPadding={8}
           onKeyDown={handleKeyDown}
           onEscapeKeyDown={(e) => {
             if (editingId !== null) {

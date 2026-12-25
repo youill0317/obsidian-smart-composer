@@ -207,56 +207,59 @@ function EmbeddingDbManageModalComponent() {
           Last updated: {dayjs(dataUpdatedAt).format('YYYY-MM-DD HH:mm:ss')}
         </span>
       </div>
-      <table className="smtcmp-settings-embedding-db-manage-table">
-        <thead>
-          <tr>
-            <th>Model</th>
-            <th>Total Embeddings</th>
-            <th>Size (MB)</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {stats.map((stat) => (
-            <tr key={stat.model}>
-              <td>{stat.model}</td>
-              <td>{stat.rowCount}</td>
-              <td>{(stat.totalDataBytes / 1000 / 1000).toFixed(2)}</td>
-              {indexProgressMap.get(stat.model) ? (
-                <td className="smtcmp-settings-embedding-db-manage-actions-loading">
-                  <Loader2 className="spinner" size={14} />
-                  <div>
-                    {Math.round(
-                      ((indexProgressMap.get(stat.model)?.completedChunks ??
-                        0) /
-                        (indexProgressMap.get(stat.model)?.totalChunks ?? 1)) *
-                        100,
-                    )}
-                    %
-                  </div>
-                </td>
-              ) : (
-                <td className="smtcmp-settings-embedding-db-manage-actions">
-                  <button
-                    className="clickable-icon"
-                    aria-label="Rebuild index"
-                    onClick={() => handleRebuildIndex(stat.model)}
-                  >
-                    <PickaxeIcon size={16} />
-                  </button>
-                  <button
-                    className="clickable-icon"
-                    aria-label="Remove index"
-                    onClick={() => handleRemoveIndex(stat)}
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                </td>
-              )}
+      <div className="smtcmp-settings-table-container">
+        <table className="smtcmp-settings-embedding-db-manage-table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Total Embeddings</th>
+              <th>Size (MB)</th>
+              <th>Actions</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {stats.map((stat) => (
+              <tr key={stat.model}>
+                <td>{stat.model}</td>
+                <td>{stat.rowCount}</td>
+                <td>{(stat.totalDataBytes / 1000 / 1000).toFixed(2)}</td>
+                {indexProgressMap.get(stat.model) ? (
+                  <td className="smtcmp-settings-embedding-db-manage-actions-loading">
+                    <Loader2 className="spinner" size={14} />
+                    <div>
+                      {Math.round(
+                        ((indexProgressMap.get(stat.model)?.completedChunks ??
+                          0) /
+                          (indexProgressMap.get(stat.model)?.totalChunks ??
+                            1)) *
+                          100,
+                      )}
+                      %
+                    </div>
+                  </td>
+                ) : (
+                  <td className="smtcmp-settings-embedding-db-manage-actions">
+                    <button
+                      className="clickable-icon"
+                      aria-label="Rebuild index"
+                      onClick={() => handleRebuildIndex(stat.model)}
+                    >
+                      <PickaxeIcon size={16} />
+                    </button>
+                    <button
+                      className="clickable-icon"
+                      aria-label="Remove index"
+                      onClick={() => handleRemoveIndex(stat)}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }
