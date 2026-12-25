@@ -2556,6 +2556,24 @@ button.smtcmp-chat-input-model-select {
   }
 }
 
+.smtcmp-provider-connection-test {
+  font-size: var(--font-ui-small);
+  padding: var(--size-4-1) 0;
+  white-space: pre-wrap;
+
+  &.smtcmp-provider-connection-test--testing {
+    color: var(--text-muted);
+  }
+
+  &.smtcmp-provider-connection-test--error {
+    color: var(--text-error);
+  }
+
+  &.smtcmp-provider-connection-test--success {
+    color: var(--text-success);
+  }
+}
+
 /* Template Section Styles */
 .smtcmp-templates-container {
   display: flex;

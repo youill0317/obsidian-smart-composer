@@ -1,9 +1,17 @@
 import { App, Notice } from 'obsidian'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-import { PLAN_PROVIDER_TYPES, PROVIDER_TYPES_INFO } from '../../../constants'
+import {
+  DEFAULT_CHAT_MODELS,
+  DEFAULT_EMBEDDING_MODELS,
+  PLAN_PROVIDER_TYPES,
+  PROVIDER_TYPES_INFO,
+} from '../../../constants'
+import { getProviderClient } from '../../../core/llm/manager'
 import { resolveAutoMatchedEmbeddingModel } from '../../../core/rag/embeddingProvider'
 import SmartComposerPlugin from '../../../main'
+import { SmartComposerSettings } from '../../../settings/schema/setting.types'
+import { ChatModel } from '../../../types/chat-model.types'
 import {
   LLMProvider,
   LLMProviderType,
@@ -18,7 +26,161 @@ import { ReactModal } from '../../common/ReactModal'
 
 import { OpenAIPlanSetting } from './OpenAIPlanSetting'
 
-type ProviderFormComponentProps = {
+const TEMP_CONNECTION_TEST_PROVIDER_ID = '__provider-connection-test__'
+const FALLBACK_CONNECTION_TEST_MODELS: Partial<
+  Record<LLMProviderType, string>
+> = {
+  mistral: 'mistral-small-latest',
+  perplexity: 'sonar',
+  openrouter: 'openai/gpt-4o-mini',
+  ollama: 'llama3.2',
+  'lm-studio': 'local-model',
+  'openai-compatible': 'gpt-4o-mini',
+}
+
+export type ConnectionTestState =
+  | { status: 'idle' }
+  | { status: 'testing' }
+  | { status: 'success'; message: string }
+  | { status: 'error'; message: string }
+
+export function ConnectionTestStatus({
+  state,
+}: {
+  state: ConnectionTestState
+}) {
+  if (state.status === 'idle') {
+    return null
+  }
+
+  return (
+    <div
+      className={`smtcmp-provider-connection-test smtcmp-provider-connection-test--${state.status}`}
+      role="status"
+      aria-live="polite"
+    >
+      {state.status === 'testing' ? 'Testing connection...' : state.message}
+    </div>
+  )
+}
+
+export function getApiKeyDescription(requireApiKey: boolean): string {
+  return requireApiKey
+    ? 'Required for this provider'
+    : '(leave blank if not required)'
+}
+
+function resolveConnectionTestChatModel(
+  provider: LLMProvider,
+  settings: SmartComposerSettings,
+): ChatModel {
+  const configuredModel =
+    settings.chatModels.find((m) => m.providerId === provider.id) ??
+    settings.chatModels.find((m) => m.providerType === provider.type) ??
+    DEFAULT_CHAT_MODELS.find((m) => m.providerType === provider.type)
+
+  if (configuredModel) {
+    return {
+      ...configuredModel,
+      providerId: provider.id,
+    }
+  }
+
+  const fallbackModel =
+    provider.type === 'azure-openai'
+      ? provider.additionalSettings.deployment
+      : (FALLBACK_CONNECTION_TEST_MODELS[provider.type] ?? 'gpt-4o-mini')
+
+  return {
+    providerType: provider.type,
+    providerId: provider.id,
+    id: `${provider.id}/${fallbackModel}`,
+    model: fallbackModel,
+  } as ChatModel
+}
+
+function resolveConnectionTestEmbeddingModel(
+  provider: LLMProvider,
+  settings: SmartComposerSettings,
+): string | null {
+  const configuredModel =
+    settings.embeddingModels.find((m) => m.providerId === provider.id) ??
+    settings.embeddingModels.find((m) => m.providerType === provider.type) ??
+    DEFAULT_EMBEDDING_MODELS.find((m) => m.providerType === provider.type)
+
+  return configuredModel?.model ?? null
+}
+
+export async function testProviderConnection({
+  plugin,
+  formData,
+  signal,
+}: {
+  plugin: SmartComposerPlugin
+  formData: LLMProvider
+  signal?: AbortSignal
+}): Promise<void> {
+  const candidateProvider: LLMProvider = {
+    ...formData,
+    id: formData.id.trim() || TEMP_CONNECTION_TEST_PROVIDER_ID,
+  }
+
+  const validationResult = llmProviderSchema.safeParse(candidateProvider)
+  if (!validationResult.success) {
+    throw new Error(
+      validationResult.error.issues.map((v) => v.message).join('\n'),
+    )
+  }
+
+  const validatedProvider = validationResult.data
+  const providerTypeInfo = PROVIDER_TYPES_INFO[validatedProvider.type]
+
+  if (providerTypeInfo.requireApiKey && !validatedProvider.apiKey?.trim()) {
+    throw new Error('API key is required.')
+  }
+
+  const tempSettings: SmartComposerSettings = {
+    ...plugin.settings,
+    providers: [
+      ...plugin.settings.providers.filter((p) => p.id !== validatedProvider.id),
+      validatedProvider,
+    ],
+  }
+
+  const providerClient = getProviderClient({
+    providerId: validatedProvider.id,
+    settings: tempSettings,
+  })
+
+  if (!providerTypeInfo.supportChat && providerTypeInfo.supportEmbedding) {
+    const embeddingModel = resolveConnectionTestEmbeddingModel(
+      validatedProvider,
+      tempSettings,
+    )
+    if (!embeddingModel) {
+      throw new Error('No embedding model configured for this provider.')
+    }
+    await providerClient.getEmbedding(embeddingModel, 'ping')
+    return
+  }
+
+  const testModel = resolveConnectionTestChatModel(
+    validatedProvider,
+    tempSettings,
+  )
+  await providerClient.generateResponse(
+    testModel,
+    {
+      model: testModel.model,
+      messages: [{ role: 'user', content: 'ping' }],
+      max_tokens: 16,
+      stream: false,
+    },
+    { signal },
+  )
+}
+
+export type ProviderFormComponentProps = {
   plugin: SmartComposerPlugin
   provider: LLMProvider | null // null for new provider
   onClose: () => void
@@ -50,7 +212,7 @@ export class EditProviderModal extends ReactModal<ProviderFormComponentProps> {
   }
 }
 
-function ProviderFormComponent({
+export function ProviderFormComponent({
   plugin,
   provider,
   onClose,
@@ -66,6 +228,50 @@ function ProviderFormComponent({
           baseUrl: '',
         },
   )
+  const [connectionTestState, setConnectionTestState] =
+    useState<ConnectionTestState>({ status: 'idle' })
+  const testAbortControllerRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    return () => {
+      testAbortControllerRef.current?.abort()
+    }
+  }, [])
+
+  const resetConnectionTestState = () => {
+    setConnectionTestState((prev) =>
+      prev.status === 'idle' ? prev : { status: 'idle' },
+    )
+  }
+
+  const handleTestConnection = async () => {
+    testAbortControllerRef.current?.abort()
+    const abortController = new AbortController()
+    testAbortControllerRef.current = abortController
+
+    setConnectionTestState({ status: 'testing' })
+    try {
+      await testProviderConnection({
+        plugin,
+        formData,
+        signal: abortController.signal,
+      })
+      if (abortController.signal.aborted) return
+      setConnectionTestState({
+        status: 'success',
+        message: 'Connection succeeded.',
+      })
+    } catch (error) {
+      if (abortController.signal.aborted) return
+      setConnectionTestState({
+        status: 'error',
+        message:
+          error instanceof Error && error.message
+            ? error.message
+            : 'Connection failed.',
+      })
+    }
+  }
 
   const handleSubmit = async () => {
     let autoMatchedModel: {
@@ -191,9 +397,10 @@ function ProviderFormComponent({
             <ObsidianTextInput
               value={formData.id}
               placeholder="my-custom-provider"
-              onChange={(value: string) =>
+              onChange={(value: string) => {
+                resetConnectionTestState()
                 setFormData((prev) => ({ ...prev, id: value }))
-              }
+              }}
             />
           </ObsidianSetting>
 
@@ -208,7 +415,8 @@ function ProviderFormComponent({
                   )
                   .map(([key, info]) => [key, info.label]),
               )}
-              onChange={(value: string) =>
+              onChange={(value: string) => {
+                resetConnectionTestState()
                 setFormData(
                   (prev) =>
                     ({
@@ -217,7 +425,7 @@ function ProviderFormComponent({
                       additionalSettings: {},
                     }) as LLMProvider,
                 )
-              }
+              }}
             />
           </ObsidianSetting>
         </>
@@ -227,7 +435,7 @@ function ProviderFormComponent({
         <>
           <ObsidianSetting
             name="API Key"
-            desc="(leave blank if not required)"
+            desc={getApiKeyDescription(providerTypeInfo.requireApiKey)}
             required={providerTypeInfo.requireApiKey}
           >
             <ObsidianTextInput
@@ -236,6 +444,7 @@ function ProviderFormComponent({
               type="password"
               onChange={(value: string) => {
                 setApiKeyChanged(true)
+                resetConnectionTestState()
                 setFormData((prev) => ({ ...prev, apiKey: value }))
               }}
             />
@@ -249,9 +458,10 @@ function ProviderFormComponent({
             <ObsidianTextInput
               value={formData.baseUrl ?? ''}
               placeholder="Enter base URL"
-              onChange={(value: string) =>
+              onChange={(value: string) => {
+                resetConnectionTestState()
                 setFormData((prev) => ({ ...prev, baseUrl: value }))
-              }
+              }}
             />
           </ObsidianSetting>
         </>
@@ -271,7 +481,8 @@ function ProviderFormComponent({
                   setting.key
                 ] ?? false
               }
-              onChange={(value: boolean) =>
+              onChange={(value: boolean) => {
+                resetConnectionTestState()
                 setFormData(
                   (prev) =>
                     ({
@@ -282,7 +493,7 @@ function ProviderFormComponent({
                       },
                     }) as LLMProvider,
                 )
-              }
+              }}
             />
           ) : (
             <ObsidianTextInput
@@ -292,7 +503,8 @@ function ProviderFormComponent({
                 ] ?? ''
               }
               placeholder={setting.placeholder}
-              onChange={(value: string) =>
+              onChange={(value: string) => {
+                resetConnectionTestState()
                 setFormData(
                   (prev) =>
                     ({
@@ -303,7 +515,7 @@ function ProviderFormComponent({
                       },
                     }) as LLMProvider,
                 )
-              }
+              }}
             />
           )}
         </ObsidianSetting>
@@ -313,7 +525,20 @@ function ProviderFormComponent({
         <OpenAIPlanSetting plugin={plugin} />
       )}
 
+      <ConnectionTestStatus state={connectionTestState} />
+
       <ObsidianSetting>
+        {!PLAN_PROVIDER_TYPES.includes(formData.type) && (
+          <ObsidianButton
+            text={
+              connectionTestState.status === 'testing'
+                ? 'Testing...'
+                : 'Test connection'
+            }
+            onClick={() => void handleTestConnection()}
+            disabled={connectionTestState.status === 'testing'}
+          />
+        )}
         <ObsidianButton
           text={provider ? 'Save' : 'Add'}
           onClick={handleSubmit}
