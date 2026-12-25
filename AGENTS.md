@@ -28,7 +28,7 @@ npx jest -t '<테스트 이름>'                           # 단일 테스트
 npm run migrate:compile   # drizzle/ 마이그레이션을 src/database/migrations.json으로 컴파일
 ```
 
-CI(`.github/workflows/ci.yml`)는 PR에서 type:check → lint:check → test → build를 실행한다.
+CI(`.github/workflows/ci.yml`)는 PR과 `main` 푸시에서 type:check → lint:check → test → build를 실행한다.
 
 수동 확인은 저장소를 vault의 `.obsidian/plugins/` 아래에 두고 `npm run dev` 실행 후 Obsidian을 리로드한다.
 
