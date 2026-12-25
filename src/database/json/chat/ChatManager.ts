@@ -36,28 +36,33 @@ export class ChatManager extends AbstractJsonRepository<
   }
 
   protected generateFileName(chat: ChatConversation): string {
-    // Format: v{schemaVersion}_{title}_{updatedAt}_{id}.json
+    // Format: v{schemaVersion}_{title}_{updatedAt}[_{flags}]_{id}.json
     const encodedTitle = encodeURIComponent(chat.title)
-    return `v${chat.schemaVersion}_${encodedTitle}_${chat.updatedAt}_${chat.id}.json`
+    const flags = `${chat.pinned ? 'p' : ''}${chat.archived ? 'a' : ''}`
+    const flagSegment = flags ? `_${flags}` : ''
+    return `v${chat.schemaVersion}_${encodedTitle}_${chat.updatedAt}${flagSegment}_${chat.id}.json`
   }
 
   protected parseFileName(fileName: string): ChatConversationMetadata | null {
-    // Parse: v{schemaVersion}_{title}_{updatedAt}_{id}.json
+    // Parse: v{schemaVersion}_{title}_{updatedAt}[_{flags}]_{id}.json
     const regex = new RegExp(
-      `^v${CHAT_SCHEMA_VERSION}_(.+)_(\\d+)_([0-9a-f-]+)\\.json$`,
+      `^v${CHAT_SCHEMA_VERSION}_(.+)_(\\d+)(?:_(p|a|pa))?_([0-9a-f-]+)\\.json$`,
     )
     const match = fileName.match(regex)
     if (!match) return null
 
     const title = decodeURIComponent(match[1])
     const updatedAt = parseInt(match[2], 10)
-    const id = match[3]
+    const flags = match[3] ?? ''
+    const id = match[4]
 
     return {
       id,
       schemaVersion: CHAT_SCHEMA_VERSION,
       title,
       updatedAt,
+      ...(flags.includes('p') ? { pinned: true } : {}),
+      ...(flags.includes('a') ? { archived: true } : {}),
     }
   }
 
@@ -117,10 +122,12 @@ export class ChatManager extends AbstractJsonRepository<
         throw new EmptyChatTitleException()
       }
 
+      const shouldBumpUpdatedAt =
+        updates.messages !== undefined || updates.title !== undefined
       const updatedChat: ChatConversation = {
         ...chat,
         ...updates,
-        updatedAt: Date.now(),
+        updatedAt: shouldBumpUpdatedAt ? Date.now() : chat.updatedAt,
       }
       if (updates.title !== undefined) {
         updatedChat.title = fitTitleToFileName(updates.title)
@@ -145,7 +152,11 @@ export class ChatManager extends AbstractJsonRepository<
   public async listChats(): Promise<ChatConversationMetadata[]> {
     return this.enqueue(async () => {
       const metadata = await this.listMetadata()
-      return metadata.sort((a, b) => b.updatedAt - a.updatedAt)
+      return metadata.sort(
+        (a, b) =>
+          Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
+          b.updatedAt - a.updatedAt,
+      )
     })
   }
 

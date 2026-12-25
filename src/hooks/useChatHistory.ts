@@ -1,6 +1,6 @@
 import debounce from 'lodash.debounce'
 import isEqual from 'lodash.isequal'
-import { App } from 'obsidian'
+import { App, TFile } from 'obsidian'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { editorStateToPlainText } from '../components/chat-view/chat-input/utils/editor-state-to-plain-text'
@@ -17,11 +17,21 @@ import {
 import { Mentionable } from '../types/mentionable'
 import { ToolCallResponseStatus } from '../types/tool-call.types'
 import {
+  ensureVaultFolderExists,
+  formatConversationToMarkdown,
+  resolveUniqueMarkdownPath,
+} from '../utils/chat/export-markdown'
+import {
   deserializeMentionable,
   serializeMentionable,
 } from '../utils/chat/mentionable'
 
 import { useChatManager } from './useJsonManagers'
+
+export type ExportConversationOptions = {
+  exportFolder?: string
+  includeThinking?: boolean
+}
 
 type UseChatHistory = {
   createOrUpdateConversation: (
@@ -32,6 +42,12 @@ type UseChatHistory = {
   deleteConversation: (id: string) => Promise<void>
   getChatMessagesById: (id: string) => Promise<ChatMessage[] | null>
   updateConversationTitle: (id: string, title: string) => Promise<void>
+  togglePinConversation: (id: string) => Promise<void>
+  toggleArchiveConversation: (id: string) => Promise<void>
+  exportConversationToMarkdown: (
+    id: string,
+    options?: ExportConversationOptions,
+  ) => Promise<TFile | null>
   chatList: ChatConversationMetadata[]
 }
 
@@ -185,12 +201,66 @@ export function useChatHistory(): UseChatHistory {
     [chatManager, fetchChatList],
   )
 
+  const togglePinConversation = useCallback(
+    async (id: string): Promise<void> => {
+      const conversation = await chatManager.findById(id)
+      if (!conversation) {
+        throw new Error('Conversation not found')
+      }
+      await chatManager.updateChat(id, { pinned: !conversation.pinned })
+      await fetchChatList()
+    },
+    [chatManager, fetchChatList],
+  )
+
+  const toggleArchiveConversation = useCallback(
+    async (id: string): Promise<void> => {
+      const conversation = await chatManager.findById(id)
+      if (!conversation) {
+        throw new Error('Conversation not found')
+      }
+      await chatManager.updateChat(id, { archived: !conversation.archived })
+      await fetchChatList()
+    },
+    [chatManager, fetchChatList],
+  )
+
+  const exportConversationToMarkdown = useCallback(
+    async (
+      id: string,
+      options?: ExportConversationOptions,
+    ): Promise<TFile | null> => {
+      const conversation = await chatManager.findById(id)
+      if (!conversation) {
+        return null
+      }
+
+      const exportFolder = options?.exportFolder ?? ''
+      await ensureVaultFolderExists(app, exportFolder)
+      const filePath = await resolveUniqueMarkdownPath(
+        app,
+        exportFolder,
+        conversation.title,
+      )
+      const markdown = await formatConversationToMarkdown(conversation, {
+        app,
+        includeThinking: options?.includeThinking ?? false,
+      })
+
+      return await app.vault.create(filePath, markdown)
+    },
+    [app, chatManager],
+  )
+
   return {
     createOrUpdateConversation,
     saveConversation,
     deleteConversation,
     getChatMessagesById,
     updateConversationTitle,
+    togglePinConversation,
+    toggleArchiveConversation,
+    exportConversationToMarkdown,
     chatList,
   }
 }

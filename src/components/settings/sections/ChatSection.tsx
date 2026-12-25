@@ -137,6 +137,43 @@ export function ChatSection() {
           }}
         />
       </ObsidianSetting>
+
+      <ObsidianSetting
+        name="Export folder"
+        desc="Vault folder for exported Markdown chat notes. Leave empty to save in the vault root."
+      >
+        <ObsidianTextInput
+          value={settings.chatOptions.exportFolder}
+          placeholder="e.g. Chats"
+          onChange={async (value) => {
+            await setSettings((current) => ({
+              ...current,
+              chatOptions: {
+                ...current.chatOptions,
+                exportFolder: value.trim(),
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
+        name="Include thinking blocks in export"
+        desc="Include thinking blocks as collapsed callouts in exported Markdown notes."
+      >
+        <ObsidianToggle
+          value={settings.chatOptions.includeThinkingInExport}
+          onChange={async (value) => {
+            await setSettings((current) => ({
+              ...current,
+              chatOptions: {
+                ...current.chatOptions,
+                includeThinkingInExport: value,
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
     </div>
   )
 }

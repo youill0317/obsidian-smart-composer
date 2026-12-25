@@ -9,6 +9,8 @@ export type ChatConversation = {
   createdAt: number
   updatedAt: number
   schemaVersion: number
+  pinned?: boolean
+  archived?: boolean
 }
 
 export type ChatConversationMetadata = {
@@ -16,4 +18,6 @@ export type ChatConversationMetadata = {
   title: string
   updatedAt: number
   schemaVersion: number
+  pinned?: boolean
+  archived?: boolean
 }
