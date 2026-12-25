@@ -1,5 +1,5 @@
 import debounce from 'lodash.debounce'
-import { Notice, TAbstractFile } from 'obsidian'
+import { TAbstractFile } from 'obsidian'
 import {
   MutableRefObject,
   useCallback,
@@ -19,14 +19,14 @@ import {
   LiveVoiceSession,
   LiveVoiceStatus,
 } from '../../core/live/liveVoiceTypes'
-import {
-  LLMAPIKeyInvalidException,
-  LLMAPIKeyNotSetException,
-  LLMBaseUrlNotSetException,
-} from '../../core/llm/exception'
 import { ChatMessage, ChatToolMessage, ChatUserMessage } from '../../types/chat'
 import { Mentionable } from '../../types/mentionable'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
+import {
+  NormalizedChatError,
+  normalizeChatError,
+  openSmartComposerSettings,
+} from '../../utils/chat/chat-error'
 import {
   REQUEST_NOT_HEARD,
   getDelegatedRequestContext,
@@ -38,7 +38,6 @@ import {
   isToolCallFinished,
 } from '../../utils/chat/tool-calls'
 import { readTFileContent } from '../../utils/obsidian'
-import { ErrorModal } from '../modals/ErrorModal'
 
 import { editorStateToPlainText } from './chat-input/utils/editor-state-to-plain-text'
 import { plainTextToEditorState } from './chat-input/utils/plain-text-to-editor-state'
@@ -127,6 +126,7 @@ export function useLiveVoice(params: UseLiveVoiceParams) {
   const [muted, setMuted] = useState(false)
   const [modelId, setModelId] = useState(settings.liveVoice.model)
   const [requestId, setRequestId] = useState<string | null>(null)
+  const [error, setError] = useState<NormalizedChatError | null>(null)
   const panelRef = useRef<LiveVoicePanelRef>(null)
   const runRef = useRef<LiveRun | null>(null)
   const delegationRef = useRef<LiveDelegation | null>(null)
@@ -162,6 +162,7 @@ export function useLiveVoice(params: UseLiveVoiceParams) {
   const stop = useCallback(() => {
     runRef.current?.session?.disconnect()
     closeRun()
+    setError(null)
   }, [closeRun])
 
   /** Ends the session and lets go of its request. */
@@ -499,6 +500,7 @@ export function useLiveVoice(params: UseLiveVoiceParams) {
     const run: LiveRun = { userUtterances: new Map(), isNextRelay: false }
     runRef.current = run
     setModelId(settings.liveVoice.model)
+    setError(null)
     setStatus('connecting')
 
     try {
@@ -513,9 +515,9 @@ export function useLiveVoice(params: UseLiveVoiceParams) {
           onAssistantTranscript: (text, isFinal) =>
             handleAssistantTranscript(run, text, isFinal),
           onDelegation: (delegation) => void delegate(run, delegation),
-          onError: (error) => {
-            console.error('Live voice session error:', error)
-            new Notice(`Live voice error: ${error.message}`, 8000)
+          onError: (err) => {
+            console.error('Live voice session error:', err)
+            setError(normalizeChatError(err, { context: 'live-voice' }))
           },
           onClose: closeRun,
         },
@@ -524,33 +526,21 @@ export function useLiveVoice(params: UseLiveVoiceParams) {
       if (runRef.current !== run) return
       run.session = session
       await session.connect()
-    } catch (error) {
+    } catch (err) {
       // A request can still fail after the user stopped connecting.
       if (runRef.current !== run) return
       closeRun()
-      if (
-        error instanceof LLMAPIKeyNotSetException ||
-        error instanceof LLMAPIKeyInvalidException ||
-        error instanceof LLMBaseUrlNotSetException
-      ) {
-        new ErrorModal(app, 'Error', error.message, error.rawError?.message, {
-          showSettingsButton: true,
-        }).open()
-        return
-      }
-      console.error('Failed to start Live voice', error)
-      new Notice(
-        `Failed to start Live voice: ${error instanceof Error ? error.message : String(error)}`,
-        8000,
-      )
+      console.error('Failed to start Live voice', err)
+      setError(normalizeChatError(err, { context: 'live-voice' }))
     }
   }
 
   // Keeps the session on the open note while it is edited or another note is
   // opened.
-  const isActive = status !== 'idle'
+  const isSessionActive = status !== 'idle'
+  const isActive = isSessionActive || error !== null
   useEffect(() => {
-    if (!isActive) return
+    if (!isSessionActive) return
     const syncNote = debounce(async () => {
       const session = runRef.current?.session
       if (!session?.updateNote) return
@@ -573,7 +563,7 @@ export function useLiveVoice(params: UseLiveVoiceParams) {
       workspaceRefs.forEach((ref) => app.workspace.offref(ref))
       app.vault.offref(modifyRef)
     }
-  }, [app, isActive, readsCurrentFile, readCurrentNote])
+  }, [app, isSessionActive, readsCurrentFile, readCurrentNote])
 
   const activity = useMemo(() => {
     if (!requestId) return null
@@ -593,17 +583,24 @@ export function useLiveVoice(params: UseLiveVoiceParams) {
     isActive,
     end,
     handleToolMessage,
-    toggle: () => (runRef.current ? stop() : void start()),
+    toggle: () => (runRef.current || error ? stop() : void start()),
     panelProps: {
       ref: panelRef,
       modelId,
       status,
       activity,
       muted,
+      error,
       onToggleMute: () => {
         runRef.current?.session?.setMuted(!muted)
         setMuted(!muted)
       },
+      onReconnect: () => {
+        runRef.current?.session?.disconnect()
+        closeRun()
+        void start()
+      },
+      onOpenSettings: () => openSmartComposerSettings(app),
       onStop: stop,
     },
   } as const

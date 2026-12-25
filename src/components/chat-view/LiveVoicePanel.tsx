@@ -1,6 +1,16 @@
-import { Loader2, Mic, MicOff, PhoneOff } from 'lucide-react'
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
+  Mic,
+  MicOff,
+  PhoneOff,
+  X,
+} from 'lucide-react'
 import {
   forwardRef,
+  useEffect,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -11,6 +21,7 @@ import {
   LiveVoiceStatus,
   getLiveVoiceModelInfo,
 } from '../../core/live/liveVoiceTypes'
+import { NormalizedChatError } from '../../utils/chat/chat-error'
 
 type Caption = { role: 'user' | 'assistant'; text: string }
 
@@ -24,7 +35,10 @@ type LiveVoicePanelProps = {
   status: LiveVoiceStatus
   activity: 'working' | 'approval' | null
   muted: boolean
+  error: NormalizedChatError | null
   onToggleMute: () => void
+  onReconnect: () => void
+  onOpenSettings: () => void
   onStop: () => void
 }
 
@@ -35,6 +49,7 @@ const STATE_LABELS = {
   working: 'Working',
   muted: 'Muted',
   listening: 'Listening',
+  error: 'Disconnected',
 }
 
 // Keeps the captions, which change with every word, out of the chat's state.
@@ -42,11 +57,26 @@ export const LiveVoicePanel = forwardRef<
   LiveVoicePanelRef,
   LiveVoicePanelProps
 >(function LiveVoicePanel(
-  { modelId, status, activity, muted, onToggleMute, onStop },
+  {
+    modelId,
+    status,
+    activity,
+    muted,
+    error,
+    onToggleMute,
+    onReconnect,
+    onOpenSettings,
+    onStop,
+  },
   ref,
 ) {
   const [captions, setCaptions] = useState<Caption[]>([])
+  const [showErrorDetails, setShowErrorDetails] = useState(false)
   const captionsRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    setShowErrorDetails(false)
+  }, [error])
 
   useImperativeHandle(
     ref,
@@ -71,10 +101,13 @@ export const LiveVoicePanel = forwardRef<
   }, [captions])
 
   const isConnecting = status === 'connecting'
+  const isDisconnected = status === 'idle'
   const state =
-    status === 'connecting' || status === 'speaking'
-      ? status
-      : (activity ?? (muted ? 'muted' : 'listening'))
+    isDisconnected && error
+      ? 'error'
+      : status === 'connecting' || status === 'speaking'
+        ? status
+        : (activity ?? (muted ? 'muted' : 'listening'))
 
   return (
     <div className="smtcmp-live-panel">
@@ -91,7 +124,7 @@ export const LiveVoicePanel = forwardRef<
             aria-live="polite"
           >
             {STATE_LABELS[state]}
-            {muted && state !== 'muted' && ' · Muted'}
+            {!isDisconnected && muted && state !== 'muted' && ' · Muted'}
           </span>
           <span className="smtcmp-live-panel__model">
             {getLiveVoiceModelInfo(modelId)?.label ?? modelId}
@@ -99,29 +132,97 @@ export const LiveVoicePanel = forwardRef<
         </div>
 
         <div className="smtcmp-live-panel__controls">
-          <button
-            type="button"
-            className={`clickable-icon${
-              muted ? ' smtcmp-live-panel__btn--muted' : ''
-            }`}
-            onClick={onToggleMute}
-            disabled={isConnecting}
-            aria-label={muted ? 'Unmute' : 'Mute'}
-            aria-pressed={muted}
-          >
-            {muted ? <MicOff size={15} /> : <Mic size={15} />}
-          </button>
+          {!isDisconnected && (
+            <button
+              type="button"
+              className={`clickable-icon${
+                muted ? ' smtcmp-live-panel__btn--muted' : ''
+              }`}
+              onClick={onToggleMute}
+              disabled={isConnecting}
+              aria-label={muted ? 'Unmute' : 'Mute'}
+              aria-pressed={muted}
+            >
+              {muted ? <MicOff size={15} /> : <Mic size={15} />}
+            </button>
+          )}
 
           <button
             type="button"
-            className="clickable-icon smtcmp-live-panel__btn--end"
+            className={`clickable-icon${
+              isDisconnected ? '' : ' smtcmp-live-panel__btn--end'
+            }`}
             onClick={onStop}
-            aria-label="End Live voice"
+            aria-label={isDisconnected ? 'Close Live voice' : 'End Live voice'}
           >
-            <PhoneOff size={15} />
+            {isDisconnected ? <X size={15} /> : <PhoneOff size={15} />}
           </button>
         </div>
       </div>
+
+      {error && (
+        <div className="smtcmp-live-panel__error" role="alert">
+          <div className="smtcmp-live-panel__error-header">
+            <AlertTriangle
+              size={14}
+              className="smtcmp-chat-error-card__icon"
+              aria-hidden="true"
+            />
+            <div className="smtcmp-live-panel__error-title">{error.title}</div>
+          </div>
+          <div className="smtcmp-live-panel__error-message">
+            {error.message}
+          </div>
+          {showErrorDetails && error.details && (
+            <pre className="smtcmp-chat-error-card__details">
+              {error.details}
+            </pre>
+          )}
+          <div className="smtcmp-chat-error-card__actions">
+            <div className="smtcmp-chat-error-card__action-buttons">
+              <button
+                type="button"
+                className="mod-cta smtcmp-chat-error-card__btn"
+                onClick={onReconnect}
+                disabled={isConnecting}
+              >
+                Reconnect
+              </button>
+              {error.showSettingsButton && (
+                <button
+                  type="button"
+                  className="smtcmp-chat-error-card__btn"
+                  onClick={onOpenSettings}
+                >
+                  Open Settings
+                </button>
+              )}
+              <button
+                type="button"
+                className="smtcmp-chat-error-card__btn"
+                onClick={onStop}
+              >
+                Close
+              </button>
+            </div>
+            {error.details && (
+              <button
+                type="button"
+                className="smtcmp-chat-error-card__details-toggle"
+                onClick={() => setShowErrorDetails((prev) => !prev)}
+                aria-expanded={showErrorDetails}
+              >
+                <span>Details</span>
+                {showErrorDetails ? (
+                  <ChevronUp size={13} />
+                ) : (
+                  <ChevronDown size={13} />
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {captions.length > 0 && (
         <div className="smtcmp-live-panel__captions" ref={captionsRef}>

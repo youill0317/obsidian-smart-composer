@@ -37,6 +37,11 @@ import {
 } from '../../types/mentionable'
 import { applyChangesToFile } from '../../utils/chat/apply'
 import {
+  NormalizedChatError,
+  normalizeChatError,
+  openSmartComposerSettings,
+} from '../../utils/chat/chat-error'
+import {
   getMentionableKey,
   serializeMentionable,
 } from '../../utils/chat/mentionable'
@@ -55,14 +60,23 @@ import { TemplateSectionModal } from '../modals/TemplateSectionModal'
 import AssistantToolMessageGroupItem from './AssistantToolMessageGroupItem'
 import ChatUserInput, { ChatUserInputRef } from './chat-input/ChatUserInput'
 import { editorStateToPlainText } from './chat-input/utils/editor-state-to-plain-text'
+import { ChatErrorCard } from './ChatErrorCard'
 import { ChatListDropdown } from './ChatListDropdown'
 import { LiveVoicePanel } from './LiveVoicePanel'
 import QueryProgress, { QueryProgressState } from './QueryProgress'
 import { ToolCallUpdateHandler } from './ToolMessage'
 import { useAutoScroll } from './useAutoScroll'
-import { useChatStreamManager } from './useChatStreamManager'
+import {
+  SubmitChatVariables,
+  useChatStreamManager,
+} from './useChatStreamManager'
 import { useLiveVoice } from './useLiveVoice'
 import UserMessageItem from './UserMessageItem'
+
+type ActiveChatError = {
+  error: NormalizedChatError
+  onRetry: () => void
+}
 
 const notifySaveError = (error: unknown) => {
   new Notice('Failed to save chat history')
@@ -142,6 +156,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const [queryProgress, setQueryProgress] = useState<QueryProgressState>({
     type: 'idle',
   })
+  const [chatError, setChatError] = useState<ActiveChatError | null>(null)
+  const [isCompiling, setIsCompiling] = useState(false)
+  const submitChatMutateRef = useRef<
+    ((variables: SubmitChatVariables) => void) | null
+  >(null)
   // The state React last rendered can lag behind these two.
   const latestChatMessagesRef = useRef(chatMessages)
   const currentConversationIdRef = useRef(currentConversationId)
@@ -180,7 +199,17 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     latestChatMessagesRef,
     autoScrollToBottom,
     promptGenerator,
+    onError: (error, variables) => {
+      setChatError({
+        error: normalizeChatError(error, { context: 'stream' }),
+        onRetry: () => {
+          setChatError(null)
+          submitChatMutateRef.current?.(variables)
+        },
+      })
+    },
   })
+  submitChatMutateRef.current = submitChatMutation.mutate
 
   const liveVoice = useLiveVoice({
     conversationId: currentConversationId,
@@ -259,6 +288,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       const newInputMessage = getNewInputMessage(app)
       setInputMessage(newInputMessage)
       setFocusedMessageId(newInputMessage.id)
+      setChatError(null)
+      setIsCompiling(false)
       setQueryProgress({
         type: 'idle',
       })
@@ -297,6 +328,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     }
     setInputMessage(newInputMessage)
     setFocusedMessageId(newInputMessage.id)
+    setChatError(null)
+    setIsCompiling(false)
     setQueryProgress({
       type: 'idle',
     })
@@ -306,10 +339,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const handleUserMessageSubmit = async (
     message: ChatUserMessage,
     useVaultSearch?: boolean,
+    options?: { fromComposer?: boolean },
   ) => {
     if (conversationLoadRef.current) return
+    setChatError(null)
     endLiveVoice()
     const requestGeneration = abortActiveStreams({ withdrawApprovals: true })
+    setIsCompiling(true)
     setQueryProgress({
       type: 'idle',
     })
@@ -323,50 +359,92 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       forceScrollToBottom()
     })
 
-    const messagesToSend = latestChatMessagesRef.current
-    const compiledMessages = await Promise.all(
-      messagesToSend.map(async (chatMessage) => {
-        if (chatMessage.role !== 'user') return chatMessage
-        if (chatMessage.id === message.id) {
-          return {
-            ...chatMessage,
-            ...(await promptGenerator.compileUserMessage({
-              message: chatMessage,
-              previousMessages: messagesToSend.slice(0, -1),
-              useVaultSearch,
-              onQueryProgressChange: (state) => {
-                if (isRequestCurrent(requestGeneration)) {
-                  setQueryProgress(state)
-                }
-              },
-            })),
+    try {
+      const messagesToSend = latestChatMessagesRef.current
+      const compiledMessages = await Promise.all(
+        messagesToSend.map(async (chatMessage) => {
+          if (chatMessage.role !== 'user') return chatMessage
+          if (chatMessage.id === message.id) {
+            return {
+              ...chatMessage,
+              ...(await promptGenerator.compileUserMessage({
+                message: chatMessage,
+                previousMessages: messagesToSend.slice(0, -1),
+                useVaultSearch,
+                onQueryProgressChange: (state) => {
+                  if (isRequestCurrent(requestGeneration)) {
+                    setQueryProgress(state)
+                  }
+                },
+              })),
+            }
           }
-        }
-        if (!chatMessage.promptContent) {
-          // Ensure all user messages have prompt content
-          // This is a fallback for cases where compilation was missed earlier in the process
-          const { promptContent, similaritySearchResults } =
-            await promptGenerator.compileUserMessagePrompt({
-              message: chatMessage,
-            })
-          return { ...chatMessage, promptContent, similaritySearchResults }
-        }
-        return chatMessage
-      }),
-    )
+          if (!chatMessage.promptContent) {
+            // Ensure all user messages have prompt content
+            // This is a fallback for cases where compilation was missed earlier in the process
+            const { promptContent, similaritySearchResults } =
+              await promptGenerator.compileUserMessagePrompt({
+                message: chatMessage,
+              })
+            return { ...chatMessage, promptContent, similaritySearchResults }
+          }
+          return chatMessage
+        }),
+      )
 
-    // Live voice, a new submission or a conversation switch took over.
-    if (!isRequestCurrent(requestGeneration)) return
+      // Live voice, a new submission or a conversation switch took over.
+      if (!isRequestCurrent(requestGeneration)) return
 
-    const { chatMessages, requestMessages } = mergeCompiledMessages(
-      latestChatMessagesRef.current,
-      compiledMessages,
+      if (options?.fromComposer) {
+        setInputMessage((prev) =>
+          prev.id === message.id ? getNewInputMessage(app) : prev,
+        )
+      }
+
+      const { chatMessages, requestMessages } = mergeCompiledMessages(
+        latestChatMessagesRef.current,
+        compiledMessages,
+      )
+      updateChatMessages(() => chatMessages)
+      submitChatMutation.mutate({
+        chatMessages: requestMessages,
+        conversationId: currentConversationIdRef.current,
+      })
+    } catch (error) {
+      if (!isRequestCurrent(requestGeneration)) return
+      console.error('Failed to submit user message', error)
+      setQueryProgress({
+        type: 'idle',
+      })
+      setChatError({
+        error: normalizeChatError(error, {
+          context: 'compile',
+          useVaultSearch,
+        }),
+        onRetry: () => {
+          void handleUserMessageSubmit(message, useVaultSearch, options)
+        },
+      })
+      requestAnimationFrame(() => {
+        autoScrollToBottom()
+      })
+    } finally {
+      if (isRequestCurrent(requestGeneration)) {
+        setIsCompiling(false)
+      }
+    }
+  }
+
+  const handleRegenerate = (userMessage: ChatUserMessage) => {
+    if (isCompiling || submitChatMutation.isPending) return
+    const { liveVoice: _, ...messageToRegenerate } = userMessage
+    void handleUserMessageSubmit(
+      {
+        ...messageToRegenerate,
+        promptContent: null,
+      },
+      userMessage.similaritySearchResults !== undefined,
     )
-    updateChatMessages(() => chatMessages)
-    submitChatMutation.mutate({
-      chatMessages: requestMessages,
-      conversationId: currentConversationIdRef.current,
-    })
   }
 
   const applyMutation = useMutation({
@@ -504,6 +582,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   const handleContinueResponse = useCallback(() => {
     if (!lastRequestMessage) return
+    setChatError(null)
     submitChatMutation.mutate({
       chatMessages: chatMessages.slice(
         0,
@@ -722,7 +801,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                 }}
                 onSubmit={(content, useVaultSearch) => {
                   if (editorStateToPlainText(content).trim() === '') return
-                  handleUserMessageSubmit(
+                  void handleUserMessageSubmit(
                     {
                       role: 'user',
                       content: content,
@@ -748,32 +827,61 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                 }}
               />
             ) : (
-              <AssistantToolMessageGroupItem
-                key={messageOrGroup.at(0)?.id}
-                messages={messageOrGroup}
-                contextMessages={groupedChatMessages
-                  .slice(0, index + 1)
-                  .flatMap((messageOrGroup): ChatMessage[] =>
-                    !Array.isArray(messageOrGroup)
-                      ? [messageOrGroup]
-                      : messageOrGroup,
-                  )}
-                conversationId={currentConversationId}
-                isApplying={applyMutation.isPending}
-                onApply={handleApply}
-                onToolCallUpdate={handleToolCallUpdate}
-                streamStartedAt={
-                  submitChatMutation.isPending &&
-                  messageOrGroup.some(
-                    (message) => message === lastRequestMessage,
-                  )
-                    ? submitChatMutation.submittedAt
-                    : undefined
+              (() => {
+                let precedingUserMessage: ChatUserMessage | undefined
+                for (let i = index - 1; i >= 0; i--) {
+                  const candidate = groupedChatMessages[i]
+                  if (!Array.isArray(candidate)) {
+                    precedingUserMessage = candidate
+                    break
+                  }
                 }
-              />
+                return (
+                  <AssistantToolMessageGroupItem
+                    key={messageOrGroup.at(0)?.id}
+                    messages={messageOrGroup}
+                    contextMessages={groupedChatMessages
+                      .slice(0, index + 1)
+                      .flatMap((messageOrGroup): ChatMessage[] =>
+                        !Array.isArray(messageOrGroup)
+                          ? [messageOrGroup]
+                          : messageOrGroup,
+                      )}
+                    conversationId={currentConversationId}
+                    isApplying={applyMutation.isPending}
+                    onApply={handleApply}
+                    onToolCallUpdate={handleToolCallUpdate}
+                    onRegenerate={
+                      precedingUserMessage
+                        ? () => handleRegenerate(precedingUserMessage)
+                        : undefined
+                    }
+                    isRegeneratingDisabled={
+                      isCompiling || submitChatMutation.isPending
+                    }
+                    streamStartedAt={
+                      submitChatMutation.isPending &&
+                      messageOrGroup.some(
+                        (message) => message === lastRequestMessage,
+                      )
+                        ? submitChatMutation.submittedAt
+                        : undefined
+                    }
+                  />
+                )
+              })()
             ),
           )}
           <QueryProgress state={queryProgress} />
+          {chatError && (
+            <ChatErrorCard
+              error={chatError.error}
+              onRetry={chatError.onRetry}
+              onDismiss={() => setChatError(null)}
+              onOpenSettings={() => openSmartComposerSettings(app)}
+              isRetrying={isCompiling || submitChatMutation.isPending}
+            />
+          )}
           {showContinueResponseButton && (
             <div className="smtcmp-continue-response-button-container">
               <button
@@ -806,8 +914,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         onSubmit={(content, useVaultSearch) => {
           if (editorStateToPlainText(content).trim() === '') return
           if (conversationLoadRef.current) return
-          handleUserMessageSubmit({ ...inputMessage, content }, useVaultSearch)
-          setInputMessage(getNewInputMessage(app))
+          void handleUserMessageSubmit(
+            { ...inputMessage, content },
+            useVaultSearch,
+            { fromComposer: true },
+          )
         }}
         onFocus={() => {
           setFocusedMessageId(inputMessage.id)

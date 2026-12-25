@@ -37,9 +37,10 @@ type UseChatStreamManagerParams = {
   latestChatMessagesRef: MutableRefObject<ChatMessage[]>
   autoScrollToBottom: () => void
   promptGenerator: PromptGenerator
+  onError?: (error: Error, variables: SubmitChatVariables) => void
 }
 
-type SubmitChatVariables = {
+export type SubmitChatVariables = {
   chatMessages: ChatMessage[]
   conversationId: string
 }
@@ -68,6 +69,7 @@ export function useChatStreamManager({
   latestChatMessagesRef,
   autoScrollToBottom,
   promptGenerator,
+  onError,
 }: UseChatStreamManagerParams): UseChatStreamManager {
   const app = useApp()
   const { settings, setSettings } = useSettings()
@@ -262,8 +264,11 @@ export function useChatStreamManager({
           messages = continuation
         }
       } catch (error) {
-        // Ignore AbortError
-        if (error instanceof Error && error.name === 'AbortError') {
+        // Ignore AbortError or errors from superseded requests
+        if (
+          (error instanceof Error && error.name === 'AbortError') ||
+          !isRequestCurrent(requestGeneration)
+        ) {
           return []
         }
         throw error
@@ -277,7 +282,12 @@ export function useChatStreamManager({
           )
       }
     },
-    onError: (error) => {
+    onError: (error, variables) => {
+      console.error('Failed to generate response', error)
+      if (onError) {
+        onError(error, variables)
+        return
+      }
       if (
         error instanceof LLMAPIKeyNotSetException ||
         error instanceof LLMAPIKeyInvalidException ||
@@ -288,7 +298,6 @@ export function useChatStreamManager({
         }).open()
       } else {
         new Notice(error.message)
-        console.error('Failed to generate response', error)
       }
     },
   })

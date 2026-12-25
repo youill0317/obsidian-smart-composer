@@ -971,28 +971,12 @@ button.smtcmp-chat-input-model-select {
   display: flex;
   align-items: center;
   justify-content: end;
+  gap: var(--size-2-1);
 
-  /* button {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: 20px;
-    width: 20px;
-    padding: 0;
-    background-color: transparent;
-    border-color: transparent;
-    box-shadow: none;
-    color: var(--text-faint);
-    cursor: pointer;
-
-    &:hover {
-      background-color: var(--background-modifier-hover);
-    }
+  button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
-
-  .smtcmp-assistant-message-actions-icon--copied {
-    color: var(--text-muted);
-  } */
 }
 
 .smtcmp-popover-content {
@@ -2143,6 +2127,10 @@ button.smtcmp-voice-note__btn--stop:hover {
   background: var(--text-warning);
 }
 
+.smtcmp-live-dot--error {
+  background: var(--text-error);
+}
+
 @keyframes smtcmp-live-pulse {
   0%,
   100% {
@@ -2189,4 +2177,150 @@ button.clickable-icon.smtcmp-live-panel__btn--end {
 .smtcmp-live-panel__caption-role {
   font-weight: var(--font-semibold);
   color: var(--text-muted);
+}
+
+/* Inline chat error card & live voice error banner */
+.smtcmp-chat-error-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  padding: var(--size-4-3);
+  margin: var(--size-4-1) 0;
+  border-radius: var(--radius-m);
+  border: var(--border-width) solid rgba(var(--color-red-rgb), 0.38);
+  background-color: rgba(var(--color-red-rgb), 0.12);
+  color: var(--text-normal);
+}
+
+button.clickable-icon.smtcmp-chat-error-card__dismiss {
+  position: absolute;
+  top: var(--size-4-2);
+  right: var(--size-4-2);
+  color: var(--text-muted);
+}
+
+button.clickable-icon.smtcmp-chat-error-card__dismiss:hover {
+  color: var(--text-normal);
+}
+
+.smtcmp-chat-error-card__header {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding-right: var(--size-4-6);
+}
+
+.smtcmp-chat-error-card__icon {
+  color: var(--text-error);
+  flex-shrink: 0;
+}
+
+.smtcmp-chat-error-card__title {
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+  line-height: 1.35;
+}
+
+.smtcmp-chat-error-card__message {
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+  line-height: 1.45;
+  opacity: 0.9;
+}
+
+.smtcmp-chat-error-card__details {
+  margin: 0;
+  padding: var(--size-4-2);
+  border-top: var(--border-width) solid rgba(var(--color-red-rgb), 0.25);
+  border-radius: var(--radius-s);
+  background-color: var(--background-primary);
+  color: var(--text-muted);
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.smtcmp-chat-error-card__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+  flex-wrap: wrap;
+  padding-top: var(--size-2-1);
+}
+
+.smtcmp-chat-error-card__action-buttons {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  flex-wrap: wrap;
+}
+
+button.smtcmp-chat-error-card__btn {
+  height: auto;
+  padding: var(--size-2-2) var(--size-4-3);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-medium);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+button.smtcmp-chat-error-card__btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+button.smtcmp-chat-error-card__details-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-1);
+  height: auto;
+  padding: var(--size-2-1) var(--size-2-2);
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+button.smtcmp-chat-error-card__details-toggle:hover {
+  background: rgba(var(--color-red-rgb), 0.14);
+  box-shadow: none;
+  color: var(--text-normal);
+}
+
+.smtcmp-live-panel__error {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  padding: var(--size-4-2) var(--size-4-3);
+  border-radius: var(--radius-s);
+  border: var(--border-width) solid rgba(var(--color-red-rgb), 0.35);
+  background-color: rgba(var(--color-red-rgb), 0.1);
+}
+
+.smtcmp-live-panel__error-header {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.smtcmp-live-panel__error-title {
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+}
+
+.smtcmp-live-panel__error-message {
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+  line-height: 1.4;
+  opacity: 0.9;
 }
