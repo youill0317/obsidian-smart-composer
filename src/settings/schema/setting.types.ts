@@ -114,16 +114,20 @@ export const smartComposerSettingsSchema = z.object({
   // Chat options
   chatOptions: z
     .object({
-      includeCurrentFileContent: z.boolean(),
-      enableTools: z.boolean(),
-      maxAutoIterations: z.number(),
+      includeCurrentFileContent: z.boolean().catch(true),
+      enableTools: z.boolean().catch(true),
+      maxAutoIterations: z.number().catch(1),
       enableSelectionToolbar: z.boolean().catch(true),
+      exportFolder: z.string().catch(''),
+      includeThinkingInExport: z.boolean().catch(false),
     })
     .catch({
       includeCurrentFileContent: true,
       enableTools: true,
       maxAutoIterations: 1,
       enableSelectionToolbar: true,
+      exportFolder: '',
+      includeThinkingInExport: false,
     }),
 
   // Document OCR options

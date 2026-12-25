@@ -80,3 +80,47 @@ it('does not recreate a deleted chat on a late save', async () => {
 
   expect(files.size).toBe(0)
 })
+
+it('preserves v1 filenames for legacy chats and round-trips pinned/archived flags', async () => {
+  const { app, files } = createMemoryApp()
+  const legacyId = '11111111-1111-1111-1111-111111111111'
+  const legacyPath = `.smtcmp_json_db/chats/v1_Legacy%20Chat_1000_${legacyId}.json`
+  files.set(
+    legacyPath,
+    JSON.stringify({
+      id: legacyId,
+      title: 'Legacy Chat',
+      messages: [],
+      createdAt: 1000,
+      updatedAt: 1000,
+      schemaVersion: 1,
+    }),
+  )
+
+  const manager = new ChatManager(app)
+  const newer = await manager.createChat({ title: 'Newer Chat' })
+
+  const initialList = await manager.listChats()
+  expect(initialList.map((c) => c.id)).toEqual([newer.id, legacyId])
+  expect(initialList[1].pinned).toBeUndefined()
+  expect(initialList[1].archived).toBeUndefined()
+
+  await manager.updateChat(legacyId, { pinned: true })
+  const pinnedList = await manager.listChats()
+  expect(pinnedList.map((c) => c.id)).toEqual([legacyId, newer.id])
+  expect(pinnedList[0]).toMatchObject({
+    id: legacyId,
+    pinned: true,
+    updatedAt: 1000,
+  })
+  expect(files.size).toBe(2)
+
+  await manager.updateChat(legacyId, { archived: true })
+  const archivedList = await manager.listChats()
+  expect(archivedList[0]).toMatchObject({
+    id: legacyId,
+    pinned: true,
+    archived: true,
+  })
+  expect((await manager.findById(legacyId))?.archived).toBe(true)
+})

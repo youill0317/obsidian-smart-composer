@@ -19,6 +19,7 @@ export type AssistantToolMessageGroupItemProps = {
   contextMessages: ChatMessage[]
   conversationId: string
   applyingBlockId: string | null
+  applyCharsReceived?: number
   onApply: (request: ApplyBlockRequest) => void
   onCancelApply: () => void
   onToolCallUpdate: ToolCallUpdateHandler
@@ -37,6 +38,7 @@ export default function AssistantToolMessageGroupItem({
   contextMessages,
   conversationId,
   applyingBlockId,
+  applyCharsReceived,
   onApply,
   onCancelApply,
   onToolCallUpdate,
@@ -110,6 +112,11 @@ export default function AssistantToolMessageGroupItem({
                 handleApply={onApply}
                 onCancelApply={onCancelApply}
                 applyingBlockId={applyingBlockId}
+                applyCharsReceived={
+                  applyingBlockId?.startsWith(`${message.id}:`)
+                    ? applyCharsReceived
+                    : undefined
+                }
               />
             </div>
           )

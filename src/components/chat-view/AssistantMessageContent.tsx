@@ -26,6 +26,7 @@ export default function AssistantMessageContent({
   handleApply,
   onCancelApply,
   applyingBlockId,
+  applyCharsReceived,
 }: {
   messageId: string
   content: ChatAssistantMessage['content']
@@ -33,6 +34,7 @@ export default function AssistantMessageContent({
   handleApply: (request: ApplyBlockRequest) => void
   onCancelApply: () => void
   applyingBlockId: string | null
+  applyCharsReceived?: number
 }) {
   const onApply = useCallback(
     (blockId: string, blockToApply: string, filename?: string) => {
@@ -52,6 +54,7 @@ export default function AssistantMessageContent({
       onApply={onApply}
       onCancelApply={onCancelApply}
       applyingBlockId={applyingBlockId}
+      applyCharsReceived={applyCharsReceived}
     >
       {content}
     </AssistantTextRenderer>
@@ -63,6 +66,7 @@ const AssistantTextRenderer = React.memo(function AssistantTextRenderer({
   onApply,
   onCancelApply,
   applyingBlockId,
+  applyCharsReceived,
   children,
 }: {
   messageId: string
@@ -70,6 +74,7 @@ const AssistantTextRenderer = React.memo(function AssistantTextRenderer({
   onCancelApply: () => void
   children: string
   applyingBlockId: string | null
+  applyCharsReceived?: number
 }) {
   const blocks: ParsedTagContent[] = useMemo(
     () => parseTagContents(children),
@@ -103,6 +108,9 @@ const AssistantTextRenderer = React.memo(function AssistantTextRenderer({
                 }
                 onCancelApply={onCancelApply}
                 isApplying={applyingBlockId === blockId}
+                applyCharsReceived={
+                  applyingBlockId === blockId ? applyCharsReceived : undefined
+                }
                 language={block.language}
                 filename={block.filename}
               >

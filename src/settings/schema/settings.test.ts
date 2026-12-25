@@ -76,5 +76,7 @@ it('defaults enableSelectionToolbar to true without resetting existing chatOptio
     enableTools: false,
     maxAutoIterations: 3,
     enableSelectionToolbar: true,
+    exportFolder: '',
+    includeThinkingInExport: false,
   })
 })
