@@ -34,7 +34,7 @@ import {
   EmbeddingSearchResult,
   ModelVectorIndex,
   VectorStore,
-  isInScope,
+  createScopeMatcher,
 } from './VectorStore'
 
 type ContentChunk = {
@@ -631,13 +631,14 @@ export class VectorManager {
     reindexAll?: boolean
     scope?: { files: string[]; folders: string[] }
   }): Promise<TFile[]> {
+    const matchesScope = createScopeMatcher(scope)
     let filesToIndex = this.app.vault
       .getMarkdownFiles()
       .filter((file) =>
         matchesIndexPatterns(file.path, { excludePatterns, includePatterns }),
       )
       // Same scope semantics as the similarity search.
-      .filter((file) => isInScope(file.path, scope))
+      .filter((file) => matchesScope(file.path))
 
     if (reindexAll) {
       return filesToIndex
