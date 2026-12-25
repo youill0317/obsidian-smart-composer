@@ -81,14 +81,4 @@ export class PerplexityProvider extends BaseLLMProvider<
 
     return this.adapter.streamResponse(this.client, formattedRequest, options)
   }
-
-  async getEmbedding(
-    _model: string,
-    _text: string,
-    _options?: { dimensions?: number },
-  ): Promise<number[]> {
-    throw new Error(
-      `Provider ${this.provider.id} does not support embeddings. Please use a different provider.`,
-    )
-  }
 }
