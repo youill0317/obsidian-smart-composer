@@ -1,7 +1,7 @@
 import * as dns from 'dns'
 import { EventEmitter } from 'events'
-import http from 'http'
-import https from 'https'
+import * as http from 'http'
+import * as https from 'https'
 import type { AddressInfo } from 'net'
 
 import { Platform } from 'obsidian'
