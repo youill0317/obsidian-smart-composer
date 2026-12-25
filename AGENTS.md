@@ -20,7 +20,7 @@ Node 버전은 `.nvmrc`(20.13)를 따른다.
 npm run dev          # esbuild watch 빌드 (main.js, inline sourcemap)
 npm run build        # tsc 타입 검사 후 production 번들
 npm run type:check
-npm run lint:check   # prettier --check + eslint
+npm run lint:check   # prettier --check + eslint (--max-warnings=0)
 npm run lint:fix
 npm test             # jest
 npx jest src/utils/chat/parse-tag-content.test.ts   # 단일 파일
