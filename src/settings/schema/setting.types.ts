@@ -22,6 +22,7 @@ const ragOptionsSchema = z.object({
   limit: z.number().catch(10),
   excludePatterns: z.array(z.string()).catch([]),
   includePatterns: z.array(z.string()).catch([]),
+  embeddingModelManuallySelected: z.boolean().optional(),
 })
 
 export const DEFAULT_OCR_OPTIONS = {

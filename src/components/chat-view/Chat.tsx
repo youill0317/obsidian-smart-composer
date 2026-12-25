@@ -19,6 +19,7 @@ import { usePlugin } from '../../contexts/plugin-context'
 import { useRAG } from '../../contexts/rag-context'
 import { useSettings } from '../../contexts/settings-context'
 import { getChatModelClient } from '../../core/llm/manager'
+import { RAGException, classifyRAGError } from '../../core/rag/ragErrors'
 import { useChatHistory } from '../../hooks/useChatHistory'
 import {
   AssistantToolMessageGroup,
@@ -173,6 +174,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const [queryProgress, setQueryProgress] = useState<QueryProgressState>({
     type: 'idle',
   })
+  const [failedSubmission, setFailedSubmission] = useState<{
+    message: ChatUserMessage
+    useVaultSearch?: boolean
+  } | null>(null)
   const [inlineError, setInlineError] = useState<InlineChatError | null>(null)
   // The state React last rendered can lag behind these two.
   const latestChatMessagesRef = useRef(chatMessages)
@@ -338,6 +343,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       setQueryProgress({
         type: 'idle',
       })
+      setFailedSubmission(null)
       setInlineError(null)
     } catch (error) {
       new Notice('Failed to load conversation')
@@ -377,6 +383,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setQueryProgress({
       type: 'idle',
     })
+    setFailedSubmission(null)
     setInlineError(null)
   }
 
@@ -391,6 +398,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setQueryProgress({
       type: 'idle',
     })
+    setFailedSubmission(null)
     setInlineError(null)
 
     // Update the chat history to show the new user message
@@ -437,8 +445,35 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       )
     } catch (error) {
       if (!isRequestCurrent(requestGeneration)) return
-      setQueryProgress({ type: 'idle' })
       const classified = classifyError(error)
+      if (useVaultSearch || error instanceof RAGException) {
+        const activeEmbeddingModel = settings.embeddingModels.find(
+          (m) => m.id === settings.embeddingModelId,
+        )
+        diagnosticsBuffer.recordError(
+          {
+            source: 'vector',
+            category: classified.category,
+            providerType: activeEmbeddingModel?.providerType,
+            modelId: settings.embeddingModelId,
+            message:
+              error instanceof Error
+                ? error.message
+                : String(error ?? 'Unknown'),
+          },
+          collectKnownSecrets(settings),
+        )
+        const summary = classifyRAGError(error, {
+          modelId: settings.embeddingModelId,
+        })
+        setFailedSubmission({ message, useVaultSearch })
+        setQueryProgress({
+          type: 'error',
+          error: summary,
+        })
+        return
+      }
+      setQueryProgress({ type: 'idle' })
       const activeChatModel = settings.chatModels.find(
         (m) => m.id === settings.chatModelId,
       )
@@ -977,7 +1012,32 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
               />
             ),
           )}
-          <QueryProgress state={queryProgress} />
+          <QueryProgress
+            state={queryProgress}
+            onOpenSettings={() => {
+              plugin.openSettings('rag')
+            }}
+            onRetry={
+              failedSubmission
+                ? () => {
+                    void handleUserMessageSubmit(
+                      failedSubmission.message,
+                      failedSubmission.useVaultSearch,
+                    )
+                  }
+                : undefined
+            }
+            onSendWithoutVaultSearch={
+              failedSubmission?.useVaultSearch
+                ? () => {
+                    void handleUserMessageSubmit(
+                      failedSubmission.message,
+                      false,
+                    )
+                  }
+                : undefined
+            }
+          />
           {inlineError && (
             <ChatErrorCard
               kind={inlineError.kind}
