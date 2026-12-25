@@ -25,6 +25,8 @@ import {
   ToolCall,
 } from '../../types/llm/response'
 
+import { ProviderEmbeddingOptions } from './base'
+
 // prompt_tokens already includes the cached tokens. DeepSeek reports its
 // cache hits as prompt_cache_hit_tokens.
 export function mapChatCompletionUsage(
@@ -107,6 +109,21 @@ export class OpenAIMessageAdapter {
     )
 
     return this.streamResponseGenerator(stream)
+  }
+
+  async getEmbedding(
+    client: OpenAI,
+    model: string,
+    text: string,
+    options?: ProviderEmbeddingOptions,
+  ): Promise<number[]> {
+    const embedding = await client.embeddings.create({
+      model,
+      input: text,
+      encoding_format: 'float',
+      ...(options?.dimensions && { dimensions: options.dimensions }),
+    })
+    return embedding.data[0].embedding
   }
 
   private async *streamResponseGenerator(

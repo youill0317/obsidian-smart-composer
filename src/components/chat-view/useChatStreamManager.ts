@@ -11,12 +11,7 @@ import {
 import { useApp } from '../../contexts/app-context'
 import { useSettings } from '../../contexts/settings-context'
 import { useTools } from '../../contexts/tools-context'
-import {
-  LLMAPIKeyInvalidException,
-  LLMAPIKeyNotSetException,
-  LLMBaseUrlNotSetException,
-  LLMModelNotFoundException,
-} from '../../core/llm/exception'
+import { LLMModelNotFoundException } from '../../core/llm/exception'
 import { getChatModelClient } from '../../core/llm/manager'
 import { ChatMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
@@ -30,19 +25,32 @@ import {
   getToolCallExecutionId,
   getToolMessageState,
 } from '../../utils/chat/tool-calls'
+import {
+  collectKnownSecrets,
+  diagnosticsBuffer,
+} from '../../utils/diagnostics/diagnostics'
+import {
+  ClassifiedError,
+  classifyError,
+  isAuthConfigException,
+} from '../../utils/diagnostics/error-classifier'
 import { ErrorModal } from '../modals/ErrorModal'
+
+export type SubmitChatVariables = {
+  chatMessages: ChatMessage[]
+  conversationId: string
+}
 
 type UseChatStreamManagerParams = {
   setChatMessages: (updater: (messages: ChatMessage[]) => ChatMessage[]) => void
   latestChatMessagesRef: MutableRefObject<ChatMessage[]>
   autoScrollToBottom: () => void
   promptGenerator: PromptGenerator
-  onError?: (error: Error, variables: SubmitChatVariables) => void
-}
-
-export type SubmitChatVariables = {
-  chatMessages: ChatMessage[]
-  conversationId: string
+  onStreamError?: (
+    error: Error,
+    classified: ClassifiedError,
+    variables: SubmitChatVariables,
+  ) => void
 }
 
 type AbortOptions = {
@@ -69,7 +77,7 @@ export function useChatStreamManager({
   latestChatMessagesRef,
   autoScrollToBottom,
   promptGenerator,
-  onError,
+  onStreamError,
 }: UseChatStreamManagerParams): UseChatStreamManager {
   const app = useApp()
   const { settings, setSettings } = useSettings()
@@ -283,19 +291,34 @@ export function useChatStreamManager({
       }
     },
     onError: (error, variables) => {
+      const classified = classifyError(error)
+      diagnosticsBuffer.recordError(
+        {
+          source: 'chat',
+          category: classified.category,
+          providerType: model.providerType,
+          modelId: model.id,
+          message: error.message,
+        },
+        collectKnownSecrets(settings),
+      )
       console.error('Failed to generate response', error)
-      if (onError) {
-        onError(error, variables)
+      if (onStreamError) {
+        onStreamError(error, classified, variables)
         return
       }
-      if (
-        error instanceof LLMAPIKeyNotSetException ||
-        error instanceof LLMAPIKeyInvalidException ||
-        error instanceof LLMBaseUrlNotSetException
-      ) {
-        new ErrorModal(app, 'Error', error.message, error.rawError?.message, {
-          showSettingsButton: true,
-        }).open()
+      if (isAuthConfigException(error)) {
+        new ErrorModal(
+          app,
+          'Error',
+          error.message,
+          'rawError' in error && error.rawError instanceof Error
+            ? error.rawError.message
+            : undefined,
+          {
+            showSettingsButton: true,
+          },
+        ).open()
       } else {
         new Notice(error.message)
       }

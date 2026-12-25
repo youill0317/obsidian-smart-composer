@@ -1,5 +1,4 @@
 import clsx from 'clsx'
-import { Eye, EyeOff, X } from 'lucide-react'
 import { PropsWithChildren, useCallback } from 'react'
 
 import { useSettings } from '../../../contexts/settings-context'
@@ -14,34 +13,34 @@ import {
   MentionableVault,
 } from '../../../types/mentionable'
 
+import { ComposerBadge, ComposerBadgeVisibilityToggle } from './ComposerBadge'
 import { getMentionableIcon } from './utils/get-metionable-icon'
 
 function BadgeBase({
   children,
   onDelete,
+  deleteAriaLabel,
   onClick,
   isFocused,
+  visibilityToggle,
 }: PropsWithChildren<{
   onDelete: () => void
+  deleteAriaLabel: string
   onClick: () => void
   isFocused: boolean
+  visibilityToggle?: ComposerBadgeVisibilityToggle
 }>) {
   return (
-    <div
-      className={`smtcmp-chat-user-input-file-badge ${isFocused ? 'smtcmp-chat-user-input-file-badge-focused' : ''}`}
+    <ComposerBadge
       onClick={onClick}
+      primaryAriaPressed={isFocused}
+      isFocused={isFocused}
+      visibilityToggle={visibilityToggle}
+      onDelete={onDelete}
+      deleteAriaLabel={deleteAriaLabel}
     >
       {children}
-      <div
-        className="smtcmp-chat-user-input-file-badge-delete"
-        onClick={(evt) => {
-          evt.stopPropagation()
-          onDelete()
-        }}
-      >
-        <X size={12} />
-      </div>
-    </div>
+    </ComposerBadge>
   )
 }
 
@@ -58,16 +57,22 @@ function FileBadge({
 }) {
   const Icon = getMentionableIcon(mentionable)
   return (
-    <BadgeBase onDelete={onDelete} onClick={onClick} isFocused={isFocused}>
-      <div className="smtcmp-chat-user-input-file-badge-name">
+    <BadgeBase
+      onDelete={onDelete}
+      deleteAriaLabel={`Remove ${mentionable.file.name}`}
+      onClick={onClick}
+      isFocused={isFocused}
+    >
+      <span className="smtcmp-chat-user-input-file-badge-name">
         {Icon && (
           <Icon
             size={12}
             className="smtcmp-chat-user-input-file-badge-name-icon"
+            aria-hidden="true"
           />
         )}
         <span>{mentionable.file.name}</span>
-      </div>
+      </span>
     </BadgeBase>
   )
 }
@@ -85,16 +90,22 @@ function FolderBadge({
 }) {
   const Icon = getMentionableIcon(mentionable)
   return (
-    <BadgeBase onDelete={onDelete} onClick={onClick} isFocused={isFocused}>
-      <div className="smtcmp-chat-user-input-file-badge-name">
+    <BadgeBase
+      onDelete={onDelete}
+      deleteAriaLabel={`Remove ${mentionable.folder.name}`}
+      onClick={onClick}
+      isFocused={isFocused}
+    >
+      <span className="smtcmp-chat-user-input-file-badge-name">
         {Icon && (
           <Icon
             size={12}
             className="smtcmp-chat-user-input-file-badge-name-icon"
+            aria-hidden="true"
           />
         )}
         <span>{mentionable.folder.name}</span>
-      </div>
+      </span>
     </BadgeBase>
   )
 }
@@ -113,16 +124,22 @@ function VaultBadge({
 }) {
   const Icon = getMentionableIcon(mentionable)
   return (
-    <BadgeBase onDelete={onDelete} onClick={onClick} isFocused={isFocused}>
-      <div className="smtcmp-chat-user-input-file-badge-name">
+    <BadgeBase
+      onDelete={onDelete}
+      deleteAriaLabel="Remove Vault"
+      onClick={onClick}
+      isFocused={isFocused}
+    >
+      <span className="smtcmp-chat-user-input-file-badge-name">
         {Icon && (
           <Icon
             size={12}
             className="smtcmp-chat-user-input-file-badge-name-icon"
+            aria-hidden="true"
           />
         )}
         <span>Vault</span>
-      </div>
+      </span>
     </BadgeBase>
   )
 }
@@ -140,29 +157,36 @@ function CurrentFileBadge({
 }) {
   const { settings, setSettings } = useSettings()
 
-  const handleCurrentFileToggle = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      e.stopPropagation()
-      setSettings((current) => ({
-        ...current,
-        chatOptions: {
-          ...current.chatOptions,
-          includeCurrentFileContent:
-            !current.chatOptions.includeCurrentFileContent,
-        },
-      }))
-    },
-    [setSettings],
-  )
+  const handleCurrentFileToggle = useCallback(() => {
+    setSettings((current) => ({
+      ...current,
+      chatOptions: {
+        ...current.chatOptions,
+        includeCurrentFileContent:
+          !current.chatOptions.includeCurrentFileContent,
+      },
+    }))
+  }, [setSettings])
 
   const Icon = getMentionableIcon(mentionable)
   return mentionable.file ? (
-    <BadgeBase onDelete={onDelete} onClick={onClick} isFocused={isFocused}>
-      <div className="smtcmp-chat-user-input-file-badge-name">
+    <BadgeBase
+      onDelete={onDelete}
+      deleteAriaLabel={`Remove ${mentionable.file.name} (Current File)`}
+      onClick={onClick}
+      isFocused={isFocused}
+      visibilityToggle={{
+        isVisible: settings.chatOptions.includeCurrentFileContent,
+        onToggle: handleCurrentFileToggle,
+        ariaLabel: `Include current file ${mentionable.file.name}`,
+      }}
+    >
+      <span className="smtcmp-chat-user-input-file-badge-name">
         {Icon && (
           <Icon
             size={12}
             className="smtcmp-chat-user-input-file-badge-name-icon"
+            aria-hidden="true"
           />
         )}
         <span
@@ -173,8 +197,8 @@ function CurrentFileBadge({
         >
           {mentionable.file.name}
         </span>
-      </div>
-      <div
+      </span>
+      <span
         className={clsx(
           'smtcmp-chat-user-input-file-badge-name-suffix',
           !settings.chatOptions.includeCurrentFileContent &&
@@ -182,17 +206,7 @@ function CurrentFileBadge({
         )}
       >
         {' (Current File)'}
-      </div>
-      <div
-        className="smtcmp-chat-user-input-file-badge-eye"
-        onClick={handleCurrentFileToggle}
-      >
-        {settings.chatOptions.includeCurrentFileContent ? (
-          <Eye size={12} />
-        ) : (
-          <EyeOff size={12} />
-        )}
-      </div>
+      </span>
     </BadgeBase>
   ) : null
 }
@@ -210,19 +224,25 @@ function BlockBadge({
 }) {
   const Icon = getMentionableIcon(mentionable)
   return (
-    <BadgeBase onDelete={onDelete} onClick={onClick} isFocused={isFocused}>
-      <div className="smtcmp-chat-user-input-file-badge-name">
+    <BadgeBase
+      onDelete={onDelete}
+      deleteAriaLabel={`Remove ${mentionable.file.name} (${mentionable.startLine}:${mentionable.endLine})`}
+      onClick={onClick}
+      isFocused={isFocused}
+    >
+      <span className="smtcmp-chat-user-input-file-badge-name">
         {Icon && (
           <Icon
             size={12}
             className="smtcmp-chat-user-input-file-badge-name-icon"
+            aria-hidden="true"
           />
         )}
         <span>{mentionable.file.name}</span>
-      </div>
-      <div className="smtcmp-chat-user-input-file-badge-name-suffix">
+      </span>
+      <span className="smtcmp-chat-user-input-file-badge-name-suffix">
         {` (${mentionable.startLine}:${mentionable.endLine})`}
-      </div>
+      </span>
     </BadgeBase>
   )
 }
@@ -240,16 +260,22 @@ function UrlBadge({
 }) {
   const Icon = getMentionableIcon(mentionable)
   return (
-    <BadgeBase onDelete={onDelete} onClick={onClick} isFocused={isFocused}>
-      <div className="smtcmp-chat-user-input-file-badge-name">
+    <BadgeBase
+      onDelete={onDelete}
+      deleteAriaLabel={`Remove ${mentionable.url}`}
+      onClick={onClick}
+      isFocused={isFocused}
+    >
+      <span className="smtcmp-chat-user-input-file-badge-name">
         {Icon && (
           <Icon
             size={12}
             className="smtcmp-chat-user-input-file-badge-name-icon"
+            aria-hidden="true"
           />
         )}
         <span>{mentionable.url}</span>
-      </div>
+      </span>
     </BadgeBase>
   )
 }
@@ -267,16 +293,22 @@ function ImageBadge({
 }) {
   const Icon = getMentionableIcon(mentionable)
   return (
-    <BadgeBase onDelete={onDelete} onClick={onClick} isFocused={isFocused}>
-      <div className="smtcmp-chat-user-input-file-badge-name">
+    <BadgeBase
+      onDelete={onDelete}
+      deleteAriaLabel={`Remove ${mentionable.name}`}
+      onClick={onClick}
+      isFocused={isFocused}
+    >
+      <span className="smtcmp-chat-user-input-file-badge-name">
         {Icon && (
           <Icon
             size={12}
             className="smtcmp-chat-user-input-file-badge-name-icon"
+            aria-hidden="true"
           />
         )}
         <span>{mentionable.name}</span>
-      </div>
+      </span>
     </BadgeBase>
   )
 }

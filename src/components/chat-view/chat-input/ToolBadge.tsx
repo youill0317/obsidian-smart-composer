@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { Eye, EyeOff, Wrench } from 'lucide-react'
+import { Wrench } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 
 import { useApp } from '../../../contexts/app-context'
@@ -7,6 +7,8 @@ import { usePlugin } from '../../../contexts/plugin-context'
 import { useSettings } from '../../../contexts/settings-context'
 import { useTools } from '../../../contexts/tools-context'
 import { McpSectionModal } from '../../modals/McpSectionModal'
+
+import { ComposerBadge } from './ComposerBadge'
 
 export default function ToolBadge() {
   const plugin = usePlugin()
@@ -20,19 +22,15 @@ export default function ToolBadge() {
     new McpSectionModal(app, plugin).open()
   }, [plugin, app])
 
-  const handleToolToggle = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      e.stopPropagation()
-      setSettings((current) => ({
-        ...current,
-        chatOptions: {
-          ...current.chatOptions,
-          enableTools: !current.chatOptions.enableTools,
-        },
-      }))
-    },
-    [setSettings],
-  )
+  const handleToolToggle = useCallback(() => {
+    setSettings((current) => ({
+      ...current,
+      chatOptions: {
+        ...current.chatOptions,
+        enableTools: !current.chatOptions.enableTools,
+      },
+    }))
+  }, [setSettings])
 
   useEffect(() => {
     let cancelled = false
@@ -63,14 +61,19 @@ export default function ToolBadge() {
   }, [toolManager, plugin, settings.cli, settings.mcp])
 
   return (
-    <div
-      className="smtcmp-chat-user-input-file-badge"
+    <ComposerBadge
       onClick={handleBadgeClick}
+      visibilityToggle={{
+        isVisible: settings.chatOptions.enableTools,
+        onToggle: handleToolToggle,
+        ariaLabel: 'Enable tools',
+      }}
     >
-      <div className="smtcmp-chat-user-input-file-badge-name">
+      <span className="smtcmp-chat-user-input-file-badge-name">
         <Wrench
           size={12}
           className="smtcmp-chat-user-input-file-badge-name-icon"
+          aria-hidden="true"
         />
         <span
           className={clsx(
@@ -79,17 +82,7 @@ export default function ToolBadge() {
         >
           Tools ({toolCount})
         </span>
-      </div>
-      <div
-        className="smtcmp-chat-user-input-file-badge-eye"
-        onClick={handleToolToggle}
-      >
-        {settings.chatOptions.enableTools ? (
-          <Eye size={12} />
-        ) : (
-          <EyeOff size={12} />
-        )}
-      </div>
-    </div>
+      </span>
+    </ComposerBadge>
   )
 }

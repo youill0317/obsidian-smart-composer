@@ -60,34 +60,18 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
     request: LLMRequestNonStreaming,
     options?: LLMOptions,
   ): Promise<LLMResponseNonStreaming> {
-    if (model.providerType !== 'openai') {
-      throw new Error('Model is not an OpenAI model')
-    }
-
-    if (!this.client.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
+    const { request: formattedRequest, headers } = this.prepareRequest(
+      model,
+      request,
+    )
     try {
       return await this.responsesAdapter.generateResponse(
-        {
-          ...request,
-          reasoning_effort: getReasoningEffort(model),
-          reasoning_summary: 'auto',
-        },
+        formattedRequest,
         options,
-        { Authorization: `Bearer ${this.client.apiKey}` },
+        headers,
       )
     } catch (error) {
-      console.error('Error in generateResponse:', error)
-      if (error instanceof OpenAI.AuthenticationError) {
-        throw new LLMAPIKeyInvalidException(
-          'OpenAI API key is invalid. Please update it in settings menu.',
-          error,
-        )
-      }
-      throw error
+      this.handleRequestError('generateResponse', error)
     }
   }
 
@@ -96,35 +80,63 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
     request: LLMRequestStreaming,
     options?: LLMOptions,
   ): Promise<AsyncIterable<LLMResponseStreaming>> {
-    if (model.providerType !== 'openai') {
-      throw new Error('Model is not an OpenAI model')
+    const { request: formattedRequest, headers } = this.prepareRequest(
+      model,
+      request,
+    )
+    try {
+      return await this.responsesAdapter.streamResponse(
+        formattedRequest,
+        options,
+        headers,
+      )
+    } catch (error) {
+      this.handleRequestError('streamResponse', error)
     }
+  }
 
+  private assertApiKey(): void {
     if (!this.client.apiKey) {
       throw new LLMAPIKeyNotSetException(
         `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
       )
     }
-    try {
-      return await this.responsesAdapter.streamResponse(
-        {
-          ...request,
-          reasoning_effort: getReasoningEffort(model),
-          reasoning_summary: 'auto',
-        },
-        options,
-        { Authorization: `Bearer ${this.client.apiKey}` },
-      )
-    } catch (error) {
-      console.error('Error in streamResponse:', error)
-      if (error instanceof OpenAI.AuthenticationError) {
-        throw new LLMAPIKeyInvalidException(
-          'OpenAI API key is invalid. Please update it in settings menu.',
-          error,
-        )
-      }
-      throw error
+  }
+
+  private prepareRequest<
+    T extends LLMRequestNonStreaming | LLMRequestStreaming,
+  >(
+    model: ChatModel,
+    request: T,
+  ): { request: T; headers: { Authorization: string } } {
+    if (model.providerType !== 'openai') {
+      throw new Error('Model is not an OpenAI model')
     }
+
+    this.assertApiKey()
+
+    return {
+      request: {
+        ...request,
+        reasoning_effort: getReasoningEffort(model),
+        reasoning_summary: 'auto',
+      },
+      headers: { Authorization: `Bearer ${this.client.apiKey}` },
+    }
+  }
+
+  private handleRequestError(
+    methodName: 'generateResponse' | 'streamResponse',
+    error: unknown,
+  ): never {
+    console.error(`Error in ${methodName}:`, error)
+    if (error instanceof OpenAI.AuthenticationError) {
+      throw new LLMAPIKeyInvalidException(
+        'OpenAI API key is invalid. Please update it in settings menu.',
+        error,
+      )
+    }
+    throw error
   }
 
   async getEmbedding(
@@ -132,11 +144,7 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
     text: string,
     options?: { dimensions?: number },
   ): Promise<number[]> {
-    if (!this.client.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
+    this.assertApiKey()
 
     try {
       const embedding = await this.client.embeddings.create({

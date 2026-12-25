@@ -129,19 +129,21 @@ function LLMResponseInfoButton({
 
 function RegenerateButton({
   onRegenerate,
-  disabled = false,
+  disabled,
 }: {
-  onRegenerate: () => void
+  onRegenerate?: () => void
   disabled?: boolean
 }) {
+  const isDisabled = Boolean(disabled) || !onRegenerate
+
   return (
     <Tooltip.Provider delayDuration={0}>
       <Tooltip.Root>
         <Tooltip.Trigger asChild>
           <button
             type="button"
-            onClick={onRegenerate}
-            disabled={disabled}
+            onClick={isDisabled ? undefined : onRegenerate}
+            disabled={isDisabled}
             className="clickable-icon"
             aria-label="Regenerate"
           >
@@ -161,22 +163,20 @@ function RegenerateButton({
 export default function AssistantToolMessageGroupActions({
   messages,
   onRegenerate,
-  isRegeneratingDisabled = false,
+  isRegenerateDisabled,
 }: {
   messages: AssistantToolMessageGroup
   onRegenerate?: () => void
-  isRegeneratingDisabled?: boolean
+  isRegenerateDisabled?: boolean
 }) {
   return (
     <div className="smtcmp-assistant-message-actions">
       <LLMResponseInfoButton messages={messages} />
+      <RegenerateButton
+        onRegenerate={onRegenerate}
+        disabled={isRegenerateDisabled}
+      />
       <CopyButton messages={messages} />
-      {onRegenerate && (
-        <RegenerateButton
-          onRegenerate={onRegenerate}
-          disabled={isRegeneratingDisabled}
-        />
-      )}
     </div>
   )
 }

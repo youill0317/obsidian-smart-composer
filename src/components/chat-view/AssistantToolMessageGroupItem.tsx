@@ -20,7 +20,7 @@ export type AssistantToolMessageGroupItemProps = {
   onApply: (blockToApply: string, chatMessages: ChatMessage[]) => void
   onToolCallUpdate: ToolCallUpdateHandler
   onRegenerate?: () => void
-  isRegeneratingDisabled?: boolean
+  isRegenerateDisabled?: boolean
   // Set while this group is being generated
   streamStartedAt?: number
 }
@@ -37,7 +37,7 @@ export default function AssistantToolMessageGroupItem({
   onApply,
   onToolCallUpdate,
   onRegenerate,
-  isRegeneratingDisabled,
+  isRegenerateDisabled,
   streamStartedAt,
 }: AssistantToolMessageGroupItemProps) {
   // Reasoning and tool calls are gathered into work items; answer text
@@ -175,7 +175,7 @@ export default function AssistantToolMessageGroupItem({
         <AssistantToolMessageGroupActions
           messages={messages}
           onRegenerate={onRegenerate}
-          isRegeneratingDisabled={isRegeneratingDisabled}
+          isRegenerateDisabled={isRegenerateDisabled}
         />
       )}
     </div>

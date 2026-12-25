@@ -1,6 +1,6 @@
 import { useMutation } from '@tanstack/react-query'
 import { Book, CircleStop, History, Plus } from 'lucide-react'
-import { App, Notice } from 'obsidian'
+import { App, Notice, apiVersion } from 'obsidian'
 import {
   forwardRef,
   useCallback,
@@ -15,13 +15,9 @@ import { v4 as uuidv4 } from 'uuid'
 import { ApplyViewState } from '../../ApplyView'
 import { APPLY_VIEW_TYPE } from '../../constants'
 import { useApp } from '../../contexts/app-context'
+import { usePlugin } from '../../contexts/plugin-context'
 import { useRAG } from '../../contexts/rag-context'
 import { useSettings } from '../../contexts/settings-context'
-import {
-  LLMAPIKeyInvalidException,
-  LLMAPIKeyNotSetException,
-  LLMBaseUrlNotSetException,
-} from '../../core/llm/exception'
 import { getChatModelClient } from '../../core/llm/manager'
 import { useChatHistory } from '../../hooks/useChatHistory'
 import {
@@ -53,8 +49,18 @@ import {
 import { groupAssistantAndToolMessages } from '../../utils/chat/message-groups'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
 import { isToolCallFinished } from '../../utils/chat/tool-calls'
+import {
+  buildDiagnosticsReport,
+  collectKnownSecrets,
+  diagnosticsBuffer,
+  redactText,
+} from '../../utils/diagnostics/diagnostics'
+import {
+  ClassifiedError,
+  ErrorCategory,
+  classifyError,
+} from '../../utils/diagnostics/error-classifier'
 import { readTFileContent } from '../../utils/obsidian'
-import { ErrorModal } from '../modals/ErrorModal'
 import { TemplateSectionModal } from '../modals/TemplateSectionModal'
 
 import AssistantToolMessageGroupItem from './AssistantToolMessageGroupItem'
@@ -73,9 +79,12 @@ import {
 import { useLiveVoice } from './useLiveVoice'
 import UserMessageItem from './UserMessageItem'
 
-type ActiveChatError = {
+type InlineChatError = {
+  kind: 'chat' | 'apply'
+  category: ErrorCategory
   error: NormalizedChatError
-  onRetry: () => void
+  guidance?: string
+  onRetry?: () => void
 }
 
 const notifySaveError = (error: unknown) => {
@@ -111,6 +120,7 @@ export type ChatProps = {
 
 const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const app = useApp()
+  const plugin = usePlugin()
   const { settings, setSettings } = useSettings()
   const { getRAGEngine } = useRAG()
 
@@ -156,7 +166,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const [queryProgress, setQueryProgress] = useState<QueryProgressState>({
     type: 'idle',
   })
-  const [chatError, setChatError] = useState<ActiveChatError | null>(null)
+  const [inlineError, setInlineError] = useState<InlineChatError | null>(null)
   const [isCompiling, setIsCompiling] = useState(false)
   const submitChatMutateRef = useRef<
     ((variables: SubmitChatVariables) => void) | null
@@ -188,6 +198,65 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     [],
   )
 
+  const sanitizeNormalizedError = useCallback(
+    (error: NormalizedChatError): NormalizedChatError => {
+      const knownSecrets = collectKnownSecrets(settings)
+      return {
+        ...error,
+        message: redactText(error.message, knownSecrets),
+        details: error.details
+          ? redactText(error.details, knownSecrets)
+          : undefined,
+      }
+    },
+    [settings],
+  )
+
+  const handleOpenSettings = useCallback(() => {
+    openSmartComposerSettings(app)
+  }, [app])
+
+  const handleCopyDiagnostics = useCallback(async () => {
+    const report = buildDiagnosticsReport({
+      pluginVersion: plugin.manifest.version,
+      obsidianVersion: apiVersion,
+      settings,
+      recentErrors: diagnosticsBuffer.getEntries(),
+    })
+    await navigator.clipboard.writeText(report)
+    new Notice('Diagnostics copied to clipboard')
+  }, [plugin.manifest.version, settings])
+
+  const handleStreamError = useCallback(
+    (
+      error: Error,
+      classified: ClassifiedError,
+      variables: SubmitChatVariables,
+    ) => {
+      const normalized = normalizeChatError(error, { context: 'stream' })
+      setInlineError({
+        kind: 'chat',
+        category: classified.category,
+        error: sanitizeNormalizedError({
+          ...normalized,
+          showSettingsButton:
+            normalized.showSettingsButton || classified.openSettingsRecommended,
+        }),
+        guidance: classified.guidance,
+        onRetry: classified.retryable
+          ? () => {
+              setInlineError(null)
+              submitChatMutateRef.current?.(variables)
+            }
+          : undefined,
+      })
+      requestAnimationFrame(() => {
+        autoScrollToBottom()
+      })
+    },
+    [autoScrollToBottom, sanitizeNormalizedError],
+  )
+
   const {
     abortActiveStreams,
     stopActiveStreams,
@@ -199,15 +268,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     latestChatMessagesRef,
     autoScrollToBottom,
     promptGenerator,
-    onError: (error, variables) => {
-      setChatError({
-        error: normalizeChatError(error, { context: 'stream' }),
-        onRetry: () => {
-          setChatError(null)
-          submitChatMutateRef.current?.(variables)
-        },
-      })
-    },
+    onStreamError: handleStreamError,
   })
   submitChatMutateRef.current = submitChatMutation.mutate
 
@@ -288,11 +349,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       const newInputMessage = getNewInputMessage(app)
       setInputMessage(newInputMessage)
       setFocusedMessageId(newInputMessage.id)
-      setChatError(null)
       setIsCompiling(false)
       setQueryProgress({
         type: 'idle',
       })
+      setInlineError(null)
     } catch (error) {
       new Notice('Failed to load conversation')
       console.error('Failed to load conversation', error)
@@ -328,11 +389,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     }
     setInputMessage(newInputMessage)
     setFocusedMessageId(newInputMessage.id)
-    setChatError(null)
     setIsCompiling(false)
     setQueryProgress({
       type: 'idle',
     })
+    setInlineError(null)
   }
 
   // A message that is already in the chat replaces itself and all after it.
@@ -342,13 +403,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     options?: { fromComposer?: boolean },
   ) => {
     if (conversationLoadRef.current) return
-    setChatError(null)
     endLiveVoice()
     const requestGeneration = abortActiveStreams({ withdrawApprovals: true })
     setIsCompiling(true)
     setQueryProgress({
       type: 'idle',
     })
+    setInlineError(null)
 
     // Update the chat history to show the new user message
     updateChatMessages((prev) => {
@@ -416,11 +477,34 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       setQueryProgress({
         type: 'idle',
       })
-      setChatError({
-        error: normalizeChatError(error, {
-          context: 'compile',
-          useVaultSearch,
+      const classified = classifyError(error)
+      const activeChatModel = settings.chatModels.find(
+        (m) => m.id === settings.chatModelId,
+      )
+      diagnosticsBuffer.recordError(
+        {
+          source: 'chat',
+          category: classified.category,
+          providerType: activeChatModel?.providerType,
+          modelId: settings.chatModelId,
+          message:
+            error instanceof Error ? error.message : String(error ?? 'Unknown'),
+        },
+        collectKnownSecrets(settings),
+      )
+      const normalized = normalizeChatError(error, {
+        context: 'compile',
+        useVaultSearch,
+      })
+      setInlineError({
+        kind: 'chat',
+        category: classified.category,
+        error: sanitizeNormalizedError({
+          ...normalized,
+          showSettingsButton:
+            normalized.showSettingsButton || classified.openSettingsRecommended,
         }),
+        guidance: classified.guidance,
         onRetry: () => {
           void handleUserMessageSubmit(message, useVaultSearch, options)
         },
@@ -491,24 +575,57 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         } satisfies ApplyViewState,
       })
     },
-    onError: (error) => {
-      if (
-        error instanceof LLMAPIKeyNotSetException ||
-        error instanceof LLMAPIKeyInvalidException ||
-        error instanceof LLMBaseUrlNotSetException
-      ) {
-        new ErrorModal(app, 'Error', error.message, error.rawError?.message, {
-          showSettingsButton: true,
-        }).open()
-      } else {
-        new Notice(error.message)
-        console.error('Failed to apply changes', error)
-      }
+    onError: (error, variables) => {
+      const classified = classifyError(error)
+      const applyModel = settings.chatModels.find(
+        (m) => m.id === settings.applyModelId,
+      )
+      diagnosticsBuffer.recordError(
+        {
+          source: 'apply',
+          category: classified.category,
+          providerType: applyModel?.providerType,
+          modelId: settings.applyModelId,
+          message:
+            error instanceof Error ? error.message : String(error ?? 'Unknown'),
+        },
+        collectKnownSecrets(settings),
+      )
+      console.error('Failed to apply changes', error)
+      const normalized = normalizeChatError(error, { context: 'stream' })
+      setInlineError({
+        kind: 'apply',
+        category: classified.category,
+        error: sanitizeNormalizedError({
+          title:
+            classified.category === 'unknown'
+              ? 'Apply failed'
+              : normalized.title,
+          message:
+            classified.category === 'unknown'
+              ? classified.message
+              : normalized.message,
+          details: normalized.details ?? classified.rawMessage,
+          showSettingsButton:
+            normalized.showSettingsButton || classified.openSettingsRecommended,
+        }),
+        guidance: classified.guidance,
+        onRetry: classified.retryable
+          ? () => {
+              setInlineError(null)
+              applyMutation.mutate(variables)
+            }
+          : undefined,
+      })
+      requestAnimationFrame(() => {
+        autoScrollToBottom()
+      })
     },
   })
 
   const handleApply = useCallback(
     (blockToApply: string, chatMessages: ChatMessage[]) => {
+      setInlineError(null)
       applyMutation.mutate({ blockToApply, chatMessages })
     },
     [applyMutation],
@@ -582,7 +699,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   const handleContinueResponse = useCallback(() => {
     if (!lastRequestMessage) return
-    setChatError(null)
+    setInlineError(null)
     submitChatMutation.mutate({
       chatMessages: chatMessages.slice(
         0,
@@ -856,8 +973,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                         ? () => handleRegenerate(precedingUserMessage)
                         : undefined
                     }
-                    isRegeneratingDisabled={
-                      isCompiling || submitChatMutation.isPending
+                    isRegenerateDisabled={
+                      isCompiling ||
+                      submitChatMutation.isPending ||
+                      !precedingUserMessage
                     }
                     streamStartedAt={
                       submitChatMutation.isPending &&
@@ -873,13 +992,21 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             ),
           )}
           <QueryProgress state={queryProgress} />
-          {chatError && (
+          {inlineError && (
             <ChatErrorCard
-              error={chatError.error}
-              onRetry={chatError.onRetry}
-              onDismiss={() => setChatError(null)}
-              onOpenSettings={() => openSmartComposerSettings(app)}
-              isRetrying={isCompiling || submitChatMutation.isPending}
+              kind={inlineError.kind}
+              category={inlineError.category}
+              error={inlineError.error}
+              guidance={inlineError.guidance}
+              onRetry={inlineError.onRetry}
+              onDismiss={() => setInlineError(null)}
+              onOpenSettings={handleOpenSettings}
+              onCopyDiagnostics={handleCopyDiagnostics}
+              isRetrying={
+                inlineError.kind === 'apply'
+                  ? applyMutation.isPending
+                  : isCompiling || submitChatMutation.isPending
+              }
             />
           )}
           {showContinueResponseButton && (

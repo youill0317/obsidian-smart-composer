@@ -17,6 +17,8 @@ import {
   EmbeddingModelClient,
 } from '../../../types/embedding'
 import { chunkArray } from '../../../utils/common/chunk-array'
+import { diagnosticsBuffer } from '../../../utils/diagnostics/diagnostics'
+import { classifyError } from '../../../utils/diagnostics/error-classifier'
 
 import {
   EmbeddedChunk,
@@ -41,6 +43,12 @@ export class VectorManager {
     try {
       await index.flush()
     } catch (error) {
+      const classified = classifyError(error)
+      diagnosticsBuffer.recordError({
+        source: 'vector',
+        category: classified.category,
+        message: error instanceof Error ? error.message : 'Unknown error',
+      })
       new ErrorModal(
         this.app,
         'Error: save failed',
@@ -160,6 +168,12 @@ export class VectorManager {
     ).flat()
 
     if (failedFiles.length > 0) {
+      diagnosticsBuffer.recordError({
+        source: 'vector',
+        category: classifyError(failedFiles[0].error).category,
+        modelId: embeddingModel.id,
+        message: `Failed to process ${failedFiles.length} file(s): ${failedFiles[0].error}`,
+      })
       const errorDetails =
         `Failed to process ${failedFiles.length} file(s):\n\n` +
         failedFiles
@@ -323,6 +337,13 @@ export class VectorManager {
         }
       }
     } catch (error) {
+      const classified = classifyError(error)
+      diagnosticsBuffer.recordError({
+        source: 'vector',
+        category: classified.category,
+        modelId: embeddingModel.id,
+        message: error instanceof Error ? error.message : 'Unknown error',
+      })
       if (
         error instanceof LLMAPIKeyNotSetException ||
         error instanceof LLMAPIKeyInvalidException ||

@@ -1,10 +1,10 @@
-import { ChevronDown, ChevronRight } from 'lucide-react'
 import { ReactNode, useState } from 'react'
 
 import { InvalidToolNameException } from '../../core/mcp/exception'
 import { parseToolName } from '../../core/mcp/tool-name-utils'
 import { ChatAssistantMessage, ChatToolMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
+import { Disclosure } from '../common/Disclosure'
 
 import AssistantMessageReasoning from './AssistantMessageReasoning'
 import { formatDuration } from './StreamStats'
@@ -91,21 +91,23 @@ export default function AssistantWorkGroup({
   return (
     <div className="smtcmp-toolcall-container">
       <div className="smtcmp-toolcall">
-        <div
-          onClick={() => setIsOpen(!isOpen)}
-          className="smtcmp-toolcall-header"
-        >
-          <div className="smtcmp-toolcall-header-icon">
-            {isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-          </div>
-          <div className="smtcmp-toolcall-header-content">{label}</div>
-          <div className="smtcmp-toolcall-header-icon smtcmp-toolcall-header-icon--status">
-            {stats ?? (status && <StatusIcon status={status} />)}
-          </div>
-        </div>
-        <div
-          className="smtcmp-work-group-content"
-          hidden={!entries.some(isVisible)}
+        <Disclosure
+          open={isOpen}
+          onOpenChange={setIsOpen}
+          triggerClassName="smtcmp-toolcall-header"
+          panelClassName="smtcmp-work-group-content"
+          keepMounted
+          panelHidden={!entries.some(isVisible)}
+          chevron="leading"
+          chevronClassName="smtcmp-toolcall-header-icon"
+          trigger={
+            <>
+              <span className="smtcmp-toolcall-header-content">{label}</span>
+              <span className="smtcmp-toolcall-header-icon smtcmp-toolcall-header-icon--status">
+                {stats ?? (status && <StatusIcon status={status} />)}
+              </span>
+            </>
+          }
         >
           {entries.map((entry) => (
             <div key={entry.message.id} hidden={!isVisible(entry)}>
@@ -122,7 +124,7 @@ export default function AssistantWorkGroup({
               )}
             </div>
           ))}
-        </div>
+        </Disclosure>
       </div>
     </div>
   )
