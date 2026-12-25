@@ -1,3 +1,4 @@
+import { Notice } from 'obsidian'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
@@ -8,6 +9,7 @@ import {
   ChatListItem,
   TitleInput,
   filterChatList,
+  finishConversationRename,
   formatChatTimestamp,
   getClampedIndexAfterDelete,
   getNextFocusedIndexAfterKey,
@@ -364,5 +366,92 @@ describe('ChatListDropdown accessibility', () => {
     expect(
       formatChatTimestamp(new Date(2025, 0, 3, 12, 0, 0).getTime(), now),
     ).toBe('Jan 3, 2025')
+  })
+
+  it('trims whitespace on Enter and rejects blank titles with a Notice', () => {
+    const noticeMock = Notice as unknown as jest.Mock
+    noticeMock.mockClear()
+
+    const onSubmit = jest.fn().mockResolvedValue(undefined)
+    const onCancel = jest.fn()
+
+    const enterTrimEvent = {
+      key: 'Enter',
+      preventDefault: jest.fn(),
+      stopPropagation: jest.fn(),
+    }
+    expect(
+      handleTitleInputKeyDown(
+        enterTrimEvent,
+        '  Trimmed title  ',
+        onSubmit,
+        onCancel,
+      ),
+    ).toBe('submitted')
+    expect(onSubmit).toHaveBeenCalledWith('Trimmed title')
+
+    onSubmit.mockClear()
+    const enterBlankEvent = {
+      key: 'Enter',
+      preventDefault: jest.fn(),
+      stopPropagation: jest.fn(),
+    }
+    expect(
+      handleTitleInputKeyDown(enterBlankEvent, '   ', onSubmit, onCancel),
+    ).toBe('invalid')
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(noticeMock).toHaveBeenCalledWith(
+      'Conversation title cannot be empty',
+    )
+  })
+
+  it('handles finishConversationRename validation and error recovery cleanly', async () => {
+    const noticeMock = Notice as unknown as jest.Mock
+    noticeMock.mockClear()
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+
+    try {
+      const onUpdateTitle = jest.fn().mockResolvedValue(undefined)
+      const onCloseEdit = jest.fn()
+
+      const blankResult = await finishConversationRename({
+        title: '   ',
+        onUpdateTitle,
+        onCloseEdit,
+      })
+      expect(blankResult).toBe(false)
+      expect(onUpdateTitle).not.toHaveBeenCalled()
+      expect(onCloseEdit).not.toHaveBeenCalled()
+      expect(noticeMock).toHaveBeenCalledWith(
+        'Conversation title cannot be empty',
+      )
+
+      noticeMock.mockClear()
+      const successResult = await finishConversationRename({
+        title: '  Renamed chat  ',
+        onUpdateTitle,
+        onCloseEdit,
+      })
+      expect(successResult).toBe(true)
+      expect(onUpdateTitle).toHaveBeenCalledWith('Renamed chat')
+      expect(onCloseEdit).toHaveBeenCalledTimes(1)
+
+      onCloseEdit.mockClear()
+      const failingUpdate = jest
+        .fn()
+        .mockRejectedValue(new Error('Disk write failed'))
+      const errorResult = await finishConversationRename({
+        title: 'Another title',
+        onUpdateTitle: failingUpdate,
+        onCloseEdit,
+      })
+      expect(errorResult).toBe(false)
+      expect(onCloseEdit).toHaveBeenCalledTimes(1)
+      expect(noticeMock).toHaveBeenCalledWith('Failed to rename conversation')
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
   })
 })
