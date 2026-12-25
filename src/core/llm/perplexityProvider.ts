@@ -71,14 +71,4 @@ export class PerplexityProvider extends BaseLLMProvider<
       web_search_options: model.web_search_options as T['web_search_options'],
     }
   }
-
-  async getEmbedding(
-    _model: string,
-    _text: string,
-    _options?: { dimensions?: number },
-  ): Promise<number[]> {
-    throw new Error(
-      `Provider ${this.provider.id} does not support embeddings. Please use a different provider.`,
-    )
-  }
 }
