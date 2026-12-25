@@ -15,11 +15,37 @@ import { llmProviderSchema } from '../../types/provider.types'
 
 import { SETTINGS_SCHEMA_VERSION } from './migrations'
 
+export const RAG_OPTION_LIMITS = {
+  chunkSize: { min: 100, max: 10000, default: 1000 },
+  thresholdTokens: { min: 0, max: 1000000, default: 8192 },
+  minSimilarity: { min: 0, max: 1, default: 0.0 },
+  limit: { min: 1, max: 100, default: 10 },
+} as const
+
 const ragOptionsSchema = z.object({
-  chunkSize: z.number().catch(1000),
-  thresholdTokens: z.number().catch(8192),
-  minSimilarity: z.number().catch(0.0),
-  limit: z.number().catch(10),
+  chunkSize: z
+    .number()
+    .int()
+    .min(RAG_OPTION_LIMITS.chunkSize.min)
+    .max(RAG_OPTION_LIMITS.chunkSize.max)
+    .catch(RAG_OPTION_LIMITS.chunkSize.default),
+  thresholdTokens: z
+    .number()
+    .int()
+    .min(RAG_OPTION_LIMITS.thresholdTokens.min)
+    .max(RAG_OPTION_LIMITS.thresholdTokens.max)
+    .catch(RAG_OPTION_LIMITS.thresholdTokens.default),
+  minSimilarity: z
+    .number()
+    .min(RAG_OPTION_LIMITS.minSimilarity.min)
+    .max(RAG_OPTION_LIMITS.minSimilarity.max)
+    .catch(RAG_OPTION_LIMITS.minSimilarity.default),
+  limit: z
+    .number()
+    .int()
+    .min(RAG_OPTION_LIMITS.limit.min)
+    .max(RAG_OPTION_LIMITS.limit.max)
+    .catch(RAG_OPTION_LIMITS.limit.default),
   excludePatterns: z.array(z.string()).catch([]),
   includePatterns: z.array(z.string()).catch([]),
   embeddingModelManuallySelected: z.boolean().optional(),
@@ -92,10 +118,10 @@ export const smartComposerSettingsSchema = z.object({
 
   // RAG Options
   ragOptions: ragOptionsSchema.catch({
-    chunkSize: 1000,
-    thresholdTokens: 8192,
-    minSimilarity: 0.0,
-    limit: 10,
+    chunkSize: RAG_OPTION_LIMITS.chunkSize.default,
+    thresholdTokens: RAG_OPTION_LIMITS.thresholdTokens.default,
+    minSimilarity: RAG_OPTION_LIMITS.minSimilarity.default,
+    limit: RAG_OPTION_LIMITS.limit.default,
     excludePatterns: [],
     includePatterns: [],
   }),

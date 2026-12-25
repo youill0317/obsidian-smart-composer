@@ -21,6 +21,8 @@ import { EmbeddingDbManageModal } from '../modals/EmbeddingDbManageModal'
 import { ExcludedFilesModal } from '../modals/ExcludedFilesModal'
 import { IncludedFilesModal } from '../modals/IncludedFilesModal'
 
+import { RAGNumericField, validateRAGNumericField } from './ragValidation'
+
 type RAGSectionProps = {
   app: App
   plugin: SmartComposerPlugin
@@ -34,6 +36,38 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
   const [isIndexing, setIsIndexing] = useState(false)
   const [indexProgress, setIndexProgress] = useState<IndexProgress | null>(null)
   const [lastError, setLastError] = useState<RAGErrorSummary | null>(null)
+  const [lastStatus, setLastStatus] = useState<string | null>(null)
+  const [chunkSizeInput, setChunkSizeInput] = useState(
+    String(settings.ragOptions.chunkSize),
+  )
+  const [thresholdTokensInput, setThresholdTokensInput] = useState(
+    String(settings.ragOptions.thresholdTokens),
+  )
+  const [minSimilarityInput, setMinSimilarityInput] = useState(
+    String(settings.ragOptions.minSimilarity),
+  )
+  const [limitInput, setLimitInput] = useState(
+    String(settings.ragOptions.limit),
+  )
+  const [fieldErrors, setFieldErrors] = useState<
+    Partial<Record<RAGNumericField, string>>
+  >({})
+
+  useEffect(() => {
+    setChunkSizeInput(String(settings.ragOptions.chunkSize))
+  }, [settings.ragOptions.chunkSize])
+
+  useEffect(() => {
+    setThresholdTokensInput(String(settings.ragOptions.thresholdTokens))
+  }, [settings.ragOptions.thresholdTokens])
+
+  useEffect(() => {
+    setMinSimilarityInput(String(settings.ragOptions.minSimilarity))
+  }, [settings.ragOptions.minSimilarity])
+
+  useEffect(() => {
+    setLimitInput(String(settings.ragOptions.limit))
+  }, [settings.ragOptions.limit])
 
   const readiness = useMemo(
     () => getEmbeddingProviderReadiness(settings),
@@ -90,6 +124,7 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
     setIsIndexing(true)
     setIndexProgress(null)
     setLastError(null)
+    setLastStatus(null)
     try {
       const { error } = await plugin.runVaultIndex({
         reindexAll,
@@ -100,12 +135,40 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
       })
       if (error) {
         setLastError(error)
+      } else {
+        setLastStatus(
+          reindexAll ? 'Vault index rebuilt' : 'Vault index updated',
+        )
       }
     } finally {
       setIsIndexing(false)
       setIndexProgress(null)
       await refreshStats()
     }
+  }
+
+  const handleNumericFieldChange = async (
+    field: RAGNumericField,
+    rawValue: string,
+    setInput: (value: string) => void,
+  ) => {
+    setInput(rawValue)
+    const validation = validateRAGNumericField(field, rawValue)
+    if (!validation.valid) {
+      setFieldErrors((prev) => ({ ...prev, [field]: validation.error }))
+      return
+    }
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev
+      return { ...prev, [field]: undefined }
+    })
+    await setSettings((current) => ({
+      ...current,
+      ragOptions: {
+        ...current.ragOptions,
+        [field]: validation.value,
+      },
+    }))
   }
 
   const progressPercent =
@@ -143,6 +206,7 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
           )}
           onChange={async (value) => {
             setLastError(null)
+            setLastStatus(null)
             await setSettings((current) => ({
               ...current,
               embeddingModelId: value,
@@ -203,7 +267,7 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
               disabled={isIndexing}
             />
             <ObsidianButton
-              text="Rebuild index"
+              text="Rebuild vault index"
               onClick={() => {
                 void handleRunIndex(true)
               }}
@@ -236,6 +300,13 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
                 Waiting for rate limit to reset...
               </div>
             )}
+          </div>
+        )}
+
+        {lastStatus && !isIndexing && !lastError && (
+          <div className="smtcmp-rag-status-success" role="status">
+            <CheckCircle2 size={14} />
+            <span>{lastStatus}</span>
           </div>
         )}
 
@@ -343,97 +414,83 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
 
       <ObsidianSetting
         name="Chunk size"
-        desc="Set the chunk size for text splitting. After changing this, please re-index the vault using the 'Rebuild entire vault index' command."
+        desc="Characters per chunk when splitting notes (integer, 100–10,000). Rebuild the vault index after changing."
       >
         <ObsidianTextInput
-          value={String(settings.ragOptions.chunkSize)}
+          value={chunkSizeInput}
           placeholder="1000"
-          onChange={async (value) => {
-            const chunkSize = parseInt(value, 10)
-            if (!isNaN(chunkSize)) {
-              await setSettings((current) => ({
-                ...current,
-                ragOptions: {
-                  ...current.ragOptions,
-                  chunkSize,
-                },
-              }))
-            }
+          onChange={(value) => {
+            void handleNumericFieldChange('chunkSize', value, setChunkSizeInput)
           }}
         />
       </ObsidianSetting>
+      {fieldErrors.chunkSize && (
+        <div className="smtcmp-settings-field-error" role="alert">
+          {fieldErrors.chunkSize}
+        </div>
+      )}
 
       <ObsidianSetting
         name="Threshold tokens"
-        desc="Maximum number of tokens before switching to RAG. If the total tokens from mentioned files exceed this, RAG will be used instead of including all file contents."
+        desc="Maximum tokens from mentioned files before switching to RAG (integer, 0–1,000,000)."
       >
         <ObsidianTextInput
-          value={String(settings.ragOptions.thresholdTokens)}
+          value={thresholdTokensInput}
           placeholder="8192"
-          onChange={async (value) => {
-            const thresholdTokens = parseInt(value, 10)
-            if (!isNaN(thresholdTokens)) {
-              await setSettings((current) => ({
-                ...current,
-                ragOptions: {
-                  ...current.ragOptions,
-                  thresholdTokens,
-                },
-              }))
-            }
+          onChange={(value) => {
+            void handleNumericFieldChange(
+              'thresholdTokens',
+              value,
+              setThresholdTokensInput,
+            )
           }}
         />
       </ObsidianSetting>
+      {fieldErrors.thresholdTokens && (
+        <div className="smtcmp-settings-field-error" role="alert">
+          {fieldErrors.thresholdTokens}
+        </div>
+      )}
 
       <ObsidianSetting
         name="Minimum similarity"
-        desc="Minimum similarity score for RAG results. Higher values return more relevant but potentially fewer results."
+        desc="Minimum similarity score for RAG results (decimal, 0.0–1.0). Higher values return fewer, more relevant results."
       >
         <ObsidianTextInput
-          value={String(settings.ragOptions.minSimilarity)}
+          value={minSimilarityInput}
           placeholder="0.0"
-          onChange={async (value) => {
-            // Allow decimal point and numbers only
-            if (!/^[0-9.]*$/.test(value)) return
-
-            // Ignore typing decimal point to prevent interference with the input
-            if (value === '.' || value.endsWith('.')) return
-
-            const minSimilarity = parseFloat(value)
-            if (!isNaN(minSimilarity)) {
-              await setSettings((current) => ({
-                ...current,
-                ragOptions: {
-                  ...current.ragOptions,
-                  minSimilarity,
-                },
-              }))
-            }
+          onChange={(value) => {
+            void handleNumericFieldChange(
+              'minSimilarity',
+              value,
+              setMinSimilarityInput,
+            )
           }}
         />
       </ObsidianSetting>
+      {fieldErrors.minSimilarity && (
+        <div className="smtcmp-settings-field-error" role="alert">
+          {fieldErrors.minSimilarity}
+        </div>
+      )}
 
       <ObsidianSetting
         name="Limit"
-        desc="Maximum number of RAG results to include in the prompt. Higher values provide more context but increase token usage."
+        desc="Maximum number of RAG results to include in the prompt (integer, 1–100)."
       >
         <ObsidianTextInput
-          value={String(settings.ragOptions.limit)}
+          value={limitInput}
           placeholder="10"
-          onChange={async (value) => {
-            const limit = parseInt(value, 10)
-            if (!isNaN(limit)) {
-              await setSettings((current) => ({
-                ...current,
-                ragOptions: {
-                  ...current.ragOptions,
-                  limit,
-                },
-              }))
-            }
+          onChange={(value) => {
+            void handleNumericFieldChange('limit', value, setLimitInput)
           }}
         />
       </ObsidianSetting>
+      {fieldErrors.limit && (
+        <div className="smtcmp-settings-field-error" role="alert">
+          {fieldErrors.limit}
+        </div>
+      )}
 
       <ObsidianSetting name="Manage Embedding Database">
         <ObsidianButton

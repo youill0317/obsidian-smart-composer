@@ -60,3 +60,77 @@ it('keeps selected custom models when upgrades introduce the same ids', () => {
     settings.embeddingModels.find((m) => m.id === settings.embeddingModelId),
   ).toMatchObject(embedding)
 })
+
+it('falls back to safe defaults for out-of-range or non-integer ragOptions values', () => {
+  const settings = parseSmartComposerSettings({
+    version: SETTINGS_SCHEMA_VERSION,
+    ragOptions: {
+      chunkSize: 0,
+      thresholdTokens: -10,
+      minSimilarity: 1.5,
+      limit: -5,
+      excludePatterns: ['archive/**'],
+      includePatterns: ['notes/**'],
+    },
+  })
+
+  expect(settings.ragOptions).toMatchObject({
+    chunkSize: 1000,
+    thresholdTokens: 8192,
+    minSimilarity: 0.0,
+    limit: 10,
+    excludePatterns: ['archive/**'],
+    includePatterns: ['notes/**'],
+  })
+
+  const nonIntSettings = parseSmartComposerSettings({
+    version: SETTINGS_SCHEMA_VERSION,
+    ragOptions: {
+      chunkSize: 500.5,
+      thresholdTokens: 1000001,
+      minSimilarity: -0.1,
+      limit: 101,
+    },
+  })
+
+  expect(nonIntSettings.ragOptions).toMatchObject({
+    chunkSize: 1000,
+    thresholdTokens: 8192,
+    minSimilarity: 0.0,
+    limit: 10,
+  })
+})
+
+it('preserves valid boundary ragOptions values', () => {
+  const minBounds = parseSmartComposerSettings({
+    version: SETTINGS_SCHEMA_VERSION,
+    ragOptions: {
+      chunkSize: 100,
+      thresholdTokens: 0,
+      minSimilarity: 0.0,
+      limit: 1,
+    },
+  })
+  expect(minBounds.ragOptions).toMatchObject({
+    chunkSize: 100,
+    thresholdTokens: 0,
+    minSimilarity: 0.0,
+    limit: 1,
+  })
+
+  const maxBounds = parseSmartComposerSettings({
+    version: SETTINGS_SCHEMA_VERSION,
+    ragOptions: {
+      chunkSize: 10000,
+      thresholdTokens: 1000000,
+      minSimilarity: 1.0,
+      limit: 100,
+    },
+  })
+  expect(maxBounds.ragOptions).toMatchObject({
+    chunkSize: 10000,
+    thresholdTokens: 1000000,
+    minSimilarity: 1.0,
+    limit: 100,
+  })
+})

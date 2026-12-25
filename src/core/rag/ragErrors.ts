@@ -114,6 +114,28 @@ export function formatProviderDisplayName(context?: {
   return context?.providerLabel ?? context?.providerId
 }
 
+function sanitizeNoticeMessage(rawMessage: string): string {
+  const firstStackLine = rawMessage.search(/\r?\n\s+at\s+/)
+  const withoutStack =
+    firstStackLine >= 0 ? rawMessage.slice(0, firstStackLine) : rawMessage
+  const trimmed = withoutStack.trim()
+  return trimmed.length > 0 ? trimmed : 'Unknown error'
+}
+
+export function formatRAGErrorLog(
+  summary: RAGErrorSummary,
+): string | undefined {
+  const lines: string[] = []
+  if (summary.failedFiles && summary.failedFiles.length > 0) {
+    for (const file of summary.failedFiles) {
+      lines.push(`${file.path}: ${file.error}`)
+    }
+  } else if (summary.reason && summary.reason !== summary.message) {
+    lines.push(summary.reason)
+  }
+  return lines.length > 0 ? lines.join('\n') : undefined
+}
+
 export function classifyRAGError(
   error: unknown,
   context?: RAGErrorContext,
@@ -135,8 +157,9 @@ export function classifyRAGError(
     uniqueFailedFiles && uniqueFailedFiles.length > 0
       ? uniqueFailedFiles.length
       : undefined
-  const rawMessage =
-    error instanceof Error ? error.message : String(error ?? 'Unknown error')
+  const rawMessage = sanitizeNoticeMessage(
+    error instanceof Error ? error.message : String(error ?? 'Unknown error'),
+  )
   const httpStatus = extractHttpStatus(error)
 
   if (error instanceof LLMAPIKeyNotSetException) {

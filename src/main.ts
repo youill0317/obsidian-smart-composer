@@ -14,13 +14,22 @@ import { ApplyView } from './ApplyView'
 import { ChatView } from './ChatView'
 import { ChatProps } from './components/chat-view/Chat'
 import { IndexProgress } from './components/chat-view/QueryProgress'
+import { ErrorModal } from './components/modals/ErrorModal'
 import { InstallerUpdateRequiredModal } from './components/modals/InstallerUpdateRequiredModal'
-import { APPLY_VIEW_TYPE, CHAT_VIEW_TYPE } from './constants'
+import {
+  APPLY_VIEW_TYPE,
+  CHAT_VIEW_TYPE,
+  PROVIDER_TYPES_INFO,
+} from './constants'
 import { CliManager } from './core/cli/cliManager'
 import { McpManager } from './core/mcp/mcpManager'
 import { OcrConverter, isPdf } from './core/ocr/ocrConverter'
 import { RAGEngine } from './core/rag/ragEngine'
-import { RAGErrorSummary, classifyRAGError } from './core/rag/ragErrors'
+import {
+  RAGErrorSummary,
+  classifyRAGError,
+  formatRAGErrorLog,
+} from './core/rag/ragErrors'
 import { ToolManager } from './core/tools/toolManager'
 import { TranscriptionService } from './core/transcription/transcriptionService'
 import { VoiceNoteGenerator } from './core/transcription/voiceNoteGenerator'
@@ -276,6 +285,17 @@ export default class SmartComposerPlugin extends Plugin {
       if (result.errorSummary) {
         noticeDurationMs = 5000
         notice?.setMessage(result.errorSummary.message)
+        if (options.showNotice) {
+          new ErrorModal(
+            this.app,
+            result.errorSummary.title,
+            result.errorSummary.message,
+            formatRAGErrorLog(result.errorSummary),
+            {
+              showSettingsButton: result.errorSummary.canOpenSettings,
+            },
+          ).open()
+        }
         return { result, error: result.errorSummary }
       }
       notice?.setMessage(
@@ -286,11 +306,34 @@ export default class SmartComposerPlugin extends Plugin {
       return { result }
     } catch (error) {
       console.error(error)
+      const embeddingModel = this.settings.embeddingModels.find(
+        (model) => model.id === this.settings.embeddingModelId,
+      )
+      const provider = embeddingModel
+        ? this.settings.providers.find(
+            (item) => item.id === embeddingModel.providerId,
+          )
+        : undefined
       const summary = classifyRAGError(error, {
         modelId: this.settings.embeddingModelId,
+        providerId: embeddingModel?.providerId,
+        providerLabel: provider
+          ? PROVIDER_TYPES_INFO[provider.type].label
+          : undefined,
       })
       noticeDurationMs = 5000
       notice?.setMessage(summary.message)
+      if (options.showNotice) {
+        new ErrorModal(
+          this.app,
+          summary.title,
+          summary.message,
+          formatRAGErrorLog(summary),
+          {
+            showSettingsButton: summary.canOpenSettings,
+          },
+        ).open()
+      }
       return { error: summary }
     } finally {
       if (notice) {

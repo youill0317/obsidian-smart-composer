@@ -3,13 +3,14 @@ import {
   QueryClientProvider,
   useQuery,
 } from '@tanstack/react-query'
-import clsx from 'clsx'
+import { clsx } from 'clsx'
 import dayjs from 'dayjs'
 import { Loader2, PickaxeIcon, RefreshCw, Trash2 } from 'lucide-react'
 import { App, Notice } from 'obsidian'
 import { useState } from 'react'
 
-import { AppProvider } from '../../../contexts/app-context'
+import { PROVIDER_TYPES_INFO } from '../../../constants'
+import { AppProvider, useApp } from '../../../contexts/app-context'
 import {
   DatabaseProvider,
   useDatabase,
@@ -19,11 +20,33 @@ import {
   useSettings,
 } from '../../../contexts/settings-context'
 import { getEmbeddingModelClient } from '../../../core/rag/embedding'
-import { classifyRAGError } from '../../../core/rag/ragErrors'
+import {
+  RAGErrorSummary,
+  classifyRAGError,
+  formatRAGErrorLog,
+} from '../../../core/rag/ragErrors'
 import SmartComposerPlugin from '../../../main'
 import { EmbeddingDbStats } from '../../../types/embedding'
 import { IndexProgress } from '../../chat-view/QueryProgress'
 import { ReactModal } from '../../common/ReactModal'
+import { ErrorModal } from '../../modals/ErrorModal'
+
+export function calculateIndexProgressPercent(
+  progress?: Pick<IndexProgress, 'completedChunks' | 'totalChunks'>,
+): number {
+  if (
+    !progress ||
+    !Number.isFinite(progress.totalChunks) ||
+    progress.totalChunks <= 0
+  ) {
+    return 0
+  }
+  const ratio = (progress.completedChunks ?? 0) / progress.totalChunks
+  if (!Number.isFinite(ratio)) {
+    return 0
+  }
+  return Math.max(0, Math.min(100, Math.round(ratio * 100)))
+}
 
 type EmbeddingDbManagerModalComponentWrapperProps = {
   app: App
@@ -79,11 +102,34 @@ function EmbeddingDbManagerModalComponentWrapper({
 }
 
 function EmbeddingDbManageModalComponent() {
+  const app = useApp()
   const { getVectorManager } = useDatabase()
   const { settings } = useSettings()
   const [indexProgressMap, setIndexProgressMap] = useState<
     Map<string, IndexProgress>
   >(new Map())
+
+  const getErrorContext = (modelId: string) => {
+    const model = settings.embeddingModels.find((item) => item.id === modelId)
+    const provider = model
+      ? settings.providers.find((item) => item.id === model.providerId)
+      : undefined
+    return {
+      modelId,
+      providerId: model?.providerId,
+      providerLabel: provider
+        ? PROVIDER_TYPES_INFO[provider.type].label
+        : undefined,
+    }
+  }
+
+  const presentError = (summary: RAGErrorSummary, fallbackTitle: string) => {
+    const title = summary.code === 'unknown' ? fallbackTitle : summary.title
+    new Notice(summary.message, 5000)
+    new ErrorModal(app, title, summary.message, formatRAGErrorLog(summary), {
+      showSettingsButton: summary.canOpenSettings,
+    }).open()
+  }
 
   const {
     data: stats = [],
@@ -112,6 +158,7 @@ function EmbeddingDbManageModalComponent() {
         settings,
         embeddingModelId: modelId,
       })
+      embeddingModel.validateReady?.()
 
       const result = await (
         await getVectorManager()
@@ -132,12 +179,14 @@ function EmbeddingDbManageModalComponent() {
         },
       )
       if (result.errorSummary) {
-        new Notice(result.errorSummary.message)
+        presentError(result.errorSummary, 'Failed to rebuild index')
+      } else {
+        new Notice('Rebuilding vault index complete', 3000)
       }
     } catch (error) {
       console.error(error)
-      const summary = classifyRAGError(error, { modelId })
-      new Notice(summary.message)
+      const summary = classifyRAGError(error, getErrorContext(modelId))
+      presentError(summary, 'Failed to rebuild index')
     } finally {
       setIndexProgressMap((prev) => {
         const newMap = new Map(prev)
@@ -157,7 +206,8 @@ function EmbeddingDbManageModalComponent() {
       await (await getVectorManager()).clearAllVectors(embeddingModel)
     } catch (error) {
       console.error(error)
-      new Notice('Failed to remove index')
+      const summary = classifyRAGError(error, getErrorContext(modelId))
+      presentError(summary, 'Failed to remove index')
     } finally {
       await refetch()
     }
@@ -202,11 +252,8 @@ function EmbeddingDbManageModalComponent() {
                 <td className="smtcmp-settings-embedding-db-manage-actions-loading">
                   <Loader2 className="spinner" size={14} />
                   <div>
-                    {Math.round(
-                      ((indexProgressMap.get(stat.model)?.completedChunks ??
-                        0) /
-                        (indexProgressMap.get(stat.model)?.totalChunks ?? 1)) *
-                        100,
+                    {calculateIndexProgressPercent(
+                      indexProgressMap.get(stat.model),
                     )}
                     %
                   </div>
