@@ -12,7 +12,11 @@ import {
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 
-import { BaseLLMProvider, ProviderEmbeddingOptions } from './base'
+import {
+  BaseLLMProvider,
+  ProviderConnectionTestOptions,
+  ProviderEmbeddingOptions,
+} from './base'
 import {
   LLMAPIKeyInvalidException,
   LLMAPIKeyNotSetException,
@@ -60,6 +64,45 @@ export class VoyageProvider extends BaseLLMProvider<
     throw new Error(
       `Provider ${this.provider.id} does not support chat responses. Please use it only for embeddings.`,
     )
+  }
+
+  override async testConnection(
+    options?: ProviderConnectionTestOptions,
+  ): Promise<void> {
+    if (!this.apiKey) {
+      throw new LLMAPIKeyNotSetException(
+        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
+      )
+    }
+    await this.runWithConnectionTimeout(options, async ({ signal }) => {
+      const response = await fetch(`${this.baseUrl}/embeddings`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          input: 'test',
+          model: 'voyage-4-lite',
+        }),
+        signal,
+      })
+      if (response.status === 401 || response.status === 403) {
+        throw new LLMAPIKeyInvalidException(
+          `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+        )
+      }
+      if (response.status === 429) {
+        throw new LLMRateLimitExceededException(
+          'Voyage AI API rate limit exceeded. Please try again later.',
+        )
+      }
+      if (!response.ok) {
+        throw new Error(
+          `Voyage AI connection test failed with status ${response.status}.`,
+        )
+      }
+    })
   }
 
   async getEmbedding(

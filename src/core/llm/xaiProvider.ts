@@ -18,7 +18,7 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 import { postJson } from '../../utils/llm/httpTransport'
 
-import { BaseLLMProvider } from './base'
+import { BaseLLMProvider, ProviderConnectionTestOptions } from './base'
 import { CodexMessageAdapter, buildCompactInput } from './codexMessageAdapter'
 import {
   LLMAPIKeyInvalidException,
@@ -130,6 +130,22 @@ export class XaiProvider extends BaseLLMProvider<
     } catch (error) {
       throw mapAuthError(error)
     }
+  }
+
+  override async testConnection(
+    options?: ProviderConnectionTestOptions,
+  ): Promise<void> {
+    const headers = this.getAuthHeaders()
+    await this.runWithConnectionTimeout(options, async ({ signal }) => {
+      try {
+        await this.fetchFn(`${this.baseUrl}/models`, {
+          headers,
+          signal,
+        })
+      } catch (error) {
+        throw mapAuthError(error)
+      }
+    })
   }
 
   private getAuthHeaders(): Record<string, string> {

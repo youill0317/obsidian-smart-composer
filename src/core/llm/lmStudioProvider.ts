@@ -12,7 +12,11 @@ import {
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 
-import { BaseLLMProvider, ProviderEmbeddingOptions } from './base'
+import {
+  BaseLLMProvider,
+  ProviderConnectionTestOptions,
+  ProviderEmbeddingOptions,
+} from './base'
 import { LLMRateLimitExceededException } from './exception'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 
@@ -54,6 +58,21 @@ export class LmStudioProvider extends BaseLLMProvider<
     }
 
     return this.adapter.streamResponse(this.client, request, options)
+  }
+
+  override async testConnection(
+    options?: ProviderConnectionTestOptions,
+  ): Promise<void> {
+    await this.runWithConnectionTimeout(
+      options,
+      async ({ signal, timeoutMs }) => {
+        await this.client.models.list({
+          signal,
+          timeout: timeoutMs,
+          maxRetries: 0,
+        })
+      },
+    )
   }
 
   async getEmbedding(

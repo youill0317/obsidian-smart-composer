@@ -2801,3 +2801,43 @@ button.clickable-icon.smtcmp-live-panel__btn--end {
   font-weight: var(--font-semibold);
   color: var(--text-muted);
 }
+
+/* Provider Connection Test Status */
+.smtcmp-provider-test-status {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-4-2);
+  margin: var(--size-4-2) 0;
+  padding: var(--size-4-2) var(--size-4-3);
+  border-radius: var(--radius-s);
+  border: var(--border-width) solid var(--background-modifier-border);
+  background-color: var(--background-secondary);
+  font-size: var(--font-ui-small);
+  line-height: var(--line-height-tight);
+  word-break: break-word;
+}
+
+.smtcmp-provider-test-status--testing {
+  color: var(--text-muted);
+}
+
+.smtcmp-provider-test-status--success {
+  color: var(--text-success);
+  border-color: color-mix(in srgb, var(--text-success) 35%, transparent);
+  background-color: color-mix(in srgb, var(--text-success) 8%, transparent);
+}
+
+.smtcmp-provider-test-status--error {
+  color: var(--text-error);
+  border-color: color-mix(in srgb, var(--text-error) 35%, transparent);
+  background-color: color-mix(in srgb, var(--text-error) 8%, transparent);
+}
+
+.smtcmp-provider-test-status-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.smtcmp-provider-test-status-icon--spin {
+  animation: smtcmp-spin 0.9s linear infinite;
+}

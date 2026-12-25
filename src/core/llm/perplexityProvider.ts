@@ -1,3 +1,5 @@
+import OpenAI from 'openai'
+
 import { ChatModel } from '../../types/chat-model.types'
 import {
   LLMOptions,
@@ -10,8 +12,11 @@ import {
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 
-import { BaseLLMProvider } from './base'
-import { LLMAPIKeyNotSetException } from './exception'
+import { BaseLLMProvider, ProviderConnectionTestOptions } from './base'
+import {
+  LLMAPIKeyInvalidException,
+  LLMAPIKeyNotSetException,
+} from './exception'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
 import { PerplexityMessageAdapter } from './perplexityMessageAdapter'
 
@@ -52,6 +57,43 @@ export class PerplexityProvider extends BaseLLMProvider<
   ): Promise<AsyncIterable<LLMResponseStreaming>> {
     const formattedRequest = this.prepareRequest(model, request)
     return this.adapter.streamResponse(this.client, formattedRequest, options)
+  }
+
+  override async testConnection(
+    options?: ProviderConnectionTestOptions,
+  ): Promise<void> {
+    if (!this.client.apiKey) {
+      throw new LLMAPIKeyNotSetException(
+        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
+      )
+    }
+    await this.runWithConnectionTimeout(
+      options,
+      async ({ signal, timeoutMs }) => {
+        try {
+          await this.client.chat.completions.create(
+            {
+              model: 'sonar',
+              messages: [{ role: 'user', content: 'ping' }],
+              max_tokens: 1,
+            },
+            {
+              signal,
+              timeout: timeoutMs,
+              maxRetries: 0,
+            },
+          )
+        } catch (error) {
+          if (error instanceof OpenAI.AuthenticationError) {
+            throw new LLMAPIKeyInvalidException(
+              `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+              error,
+            )
+          }
+          throw error
+        }
+      },
+    )
   }
 
   private prepareRequest<

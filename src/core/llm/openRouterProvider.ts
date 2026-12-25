@@ -17,7 +17,11 @@ import {
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 
-import { BaseLLMProvider } from './base'
+import { BaseLLMProvider, ProviderConnectionTestOptions } from './base'
+import {
+  LLMAPIKeyInvalidException,
+  LLMAPIKeyNotSetException,
+} from './exception'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 
 // OpenRouter's context-compression plugin shortens prompts that exceed the
@@ -93,5 +97,60 @@ export class OpenRouterProvider extends BaseLLMProvider<
     }
 
     return this.adapter.streamResponse(this.client, request, options)
+  }
+
+  override async testConnection(
+    options?: ProviderConnectionTestOptions,
+  ): Promise<void> {
+    if (!this.client.apiKey) {
+      throw new LLMAPIKeyNotSetException(
+        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
+      )
+    }
+    await this.runWithConnectionTimeout(
+      options,
+      async ({ signal, timeoutMs }) => {
+        const baseUrl = this.client.baseURL.replace(/\/+$/, '')
+        const response = await fetch(`${baseUrl}/auth/key`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${this.client.apiKey}`,
+          },
+          signal,
+        })
+        if (response.status === 401 || response.status === 403) {
+          throw new LLMAPIKeyInvalidException(
+            `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+          )
+        }
+        if (response.status === 404) {
+          // Fall back to /models for custom OpenRouter-compatible proxies.
+          try {
+            await this.client.models.list({
+              signal,
+              timeout: timeoutMs,
+              maxRetries: 0,
+            })
+            return
+          } catch (error) {
+            if (error instanceof OpenAI.AuthenticationError) {
+              throw new LLMAPIKeyInvalidException(
+                `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+                error,
+              )
+            }
+            throw error
+          }
+        }
+        if (!response.ok) {
+          throw OpenAI.APIError.generate(
+            response.status,
+            undefined,
+            await response.text(),
+            response.headers,
+          )
+        }
+      },
+    )
   }
 }

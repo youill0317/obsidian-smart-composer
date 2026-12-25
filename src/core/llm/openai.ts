@@ -13,7 +13,7 @@ import {
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 
-import { BaseLLMProvider } from './base'
+import { BaseLLMProvider, ProviderConnectionTestOptions } from './base'
 import { CodexMessageAdapter } from './codexMessageAdapter'
 import {
   LLMAPIKeyInvalidException,
@@ -93,6 +93,32 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
     } catch (error) {
       this.handleRequestError('streamResponse', error)
     }
+  }
+
+  override async testConnection(
+    options?: ProviderConnectionTestOptions,
+  ): Promise<void> {
+    this.assertApiKey()
+    await this.runWithConnectionTimeout(
+      options,
+      async ({ signal, timeoutMs }) => {
+        try {
+          await this.client.models.list({
+            signal,
+            timeout: timeoutMs,
+            maxRetries: 0,
+          })
+        } catch (error) {
+          if (error instanceof OpenAI.AuthenticationError) {
+            throw new LLMAPIKeyInvalidException(
+              'OpenAI API key is invalid. Please update it in settings menu.',
+              error,
+            )
+          }
+          throw error
+        }
+      },
+    )
   }
 
   private assertApiKey(): void {

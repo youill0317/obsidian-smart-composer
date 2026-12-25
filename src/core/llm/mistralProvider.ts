@@ -1,3 +1,5 @@
+import OpenAI from 'openai'
+
 import { ChatModel } from '../../types/chat-model.types'
 import {
   LLMOptions,
@@ -10,7 +12,11 @@ import {
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 
-import { BaseLLMProvider } from './base'
+import { BaseLLMProvider, ProviderConnectionTestOptions } from './base'
+import {
+  LLMAPIKeyInvalidException,
+  LLMAPIKeyNotSetException,
+} from './exception'
 import { MistralMessageAdapter } from './mistralMessageAdapter'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
 
@@ -54,6 +60,36 @@ export class MistralProvider extends BaseLLMProvider<
     }
 
     return this.adapter.streamResponse(this.client, request, options)
+  }
+
+  override async testConnection(
+    options?: ProviderConnectionTestOptions,
+  ): Promise<void> {
+    if (!this.client.apiKey) {
+      throw new LLMAPIKeyNotSetException(
+        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
+      )
+    }
+    await this.runWithConnectionTimeout(
+      options,
+      async ({ signal, timeoutMs }) => {
+        try {
+          await this.client.models.list({
+            signal,
+            timeout: timeoutMs,
+            maxRetries: 0,
+          })
+        } catch (error) {
+          if (error instanceof OpenAI.AuthenticationError) {
+            throw new LLMAPIKeyInvalidException(
+              `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+              error,
+            )
+          }
+          throw error
+        }
+      },
+    )
   }
 
   override getContextWindow(model: string): Promise<number | undefined> {

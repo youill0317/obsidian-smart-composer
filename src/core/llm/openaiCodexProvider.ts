@@ -1,6 +1,6 @@
 import { ReasoningEffort } from 'openai/resources/shared'
 
-import { CODEX_USAGE_URL } from '../../constants'
+import { CODEX_RESOURCE, CODEX_USAGE_URL } from '../../constants'
 import { ChatModel } from '../../types/chat-model.types'
 import {
   LLMOptions,
@@ -14,7 +14,7 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 import { HttpRequestError } from '../../utils/llm/httpTransport'
 
-import { BaseLLMProvider } from './base'
+import { BaseLLMProvider, ProviderConnectionTestOptions } from './base'
 import {
   hasCodexPlanUsageScope,
   isTerminalCodexRefreshError,
@@ -113,6 +113,29 @@ export class OpenAICodexProvider extends BaseLLMProvider<
     } catch (error) {
       throw describePlanUsageError(error)
     }
+  }
+
+  override async testConnection(
+    options?: ProviderConnectionTestOptions,
+  ): Promise<void> {
+    await this.runWithConnectionTimeout(options, async ({ signal }) => {
+      const authHeaders = await this.getAuthHeaders()
+      const response = await fetch(`${CODEX_RESOURCE}/models`, {
+        method: 'GET',
+        headers: authHeaders,
+        signal,
+      })
+      if (response.status === 401 || response.status === 403) {
+        throw new LLMAPIKeyInvalidException(
+          'Your ChatGPT session is invalid or expired. Please connect your ChatGPT account again.',
+        )
+      }
+      if (!response.ok) {
+        throw new Error(
+          `OpenAI Plan connection test failed with status ${response.status}.`,
+        )
+      }
+    })
   }
 
   private async getAuthHeaders(): Promise<Record<string, string>> {

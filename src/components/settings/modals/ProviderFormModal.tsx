@@ -1,7 +1,9 @@
+import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
 import { App, Notice } from 'obsidian'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { PLAN_PROVIDER_TYPES, PROVIDER_TYPES_INFO } from '../../../constants'
+import { testProviderConnection } from '../../../core/llm/manager'
 import { resolveAutoMatchedEmbeddingModel } from '../../../core/rag/embeddingProvider'
 import SmartComposerPlugin from '../../../main'
 import {
@@ -18,11 +20,17 @@ import { ReactModal } from '../../common/ReactModal'
 
 import { OpenAIPlanSetting } from './OpenAIPlanSetting'
 
-type ProviderFormComponentProps = {
+export type ProviderFormComponentProps = {
   plugin: SmartComposerPlugin
   provider: LLMProvider | null // null for new provider
   onClose: () => void
 }
+
+type ConnectionTestState =
+  | { status: 'idle' }
+  | { status: 'testing' }
+  | { status: 'success'; message: string }
+  | { status: 'error'; message: string }
 
 export class AddProviderModal extends ReactModal<ProviderFormComponentProps> {
   constructor(app: App, plugin: SmartComposerPlugin) {
@@ -50,7 +58,7 @@ export class EditProviderModal extends ReactModal<ProviderFormComponentProps> {
   }
 }
 
-function ProviderFormComponent({
+export function ProviderFormComponent({
   plugin,
   provider,
   onClose,
@@ -66,8 +74,60 @@ function ProviderFormComponent({
           baseUrl: '',
         },
   )
+  const [connectionTestState, setConnectionTestState] =
+    useState<ConnectionTestState>({ status: 'idle' })
+  const testAbortControllerRef = useRef<AbortController | null>(null)
+  const testRequestIdRef = useRef(0)
+
+  useEffect(() => {
+    return () => {
+      testAbortControllerRef.current?.abort()
+      testAbortControllerRef.current = null
+    }
+  }, [])
+
+  const resetConnectionTest = () => {
+    testRequestIdRef.current += 1
+    testAbortControllerRef.current?.abort()
+    testAbortControllerRef.current = null
+    setConnectionTestState({ status: 'idle' })
+  }
+
+  const handleTestConnection = async () => {
+    testAbortControllerRef.current?.abort()
+    const controller = new AbortController()
+    testAbortControllerRef.current = controller
+    const requestId = ++testRequestIdRef.current
+    setConnectionTestState({ status: 'testing' })
+
+    try {
+      const result = await testProviderConnection({
+        provider: formData,
+        setSettings: provider ? plugin.setSettings.bind(plugin) : undefined,
+        options: { signal: controller.signal },
+      })
+      if (testRequestIdRef.current !== requestId) return
+      testAbortControllerRef.current = null
+      setConnectionTestState(
+        result.ok
+          ? { status: 'success', message: result.message }
+          : { status: 'error', message: result.message },
+      )
+    } catch {
+      if (testRequestIdRef.current !== requestId) return
+      testAbortControllerRef.current = null
+      if (!controller.signal.aborted) {
+        setConnectionTestState({
+          status: 'error',
+          message: 'Connection test failed.',
+        })
+      }
+    }
+  }
 
   const handleSubmit = async () => {
+    testAbortControllerRef.current?.abort()
+    testAbortControllerRef.current = null
     let autoMatchedModel: {
       embeddingModelId: string
       providerLabel?: string
@@ -208,7 +268,8 @@ function ProviderFormComponent({
                   )
                   .map(([key, info]) => [key, info.label]),
               )}
-              onChange={(value: string) =>
+              onChange={(value: string) => {
+                resetConnectionTest()
                 setFormData(
                   (prev) =>
                     ({
@@ -217,7 +278,7 @@ function ProviderFormComponent({
                       additionalSettings: {},
                     }) as LLMProvider,
                 )
-              }
+              }}
             />
           </ObsidianSetting>
         </>
@@ -236,6 +297,7 @@ function ProviderFormComponent({
               type="password"
               onChange={(value: string) => {
                 setApiKeyChanged(true)
+                resetConnectionTest()
                 setFormData((prev) => ({ ...prev, apiKey: value }))
               }}
             />
@@ -249,9 +311,10 @@ function ProviderFormComponent({
             <ObsidianTextInput
               value={formData.baseUrl ?? ''}
               placeholder="Enter base URL"
-              onChange={(value: string) =>
+              onChange={(value: string) => {
+                resetConnectionTest()
                 setFormData((prev) => ({ ...prev, baseUrl: value }))
-              }
+              }}
             />
           </ObsidianSetting>
         </>
@@ -271,7 +334,8 @@ function ProviderFormComponent({
                   setting.key
                 ] ?? false
               }
-              onChange={(value: boolean) =>
+              onChange={(value: boolean) => {
+                resetConnectionTest()
                 setFormData(
                   (prev) =>
                     ({
@@ -282,7 +346,7 @@ function ProviderFormComponent({
                       },
                     }) as LLMProvider,
                 )
-              }
+              }}
             />
           ) : (
             <ObsidianTextInput
@@ -292,7 +356,8 @@ function ProviderFormComponent({
                 ] ?? ''
               }
               placeholder={setting.placeholder}
-              onChange={(value: string) =>
+              onChange={(value: string) => {
+                resetConnectionTest()
                 setFormData(
                   (prev) =>
                     ({
@@ -303,7 +368,7 @@ function ProviderFormComponent({
                       },
                     }) as LLMProvider,
                 )
-              }
+              }}
             />
           )}
         </ObsidianSetting>
@@ -313,10 +378,58 @@ function ProviderFormComponent({
         <OpenAIPlanSetting plugin={plugin} />
       )}
 
+      {connectionTestState.status !== 'idle' && (
+        <div
+          className={`smtcmp-provider-test-status smtcmp-provider-test-status--${connectionTestState.status}`}
+          role="status"
+          aria-live="polite"
+        >
+          {connectionTestState.status === 'testing' && (
+            <>
+              <Loader2
+                className="smtcmp-provider-test-status-icon smtcmp-provider-test-status-icon--spin"
+                size={14}
+                aria-hidden="true"
+              />
+              <span>Testing connection...</span>
+            </>
+          )}
+          {connectionTestState.status === 'success' && (
+            <>
+              <CheckCircle2
+                className="smtcmp-provider-test-status-icon"
+                size={14}
+                aria-hidden="true"
+              />
+              <span>{connectionTestState.message}</span>
+            </>
+          )}
+          {connectionTestState.status === 'error' && (
+            <>
+              <AlertCircle
+                className="smtcmp-provider-test-status-icon"
+                size={14}
+                aria-hidden="true"
+              />
+              <span>{connectionTestState.message}</span>
+            </>
+          )}
+        </div>
+      )}
+
       <ObsidianSetting>
         <ObsidianButton
+          text={
+            connectionTestState.status === 'testing'
+              ? 'Testing...'
+              : 'Test connection'
+          }
+          onClick={() => void handleTestConnection()}
+          disabled={connectionTestState.status === 'testing'}
+        />
+        <ObsidianButton
           text={provider ? 'Save' : 'Add'}
-          onClick={handleSubmit}
+          onClick={() => void handleSubmit()}
           cta
         />
         <ObsidianButton text="Cancel" onClick={onClose} />
