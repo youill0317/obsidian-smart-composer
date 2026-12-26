@@ -544,4 +544,144 @@ describe('fuzzySearch', () => {
       files.slice(0, 20).map((f) => `file:${f.path}`),
     )
   })
+
+  it('invalidates cached prepared targets when files or folders are renamed or moved', () => {
+    const file = createMockFile({
+      path: 'Notes/original-name.md',
+      mtime: fixedNow - 100 * MS_PER_DAY,
+    })
+    const folder = createMockFolder('Notes/OldFolder')
+    const { app } = createMockApp({
+      files: [file],
+      folders: [folder],
+      activeFile: null,
+      openFiles: [],
+    })
+
+    // Populate WeakMap cache with initial names/paths
+    expect(fuzzySearch(app, 'original-name').map(mentionableKey)).toContain(
+      'file:Notes/original-name.md',
+    )
+    expect(fuzzySearch(app, 'OldFolder').map(mentionableKey)).toContain(
+      'folder:Notes/OldFolder',
+    )
+
+    // Mutate path and name in-place on the same TFile / TFolder instances
+    file.path = 'Archive/renamed-note.md'
+    file.name = 'renamed-note.md'
+    folder.path = 'Archive/NewFolder'
+    folder.name = 'NewFolder'
+
+    expect(fuzzySearch(app, 'original-name').map(mentionableKey)).not.toContain(
+      'file:Archive/renamed-note.md',
+    )
+    expect(fuzzySearch(app, 'renamed-note').map(mentionableKey)).toContain(
+      'file:Archive/renamed-note.md',
+    )
+    expect(fuzzySearch(app, 'OldFolder').map(mentionableKey)).not.toContain(
+      'folder:Archive/NewFolder',
+    )
+    expect(fuzzySearch(app, 'NewFolder').map(mentionableKey)).toContain(
+      'folder:Archive/NewFolder',
+    )
+  })
+
+  it('matches baseline for multi-word queries containing spaces', () => {
+    const { app } = buildFixtureVault()
+
+    for (const query of [
+      'projects specs',
+      'alpha overview',
+      'gamma note',
+      'area1 project',
+      '  projects alpha  ',
+    ]) {
+      const actual = fuzzySearch(app, query)
+      const expected = baselineFuzzySearch(app, query)
+
+      expect(actual.length).toBeLessThanOrEqual(20)
+      expect(actual.map(mentionableKey)).toEqual(expected.map(mentionableKey))
+    }
+  })
+
+  it('matches baseline when files have future mtime timestamps (mtime > now)', () => {
+    // 20 high-scoring open files set a high top-20 cutoff; a future-mtime file
+    // with daysSinceLastModified = -1.5 gets recentBoost = 1 + 2 / 0.5 = 5 (> 3)
+    // and must not be pruned by the maxBoost = 3 lower bound.
+    const openFiles: TFile[] = []
+    for (let i = 0; i < 20; i++) {
+      openFiles.push(
+        createMockFile({
+          path: `Open/target-item-${String(i).padStart(2, '0')}.md`,
+          mtime: fixedNow - 100 * MS_PER_DAY,
+        }),
+      )
+    }
+    const futureFile = createMockFile({
+      path: 'Future/extra-long-prefix-target-item-future.md',
+      mtime: fixedNow + 1.5 * MS_PER_DAY,
+    })
+
+    const { app } = createMockApp({
+      files: [...openFiles, futureFile],
+      folders: [],
+      activeFile: null,
+      openFiles,
+    })
+
+    for (const query of ['', 'target', 'target-item']) {
+      const actual = fuzzySearch(app, query)
+      const expected = baselineFuzzySearch(app, query)
+
+      expect(actual.map(mentionableKey)).toEqual(expected.map(mentionableKey))
+    }
+  })
+
+  it('matches baseline across a larger vault with mixed boosted and unboosted items', () => {
+    const files: TFile[] = []
+    const folders: TFolder[] = []
+    const topDirs = ['Projects', 'Notes', 'Journal', 'Archive', 'Work']
+
+    for (const dir of topDirs) {
+      folders.push(createMockFolder(dir))
+      for (let s = 0; s < 5; s++) {
+        folders.push(createMockFolder(`${dir}/Sub${s}`))
+      }
+    }
+
+    for (let i = 0; i < 400; i++) {
+      const dir = `${topDirs[i % topDirs.length]}/Sub${i % 5}`
+      const mtime = fixedNow - (i < 25 ? i % 29 : 35 + (i % 200)) * MS_PER_DAY
+      files.push(
+        createMockFile({
+          path: `${dir}/note-${i}-${i % 4 === 0 ? 'spec' : 'log'}.md`,
+          mtime,
+        }),
+      )
+    }
+
+    const activeFile = files[0]
+    const openFiles = [files[10], files[50], files[150]]
+    const { app } = createMockApp({
+      files,
+      folders,
+      activeFile,
+      openFiles,
+    })
+
+    for (const query of [
+      '',
+      'note',
+      'spec',
+      'sub2',
+      'projects spec',
+      'vault',
+    ]) {
+      const actual = fuzzySearch(app, query)
+      const expected = baselineFuzzySearch(app, query)
+
+      expect(actual.length).toBeLessThanOrEqual(20)
+      expect(actual.map(mentionableKey)).toEqual(expected.map(mentionableKey))
+    }
+  })
 })
