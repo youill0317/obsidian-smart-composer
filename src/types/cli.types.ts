@@ -8,7 +8,7 @@ const text = z
 export const cliConnectionSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_-]+$/),
   name: z.string().trim().min(1),
-  preset: z.enum(['custom', 'obsidian']).default('custom'),
+  preset: z.enum(['custom', 'obsidian', 'gwscli']).default('custom'),
   command: z
     .string()
     .trim()
@@ -38,7 +38,24 @@ export const DEFAULT_OBSIDIAN_CLI: CliConnection = {
   timeoutSeconds: 60,
 }
 
-const defaultConnections = () => [{ ...DEFAULT_OBSIDIAN_CLI, args: [] }]
+export const DEFAULT_GWSCLI: CliConnection = {
+  id: 'gwscli',
+  name: 'Google Workspace',
+  preset: 'gwscli',
+  command: 'gwscli.exe',
+  args: [],
+  batchArgumentMode: 'direct',
+  cwd: '',
+  instructions:
+    'Use the official Google Workspace CLI (gwscli) for services the user has authorized. Check syntax with <service> <command> --help. Authentication and interactive confirmations must be handled by the user outside chat. Never request or supply credentials or approval choices.',
+  enabled: false,
+  timeoutSeconds: 60,
+}
+
+export const CLI_PRESETS = [DEFAULT_OBSIDIAN_CLI, DEFAULT_GWSCLI]
+
+const defaultConnections = () =>
+  CLI_PRESETS.map((preset) => ({ ...preset, args: [] }))
 
 // Keeps what is valid in a broken connection and disables it; null if no
 // valid connection can be built (id, name or command invalid or missing).

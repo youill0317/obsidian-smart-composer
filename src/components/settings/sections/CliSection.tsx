@@ -14,6 +14,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { useSettings } from '../../../contexts/settings-context'
 import SmartComposerPlugin from '../../../main'
 import {
+  CLI_PRESETS,
   CliConnection,
   DEFAULT_OBSIDIAN_CLI,
   cliConnectionSchema,
@@ -95,7 +96,9 @@ export function CliSection({
       const requests =
         connection.preset === 'obsidian'
           ? [['version'], ['help'], ['vault', 'info=path']]
-          : [['--help']]
+          : connection.preset === 'gwscli'
+            ? [['version']]
+            : [['--help']]
       for (const args of requests) {
         const request = { cliId: connection.id, args }
         const response = await plugin.toolManager.cli.execute(
@@ -149,20 +152,22 @@ export function CliSection({
           Command-line tools that chat can run
         </div>
         <div className="smtcmp-settings-actions">
-          {!settings.cli.connections.some((c) => c.preset === 'obsidian') && (
-            <ObsidianButton
-              text="Add Obsidian Preset"
-              onClick={() => {
-                void saveConnections((connections) =>
-                  connections.some((c) => c.preset === 'obsidian')
-                    ? connections
-                    : [
-                        ...connections,
-                        { ...DEFAULT_OBSIDIAN_CLI, id: uuidv4() },
-                      ],
-                )
-              }}
-            />
+          {CLI_PRESETS.map((preset) =>
+            settings.cli.connections.some(
+              (c) => c.preset === preset.preset,
+            ) ? null : (
+              <ObsidianButton
+                key={preset.preset}
+                text={`Add ${preset.name} Preset`}
+                onClick={() => {
+                  void saveConnections((connections) =>
+                    connections.some((c) => c.preset === preset.preset)
+                      ? connections
+                      : [...connections, { ...preset, args: [], id: uuidv4() }],
+                  )
+                }}
+              />
+            ),
           )}
           <ObsidianButton text="Add CLI" onClick={() => edit()} />
         </div>
@@ -335,8 +340,8 @@ function CliForm({
     }
     const parsed = validationResult.data
     try {
-      if (parsed.preset === 'obsidian' && parsed.args.length) {
-        throw new Error('Obsidian uses no fixed arguments.')
+      if (parsed.preset !== 'custom' && parsed.args.length) {
+        throw new Error(`${parsed.name} uses no fixed arguments.`)
       }
       await plugin.setSettings((current) => ({
         ...current,
@@ -368,7 +373,7 @@ function CliForm({
           onChange={(command) => setDraft({ ...draft, command })}
         />
       </ObsidianSetting>
-      {draft.preset !== 'obsidian' && (
+      {draft.preset === 'custom' && (
         <>
           <ObsidianSetting name="Fixed arguments">
             <ObsidianTextInput value={args} onChange={setArgs} />

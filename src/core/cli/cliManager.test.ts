@@ -5,7 +5,9 @@ import { join } from 'path'
 import { App, FileSystemAdapter } from 'obsidian'
 
 import { smartComposerSettingsSchema } from '../../settings/schema/setting.types'
+import { CLI_TOOL_NAME } from '../../types/cli.types'
 import { ToolCallResponseStatus as Status } from '../../types/tool-call.types'
+import { ToolManager } from '../tools/toolManager'
 
 import { CliManager } from './cliManager'
 import { runCli } from './runner'
@@ -284,4 +286,119 @@ it('allows testing runs without pre-approval while preserving non-testing approv
   const nonTestResult = await manager.execute('non-test-run', request)
   expect(nonTestResult.status).toBe(Status.PendingApproval)
   expect(run).toHaveBeenCalledTimes(1)
+})
+
+describe('Google Workspace preset', () => {
+  function workspace() {
+    const settings = smartComposerSettingsSchema.parse({})
+    const connection = settings.cli.connections.find(
+      (c) => c.preset === 'gwscli',
+    )
+    if (!connection) throw new Error('Missing Workspace preset')
+    const app = {
+      vault: { adapter: new FileSystemAdapter() },
+    } as unknown as App
+    const cli = new CliManager(app, () => settings)
+    const tools = new ToolManager(cli, async () => {
+      throw new Error('MCP unavailable')
+    })
+    const exe = join(directory, 'gwscli.exe')
+    writeFileSync(exe, '', { mode: 0o755 })
+    run.mockResolvedValue({
+      stdout: 'ok',
+      stderr: '',
+      exitCode: 0,
+      signal: null,
+      truncated: false,
+    })
+    return { cli, tools, connection, exe, cliId: connection.id }
+  }
+
+  it('discovers the native binary and requires fresh per-call approval through the chat tool', async () => {
+    const { cli, tools, connection, exe, cliId } = workspace()
+    expect(cli.listAvailableTools()).toEqual([])
+    expect(connection.command).toBe('gwscli.exe')
+    const originalPath = process.env.PATH
+    process.env.PATH = directory
+    try {
+      const request = { cliId, args: ['version'] }
+      await expect(cli.prepare(request)).rejects.toThrow(/disabled/)
+      expect(
+        (await cli.execute('test', request, undefined, undefined, true)).status,
+      ).toBe(Status.Success)
+      expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({
+          command: await fs.promises.realpath(exe),
+          args: ['version'],
+        }),
+        expect.any(AbortSignal),
+      )
+      run.mockClear()
+      connection.enabled = true
+      expect((await tools.listAvailableTools())[0].description).toContain(
+        'gwscli',
+      )
+      const args = JSON.stringify({
+        cliId,
+        args: ['calendar', 'list_events', '--help'],
+      })
+      const call = { name: CLI_TOOL_NAME, id: 'chat', args }
+      const preview = await tools.prepareCall(
+        { ...call, arguments: args },
+        'conversation',
+      )
+      expect(preview.status).toBe(Status.PendingApproval)
+      if (preview.status !== Status.PendingApproval || !preview.execution)
+        throw new Error('Missing approval')
+      expect((await tools.callTool(call)).status).toBe(Status.PendingApproval)
+      connection.timeoutSeconds++
+      const stale = await tools.callTool({
+        ...call,
+        approved: preview.execution,
+      })
+      expect(stale.status).toBe(Status.PendingApproval)
+      if (stale.status !== Status.PendingApproval)
+        throw new Error('Missing updated approval')
+      expect(run).not.toHaveBeenCalled()
+      expect(
+        (await tools.callTool({ ...call, approved: stale.execution })).status,
+      ).toBe(Status.Success)
+      expect(run).toHaveBeenCalledTimes(1)
+      expect(run.mock.calls[0][0].args).toEqual([
+        'calendar',
+        'list_events',
+        '--help',
+      ])
+      expect(run.mock.calls[0][0].stdin).toBeUndefined()
+    } finally {
+      process.env.PATH = originalPath
+    }
+  })
+
+  it('rejects substitutions, confirmation input, auth and non-version tests', async () => {
+    const { cli, connection, exe, cliId } = workspace()
+    connection.enabled = true
+    connection.command = join(directory, 'Obsidian.com')
+    await expect(cli.prepare({ cliId, args: ['version'] })).rejects.toThrow(
+      /gwscli.exe/,
+    )
+    connection.command = exe
+    await expect(
+      cli.prepare({ cliId, args: ['auth', 'login'] }),
+    ).rejects.toThrow(/authentication/)
+    await expect(
+      cli.prepare({ cliId, args: ['--oauth_token=dummy', 'commands'] }),
+    ).rejects.toThrow(/authentication/)
+    await expect(
+      cli.prepare({ cliId, args: ['commands'], stdin: 'ALLOW_ONCE' }),
+    ).rejects.toThrow(/stdin/)
+    await expect(
+      cli.prepare({ cliId, args: ['commands'] }, true),
+    ).rejects.toThrow(/version/)
+    connection.args = ['commands']
+    await expect(
+      cli.prepare({ cliId, args: ['version'] }, true),
+    ).rejects.toThrow(/fixed arguments/)
+    expect(run).not.toHaveBeenCalled()
+  })
 })

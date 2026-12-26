@@ -13,7 +13,7 @@
 > 
 > **🔍 Embeddings** — Voyage AI embedding models, and faster vault search with embeddings stored in sharded files
 > 
-> **💻 CLI Tools** — Run CLI tools from chat with per-run approval, including an Obsidian CLI preset
+> **💻 CLI Tools** — Run CLI tools from chat with per-run approval, with Obsidian and Google Workspace presets
 > 
 > **v1.2.7** — Connect your OpenAI account directly (no API key required)
 > 
@@ -83,6 +83,14 @@ Smart Composer **suggests edits to your document.** You can apply with a single 
 
 Connect Smart Composer to external MCP servers.
 MCP lets you use powerful third-party tools and data sources right inside your chat.
+
+### Google Workspace CLI (Windows desktop)
+
+Install Google's [official Google Workspace CLI](https://developers.google.com/workspace/guides/workspace-cli) (`gwscli.exe`, distinct from `gws`). Set up authentication and choose services and scopes in your terminal. Restart Obsidian after changing PATH.
+
+Under **Smart Composer → CLI Connections**, use **Add Google Workspace Preset** if the row is missing. Test runs `gwscli version` to check the installation, not your account. You can edit the executable to use its absolute path. Enable the preset to make it available to chat.
+
+Review each command before allowing it. The working directory is your vault and CLI results go back to chat. Keep credentials out of chat. If Google requires interactive confirmation, review the action separately in a terminal. The preset cannot answer prompts.
 
 ### Document OCR
 
