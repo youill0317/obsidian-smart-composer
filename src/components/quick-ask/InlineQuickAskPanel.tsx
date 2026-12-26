@@ -289,20 +289,22 @@ export function InlineQuickAskPanel({
               <button
                 type="button"
                 className="smtcmp-quick-ask__btn smtcmp-quick-ask__btn--primary"
+                title="Review replacement in Apply View"
                 onClick={actions.onReplaceSelection}
               >
                 <Replace size={12} />
-                <span>Replace selection</span>
+                <span>Review replace</span>
               </button>
             )}
             {hasOutput && !isStreaming && (
               <button
                 type="button"
                 className="smtcmp-quick-ask__btn"
+                title="Review insertion in Apply View"
                 onClick={actions.onInsertAtCursor}
               >
                 <ArrowDownToLine size={12} />
-                <span>Insert at cursor</span>
+                <span>Review insert</span>
               </button>
             )}
             {hasOutput && !isStreaming && (

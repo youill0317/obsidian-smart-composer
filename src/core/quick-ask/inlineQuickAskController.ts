@@ -3,6 +3,8 @@ import { EditorView, Tooltip } from '@codemirror/view'
 import { App, Editor, MarkdownView, Notice, editorInfoField } from 'obsidian'
 import { v4 as uuidv4 } from 'uuid'
 
+import { ApplyViewState } from '../../ApplyView'
+import { APPLY_VIEW_TYPE } from '../../constants'
 import {
   SettingsSetter,
   SmartComposerSettings,
@@ -346,33 +348,18 @@ export class InlineQuickAskController {
     void this.submitPrompt(sessionId, session.lastFailedPrompt, session.modelId)
   }
 
-  replaceSelection(sessionId: string): boolean {
-    const session = this.sessions.get(sessionId)
-    if (!session) return false
-
-    const output = getLatestAssistantOutput(session.turns)
-    if (!output) return false
-
-    const anchor = this.getLiveAnchor(session)
-    if (!anchor.hasSelection) return false
-
-    const docLength = session.view.state.doc.length
-    const from = Math.max(0, Math.min(anchor.from, docLength))
-    const to = Math.max(from, Math.min(anchor.to, docLength))
-
-    session.abortController?.abort()
-    this.disposeSession(sessionId)
-
-    session.view.dispatch({
-      changes: { from, to, insert: output },
-      selection: { anchor: from + output.length },
-      effects: closeQuickAskEffect.of(null),
-    })
-    session.view.focus()
-    return true
+  async replaceSelection(sessionId: string): Promise<boolean> {
+    return this.openApplyViewForSession(sessionId, 'replace')
   }
 
-  insertAtCursor(sessionId: string): boolean {
+  async insertAtCursor(sessionId: string): Promise<boolean> {
+    return this.openApplyViewForSession(sessionId, 'insert')
+  }
+
+  private async openApplyViewForSession(
+    sessionId: string,
+    mode: 'replace' | 'insert',
+  ): Promise<boolean> {
     const session = this.sessions.get(sessionId)
     if (!session) return false
 
@@ -380,18 +367,52 @@ export class InlineQuickAskController {
     if (!output) return false
 
     const anchor = this.getLiveAnchor(session)
-    const docLength = session.view.state.doc.length
-    const offset = Math.max(0, Math.min(anchor.to, docLength))
+    if (mode === 'replace' && !anchor.hasSelection) return false
 
-    session.abortController?.abort()
-    this.disposeSession(sessionId)
+    const markdownView = this.resolveMarkdownView(session.view)
+    const targetFile = markdownView?.file
+    if (!targetFile) {
+      new Notice('Cannot open Apply View: no active note file found.')
+      return false
+    }
 
-    session.view.dispatch({
-      changes: { from: offset, to: offset, insert: output },
-      selection: { anchor: offset + output.length },
-      effects: closeQuickAskEffect.of(null),
-    })
-    session.view.focus()
+    const originalContent = session.view.state.doc.toString()
+    const docLength = originalContent.length
+    let newContent: string
+    if (mode === 'replace') {
+      const from = Math.max(0, Math.min(anchor.from, docLength))
+      const to = Math.max(from, Math.min(anchor.to, docLength))
+      newContent =
+        originalContent.slice(0, from) + output + originalContent.slice(to)
+    } else {
+      const offset = Math.max(0, Math.min(anchor.to, docLength))
+      newContent =
+        originalContent.slice(0, offset) +
+        output +
+        originalContent.slice(offset)
+    }
+
+    try {
+      if (typeof markdownView.save === 'function') {
+        await markdownView.save()
+      }
+      await this.deps.app.workspace.getLeaf(true).setViewState({
+        type: APPLY_VIEW_TYPE,
+        active: true,
+        state: {
+          file: targetFile,
+          originalContent,
+          originalMtime: targetFile.stat?.mtime,
+          newContent,
+        } satisfies ApplyViewState,
+      })
+    } catch (error) {
+      console.error('Failed to open Apply View from Quick Ask:', error)
+      new Notice('Failed to open Apply View.')
+      return false
+    }
+
+    this.closeSession(sessionId, false)
     return true
   }
 
@@ -505,10 +526,10 @@ export class InlineQuickAskController {
       onRetry: () => this.retryLastPrompt(sessionId),
       onModelChange: (modelId) => this.setModel(sessionId, modelId),
       onReplaceSelection: () => {
-        this.replaceSelection(sessionId)
+        void this.replaceSelection(sessionId)
       },
       onInsertAtCursor: () => {
-        this.insertAtCursor(sessionId)
+        void this.insertAtCursor(sessionId)
       },
       onCopy: () => this.copyResult(sessionId),
       onSendToChat: (draftPrompt) => {

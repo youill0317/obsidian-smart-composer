@@ -6,6 +6,7 @@ import {
 import { EditorView } from '@codemirror/view'
 import { App, Editor, MarkdownView, Platform, TFile } from 'obsidian'
 
+import { APPLY_VIEW_TYPE } from '../../constants'
 import {
   SmartComposerSettings,
   smartComposerSettingsSchema,
@@ -74,6 +75,11 @@ describe('InlineQuickAskController', () => {
   let onSendToChat: jest.Mock
   let openSettings: jest.Mock
   let copyToClipboard: jest.Mock
+  let setViewState: jest.Mock
+  let getLeaf: jest.Mock
+  let mockFile: TFile
+  let mockSave: jest.Mock
+  let activeMarkdownView: MarkdownView | null
 
   beforeEach(() => {
     ;(Platform as { isMobile: boolean }).isMobile = false
@@ -82,6 +88,21 @@ describe('InlineQuickAskController', () => {
     onSendToChat = jest.fn().mockResolvedValue(undefined)
     openSettings = jest.fn()
     copyToClipboard = jest.fn().mockResolvedValue(undefined)
+    setViewState = jest.fn().mockResolvedValue(undefined)
+    getLeaf = jest.fn(() => ({ setViewState }))
+    mockFile = {
+      path: 'notes/active.md',
+      name: 'active.md',
+      stat: { mtime: 123456 },
+    } as unknown as TFile
+    mockSave = jest.fn().mockResolvedValue(undefined)
+    activeMarkdownView = Object.assign(
+      Object.create(MarkdownView.prototype) as MarkdownView,
+      {
+        file: mockFile,
+        save: mockSave,
+      },
+    )
   })
 
   function createController(
@@ -99,7 +120,8 @@ describe('InlineQuickAskController', () => {
     const controller = new InlineQuickAskController({
       app: {
         workspace: {
-          getActiveViewOfType: jest.fn().mockReturnValue(null),
+          getActiveViewOfType: jest.fn(() => activeMarkdownView),
+          getLeaf,
         },
       } as unknown as App,
       getSettings: () => settings,
@@ -114,7 +136,7 @@ describe('InlineQuickAskController', () => {
     return { controller, getModelClient }
   }
 
-  it('shows floating selection toolbar only on non-empty desktop selections when enabled and panel is closed', () => {
+  it('keeps floating selection toolbar off by default and shows it only on non-empty desktop selections when enabled and panel is closed', () => {
     const { controller } = createController()
     const view = createFakeEditorView(
       'Hello world',
@@ -122,7 +144,16 @@ describe('InlineQuickAskController', () => {
       controller,
     )
 
-    // Non-empty selection -> toolbar shown
+    // Default off -> toolbar hidden even with non-empty selection
+    expect(settings.chatOptions.enableSelectionToolbar).toBe(false)
+    expect(view.state.field(controller.selectionToolbarField)).toBeNull()
+
+    // Opt in -> toolbar shown on non-empty desktop selection
+    settings = {
+      ...settings,
+      chatOptions: { ...settings.chatOptions, enableSelectionToolbar: true },
+    }
+    view.dispatch({ selection: EditorSelection.single(0, 5) })
     expect(view.state.field(controller.selectionToolbarField)).not.toBeNull()
 
     // Empty selection -> toolbar hidden
@@ -175,7 +206,7 @@ describe('InlineQuickAskController', () => {
     expect(controller.getSessionSnapshot(firstId)).toBeNull()
   })
 
-  it('streams tokens, supports inline follow-ups, and replaces only the mapped selection range', async () => {
+  it('streams tokens, supports inline follow-ups, and opens Apply View for the mapped selection replacement without mutating the editor directly', async () => {
     const streamResponse = jest.fn(async (_model, request) => {
       const lastUser = request.messages[request.messages.length - 1]
       const reply =
@@ -214,16 +245,28 @@ describe('InlineQuickAskController', () => {
       { role: 'assistant', content: 'Concise version' },
     ])
 
-    const replaced = controller.replaceSelection(sessionId)
+    const replaced = await controller.replaceSelection(sessionId)
     expect(replaced).toBe(true)
+    // Editor document remains untouched until confirmed in Apply View
     expect(view.state.doc.toString()).toBe(
-      'Header\nIntro\nConcise version\nOutro',
+      'Header\nIntro\nOld text here\nOutro',
     )
+    expect(mockSave).toHaveBeenCalledTimes(1)
+    expect(getLeaf).toHaveBeenCalledWith(true)
+    expect(setViewState).toHaveBeenCalledWith({
+      type: APPLY_VIEW_TYPE,
+      active: true,
+      state: {
+        file: mockFile,
+        originalContent: 'Header\nIntro\nOld text here\nOutro',
+        originalMtime: 123456,
+        newContent: 'Header\nIntro\nConcise version\nOutro',
+      },
+    })
     expect(view.state.field(controller.quickAskField)).toBeNull()
-    expect(view.focus).toHaveBeenCalled()
   })
 
-  it('inserts at the mapped cursor offset and copies raw output to clipboard', async () => {
+  it('opens Apply View for insertion at the mapped cursor offset and copies raw output to clipboard', async () => {
     const streamResponse = jest.fn(async () =>
       (async function* () {
         yield makeChunk('Generated paragraph.')
@@ -246,11 +289,46 @@ describe('InlineQuickAskController', () => {
     // Edit document before cursor while panel is open
     view.dispatch({ changes: { from: 0, insert: 'Top\n' } })
 
-    expect(controller.insertAtCursor(sessionId)).toBe(true)
-    expect(view.state.doc.toString()).toBe(
-      'Top\nLine 1Generated paragraph.\nLine 2',
-    )
+    expect(await controller.insertAtCursor(sessionId)).toBe(true)
+    // Editor document remains untouched until confirmed in Apply View
+    expect(view.state.doc.toString()).toBe('Top\nLine 1\nLine 2')
+    expect(setViewState).toHaveBeenCalledWith({
+      type: APPLY_VIEW_TYPE,
+      active: true,
+      state: {
+        file: mockFile,
+        originalContent: 'Top\nLine 1\nLine 2',
+        originalMtime: 123456,
+        newContent: 'Top\nLine 1Generated paragraph.\nLine 2',
+      },
+    })
     expect(view.state.field(controller.quickAskField)).toBeNull()
+  })
+
+  it('does not mutate the document or close the panel if no active note file is available for Apply View', async () => {
+    activeMarkdownView = null
+    const streamResponse = jest.fn(async () =>
+      (async function* () {
+        yield makeChunk('Proposed edit')
+      })(),
+    )
+
+    const { controller } = createController(streamResponse)
+    const view = createFakeEditorView(
+      'Original note',
+      { anchor: 0, head: 8 },
+      controller,
+    )
+
+    const sessionId = controller.openForView(view as unknown as EditorView)
+    await controller.submitPrompt(sessionId, 'Rewrite')
+
+    expect(await controller.replaceSelection(sessionId)).toBe(false)
+    expect(view.state.doc.toString()).toBe('Original note')
+    expect(setViewState).not.toHaveBeenCalled()
+    expect(view.state.field(controller.quickAskField)?.sessionId).toBe(
+      sessionId,
+    )
   })
 
   it('aborts an active stream cleanly on cancelStream and cleanup', async () => {

@@ -61,7 +61,7 @@ it('keeps selected custom models when upgrades introduce the same ids', () => {
   ).toMatchObject(embedding)
 })
 
-it('defaults enableSelectionToolbar to true without resetting existing chatOptions', () => {
+it('defaults enableSelectionToolbar to false without resetting existing chatOptions', () => {
   const settings = parseSmartComposerSettings({
     version: SETTINGS_SCHEMA_VERSION,
     chatOptions: {
@@ -75,7 +75,7 @@ it('defaults enableSelectionToolbar to true without resetting existing chatOptio
     includeCurrentFileContent: false,
     enableTools: false,
     maxAutoIterations: 3,
-    enableSelectionToolbar: true,
+    enableSelectionToolbar: false,
     exportFolder: '',
     includeThinkingInExport: false,
   })
