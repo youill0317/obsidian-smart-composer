@@ -262,6 +262,94 @@ describe('neutralizeExecutableMarkdown', () => {
       ].join('\n'),
     )
   })
+
+  it('preserves defensive coverage for tabs after container markers and list-nested indented fences', () => {
+    const input = [
+      '>\t```dataviewjs',
+      '> dv.span("quote-tab")',
+      '> ```',
+      '',
+      '> \t```js-engine',
+      '> return "quote-space-tab"',
+      '> ```',
+      '',
+      '-\t```dataviewjs',
+      '    dv.span("list-tab")',
+      '    ```',
+      '',
+      '1.\t```js-engine',
+      '    return "olist-tab"',
+      '    ```',
+      '',
+      '- [x]\t```meta-bind-js-view',
+      '    return "task-tab"',
+      '    ```',
+      '',
+      '- outer',
+      '  - inner',
+      '',
+      '    ```dataviewjs',
+      '    dv.span("nested-list-4sp")',
+      '    ```',
+      '',
+      '- outer',
+      '  - inner',
+      '',
+      '\t```dataviewjs',
+      '\tdv.span("nested-list-tab")',
+      '\t```',
+      '',
+      '100. item',
+      '',
+      '     ```dataviewjs',
+      '     dv.span("olist-100-5sp")',
+      '     ```',
+    ].join('\n')
+
+    expect(neutralizeExecutableMarkdown(input)).toBe(
+      [
+        '>\t```js',
+        '> dv.span("quote-tab")',
+        '> ```',
+        '',
+        '> \t```js',
+        '> return "quote-space-tab"',
+        '> ```',
+        '',
+        '-\t```js',
+        '    dv.span("list-tab")',
+        '    ```',
+        '',
+        '1.\t```js',
+        '    return "olist-tab"',
+        '    ```',
+        '',
+        '- [x]\t```js',
+        '    return "task-tab"',
+        '    ```',
+        '',
+        '- outer',
+        '  - inner',
+        '',
+        '    ```js',
+        '    dv.span("nested-list-4sp")',
+        '    ```',
+        '',
+        '- outer',
+        '  - inner',
+        '',
+        '\t```js',
+        '\tdv.span("nested-list-tab")',
+        '\t```',
+        '',
+        '100. item',
+        '',
+        '     ```js',
+        '     dv.span("olist-100-5sp")',
+        '     ```',
+      ].join('\n'),
+    )
+  })
 })
 
 describe('neutralizeExecutableCodeBlocks', () => {
@@ -397,5 +485,134 @@ describe('neutralizeExecutableCodeBlocks', () => {
     expect(neutralizeExecutableCodeBlocks(listUnclosedThenTopLevel)).toBe(
       ['- ~~~', '```js', 'dv.paragraph("after-list")', '```'].join('\n'),
     )
+  })
+
+  it('preserves defensive coverage for tabs after container markers, list-nested fences, and closing-fence desync', () => {
+    const cases = [
+      {
+        input: ['>\t```dataviewjs', '> dv.span("quote-tab")', '> ```'].join(
+          '\n',
+        ),
+        expected: ['>\t```js', '> dv.span("quote-tab")', '> ```'].join('\n'),
+      },
+      {
+        input: ['-\t```dataviewjs', '    dv.span("list-tab")', '    ```'].join(
+          '\n',
+        ),
+        expected: ['-\t```js', '    dv.span("list-tab")', '    ```'].join('\n'),
+      },
+      {
+        input: ['1.\t```js-engine', '    return 1', '    ```'].join('\n'),
+        expected: ['1.\t```js', '    return 1', '    ```'].join('\n'),
+      },
+      {
+        input: [
+          '- outer',
+          '  - inner',
+          '',
+          '    ```dataviewjs',
+          '    dv.span("nested-4sp")',
+          '    ```',
+        ].join('\n'),
+        expected: [
+          '- outer',
+          '  - inner',
+          '',
+          '    ```js',
+          '    dv.span("nested-4sp")',
+          '    ```',
+        ].join('\n'),
+      },
+      {
+        input: [
+          '- outer',
+          '  - inner',
+          '',
+          '\t```dataviewjs',
+          '\tdv.span("nested-tab")',
+          '\t```',
+        ].join('\n'),
+        expected: [
+          '- outer',
+          '  - inner',
+          '',
+          '\t```js',
+          '\tdv.span("nested-tab")',
+          '\t```',
+        ].join('\n'),
+      },
+      {
+        input: [
+          '100. item',
+          '',
+          '     ```dataviewjs',
+          '     dv.span("olist-5sp")',
+          '     ```',
+        ].join('\n'),
+        expected: [
+          '100. item',
+          '',
+          '     ```js',
+          '     dv.span("olist-5sp")',
+          '     ```',
+        ].join('\n'),
+      },
+      {
+        input: [
+          '>\t```js',
+          '> x',
+          '> ```',
+          '> `$= "AFTER_QUOTE_TAB_CLOSE"`',
+        ].join('\n'),
+        expected: [
+          '>\t```js',
+          '> x',
+          '> ```',
+          '> `\\$= "AFTER_QUOTE_TAB_CLOSE"`',
+        ].join('\n'),
+      },
+      {
+        input: [
+          '>\t```dataviewjs',
+          '> dv.span(1)',
+          '> ```',
+          '> ```dataviewjs',
+          '> dv.span(2)',
+          '> ```',
+        ].join('\n'),
+        expected: [
+          '>\t```js',
+          '> dv.span(1)',
+          '> ```',
+          '> ```js',
+          '> dv.span(2)',
+          '> ```',
+        ].join('\n'),
+      },
+      {
+        input: ['    ```', '`$= "INSIDE"`', '```', '`$= "AFTER"`'].join('\n'),
+        expected: ['    ```', '`\\$= "INSIDE"`', '```', '`\\$= "AFTER"`'].join(
+          '\n',
+        ),
+      },
+    ]
+
+    for (const { input, expected } of cases) {
+      expect(neutralizeExecutableCodeBlocks(input)).toBe(expected)
+    }
+  })
+
+  it('preserves ordinary indented code blocks without executable fences', () => {
+    const input = [
+      '    const x = 1',
+      '    function foo() { return 2 }',
+      '',
+      '    ```ts',
+      '    const y = 3',
+      '    ```',
+    ].join('\n')
+
+    expect(neutralizeExecutableCodeBlocks(input)).toBe(input)
+    expect(neutralizeExecutableMarkdown(input)).toBe(input)
   })
 })

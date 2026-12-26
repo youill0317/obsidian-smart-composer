@@ -361,6 +361,33 @@ describe('combineOcrPages', () => {
         '```',
       ].join('\n'),
       ['    ```', '`$= "SMTCMP_MARKER"`', '```'].join('\n'),
+      ['>\t```dataviewjs', '> dv.span("QUOTE_TAB")', '> ```'].join('\n'),
+      ['-\t```dataviewjs', '    dv.span("LIST_TAB")', '    ```'].join('\n'),
+      ['1.\t```js-engine', '    return "OLIST_TAB"', '    ```'].join('\n'),
+      [
+        '- outer',
+        '  - inner',
+        '',
+        '    ```dataviewjs',
+        '    dv.span("NESTED_LIST_4SP")',
+        '    ```',
+      ].join('\n'),
+      [
+        '- outer',
+        '  - inner',
+        '',
+        '\t```dataviewjs',
+        '\tdv.span("NESTED_LIST_TAB")',
+        '\t```',
+      ].join('\n'),
+      [
+        '100. item',
+        '',
+        '     ```dataviewjs',
+        '     dv.span("OLIST_100_5SP")',
+        '     ```',
+      ].join('\n'),
+      ['>\t```js', '> x', '> ```', '> `$= "AFTER_QUOTE_TAB_CLOSE"`'].join('\n'),
     ]
 
     for (const input of cases) {

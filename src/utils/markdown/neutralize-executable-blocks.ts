@@ -1,19 +1,36 @@
 // Code blocks that plugins run as JavaScript when the note or message is rendered.
-const CONTAINER_MARKER_SOURCE =
+// Broad container/whitespace prefix used when neutralizing executable fence
+// info strings so tabs after container markers (e.g. `>\t`, `-\t`, `1.\t`) and
+// deeply indented fences inside multi-line or nested lists remain defensively
+// neutralized even where Obsidian and CommonMark parsers differ.
+const DEFENSIVE_CONTAINER_PREFIX_SOURCE =
+  '(?:[ \\t]*(?:>|(?:[-*+]|\\d+[.)])(?=[ \\t])(?:[ \\t]+\\[[ xX]\\](?=[ \\t]))?))*[ \\t]*'
+
+const DEFENSIVE_FENCED_CODE_OPENING_LINE_REGEX = new RegExp(
+  `^(${DEFENSIVE_CONTAINER_PREFIX_SOURCE})(\`{3,}|~{3,})([ \\t]*)([^\\r\\n]*)(\\r?\\n?)$`,
+)
+
+const DEFENSIVE_LINE_START_CONTAINER_PREFIX_REGEX = new RegExp(
+  `^${DEFENSIVE_CONTAINER_PREFIX_SOURCE}$`,
+)
+
+// Strict CommonMark prefix (0-3 ASCII spaces, no tabs) used only when deciding
+// whether a fence may suppress neutralization of subsequent lines.
+const STRICT_CONTAINER_MARKER_SOURCE =
   ' {0,3}(?:> ?|(?:[-*+]|\\d+[.)]) (?: {0,3}\\[[ xX]\\] )?)'
 
-const CONTAINER_PREFIX_SOURCE = `(?:${CONTAINER_MARKER_SOURCE})* {0,3}`
+const STRICT_CONTAINER_PREFIX_SOURCE = `(?:${STRICT_CONTAINER_MARKER_SOURCE})* {0,3}`
 
-const FENCED_CODE_OPENING_LINE_REGEX = new RegExp(
-  `^(${CONTAINER_PREFIX_SOURCE})(\`{3,}|~{3,})([ \\t]*)([^\\r\\n]*)(\\r?\\n?)$`,
+const STRICT_FENCED_CODE_OPENING_LINE_REGEX = new RegExp(
+  `^(${STRICT_CONTAINER_PREFIX_SOURCE})(\`{3,}|~{3,})([ \\t]*)([^\\r\\n]*)(\\r?\\n?)$`,
 )
 
 const LINE_START_CONTAINER_PREFIX_REGEX = new RegExp(
-  `^${CONTAINER_PREFIX_SOURCE}$`,
+  `^${STRICT_CONTAINER_PREFIX_SOURCE}$`,
 )
 
 const INDENTED_CODE_LINE_PREFIX_REGEX = new RegExp(
-  `^(?:${CONTAINER_MARKER_SOURCE})*(?: {4}| {0,3}\\t)`,
+  `^(?:${STRICT_CONTAINER_MARKER_SOURCE})*(?: {4}| {0,3}\\t)`,
 )
 
 const LIST_MARKER_PREFIX_REGEX = /^( {0,3}(?:[-*+]|\d+[.)]) {1,4})/
@@ -295,10 +312,13 @@ function isClosingFenceLine(line: string, fence: OpenFence): boolean {
   return true
 }
 
-function isIndentedCodeLineAt(text: string, index: number): boolean {
+function isNonStrictLineStartPrefixAt(text: string, index: number): boolean {
   const prevNewline = text.lastIndexOf('\n', index - 1)
-  return INDENTED_CODE_LINE_PREFIX_REGEX.test(
-    text.slice(prevNewline + 1, index),
+  const linePrefix = text.slice(prevNewline + 1, index)
+  if (INDENTED_CODE_LINE_PREFIX_REGEX.test(linePrefix)) return true
+  return (
+    DEFENSIVE_LINE_START_CONTAINER_PREFIX_REGEX.test(linePrefix) &&
+    !LINE_START_CONTAINER_PREFIX_REGEX.test(linePrefix)
   )
 }
 
@@ -427,7 +447,7 @@ function neutralizeInlineDataviewJs(
       neutralized = content.replace(/^(\s*)\$=/, '$1\\$=')
     }
 
-    if (neutralized === content && isIndentedCodeLineAt(markdown, i)) {
+    if (neutralized === content && isNonStrictLineStartPrefixAt(markdown, i)) {
       const nextNewline = markdown.indexOf('\n', openEnd)
       if (nextNewline !== -1 && closeStart > nextNewline) {
         result += markdown.slice(i, openEnd)
@@ -450,26 +470,33 @@ export function sanitizeExecutableFenceLanguage(language?: string): string {
   return neutralizeFenceInfoString(language?.trim() ?? '', BLOCK_PROFILE)
 }
 
+function neutralizeExecutableFenceLine(
+  line: string,
+  profile: NeutralizerProfile,
+): string {
+  const match = DEFENSIVE_FENCED_CODE_OPENING_LINE_REGEX.exec(line)
+  if (!match) return line
+  const [, prefix, fence, spacing, rawInfo, lineEnding] = match
+  // Per CommonMark, backtick fence info strings cannot contain backticks;
+  // such lines are inline code spans rather than fenced code blocks.
+  if (!rawInfo || (fence.startsWith('`') && rawInfo.includes('`'))) {
+    return line
+  }
+  const safeInfo = neutralizeFenceInfoString(rawInfo, profile)
+  return safeInfo === rawInfo
+    ? line
+    : `${prefix}${fence}${spacing}${safeInfo}${lineEnding}`
+}
+
 /**
  * Neutralizes executable Obsidian plugin code fences (e.g. dataviewjs,
  * js-engine, meta-bind-js-view) and inline DataviewJS ($=) code spans so
  * untrusted Markdown renders safely without executing arbitrary JavaScript.
  */
 export function neutralizeExecutableMarkdown(markdown: string): string {
-  const neutralizedFences = markdown.replace(/[^\r\n]+/g, (line) => {
-    const match = FENCED_CODE_OPENING_LINE_REGEX.exec(line)
-    if (!match) return line
-    const [, prefix, fence, leadingSpaces, rawInfo] = match
-    // Per CommonMark, backtick fence info strings cannot contain backticks;
-    // such lines are inline code spans rather than fenced code blocks.
-    if (!rawInfo || (fence.startsWith('`') && rawInfo.includes('`'))) {
-      return line
-    }
-    const safeInfo = neutralizeFenceInfoString(rawInfo, MARKDOWN_PROFILE)
-    return safeInfo === rawInfo
-      ? line
-      : `${prefix}${fence}${leadingSpaces}${safeInfo}`
-  })
+  const neutralizedFences = markdown.replace(/[^\r\n]+/g, (line) =>
+    neutralizeExecutableFenceLine(line, MARKDOWN_PROFILE),
+  )
 
   return neutralizeInlineDataviewJs(neutralizedFences, MARKDOWN_PROFILE)
 }
@@ -483,6 +510,7 @@ export function neutralizeExecutableCodeBlocks(markdown: string): string {
   let result = ''
   let textBuffer = ''
   let openFence: OpenFence | null = null
+  let maybeOpenFence: OpenFence | null = null
   let pos = 0
 
   while (pos < markdown.length) {
@@ -501,17 +529,35 @@ export function neutralizeExecutableCodeBlocks(markdown: string): string {
         openFence = null
         continue
       }
-      result += line
       if (isClosingFenceLine(line, openFence)) {
+        result += line
         openFence = null
+      } else {
+        result += neutralizeExecutableFenceLine(line, BLOCK_PROFILE)
       }
       pos = lineEnd
       continue
     }
 
-    const fenceMatch = FENCED_CODE_OPENING_LINE_REGEX.exec(line)
-    if (fenceMatch) {
-      const [, prefix, fence, spacing, info, lineEnding] = fenceMatch
+    if (maybeOpenFence !== null) {
+      const { depth } = scanLeadingQuoteMarkers(line)
+      if (depth < maybeOpenFence.quoteDepth) {
+        maybeOpenFence = null
+      } else if (isClosingFenceLine(line, maybeOpenFence)) {
+        if (textBuffer.length > 0) {
+          result += neutralizeInlineDataviewJs(textBuffer, BLOCK_PROFILE)
+          textBuffer = ''
+        }
+        result += line
+        maybeOpenFence = null
+        pos = lineEnd
+        continue
+      }
+    }
+
+    const strictFenceMatch = STRICT_FENCED_CODE_OPENING_LINE_REGEX.exec(line)
+    if (strictFenceMatch) {
+      const [, prefix, fence, spacing, info, lineEnding] = strictFenceMatch
       const fenceChar = fence[0] as '`' | '~'
       if (fenceChar === '~' || !info.includes('`')) {
         if (textBuffer.length > 0) {
@@ -528,8 +574,36 @@ export function neutralizeExecutableCodeBlocks(markdown: string): string {
           quoteDepth,
           listIndent: getListContainerIndent(prefix.slice(quoteEnd)),
         }
+        maybeOpenFence = null
         pos = lineEnd
         continue
+      }
+    }
+
+    const defensiveFenceMatch =
+      DEFENSIVE_FENCED_CODE_OPENING_LINE_REGEX.exec(line)
+    if (defensiveFenceMatch) {
+      const [, prefix, fence, spacing, info, lineEnding] = defensiveFenceMatch
+      const fenceChar = fence[0] as '`' | '~'
+      if (fenceChar === '~' || !info.includes('`')) {
+        maybeOpenFence = {
+          char: fenceChar,
+          length: fence.length,
+          quoteDepth: scanLeadingQuoteMarkers(prefix).depth,
+          listIndent: 0,
+        }
+        if (info) {
+          const safeInfo = neutralizeFenceInfoString(info, BLOCK_PROFILE)
+          if (safeInfo !== info) {
+            if (textBuffer.length > 0) {
+              result += neutralizeInlineDataviewJs(textBuffer, BLOCK_PROFILE)
+              textBuffer = ''
+            }
+            result += `${prefix}${fence}${spacing}${safeInfo}${lineEnding}`
+            pos = lineEnd
+            continue
+          }
+        }
       }
     }
 
