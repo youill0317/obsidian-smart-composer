@@ -592,7 +592,7 @@ describe('VectorManager empty-file handling in getFilesToIndex', () => {
 })
 
 describe('VectorManager contextual breadcrumb embeddings', () => {
-  it('passes <breadcrumb>\\n<content> to single getEmbedding while storing raw content and metadata.headings', async () => {
+  it('passes heading-only <breadcrumb>\\n<content> to single getEmbedding without vault paths or filenames while storing raw content and metadata.headings', async () => {
     const introPadding = 'Overview context for the roadmap document. '.repeat(8)
     const noteContent = [
       '# Roadmap',
@@ -604,7 +604,7 @@ describe('VectorManager contextual breadcrumb embeddings', () => {
     ].join('\n')
 
     const app = createMockApp({
-      'Projects/Alpha/Design Spec.md': noteContent,
+      'PrivateClients/SecretFolder/Design Spec.md': noteContent,
     })
     const store = new VectorStore(memoryAdapter())
     const manager = new VectorManager(app, store)
@@ -623,8 +623,13 @@ describe('VectorManager contextual breadcrumb embeddings', () => {
 
     const embeddedInputs = getEmbeddingMock.mock.calls.map(([text]) => text)
     expect(embeddedInputs).toContain(
-      'Projects > Alpha > Design Spec > Roadmap > Backend > Caching Layer\n### Caching Layer\nUse an in-memory LRU cache with TTL eviction.',
+      'Roadmap > Backend > Caching Layer\n### Caching Layer\nUse an in-memory LRU cache with TTL eviction.',
     )
+    for (const input of embeddedInputs) {
+      expect(input).not.toContain('PrivateClients')
+      expect(input).not.toContain('SecretFolder')
+      expect(input).not.toContain('Design Spec')
+    }
 
     const index = await store.getIndex(model)
     const results = index.search([1, 0, 0], { minSimilarity: 0, limit: 10 })
@@ -642,7 +647,7 @@ describe('VectorManager contextual breadcrumb embeddings', () => {
     })
   })
 
-  it('passes contextualized inputs to batch getEmbeddings while storing raw content and metadata.headings', async () => {
+  it('passes heading-only contextualized inputs to batch getEmbeddings and keeps raw content when no headings exist', async () => {
     const noteContent = [
       '# Release Plan',
       'High-level release milestones and sign-off criteria for Q4. '.repeat(5),
@@ -652,6 +657,7 @@ describe('VectorManager contextual breadcrumb embeddings', () => {
 
     const app = createMockApp({
       'Engineering/Q4/Launch.md': noteContent,
+      'Personal/Scratchpad.md': 'Plain note without any headings.',
     })
     const store = new VectorStore(memoryAdapter())
     const manager = new VectorManager(app, store)
@@ -675,8 +681,15 @@ describe('VectorManager contextual breadcrumb embeddings', () => {
     expect(getEmbeddingsMock).toHaveBeenCalledTimes(1)
     const batchInputs = getEmbeddingsMock.mock.calls[0][0]
     expect(batchInputs).toContain(
-      'Engineering > Q4 > Launch > Release Plan > Rollout\n## Rollout\nEnable feature flag for 10% of users first.',
+      'Release Plan > Rollout\n## Rollout\nEnable feature flag for 10% of users first.',
     )
+    expect(batchInputs).toContain('Plain note without any headings.')
+    for (const input of batchInputs) {
+      expect(input).not.toContain('Engineering')
+      expect(input).not.toContain('Launch')
+      expect(input).not.toContain('Personal')
+      expect(input).not.toContain('Scratchpad')
+    }
 
     const index = await store.getIndex(model)
     const results = index.search([0, 1, 0], { minSimilarity: 0, limit: 10 })
@@ -693,28 +706,29 @@ describe('VectorManager contextual breadcrumb embeddings', () => {
     })
   })
 
-  it('truncates overly long breadcrumbs to a bounded character budget', () => {
-    const deepPath = `${'very-long-folder-name/'.repeat(10)}note-title.md`
-    const deepHeadings = [
-      'First Section Heading With Extra Words',
-      'Second Section Heading With Extra Words',
-      'Third Section Heading With Extra Words',
-    ]
+  it('truncates overly long heading breadcrumbs to a bounded character budget', () => {
+    const deepHeadings = Array.from(
+      { length: 10 },
+      (_, idx) =>
+        `Very Long Section Heading Number ${idx + 1} With Extra Words`,
+    )
 
-    const breadcrumb = formatBreadcrumb(deepPath, deepHeadings)
+    const breadcrumb = formatBreadcrumb(deepHeadings)
     expect(breadcrumb.length).toBeLessThanOrEqual(MAX_BREADCRUMB_LENGTH)
-    expect(breadcrumb.startsWith('very-long-folder-name > ')).toBe(true)
+    expect(
+      breadcrumb.startsWith('Very Long Section Heading Number 1 With Extra'),
+    ).toBe(true)
 
-    const input = formatEmbeddingInput(deepPath, deepHeadings, 'Chunk body')
+    const input = formatEmbeddingInput(deepHeadings, 'Chunk body')
     const [prefix, body] = input.split('\n')
     expect(prefix.length).toBeLessThanOrEqual(MAX_BREADCRUMB_LENGTH)
     expect(body).toBe('Chunk body')
   })
 
-  it('ranks nested section chunks higher when queries reference folder, note, or parent heading terms', async () => {
+  it('ranks nested section chunks higher when queries reference enclosing parent heading terms', async () => {
     const app = createMockApp({
       'Projects/Apollo/Architecture.md': [
-        '# Storage',
+        '# Apollo Storage',
         'Storage overview and capacity planning details for the cluster. '.repeat(
           5,
         ),
@@ -734,8 +748,8 @@ describe('VectorManager contextual breadcrumb embeddings', () => {
     const bagOfWordsEmbed = (text: string): number[] => {
       const lower = text.toLowerCase()
       return [
-        lower.includes('apollo') || lower.includes('architecture') ? 1 : 0,
-        lower.includes('storage') || lower.includes('migration') ? 1 : 0,
+        lower.includes('apollo') || lower.includes('storage') ? 1 : 0,
+        lower.includes('migration') ? 1 : 0,
         lower.includes('backfill') ? 1 : 0,
       ]
     }
@@ -763,5 +777,73 @@ describe('VectorManager contextual breadcrumb embeddings', () => {
     expect(bodyResults).toHaveLength(2)
     expect(bodyResults[0].path).toBe('Projects/Apollo/Architecture.md')
     expect(bodyResults[0].similarity).toBeGreaterThan(bodyResults[1].similarity)
+  })
+
+  it('preserves existing v1 indexed notes without re-embedding unchanged files on incremental update', async () => {
+    const adapter = memoryAdapter()
+    const model = createModel()
+
+    // Seed an existing v1 index on disk (chunks without metadata.headings)
+    const initialIndex = await new VectorStore(adapter).getIndex(model)
+    initialIndex.setFile('notes/existing.md', 1000, [
+      {
+        content: 'Existing v1 chunk content',
+        metadata: { startLine: 1, endLine: 1 },
+        embedding: [1, 0, 0],
+      },
+    ])
+    await initialIndex.flush()
+
+    const app = createMockApp({
+      'notes/existing.md': '# Existing\nExisting v1 chunk content',
+      'notes/new.md': '# Fresh Note\n## Details\nNew note body.',
+    })
+    const upgradedStore = new VectorStore(adapter)
+    const manager = new VectorManager(app, upgradedStore)
+
+    const getEmbeddingsMock = jest.fn(async (texts: string[]) =>
+      texts.map(() => [0, 1, 0]),
+    )
+    const upgradedModel = createModel({
+      getEmbedding: jest.fn(async () => [0, 1, 0]),
+      getEmbeddings: getEmbeddingsMock,
+    })
+
+    const result = await manager.updateVaultIndex(upgradedModel, {
+      chunkSize: 250,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    // Only the new file should be embedded; the existing v1 note stays intact.
+    expect(result.indexedFiles).toBe(1)
+    expect(getEmbeddingsMock).toHaveBeenCalledTimes(1)
+    const embeddedTexts = getEmbeddingsMock.mock.calls[0][0]
+    expect(embeddedTexts.every((t) => !t.includes('Existing'))).toBe(true)
+
+    const existingResults = await manager.performSimilaritySearch(
+      [1, 0, 0],
+      upgradedModel,
+      { minSimilarity: 0.5, limit: 5 },
+    )
+    expect(existingResults).toMatchObject([
+      {
+        path: 'notes/existing.md',
+        content: 'Existing v1 chunk content',
+        metadata: { startLine: 1, endLine: 1 },
+      },
+    ])
+
+    const newResults = await manager.performSimilaritySearch(
+      [0, 1, 0],
+      upgradedModel,
+      { minSimilarity: 0.5, limit: 5 },
+    )
+    expect(newResults).toMatchObject([
+      {
+        path: 'notes/new.md',
+        metadata: { headings: ['Fresh Note'] },
+      },
+    ])
   })
 })

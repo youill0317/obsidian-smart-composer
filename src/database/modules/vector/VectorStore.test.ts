@@ -330,8 +330,8 @@ describe('ModelVectorIndex.flush', () => {
   })
 })
 
-describe('VectorStore shard versioning and metadata.headings round-trip', () => {
-  it('round-trips metadata.headings in v2 shards', async () => {
+describe('VectorStore v1 shard compatibility and metadata.headings round-trip', () => {
+  it('round-trips metadata.headings in v1 shards', async () => {
     const { adapter, files } = memoryAdapter()
     const index = await new VectorStore(adapter).getIndex(model)
     index.setFile('projects/alpha/spec.md', 42, [
@@ -352,10 +352,10 @@ describe('VectorStore shard versioning and metadata.headings round-trip', () => 
     ])
     await index.flush()
 
-    // Confirm written shard header records SHARD_VERSION = 2
+    // Confirm written shard header keeps SHARD_VERSION = 1
     expect(files.size).toBe(1)
     const [shardBytes] = [...files.values()]
-    expect(new DataView(shardBytes).getUint32(4, true)).toBe(2)
+    expect(new DataView(shardBytes).getUint32(4, true)).toBe(1)
 
     const reloaded = await new VectorStore(adapter).getIndex(model)
     const headingMatch = reloaded.search([1, 0, 0], {
@@ -388,30 +388,52 @@ describe('VectorStore shard versioning and metadata.headings round-trip', () => 
     expect(plainMatch[0].metadata.headings).toBeUndefined()
   })
 
-  it('cleanly discards legacy v1 shards on load and removes them on flush', async () => {
+  it('preserves existing v1 shards without metadata.headings and lets them coexist with heading-annotated notes', async () => {
     const { adapter, files } = memoryAdapter()
-    const index = await new VectorStore(adapter).getIndex(model)
+    const initialStore = new VectorStore(adapter)
+    const index = await initialStore.getIndex(model)
     index.setFile('notes/legacy.md', 100, [chunk('legacy content', [1, 0, 0])])
     await index.flush()
-
-    // Rewrite the shard version preamble from 2 back to legacy v1
     expect(files.size).toBe(1)
-    for (const [path, buffer] of files.entries()) {
-      const legacyCopy = buffer.slice(0)
-      new DataView(legacyCopy).setUint32(4, 1, true)
-      files.set(path, legacyCopy)
-    }
 
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const reloaded = await new VectorStore(adapter).getIndex(model)
-      expect(reloaded.chunkCount).toBe(0)
-      expect(reloaded.paths()).toEqual([])
-      expect(reloaded.getMtime('notes/legacy.md')).toBeUndefined()
-      expect(warnSpy).toHaveBeenCalledTimes(1)
+      const upgradedStore = new VectorStore(adapter)
+      const reloaded = await upgradedStore.getIndex(model)
+      expect(warnSpy).not.toHaveBeenCalled()
+      expect(reloaded.chunkCount).toBe(1)
+      expect(reloaded.paths()).toEqual(['notes/legacy.md'])
+      expect(reloaded.getMtime('notes/legacy.md')).toBe(100)
 
+      reloaded.setFile('notes/new.md', 200, [
+        {
+          content: 'new section content',
+          metadata: {
+            startLine: 2,
+            endLine: 3,
+            headings: ['Guide', 'Setup'],
+          },
+          embedding: [0, 1, 0],
+        },
+      ])
       await reloaded.flush()
-      expect(files.size).toBe(0)
+
+      const reloadedAgain = await new VectorStore(adapter).getIndex(model)
+      expect(reloadedAgain.chunkCount).toBe(2)
+      expect(reloadedAgain.getMtime('notes/legacy.md')).toBe(100)
+      expect(reloadedAgain.getMtime('notes/new.md')).toBe(200)
+      expect(
+        reloadedAgain.search([1, 0, 0], { minSimilarity: 0.5, limit: 5 })[0]
+          .metadata,
+      ).toEqual({ startLine: 1, endLine: 1 })
+      expect(
+        reloadedAgain.search([0, 1, 0], { minSimilarity: 0.5, limit: 5 })[0]
+          .metadata,
+      ).toEqual({
+        startLine: 2,
+        endLine: 3,
+        headings: ['Guide', 'Setup'],
+      })
     } finally {
       warnSpy.mockRestore()
     }

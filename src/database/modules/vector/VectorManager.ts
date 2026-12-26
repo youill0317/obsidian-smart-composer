@@ -66,22 +66,16 @@ const FALLBACK_EMBEDDING_CONCURRENCY = 4
 export const MAX_BREADCRUMB_LENGTH = 256
 
 export function formatBreadcrumb(
-  filePath: string,
   headings: readonly string[] = [],
   maxLength = MAX_BREADCRUMB_LENGTH,
 ): string {
   if (maxLength <= 0) {
     return ''
   }
-  const pathSegments = filePath
-    .replace(/\.md$/i, '')
-    .split(/[\\/]+/)
-    .map((segment) => segment.trim())
-    .filter((segment) => segment.length > 0)
   const headingSegments = headings
     .map((heading) => heading.trim())
     .filter((heading) => heading.length > 0)
-  const breadcrumb = [...pathSegments, ...headingSegments].join(' > ')
+  const breadcrumb = headingSegments.join(' > ')
   if (breadcrumb.length <= maxLength) {
     return breadcrumb
   }
@@ -89,12 +83,11 @@ export function formatBreadcrumb(
 }
 
 export function formatEmbeddingInput(
-  filePath: string,
   headings: readonly string[] | undefined,
   content: string,
   maxBreadcrumbLength = MAX_BREADCRUMB_LENGTH,
 ): string {
-  const breadcrumb = formatBreadcrumb(filePath, headings, maxBreadcrumbLength)
+  const breadcrumb = formatBreadcrumb(headings, maxBreadcrumbLength)
   return breadcrumb.length > 0 ? `${breadcrumb}\n${content}` : content
 }
 
@@ -237,7 +230,6 @@ export class VectorManager {
                 mtime: file.stat.mtime,
                 content: chunk.content,
                 embeddingInput: formatEmbeddingInput(
-                  file.path,
                   chunk.headings,
                   chunk.content,
                 ),
