@@ -1,4 +1,4 @@
-import { App, htmlToMarkdown } from 'obsidian'
+import { App, Platform, htmlToMarkdown } from 'obsidian'
 
 import { editorStateToPlainText } from '../../components/chat-view/chat-input/utils/editor-state-to-plain-text'
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
@@ -727,6 +727,9 @@ Never include line numbers in the output markdown. When writing out new markdown
    * ...
    */
   private async getWebsiteContent(url: string): Promise<string> {
+    if (!Platform.isDesktop) {
+      return 'Not fetched: external URL fetching is only supported on desktop for security reasons.'
+    }
     if (!isPublicHttpUrl(url)) {
       return 'Not fetched: local and private network addresses are blocked.'
     }

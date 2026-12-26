@@ -2,6 +2,7 @@ import { SerializedEditorState } from 'lexical'
 import { App, TFile } from 'obsidian'
 
 import { ChatConversation } from '../../database/json/chat/types'
+import { ToolCallResponseStatus } from '../../types/tool-call.types'
 
 import {
   formatAssistantContentToMarkdown,
@@ -167,6 +168,68 @@ describe('export-markdown', () => {
       expect(included).toContain('> [!note]- Thinking\n> Step 1\n> Step 2')
       expect(included).toContain('Final answer.')
     })
+
+    it('neutralizes executable code fences and inline DataviewJS across prose, blocks, references, and thinking', async () => {
+      const app = createMockApp({
+        'Notes/Snippet.md': '```dataviewjs\ndv.paragraph("ref")\n```',
+        'Notes/Script.js': 'return 42',
+      })
+      const input = [
+        '<think>',
+        '```DataViewJS',
+        'dv.paragraph("think")',
+        '```',
+        'Inline think: `$= dv.current()`',
+        '</think>',
+        'Prose inline: `$= "INLINE_CANARY"` and `` $= dv.pages() ``',
+        '~~~JS-Engine meta',
+        'return "tilde"',
+        '~~~',
+        '<smtcmp_block language="dataviewjs">',
+        'dv.paragraph("block")',
+        '</smtcmp_block>',
+        '<smtcmp_block language="JS-Engine title=\'demo\'">',
+        'return "engine"',
+        '</smtcmp_block>',
+        '<smtcmp_block filename="Notes/Snippet.md" startLine="1" endLine="3"></smtcmp_block>',
+        '<smtcmp_block filename="Notes/Script.js" language="js-engine" startLine="1" endLine="1"></smtcmp_block>',
+        '```dataviewjs-docs',
+        'example',
+        '```',
+        '```python',
+        'print("ok")',
+        '```',
+      ].join('\n')
+
+      const result = await formatAssistantContentToMarkdown(input, {
+        app,
+        includeThinking: true,
+        reasoning:
+          'Reasoning ` $= dv.current() ` and\n```js-engine\nreturn 0\n```',
+      })
+
+      const executableFenceRegex =
+        /^((?:[ \t]*(?:>|(?:[-*+]|\d+[.)])(?=[ \t])(?:[ \t]+\[[ xX]\](?=[ \t]))?))*[ \t]*(?:`{3,}|~{3,})[ \t]*)(dataviewjs|js-engine)(?![\w-])/gim
+      const unescapedInlineDvjsRegex = /`[ \t]*\$=/g
+
+      expect([...result.matchAll(executableFenceRegex)]).toHaveLength(0)
+      expect([...result.matchAll(unescapedInlineDvjsRegex)]).toHaveLength(0)
+
+      expect(result).toContain('> ```js\n> return 0\n> ```')
+      expect(result).toContain('> Reasoning ` \\$= dv.current() `')
+      expect(result).toContain('> ```js\n> dv.paragraph("think")\n> ```')
+      expect(result).toContain('> Inline think: `\\$= dv.current()`')
+      expect(result).toContain(
+        'Prose inline: `\\$= "INLINE_CANARY"` and `` \\$= dv.pages() ``',
+      )
+      expect(result).toContain('~~~js meta\nreturn "tilde"\n~~~')
+      expect(result).toContain('```js\ndv.paragraph("block")\n```')
+      expect(result).toContain('```js title=\'demo\'\nreturn "engine"\n```')
+      expect(result).toContain('> ```js\n> dv.paragraph("ref")\n> ```')
+      expect(result).toContain('```js\nreturn 42\n```')
+      expect(result).toContain('```dataviewjs-docs\nexample\n```')
+      expect(result).toContain('```python\nprint("ok")\n```')
+    })
   })
 
   describe('formatConversationToMarkdown', () => {
@@ -209,6 +272,89 @@ describe('export-markdown', () => {
       expect(markdown).toContain('> [!note]- Thinking\n> Checking doc')
       expect(markdown).toContain('> Alpha\n> Beta')
       expect(markdown).not.toContain('<smtcmp_block')
+    })
+
+    it('neutralizes executable fences and inline DataviewJS across full exported conversation while keeping YAML frontmatter valid', async () => {
+      const app = createMockApp()
+      const conversation: ChatConversation = {
+        id: 'conv-security',
+        title: 'Audit `$= dv.current()`',
+        createdAt: Date.UTC(2026, 0, 10, 12, 0, 0),
+        updatedAt: Date.UTC(2026, 0, 10, 12, 30, 0),
+        schemaVersion: 1,
+        messages: [
+          {
+            role: 'user',
+            id: 'u1',
+            content: createLexicalState(
+              'Check `$= dv.pages()` and\n```dataviewjs\ndv.paragraph(1)\n```',
+            ),
+            promptContent: null,
+            mentionables: [],
+          },
+          {
+            role: 'assistant',
+            id: 'a1',
+            reasoning: 'Inspecting ` $= dv.current() `\n~~~dataviewjs\n1\n~~~',
+            content: [
+              'Inline: `$= "PROSE"` and ``$= "MULTI"``',
+              '```DataViewJS',
+              'dv.paragraph("prose")',
+              '```',
+              '<smtcmp_block language="js-engine">',
+              'return "block"',
+              '</smtcmp_block>',
+            ].join('\n'),
+          },
+          {
+            role: 'tool',
+            id: 't1',
+            toolCalls: [
+              {
+                request: {
+                  id: 'tc1',
+                  name: 'mcp__eval',
+                  arguments:
+                    '{"expr":"`$= dv.current()`","snippet":"\\n```js-engine\\nreturn 1\\n```"}\n```dataviewjs\ndv.paragraph("tool")\n```',
+                },
+                response: {
+                  status: ToolCallResponseStatus.Success,
+                  data: {
+                    type: 'text',
+                    text: 'ok',
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      }
+
+      const markdown = await formatConversationToMarkdown(conversation, {
+        app,
+        includeThinking: true,
+      })
+
+      const executableFenceRegex =
+        /^((?:[ \t]*(?:>|(?:[-*+]|\d+[.)])(?=[ \t])(?:[ \t]+\[[ xX]\](?=[ \t]))?))*[ \t]*(?:`{3,}|~{3,})[ \t]*)(dataviewjs|js-engine)(?![\w-])/gim
+      const unescapedInlineDvjsRegex = /`[ \t]*\$=/g
+
+      expect([...markdown.matchAll(executableFenceRegex)]).toHaveLength(0)
+      expect([...markdown.matchAll(unescapedInlineDvjsRegex)]).toHaveLength(0)
+
+      // YAML frontmatter title must remain valid JSON/YAML double-quoted string
+      const titleLine = markdown
+        .split('\n')
+        .find((line) => line.startsWith('title: '))
+      expect(titleLine).toBeDefined()
+      expect(JSON.parse((titleLine ?? '').slice('title: '.length))).toBe(
+        'Audit `\\$= dv.current()`',
+      )
+
+      expect(markdown).toContain('# Audit `\\$= dv.current()`')
+      expect(markdown).toContain('> ~~~js\n> 1\n> ~~~')
+      expect(markdown).toContain('> ```js\n> dv.paragraph("tool")\n> ```')
+      expect(markdown).toContain('```js\nreturn "block"\n```')
     })
   })
 })
