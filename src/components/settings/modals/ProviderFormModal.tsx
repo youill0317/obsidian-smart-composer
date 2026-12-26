@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { PLAN_PROVIDER_TYPES, PROVIDER_TYPES_INFO } from '../../../constants'
 import { resolveAutoMatchedEmbeddingModel } from '../../../core/rag/embeddingProvider'
 import SmartComposerPlugin from '../../../main'
+import { SmartComposerSettings } from '../../../settings/schema/setting.types'
 import {
   LLMProvider,
   LLMProviderType,
@@ -22,6 +23,132 @@ type ProviderFormComponentProps = {
   plugin: SmartComposerPlugin
   provider: LLMProvider | null // null for new provider
   onClose: () => void
+}
+
+type AutoMatchedEmbeddingModel = {
+  embeddingModelId: string
+  providerLabel?: string
+}
+
+type ProviderFormPlugin = Pick<SmartComposerPlugin, 'settings' | 'setSettings'>
+
+export function buildNextSettingsForProviderSubmit(
+  current: SmartComposerSettings,
+  {
+    isEditMode,
+    formData,
+    apiKeyChanged,
+  }: {
+    isEditMode: boolean
+    formData: LLMProvider
+    apiKeyChanged: boolean
+  },
+): {
+  nextSettings: SmartComposerSettings
+  autoMatchedModel: AutoMatchedEmbeddingModel | null
+} {
+  let savedProvider: LLMProvider | null = null
+  const providers = isEditMode
+    ? current.providers.map((item) => {
+        if (item.id !== formData.id) return item
+        savedProvider = {
+          ...formData,
+          apiKey: apiKeyChanged ? formData.apiKey : item.apiKey,
+          credentialsSecretId:
+            apiKeyChanged && !formData.apiKey
+              ? undefined
+              : item.credentialsSecretId,
+        }
+        return savedProvider
+      })
+    : [...current.providers, formData]
+
+  if (!isEditMode) {
+    savedProvider = formData
+  }
+
+  const nextSettings: SmartComposerSettings = {
+    ...current,
+    providers,
+  }
+
+  if (savedProvider) {
+    const match = resolveAutoMatchedEmbeddingModel(nextSettings, savedProvider)
+    if (match.switched) {
+      return {
+        nextSettings: {
+          ...nextSettings,
+          embeddingModelId: match.embeddingModelId,
+        },
+        autoMatchedModel: {
+          embeddingModelId: match.embeddingModelId,
+          providerLabel: match.providerLabel,
+        },
+      }
+    }
+  }
+
+  return {
+    nextSettings,
+    autoMatchedModel: null,
+  }
+}
+
+export async function submitProviderForm({
+  plugin,
+  isEditMode,
+  formData,
+  apiKeyChanged,
+  onClose,
+}: {
+  plugin: ProviderFormPlugin
+  isEditMode: boolean
+  formData: LLMProvider
+  apiKeyChanged: boolean
+  onClose: () => void
+}): Promise<void> {
+  const hasExistingProvider = plugin.settings.providers.some(
+    (p: LLMProvider) => p.id === formData.id,
+  )
+
+  if (isEditMode && !hasExistingProvider) {
+    new Notice(`No provider found with this ID`)
+    return
+  }
+
+  if (!isEditMode && hasExistingProvider) {
+    new Notice('Provider with this ID already exists. Try a different ID.')
+    return
+  }
+
+  const validationResult = llmProviderSchema.safeParse(formData)
+  if (!validationResult.success) {
+    new Notice(validationResult.error.issues.map((v) => v.message).join('\n'))
+    return
+  }
+
+  const submitState: { autoMatchedModel: AutoMatchedEmbeddingModel | null } = {
+    autoMatchedModel: null,
+  }
+
+  await plugin.setSettings((current) => {
+    const result = buildNextSettingsForProviderSubmit(current, {
+      isEditMode,
+      formData,
+      apiKeyChanged,
+    })
+    submitState.autoMatchedModel = result.autoMatchedModel
+    return result.nextSettings
+  })
+
+  if (submitState.autoMatchedModel) {
+    const matched = submitState.autoMatchedModel
+    new Notice(
+      `Embedding model automatically switched to ${matched.embeddingModelId}${matched.providerLabel ? ` (${matched.providerLabel})` : ''}.`,
+    )
+  }
+
+  onClose()
 }
 
 export class AddProviderModal extends ReactModal<ProviderFormComponentProps> {
@@ -68,113 +195,13 @@ function ProviderFormComponent({
   )
 
   const handleSubmit = async () => {
-    let autoMatchedModel: {
-      embeddingModelId: string
-      providerLabel?: string
-    } | null = null
-
-    if (provider) {
-      const newProviders = [...plugin.settings.providers]
-      const currentProviderIndex = newProviders.findIndex(
-        (v) => v.id === formData.id,
-      )
-
-      if (currentProviderIndex === -1) {
-        new Notice(`No provider found with this ID`)
-        return
-      }
-
-      const validationResult = llmProviderSchema.safeParse(formData)
-      if (!validationResult.success) {
-        new Notice(
-          validationResult.error.issues.map((v) => v.message).join('\n'),
-        )
-        return
-      }
-
-      await plugin.setSettings((current) => {
-        let savedProvider: LLMProvider | null = null
-        const providers = current.providers.map((item) => {
-          if (item.id !== formData.id) return item
-          savedProvider = {
-            ...formData,
-            apiKey: apiKeyChanged ? formData.apiKey : item.apiKey,
-            credentialsSecretId:
-              apiKeyChanged && !formData.apiKey
-                ? undefined
-                : item.credentialsSecretId,
-          }
-          return savedProvider
-        })
-        const nextSettings = {
-          ...current,
-          providers,
-        }
-        if (savedProvider) {
-          const match = resolveAutoMatchedEmbeddingModel(
-            nextSettings,
-            savedProvider,
-          )
-          if (match.switched) {
-            autoMatchedModel = {
-              embeddingModelId: match.embeddingModelId,
-              providerLabel: match.providerLabel,
-            }
-            return {
-              ...nextSettings,
-              embeddingModelId: match.embeddingModelId,
-            }
-          }
-        }
-        return nextSettings
-      })
-    } else {
-      if (
-        plugin.settings.providers.some((p: LLMProvider) => p.id === formData.id)
-      ) {
-        new Notice('Provider with this ID already exists. Try a different ID.')
-        return
-      }
-
-      const validationResult = llmProviderSchema.safeParse(formData)
-      if (!validationResult.success) {
-        new Notice(
-          validationResult.error.issues.map((v) => v.message).join('\n'),
-        )
-        return
-      }
-
-      await plugin.setSettings((current) => {
-        const nextSettings = {
-          ...current,
-          providers: [...current.providers, formData],
-        }
-        const match = resolveAutoMatchedEmbeddingModel(nextSettings, formData)
-        if (match.switched) {
-          autoMatchedModel = {
-            embeddingModelId: match.embeddingModelId,
-            providerLabel: match.providerLabel,
-          }
-          return {
-            ...nextSettings,
-            embeddingModelId: match.embeddingModelId,
-          }
-        }
-        return nextSettings
-      })
-    }
-
-    if (autoMatchedModel) {
-      const matched = autoMatchedModel as {
-        embeddingModelId: string
-        providerLabel?: string
-      }
-      new Notice(
-        `Embedding model automatically switched to ${matched.embeddingModelId}${matched.providerLabel ? ` (${matched.providerLabel})` : ''}.`,
-      )
-    }
-
-    onClose()
+    await submitProviderForm({
+      plugin,
+      isEditMode: Boolean(provider),
+      formData,
+      apiKeyChanged,
+      onClose,
+    })
   }
 
   const providerTypeInfo = PROVIDER_TYPES_INFO[formData.type]
