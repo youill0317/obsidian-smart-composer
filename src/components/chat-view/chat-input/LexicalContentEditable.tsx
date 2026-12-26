@@ -11,7 +11,7 @@ import { OnChangePlugin } from '@lexical/react/LexicalOnChangePlugin'
 import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin'
 import { LexicalEditor, SerializedEditorState } from 'lexical'
 import { Platform } from 'obsidian'
-import { RefObject, useCallback, useEffect, useMemo } from 'react'
+import { RefObject, useCallback, useEffect } from 'react'
 
 import { useApp } from '../../../contexts/app-context'
 import { useOptionalSettings } from '../../../contexts/settings-context'
@@ -72,12 +72,6 @@ export default function LexicalContentEditable({
   const settingsContext = useOptionalSettings()
   const ragOptions = settingsContext?.settings.ragOptions
 
-  const exclusionMatcher = useMemo(
-    () =>
-      ragOptions ? getVaultExclusionMatcher(ragOptions, app.vault) : undefined,
-    [app.vault, ragOptions],
-  )
-
   const initialConfig: InitialConfigType = {
     namespace: 'LexicalContentEditable',
     theme: {
@@ -92,8 +86,13 @@ export default function LexicalContentEditable({
   }
 
   const searchResultByQuery = useCallback(
-    (query: string) => fuzzySearch(app, query, exclusionMatcher),
-    [app, exclusionMatcher],
+    (query: string) => {
+      const exclusionMatcher = ragOptions
+        ? getVaultExclusionMatcher(ragOptions, app.vault)
+        : undefined
+      return fuzzySearch(app, query, exclusionMatcher)
+    },
+    [app, ragOptions],
   )
 
   /*

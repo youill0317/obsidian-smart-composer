@@ -24,6 +24,7 @@ type CachedVaultExclusionEntry = {
   excludePatterns: string[]
   excludeHiddenFiles: boolean
   respectObsidianIgnoreFilters: boolean
+  obsidianIgnoreFilters: string[]
   matcher: VaultExclusionMatcher
 }
 
@@ -126,7 +127,7 @@ function parseObsidianIgnoreFilters(
   return parsed
 }
 
-function readObsidianIgnoreFilters(vault?: Vault): ObsidianIgnoreFilter[] {
+function readRawObsidianIgnoreFilters(vault?: Vault): string[] {
   if (!vault) {
     return []
   }
@@ -135,8 +136,12 @@ function readObsidianIgnoreFilters(vault?: Vault): ObsidianIgnoreFilter[] {
     return []
   }
   try {
-    return parseObsidianIgnoreFilters(
-      vaultWithConfig.getConfig('userIgnoreFilters'),
+    const rawFilters = vaultWithConfig.getConfig('userIgnoreFilters')
+    if (!Array.isArray(rawFilters)) {
+      return []
+    }
+    return rawFilters.filter(
+      (entry): entry is string => typeof entry === 'string',
     )
   } catch {
     return []
@@ -181,17 +186,15 @@ function areStringArraysEqual(a: string[], b: string[]): boolean {
   return true
 }
 
-export const createVaultExclusionMatcher = (
-  options: VaultExclusionOptions,
-  vault?: Vault,
-): VaultExclusionMatcher => {
-  const excludeHiddenFiles = options.excludeHiddenFiles ?? false
-  const respectObsidianIgnoreFilters =
-    options.respectObsidianIgnoreFilters ?? false
-  const excludeMatchers = compileGlobPatterns(options.excludePatterns)
-  const obsidianIgnoreFilters = respectObsidianIgnoreFilters
-    ? readObsidianIgnoreFilters(vault)
-    : []
+function buildVaultExclusionMatcher(
+  excludePatterns: string[],
+  excludeHiddenFiles: boolean,
+  rawObsidianIgnoreFilters: string[],
+): VaultExclusionMatcher {
+  const excludeMatchers = compileGlobPatterns(excludePatterns)
+  const obsidianIgnoreFilters = parseObsidianIgnoreFilters(
+    rawObsidianIgnoreFilters,
+  )
 
   const isExcluded = (filePath: string): boolean => {
     if (!filePath) {
@@ -226,6 +229,24 @@ export const createVaultExclusionMatcher = (
   }
 }
 
+export const createVaultExclusionMatcher = (
+  options: VaultExclusionOptions,
+  vault?: Vault,
+): VaultExclusionMatcher => {
+  const excludeHiddenFiles = options.excludeHiddenFiles ?? false
+  const respectObsidianIgnoreFilters =
+    options.respectObsidianIgnoreFilters ?? false
+  const rawObsidianIgnoreFilters = respectObsidianIgnoreFilters
+    ? readRawObsidianIgnoreFilters(vault)
+    : []
+
+  return buildVaultExclusionMatcher(
+    options.excludePatterns,
+    excludeHiddenFiles,
+    rawObsidianIgnoreFilters,
+  )
+}
+
 export const getVaultExclusionMatcher = (
   options: VaultExclusionOptions,
   vault?: Vault,
@@ -233,30 +254,32 @@ export const getVaultExclusionMatcher = (
   const excludeHiddenFiles = options.excludeHiddenFiles ?? false
   const respectObsidianIgnoreFilters =
     options.respectObsidianIgnoreFilters ?? false
+  const rawObsidianIgnoreFilters = respectObsidianIgnoreFilters
+    ? readRawObsidianIgnoreFilters(vault)
+    : []
   const cached = vault ? vaultExclusionCache.get(vault) : fallbackExclusionCache
 
   if (
     cached &&
     cached.excludeHiddenFiles === excludeHiddenFiles &&
     cached.respectObsidianIgnoreFilters === respectObsidianIgnoreFilters &&
-    areStringArraysEqual(cached.excludePatterns, options.excludePatterns)
+    areStringArraysEqual(cached.excludePatterns, options.excludePatterns) &&
+    areStringArraysEqual(cached.obsidianIgnoreFilters, rawObsidianIgnoreFilters)
   ) {
     return cached.matcher
   }
 
-  const matcher = createVaultExclusionMatcher(
-    {
-      excludePatterns: options.excludePatterns,
-      excludeHiddenFiles,
-      respectObsidianIgnoreFilters,
-    },
-    vault,
+  const matcher = buildVaultExclusionMatcher(
+    options.excludePatterns,
+    excludeHiddenFiles,
+    rawObsidianIgnoreFilters,
   )
 
   const entry: CachedVaultExclusionEntry = {
     excludePatterns: [...options.excludePatterns],
     excludeHiddenFiles,
     respectObsidianIgnoreFilters,
+    obsidianIgnoreFilters: [...rawObsidianIgnoreFilters],
     matcher,
   }
 

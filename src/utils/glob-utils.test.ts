@@ -189,9 +189,29 @@ describe('glob-utils', () => {
     expect(buildExclusionPatternForPath('', true)).toBeNull()
   })
 
-  it('memoizes getVaultExclusionMatcher by settings snapshot without re-reading vault config', () => {
-    const getConfig = jest.fn(() => ['ObsidianIgnored'])
+  it('memoizes getVaultExclusionMatcher while invalidating immediately on live Obsidian userIgnoreFilters changes', () => {
+    const ignoreFilters = ['ObsidianIgnored']
+    const getConfig = jest.fn(() => ignoreFilters)
     const vault = { getConfig } as unknown as Vault
+
+    const disabled1 = getVaultExclusionMatcher(
+      {
+        excludePatterns: ['Private/**'],
+        excludeHiddenFiles: true,
+        respectObsidianIgnoreFilters: false,
+      },
+      vault,
+    )
+    const disabled2 = getVaultExclusionMatcher(
+      {
+        excludePatterns: ['Private/**'],
+        excludeHiddenFiles: true,
+        respectObsidianIgnoreFilters: false,
+      },
+      vault,
+    )
+    expect(disabled2).toBe(disabled1)
+    expect(getConfig).not.toHaveBeenCalled()
 
     const matcher1 = getVaultExclusionMatcher(
       {
@@ -211,18 +231,37 @@ describe('glob-utils', () => {
     )
 
     expect(matcher2).toBe(matcher1)
-    expect(getConfig).toHaveBeenCalledTimes(1)
+    expect(matcher1.isExcluded('ObsidianIgnored/note.md')).toBe(true)
+    expect(matcher1.isExcluded('NewlyIgnored/note.md')).toBe(false)
+
+    // Mutate Obsidian's userIgnoreFilters in place without changing Smart Composer settings.
+    ignoreFilters.push('NewlyIgnored')
 
     const matcher3 = getVaultExclusionMatcher(
       {
-        excludePatterns: ['Private/**', 'Archive/**'],
+        excludePatterns: ['Private/**'],
         excludeHiddenFiles: true,
         respectObsidianIgnoreFilters: true,
       },
       vault,
     )
     expect(matcher3).not.toBe(matcher1)
-    expect(getConfig).toHaveBeenCalledTimes(2)
+    expect(matcher3.isExcluded('NewlyIgnored/note.md')).toBe(true)
+
+    // Removing a filter in Obsidian also takes effect immediately.
+    ignoreFilters.splice(0, ignoreFilters.length)
+
+    const matcher4 = getVaultExclusionMatcher(
+      {
+        excludePatterns: ['Private/**'],
+        excludeHiddenFiles: true,
+        respectObsidianIgnoreFilters: true,
+      },
+      vault,
+    )
+    expect(matcher4).not.toBe(matcher3)
+    expect(matcher4.isExcluded('ObsidianIgnored/note.md')).toBe(false)
+    expect(matcher4.isExcluded('NewlyIgnored/note.md')).toBe(false)
   })
 
   it('findExcludedFiles returns all files blocked by globs, hidden paths, and Obsidian ignore filters', async () => {

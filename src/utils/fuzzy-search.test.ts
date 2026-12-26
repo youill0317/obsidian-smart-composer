@@ -2,7 +2,10 @@ import fuzzysort from 'fuzzysort'
 import { App, TFile, TFolder } from 'obsidian'
 
 import { SearchableMentionable, fuzzySearch } from './fuzzy-search'
-import { createVaultExclusionMatcher } from './glob-utils'
+import {
+  createVaultExclusionMatcher,
+  getVaultExclusionMatcher,
+} from './glob-utils'
 import { calculatePathDistanceFromSegments, getOpenFiles } from './obsidian'
 
 jest.mock('fuzzysort', () => ({
@@ -676,5 +679,51 @@ describe('fuzzySearch', () => {
     expect(prepareSpy).not.toHaveBeenCalled()
 
     prepareSpy.mockRestore()
+  })
+
+  it('omits newly ignored files and folders on subsequent searches when Obsidian userIgnoreFilters changes', () => {
+    const files = [
+      createMockFile({ path: 'Work/public.md', mtime: 1000 }),
+      createMockFile({ path: 'Personal/diary.md', mtime: 1000 }),
+    ]
+    const folders = [createMockFolder('Work'), createMockFolder('Personal')]
+    const { app } = createMockApp({ files, folders })
+    const ignoreFilters: string[] = []
+    ;(
+      app.vault as unknown as { getConfig?: (key: string) => unknown }
+    ).getConfig = jest.fn((key: string) =>
+      key === 'userIgnoreFilters' ? ignoreFilters : undefined,
+    )
+
+    const ragOptions = {
+      excludePatterns: [],
+      excludeHiddenFiles: true,
+      respectObsidianIgnoreFilters: true,
+    }
+
+    const beforeKeys = fuzzySearch(
+      app,
+      'diary',
+      getVaultExclusionMatcher(ragOptions, app.vault),
+    ).map(mentionableKey)
+    expect(beforeKeys).toContain('file:Personal/diary.md')
+
+    ignoreFilters.push('Personal')
+
+    const afterKeys = fuzzySearch(
+      app,
+      'diary',
+      getVaultExclusionMatcher(ragOptions, app.vault),
+    ).map(mentionableKey)
+    expect(afterKeys).not.toContain('file:Personal/diary.md')
+
+    const emptyAfterKeys = fuzzySearch(
+      app,
+      '',
+      getVaultExclusionMatcher(ragOptions, app.vault),
+    ).map(mentionableKey)
+    expect(emptyAfterKeys).toContain('file:Work/public.md')
+    expect(emptyAfterKeys).not.toContain('file:Personal/diary.md')
+    expect(emptyAfterKeys).not.toContain('folder:Personal')
   })
 })

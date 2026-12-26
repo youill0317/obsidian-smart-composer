@@ -295,4 +295,63 @@ describe('PromptGenerator vault exclusions', () => {
       'Review legacy note',
     )
   })
+
+  it('respects live Obsidian userIgnoreFilters updates in captureCurrentFile without settings changes', async () => {
+    const ignoreFilters: string[] = []
+    const cachedRead = jest.fn(async () => 'Sensitive journal entry')
+    const app = {
+      vault: {
+        cachedRead,
+        getConfig: jest.fn((key: string) =>
+          key === 'userIgnoreFilters' ? ignoreFilters : undefined,
+        ),
+      },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const settings = smartComposerSettingsSchema.parse({
+      ragOptions: {
+        excludePatterns: [],
+        excludeHiddenFiles: true,
+        respectObsidianIgnoreFilters: true,
+      },
+    })
+    const generator = new PromptGenerator(jest.fn(), app, settings)
+
+    const activeMessage: ChatUserMessage = {
+      role: 'user',
+      id: 'live-obsidian-ignore-msg',
+      content: plainTextToEditorState('What am I looking at?'),
+      promptContent: null,
+      mentionables: [
+        {
+          type: 'current-file',
+          file: Object.assign(new TFile(), {
+            path: 'Personal/secret.md',
+          }),
+        },
+      ],
+    }
+
+    // Initially not excluded -> captured normally (warms the matcher cache).
+    const firstCapture = await generator.captureCurrentFile({
+      message: activeMessage,
+      previousMessages: [],
+    })
+    expect(firstCapture).toEqual({
+      path: 'Personal/secret.md',
+      content: 'Sensitive journal entry',
+    })
+    expect(cachedRead).toHaveBeenCalledTimes(1)
+
+    // User adds Personal/ to Obsidian's Excluded files without changing Smart Composer settings.
+    ignoreFilters.push('Personal/')
+
+    const secondCapture = await generator.captureCurrentFile({
+      message: activeMessage,
+      previousMessages: [],
+    })
+    expect(secondCapture).toBeUndefined()
+    expect(cachedRead).toHaveBeenCalledTimes(1)
+  })
 })
