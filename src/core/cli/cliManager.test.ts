@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import * as fs from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -20,6 +20,7 @@ jest.mock('obsidian', () => ({
 }))
 jest.mock('./runner', () => ({ runCli: jest.fn() }))
 
+const { mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } = fs
 const run = jest.mocked(runCli)
 let directory: string
 
@@ -29,7 +30,10 @@ beforeEach(() => {
   run.mockReset()
 })
 
-afterEach(() => rmSync(directory, { recursive: true, force: true }))
+afterEach(() => {
+  jest.restoreAllMocks()
+  rmSync(directory, { recursive: true, force: true })
+})
 
 function setup() {
   const settings = smartComposerSettingsSchema.parse({})
@@ -130,4 +134,154 @@ it('rejects unsafe cmd.exe metacharacters for direct batch arguments', async () 
   await expect(
     manager.prepare({ cliId, args: ['line1\nline2'] }),
   ).rejects.toThrow(/line breaks/i)
+})
+
+it('uses async fs.promises methods in prepare without calling sync fs APIs', async () => {
+  const { manager, connection, cliId } = setup()
+  connection.command = 'Obsidian.com'
+
+  const originalExecPath = process.execPath
+  Object.defineProperty(process, 'execPath', {
+    value: join(directory, 'Obsidian.exe'),
+    configurable: true,
+  })
+
+  try {
+    const statSyncSpy = jest.spyOn(fs, 'statSync')
+    const existsSyncSpy = jest.spyOn(fs, 'existsSync')
+    const realpathSyncSpy = jest.spyOn(fs, 'realpathSync')
+    const statSpy = jest.spyOn(fs.promises, 'stat')
+    const accessSpy = jest.spyOn(fs.promises, 'access')
+    const realpathSpy = jest.spyOn(fs.promises, 'realpath')
+
+    const execution = await manager.prepare({ cliId, args: ['version'] })
+
+    expect(execution.command).toBe(
+      await fs.promises.realpath(join(directory, 'Obsidian.com')),
+    )
+    expect(statSpy).toHaveBeenCalledTimes(1)
+    expect(accessSpy).toHaveBeenCalledWith(join(directory, 'Obsidian.com'))
+    expect(realpathSpy).toHaveBeenCalledWith(join(directory, 'Obsidian.com'))
+    expect(statSyncSpy).not.toHaveBeenCalled()
+    expect(existsSyncSpy).not.toHaveBeenCalled()
+    expect(realpathSyncSpy).not.toHaveBeenCalled()
+  } finally {
+    Object.defineProperty(process, 'execPath', {
+      value: originalExecPath,
+      configurable: true,
+    })
+  }
+})
+
+it('falls back to PATH lookup when bundled Obsidian.com is missing', async () => {
+  const { manager, connection, cliId } = setup()
+  connection.command = 'Obsidian.com'
+
+  const emptyDir = mkdtempSync(join(tmpdir(), 'cli-empty-'))
+  const originalExecPath = process.execPath
+  Object.defineProperty(process, 'execPath', {
+    value: join(emptyDir, 'Obsidian.exe'),
+    configurable: true,
+  })
+  const originalPath = process.env.PATH
+  // On Linux, `which` requires the executable bit to find a file on PATH.
+  fs.chmodSync(join(directory, 'Obsidian.com'), 0o755)
+  process.env.PATH = `${directory}:${originalPath ?? ''}`
+
+  try {
+    const accessSpy = jest.spyOn(fs.promises, 'access')
+    const execution = await manager.prepare({ cliId, args: ['version'] })
+    expect(accessSpy).toHaveBeenCalledWith(join(emptyDir, 'Obsidian.com'))
+    expect(execution.command).toBe(
+      await fs.promises.realpath(join(directory, 'Obsidian.com')),
+    )
+  } finally {
+    process.env.PATH = originalPath
+    Object.defineProperty(process, 'execPath', {
+      value: originalExecPath,
+      configurable: true,
+    })
+    rmSync(emptyDir, { recursive: true, force: true })
+  }
+})
+
+it('rejects missing cwd, non-directory cwd, and broken executable symlinks', async () => {
+  const { manager, connection, cliId } = setup()
+  connection.preset = 'custom'
+
+  connection.cwd = join(directory, 'does-not-exist')
+  await expect(manager.prepare({ cliId, args: ['--help'] })).rejects.toThrow(
+    /ENOENT/,
+  )
+
+  const filePath = join(directory, 'not-a-dir.txt')
+  writeFileSync(filePath, 'content')
+  connection.cwd = filePath
+  await expect(manager.prepare({ cliId, args: ['--help'] })).rejects.toThrow(
+    'Working folder must be an existing absolute directory.',
+  )
+
+  connection.cwd = directory
+  const brokenLink = join(directory, 'broken.exe')
+  symlinkSync(join(directory, 'missing-target.exe'), brokenLink)
+  connection.command = brokenLink
+  await expect(manager.prepare({ cliId, args: ['--help'] })).rejects.toThrow(
+    /ENOENT/,
+  )
+})
+
+it('rejects stale approved execution when executable symlink target drifts', async () => {
+  const { manager, connection, cliId } = setup()
+  const targetA = join(directory, 'tool-a.exe')
+  const targetB = join(directory, 'tool-b.exe')
+  const linkPath = join(directory, 'tool.exe')
+  writeFileSync(targetA, '')
+  writeFileSync(targetB, '')
+  symlinkSync(targetA, linkPath)
+
+  connection.preset = 'custom'
+  connection.command = linkPath
+
+  const request = { cliId, args: ['--version'] }
+  const approved = await manager.prepare(request)
+
+  unlinkSync(linkPath)
+  symlinkSync(targetB, linkPath)
+
+  const response = await manager.execute('symlink-drift', request, approved)
+  expect(response.status).toBe(Status.PendingApproval)
+  expect(run).not.toHaveBeenCalled()
+})
+
+it('allows testing runs without pre-approval while preserving non-testing approval gate', async () => {
+  const { manager, connection, cliId } = setup()
+  const toolPath = join(directory, 'custom.exe')
+  writeFileSync(toolPath, '')
+  connection.preset = 'custom'
+  connection.command = toolPath
+  connection.enabled = false
+
+  const request = { cliId, args: ['--help'] }
+  run.mockResolvedValue({
+    stdout: 'usage',
+    stderr: '',
+    exitCode: 0,
+    signal: null,
+    truncated: false,
+  })
+
+  const testResult = await manager.execute(
+    'test-run',
+    request,
+    undefined,
+    undefined,
+    true,
+  )
+  expect(testResult.status).toBe(Status.Success)
+  expect(run).toHaveBeenCalledTimes(1)
+
+  connection.enabled = true
+  const nonTestResult = await manager.execute('non-test-run', request)
+  expect(nonTestResult.status).toBe(Status.PendingApproval)
+  expect(run).toHaveBeenCalledTimes(1)
 })

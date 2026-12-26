@@ -7,7 +7,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { App, Notice } from 'obsidian'
+import { App, FileSystemAdapter, Notice } from 'obsidian'
 import { useState } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 
@@ -98,11 +98,10 @@ export function CliSection({
           : [['--help']]
       for (const args of requests) {
         const request = { cliId: connection.id, args }
-        const execution = await plugin.toolManager.cli.prepare(request, true)
         const response = await plugin.toolManager.cli.execute(
           uuidv4(),
           request,
-          execution,
+          undefined,
           undefined,
           true,
         )
@@ -118,11 +117,15 @@ export function CliSection({
           throw new Error('Obsidian CLI returned no output.')
         }
         if (args[0] === 'vault') {
+          if (!(app.vault.adapter instanceof FileSystemAdapter)) {
+            throw new Error('CLI requires a local vault.')
+          }
           // eslint-disable-next-line @typescript-eslint/no-var-requires
           const { win32 } = require('path') as typeof import('path')
+          const vaultPath = app.vault.adapter.getBasePath()
           if (
             win32.normalize(result.stdout.trim()).toLowerCase() !==
-            win32.normalize(execution.cwd).toLowerCase()
+            win32.normalize(vaultPath).toLowerCase()
           ) {
             throw new Error('CLI selected a different vault.')
           }
