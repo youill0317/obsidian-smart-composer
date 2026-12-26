@@ -283,15 +283,13 @@ describe('PromptGenerator Vault Search short-circuit and streaming reads', () =>
     })
   })
 
-  it('short-circuits disk reads via stat.size lower bound for unmodified files', async () => {
-    // 200 files * 10,000 bytes => floor(10000 / 128) = 78 min tokens/file => 15,600 > 8,192
-    const files = Array.from({ length: 200 }, (_, i) =>
-      createMockFile(`huge/note-${i}.md`, 10_000),
-    )
-    const folder = createMockFolder('huge', files)
-    const cachedRead = jest.fn(async () => 'should not be read from disk')
+  it('reads actual content instead of switching to RAG when file.stat.size is stale', async () => {
+    // Stale stat.size from sync or external editing might look huge on disk,
+    // but the actual content returned by cachedRead fits under thresholdTokens.
+    const staleFile = createMockFile('synced/shrunk-note.md', 2_000_000)
+    const cachedRead = jest.fn(async () => 'short synced content')
     const getLeavesOfType = jest.fn(() => [])
-    const processQuery = jest.fn().mockResolvedValue([])
+    const processQuery = jest.fn()
 
     const app = {
       vault: { cachedRead },
@@ -308,25 +306,25 @@ describe('PromptGenerator Vault Search short-circuit and streaming reads', () =>
     const result = await generator.compileUserMessagePrompt({
       message: {
         role: 'user',
-        id: 'stat-fast-path-msg',
-        content: plainTextToEditorState('Summarize huge folder'),
+        id: 'stale-stat-size-msg',
+        content: plainTextToEditorState('Review synced note'),
         promptContent: null,
-        mentionables: [{ type: 'folder', folder }],
+        mentionables: [{ type: 'file', file: staleFile }],
       },
       useVaultSearch: false,
     })
 
-    expect(result.shouldUseRAG).toBe(true)
+    expect(result.shouldUseRAG).toBe(false)
+    expect(processQuery).not.toHaveBeenCalled()
     expect(getLeavesOfType).toHaveBeenCalledTimes(1)
-    expect(cachedRead).not.toHaveBeenCalled()
-    expect(processQuery).toHaveBeenCalledWith({
-      query: 'Summarize huge folder',
-      scope: {
-        files: [],
-        folders: ['huge'],
+    expect(cachedRead).toHaveBeenCalledTimes(1)
+    expect(cachedRead).toHaveBeenCalledWith(staleFile)
+    expect(result.promptContent).toEqual([
+      {
+        type: 'text',
+        text: '```synced/shrunk-note.md\nshort synced content\n```\n\n\nReview synced note\n\n',
       },
-      onQueryProgressChange: undefined,
-    })
+    ])
   })
 
   it('ignores stat.size for files open in a markdown leaf so unsaved edits are never misclassified', async () => {

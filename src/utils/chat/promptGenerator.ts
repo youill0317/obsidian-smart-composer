@@ -30,7 +30,7 @@ import {
   isPublicHttpUrl,
   requestPublicUrl,
 } from '../fetch-utils'
-import { MAX_CL100K_TOKEN_BYTES, tokenCount } from '../llm/token'
+import { tokenCount } from '../llm/token'
 import {
   getNestedFiles,
   getOpenMarkdownViewMap,
@@ -616,26 +616,6 @@ ${await this.getWebsiteContent(url)}
     }
 
     const openViews = getOpenMarkdownViewMap(this.app)
-
-    // Strict lower-bound check on disk byte size for unmodified files (not open
-    // in a markdown leaf): every cl100k_base token encodes at most 128 bytes.
-    let minGuaranteedTokens = 0
-    for (const file of files) {
-      if (
-        !openViews.has(file.path) &&
-        typeof file.stat?.size === 'number' &&
-        Number.isFinite(file.stat.size) &&
-        file.stat.size > 0
-      ) {
-        minGuaranteedTokens += Math.floor(
-          file.stat.size / MAX_CL100K_TOKEN_BYTES,
-        )
-        if (minGuaranteedTokens > thresholdTokens) {
-          return { exceedsThreshold: true, fileContents: [] }
-        }
-      }
-    }
-
     const fileContents: string[] = []
     let accTokenCount = 0
 
