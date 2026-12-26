@@ -41,7 +41,7 @@ export class McpManager {
   private availableToolsCache: McpTool[] | null = null
   private inFlightToolRefreshes: Map<
     string,
-    { client: Client; promise: Promise<void> }
+    { client: Client; promise: Promise<void>; needsAnotherRefresh: boolean }
   > = new Map()
 
   constructor({
@@ -297,46 +297,65 @@ export class McpManager {
     })
   }
 
+  private isActiveServerClient(serverName: string, client: Client): boolean {
+    const currentServer = this.servers.find((s) => s.name === serverName)
+    return Boolean(
+      currentServer &&
+        currentServer.status === McpServerStatus.Connected &&
+        currentServer.client === client,
+    )
+  }
+
   private refreshServerTools(
     serverName: string,
     client: Client,
   ): Promise<void> {
     const existingRefresh = this.inFlightToolRefreshes.get(serverName)
     if (existingRefresh && existingRefresh.client === client) {
+      existingRefresh.needsAnotherRefresh = true
       return existingRefresh.promise
     }
 
-    const refreshEntry: { client: Client; promise: Promise<void> } = {
+    const refreshEntry: {
+      client: Client
+      promise: Promise<void>
+      needsAnotherRefresh: boolean
+    } = {
       client,
       promise: Promise.resolve(),
+      needsAnotherRefresh: false,
     }
 
     refreshEntry.promise = (async () => {
       try {
-        const toolList = await client.listTools()
-        const currentServer = this.servers.find((s) => s.name === serverName)
-        if (
-          !currentServer ||
-          currentServer.status !== McpServerStatus.Connected ||
-          currentServer.client !== client
-        ) {
-          return
-        }
-        this.updateServers((prevServers) =>
-          prevServers.map((prevServer) =>
-            prevServer.name === serverName &&
-            prevServer.status === McpServerStatus.Connected &&
-            prevServer.client === client
-              ? {
-                  ...prevServer,
-                  tools: toolList.tools,
-                }
-              : prevServer,
-          ),
-        )
-      } catch (error) {
-        console.error(
-          `Failed to refresh tools for MCP server ${serverName}: ${error instanceof Error ? error.message : String(error)}`,
+        do {
+          refreshEntry.needsAnotherRefresh = false
+          try {
+            const toolList = await client.listTools()
+            if (!this.isActiveServerClient(serverName, client)) {
+              return
+            }
+            this.updateServers((prevServers) =>
+              prevServers.map((prevServer) =>
+                prevServer.name === serverName &&
+                prevServer.status === McpServerStatus.Connected &&
+                prevServer.client === client
+                  ? {
+                      ...prevServer,
+                      tools: toolList.tools,
+                    }
+                  : prevServer,
+              ),
+            )
+          } catch (error) {
+            console.error(
+              `Failed to refresh tools for MCP server ${serverName}: ${error instanceof Error ? error.message : String(error)}`,
+            )
+          }
+        } while (
+          refreshEntry.needsAnotherRefresh &&
+          this.inFlightToolRefreshes.get(serverName) === refreshEntry &&
+          this.isActiveServerClient(serverName, client)
         )
       } finally {
         if (this.inFlightToolRefreshes.get(serverName) === refreshEntry) {

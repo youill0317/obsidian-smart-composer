@@ -331,8 +331,8 @@ describe('McpManager', () => {
     manager.cleanup()
   })
 
-  it('deduplicates concurrent notifications/tools/list_changed for the same server', async () => {
-    let resolveRefresh: ((value: { tools: McpTool[] }) => void) | undefined
+  it('coalesces notifications/tools/list_changed arriving during an in-flight refresh into a single follow-up refresh', async () => {
+    const refreshResolvers: ((value: { tools: McpTool[] }) => void)[] = []
     let callCount = 0
 
     listToolsImplByServer.set('alpha', () => {
@@ -341,7 +341,7 @@ describe('McpManager', () => {
         return Promise.resolve({ tools: [createTool('initial')] })
       }
       return new Promise((resolve) => {
-        resolveRefresh = resolve
+        refreshResolvers.push(resolve)
       })
     })
 
@@ -356,20 +356,96 @@ describe('McpManager', () => {
     const onServersChange = jest.fn()
     manager.subscribeServersChange(onServersChange)
 
-    // Fire multiple rapid notifications while the refresh is in flight
+    // Fire multiple rapid notifications while the first refresh is in flight
     alphaClient.emitToolsListChanged()
     alphaClient.emitToolsListChanged()
     alphaClient.emitToolsListChanged()
 
+    // Only one refresh should be in flight at a time
     expect(alphaClient.listTools).toHaveBeenCalledTimes(2)
+    expect(refreshResolvers).toHaveLength(1)
 
-    resolveRefresh?.({ tools: [createTool('initial'), createTool('added')] })
+    // Resolve the first refresh; the queued notifications should trigger one follow-up refresh
+    refreshResolvers[0]({ tools: [createTool('initial'), createTool('added')] })
     await flushMicrotasks()
 
+    expect(alphaClient.listTools).toHaveBeenCalledTimes(3)
+    expect(refreshResolvers).toHaveLength(2)
     expect(onServersChange).toHaveBeenCalledTimes(1)
     expect((await manager.listAvailableTools()).map((t) => t.name)).toEqual([
       'alpha__initial',
       'alpha__added',
+    ])
+
+    // Resolve the follow-up refresh; no further refresh should be scheduled
+    refreshResolvers[1]({
+      tools: [
+        createTool('initial'),
+        createTool('added'),
+        createTool('added-while-refreshing'),
+      ],
+    })
+    await flushMicrotasks()
+
+    expect(alphaClient.listTools).toHaveBeenCalledTimes(3)
+    expect(onServersChange).toHaveBeenCalledTimes(2)
+    expect((await manager.listAvailableTools()).map((t) => t.name)).toEqual([
+      'alpha__initial',
+      'alpha__added',
+      'alpha__added-while-refreshing',
+    ])
+
+    manager.cleanup()
+  })
+
+  it('does not run a queued follow-up refresh after the server disconnects or replaces its Client', async () => {
+    let resolveStaleRefresh: ((value: { tools: McpTool[] }) => void) | undefined
+
+    listToolsImplByServer.set('alpha', (client) => {
+      if (client === getClientForServer('alpha', 0)) {
+        if (client.listTools.mock.calls.length === 1) {
+          return Promise.resolve({ tools: [createTool('old-tool')] })
+        }
+        return new Promise((resolve) => {
+          resolveStaleRefresh = resolve
+        })
+      }
+      return Promise.resolve({ tools: [createTool('new-client-tool')] })
+    })
+
+    const manager = new McpManager({
+      settings: createSettings([createServerConfig('alpha')]),
+      registerSettingsListener: () => () => {},
+    })
+
+    await manager.initialize()
+    const oldClient = getClientForServer('alpha', 0)
+
+    // Start a refresh and queue a follow-up refresh on the old client
+    oldClient.emitToolsListChanged()
+    oldClient.emitToolsListChanged()
+    expect(oldClient.listTools).toHaveBeenCalledTimes(2)
+
+    // Reconnect server alpha with new parameters (replaces Client instance)
+    await manager.handleSettingsUpdate(
+      createSettings([
+        createServerConfig('alpha', {
+          parameters: { command: 'node', args: ['alpha-v2.js'] },
+        }),
+      ]),
+    )
+
+    const onServersChange = jest.fn()
+    manager.subscribeServersChange(onServersChange)
+
+    // Resolve the stale refresh from oldClient; it must not apply or run a follow-up refresh
+    resolveStaleRefresh?.({ tools: [createTool('stale-tool')] })
+    await flushMicrotasks()
+
+    expect(oldClient.listTools).toHaveBeenCalledTimes(2)
+    expect(onServersChange).not.toHaveBeenCalled()
+    expect((await manager.listAvailableTools()).map((t) => t.name)).toEqual([
+      'alpha__new-client-tool',
     ])
 
     manager.cleanup()
