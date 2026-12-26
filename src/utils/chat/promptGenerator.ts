@@ -67,7 +67,7 @@ export class PromptGenerator {
     messages: ChatMessage[]
     model: Pick<ChatModel, 'providerType' | 'model'>
     // The model's context window, when the provider reported one
-    contextWindow?: number
+    contextWindow?: number | Promise<number | undefined>
   }): Promise<{
     requestMessages: RequestMessage[]
     // Characters of the request as the provider's adapter sends it
@@ -99,11 +99,12 @@ export class PromptGenerator {
     const capturingMessage = compiledMessages
       .filter((m): m is ChatUserMessage => m.role === 'user' && !!m.currentFile)
       .pop()
+    const resolvedContextWindow = await contextWindow
     const { start, previousStart, didAdvance, requestMessages, requestChars } =
       this.getHistoryStart({
         messages: compiledMessages,
         model,
-        contextWindow,
+        contextWindow: resolvedContextWindow,
         buildRequest: (from) =>
           this.buildRequest({
             messages: compiledMessages.slice(from),
@@ -358,14 +359,7 @@ export class PromptGenerator {
     })
     const previousStart = this.getExistingHistoryStart(messages)
     const start = previousStart
-    let tokensPerChar = 0
-    for (const message of messages) {
-      if (message.role !== 'assistant') continue
-      const promptTokens = message.metadata?.usage?.prompt_tokens
-      if (promptTokens && message.requestChars) {
-        tokensPerChar = promptTokens / message.requestChars
-      }
-    }
+    const tokensPerChar = getHistoryTokensPerChar(messages)
 
     const historyLimit = getClientHistoryLimit(model, contextWindow)
     if (!historyLimit || tokensPerChar <= 0) {
@@ -1029,4 +1023,20 @@ function getRequestMessageChars(message: RequestMessage): number {
     }
   }
   return chars
+}
+
+export function getHistoryTokensPerChar(messages: ChatMessage[]): number {
+  let tokensPerChar = 0
+  for (const message of messages) {
+    if (message.role !== 'assistant') continue
+    const promptTokens = message.metadata?.usage?.prompt_tokens
+    if (promptTokens && message.requestChars) {
+      tokensPerChar = promptTokens / message.requestChars
+    }
+  }
+  return tokensPerChar
+}
+
+export function hasHistoryCalibration(messages: ChatMessage[]): boolean {
+  return getHistoryTokensPerChar(messages) > 0
 }
