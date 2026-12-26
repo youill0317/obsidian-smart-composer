@@ -15,17 +15,26 @@ export type ProviderEmbeddingOptions = {
   purpose?: 'query' | 'document'
 }
 
+export type ProviderModelInfo = {
+  id: string
+  contextWindow?: number
+}
+
 const modelLimits = new Map<string, Promise<number | undefined>>()
 
 // TODO: do these really have to be class? why not just function?
 export abstract class BaseLLMProvider<P extends LLMProvider> {
   protected static readonly MODEL_LIMIT_LOOKUP_TIMEOUT_MS = 3000
+  protected static readonly MODEL_DISCOVERY_TIMEOUT_MS = 5000
   protected static readonly DEFAULT_EMBEDDING_CONCURRENCY = 4
 
   protected readonly provider: P
   constructor(provider: P) {
     this.provider = provider
   }
+
+  // Optional model discovery for providers that expose a models endpoint.
+  listModels?(): Promise<ProviderModelInfo[]>
 
   // The model's context window from the provider's models API. Providers
   // without such an API report none.
@@ -106,4 +115,16 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
     )
     return results
   }
+}
+
+export function supportsListModels(
+  provider: BaseLLMProvider<LLMProvider> | null | undefined,
+): provider is BaseLLMProvider<LLMProvider> & {
+  listModels(): Promise<ProviderModelInfo[]>
+} {
+  return (
+    provider !== null &&
+    provider !== undefined &&
+    typeof (provider as { listModels?: unknown }).listModels === 'function'
+  )
 }

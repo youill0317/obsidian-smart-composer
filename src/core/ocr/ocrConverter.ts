@@ -27,6 +27,13 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+export type OcrConvertFileOptions = {
+  /** Called with stage status messages instead of creating a standalone progress Notice. */
+  onStatus?: (message: string) => void
+  /** Suppresses the per-file completion Notice (used during multi-PDF batches). */
+  suppressCompletionNotice?: boolean
+}
+
 /**
  * Converts PDFs in the vault to markdown with Mistral OCR. Used by the file
  * menu and the command palette; it has no React dependencies.
@@ -43,24 +50,45 @@ export class OcrConverter {
   /**
    * Converts a PDF and returns the markdown file. Asks before overwriting an
    * existing file and returns null when the user declines or the PDF is
-   * already being converted. Moves the original PDF into the assets folder.
+   * already being converted. Moves the original PDF into the assets folder
+   * when ocr.moveOriginalPdf is enabled.
    * Errors are shown as a Notice and rethrown.
    */
-  convertFile(pdf: TFile): Promise<TFile | null> {
+  convertFile(
+    pdf: TFile,
+    options?: OcrConvertFileOptions,
+  ): Promise<TFile | null> {
     const key = pdf.path
     if (this.inFlight.has(key)) {
       new Notice(`${pdf.name} is already being converted.`)
       return Promise.resolve(null)
     }
-    const promise = this.convert(pdf).finally(() => {
+    const promise = this.convert(pdf, options).finally(() => {
       this.inFlight.delete(key)
     })
     this.inFlight.set(key, promise)
     return promise
   }
 
-  private async convert(pdf: TFile): Promise<TFile | null> {
+  private async convert(
+    pdf: TFile,
+    options?: OcrConvertFileOptions,
+  ): Promise<TFile | null> {
     let progress: Notice | null = null
+    const reportStatus = (message: string) => {
+      if (options?.onStatus) {
+        options.onStatus(message)
+      } else if (progress) {
+        progress.setMessage(message)
+      } else {
+        progress = new Notice(message, 0)
+      }
+    }
+    const hideProgress = () => {
+      progress?.hide()
+      progress = null
+    }
+
     try {
       const { ocr, providers } = this.getSettings()
       const provider = providers.find((p) => p.id === ocr.providerId)
@@ -76,7 +104,7 @@ export class OcrConverter {
       }
 
       const paths = getOcrOutputPaths(pdf.path)
-      this.checkOutputPaths(paths)
+      this.checkOutputPaths(paths, ocr.moveOriginalPdf)
       const target = this.app.vault.getAbstractFileByPath(paths.markdownPath)
       if (target && !(target instanceof TFile)) {
         throw new Error(`${paths.markdownPath} already exists as a folder.`)
@@ -90,7 +118,7 @@ export class OcrConverter {
         if (!overwrite) return null
       }
 
-      progress = new Notice(`Reading ${pdf.name}...`, 0)
+      reportStatus(`Reading ${pdf.name}...`)
       const data = await this.app.vault.readBinary(pdf)
       const client = new MistralOcrClient({
         apiKey: provider.apiKey,
@@ -100,7 +128,7 @@ export class OcrConverter {
         data,
         pdf.name,
         (stage: OcrProgressStage) => {
-          progress?.setMessage(
+          reportStatus(
             stage === 'uploading'
               ? `Uploading ${pdf.name} to Mistral...`
               : `Running OCR on ${pdf.name}...`,
@@ -108,11 +136,13 @@ export class OcrConverter {
         },
       )
 
-      progress.setMessage(`Saving OCR result for ${pdf.name}...`)
+      reportStatus(`Saving OCR result for ${pdf.name}...`)
       const result = combineOcrPages(response.pages, pdf.basename)
 
       await this.ensureFolder(paths.outputDir)
-      await this.ensureFolder(paths.assetDir)
+      if (result.images.length > 0 || ocr.moveOriginalPdf) {
+        await this.ensureFolder(paths.assetDir)
+      }
       // A leading rule would otherwise be parsed as a frontmatter fence.
       const md = await this.writeText(
         paths.markdownPath,
@@ -134,24 +164,27 @@ export class OcrConverter {
         }
       }
 
-      await this.moveOriginal(pdf, paths.movedPdfPath)
+      if (ocr.moveOriginalPdf) {
+        await this.moveOriginal(pdf, paths.movedPdfPath)
+      }
 
-      progress.hide()
-      progress = null
-      new Notice(
-        `Converted ${pdf.name} to ${md.path} (${result.pageCount} page${result.pageCount === 1 ? '' : 's'}${
-          failedImages > 0
-            ? `, ${failedImages} image(s) could not be saved`
-            : ''
-        })${!result.hasContent ? '. No text was recognized.' : ''}`,
-        !result.hasContent ? 10000 : 5000,
-      )
+      hideProgress()
+      if (!options?.suppressCompletionNotice) {
+        new Notice(
+          `Converted ${pdf.name} to ${md.path} (${result.pageCount} page${result.pageCount === 1 ? '' : 's'}${
+            failedImages > 0
+              ? `, ${failedImages} image(s) could not be saved`
+              : ''
+          })${!result.hasContent ? '. No text was recognized.' : ''}`,
+          !result.hasContent ? 10000 : 5000,
+        )
+      }
       return md
     } catch (error) {
       new Notice(`OCR failed for ${pdf.name}: ${errorMessage(error)}`, 10000)
       throw error
     } finally {
-      progress?.hide()
+      hideProgress()
     }
   }
 
@@ -160,8 +193,11 @@ export class OcrConverter {
    * file where a folder is needed, or a name that differs only in letter case
    * from an existing one (case-insensitive file systems reject it).
    */
-  private checkOutputPaths(paths: OcrOutputPaths) {
-    for (const folder of [paths.outputDir, paths.assetDir]) {
+  private checkOutputPaths(paths: OcrOutputPaths, checkAssetDir: boolean) {
+    const folders = checkAssetDir
+      ? [paths.outputDir, paths.assetDir]
+      : [paths.outputDir]
+    for (const folder of folders) {
       let current = ''
       for (const segment of folder.split('/').filter(Boolean)) {
         current = joinVaultPath(current, segment)

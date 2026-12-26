@@ -3,10 +3,15 @@ import { z } from 'zod'
 
 import { ROOT_DIR } from '../../database/json/constants'
 
+import { clampConcurrency, mapWithConcurrency } from './boundedConcurrency'
+
 const VOICE_NOTE_DIR = `${ROOT_DIR}/voice_notes`
 const NOTE_FILE_NAME = 'voice_note.json'
 // Audio parts are named `${segment}-${part}`.
 const PART_FILE_PATTERN = /\/(\d+)-(\d+)$/
+
+export const DEFAULT_STORE_READ_CONCURRENCY = 16
+export const MAX_STORE_READ_CONCURRENCY = 16
 
 // Device and recording ids each name a single folder.
 export const voiceNoteIdSchema = z.string().regex(/^[\w-]+$/)
@@ -27,7 +32,7 @@ const storedVoiceNoteSchema = z.object({
 export type StoredVoiceNote = z.infer<typeof storedVoiceNoteSchema>
 
 /** Orders the audio part files of a voice note into its segments. */
-export function groupAudioParts(paths: string[]): string[][] {
+function groupAudioParts(paths: string[]): string[][] {
   const segments: { part: number; path: string }[][] = []
   for (const path of paths) {
     const match = PART_FILE_PATTERN.exec(path)
@@ -47,34 +52,46 @@ export function groupAudioParts(paths: string[]): string[][] {
  */
 export class VoiceNoteStore {
   private readonly dir: string
+  private readonly readConcurrency: number
 
   constructor(
     private readonly adapter: DataAdapter,
     deviceId: string,
+    options?: { readConcurrency?: number },
   ) {
     this.dir = normalizePath(
       `${VOICE_NOTE_DIR}/${voiceNoteIdSchema.parse(deviceId)}`,
+    )
+    this.readConcurrency = clampConcurrency(
+      options?.readConcurrency ?? DEFAULT_STORE_READ_CONCURRENCY,
+      1,
+      MAX_STORE_READ_CONCURRENCY,
+      DEFAULT_STORE_READ_CONCURRENCY,
     )
   }
 
   async list(): Promise<StoredVoiceNote[]> {
     if (!(await this.adapter.exists(this.dir))) return []
     const { folders } = await this.adapter.list(this.dir)
-    const notes: StoredVoiceNote[] = []
-    for (const dir of folders) {
-      try {
-        const content = await this.adapter.read(`${dir}/${NOTE_FILE_NAME}`)
-        const note = storedVoiceNoteSchema.parse(JSON.parse(content))
-        // A restored run will eventually remove its own folder, including audio.
-        if (this.getDir(note.id) !== dir) {
-          throw new Error('Voice note id does not match its folder.')
+    const entries = await mapWithConcurrency(
+      folders,
+      this.readConcurrency,
+      async (dir): Promise<StoredVoiceNote | null> => {
+        try {
+          const content = await this.adapter.read(`${dir}/${NOTE_FILE_NAME}`)
+          const note = storedVoiceNoteSchema.parse(JSON.parse(content))
+          // A restored run will eventually remove its own folder, including audio.
+          if (this.getDir(note.id) !== dir) {
+            throw new Error('Voice note id does not match its folder.')
+          }
+          return note
+        } catch (error) {
+          console.error(`Failed to read the voice note in ${dir}`, error)
+          return null
         }
-        notes.push(note)
-      } catch (error) {
-        console.error(`Failed to read the voice note in ${dir}`, error)
-      }
-    }
-    return notes
+      },
+    )
+    return entries.filter((note): note is StoredVoiceNote => note !== null)
   }
 
   async save(note: StoredVoiceNote): Promise<void> {
@@ -105,11 +122,11 @@ export class VoiceNoteStore {
     const { files } = await this.adapter.list(this.getDir(id))
     const segments: Blob[] = []
     for (const parts of groupAudioParts(files)) {
-      // One after another, as a long recording has many parts.
-      const data: ArrayBuffer[] = []
-      for (const part of parts) {
-        data.push(await this.adapter.readBinary(part))
-      }
+      const data = await mapWithConcurrency(
+        parts,
+        this.readConcurrency,
+        (part) => this.adapter.readBinary(part),
+      )
       segments.push(new Blob(data, { type: mimeType }))
     }
     return segments

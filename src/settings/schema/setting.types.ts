@@ -28,14 +28,16 @@ const ragOptionsSchema = z.object({
 export const DEFAULT_OCR_OPTIONS = {
   providerId: 'mistral',
   enabled: true,
+  moveOriginalPdf: true,
 } as const
 
 const ocrOptionsSchema = z.object({
   providerId: z.string().catch(DEFAULT_OCR_OPTIONS.providerId), // id of a provider whose type is 'mistral'
   enabled: z.boolean().catch(DEFAULT_OCR_OPTIONS.enabled),
+  moveOriginalPdf: z.boolean().catch(DEFAULT_OCR_OPTIONS.moveOriginalPdf),
 })
 
-export const DEFAULT_TRANSCRIPTION_OPTIONS = {
+const DEFAULT_TRANSCRIPTION_OPTIONS = {
   providerId: 'gemini',
   model: 'gemini-transcribe-1',
 } as const
@@ -45,7 +47,7 @@ const transcriptionOptionsSchema = z.object({
   model: z.string().catch(DEFAULT_TRANSCRIPTION_OPTIONS.model),
 })
 
-export const DEFAULT_LIVE_VOICE_OPTIONS = {
+const DEFAULT_LIVE_VOICE_OPTIONS = {
   providerId: 'gemini',
   model: 'gemini-live-1',
   voice: 'Puck',
@@ -119,6 +121,7 @@ export const smartComposerSettingsSchema = z.object({
       maxAutoIterations: z.number().catch(1),
       exportFolder: z.string().catch(''),
       includeThinkingInExport: z.boolean().catch(false),
+      enableAutoCompaction: z.boolean().catch(false),
     })
     .catch({
       includeCurrentFileContent: true,
@@ -126,6 +129,7 @@ export const smartComposerSettingsSchema = z.object({
       maxAutoIterations: 1,
       exportFolder: '',
       includeThinkingInExport: false,
+      enableAutoCompaction: false,
     }),
 
   // Document OCR options

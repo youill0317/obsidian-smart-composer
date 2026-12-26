@@ -4,6 +4,7 @@ import { PropsWithChildren, useCallback } from 'react'
 
 import { useSettings } from '../../../contexts/settings-context'
 import { Mentionable, MentionableCurrentFile } from '../../../types/mentionable'
+import { getMentionableFullPath } from '../../../utils/chat/mentionable-path'
 
 import { ComposerBadge, ComposerBadgeVisibilityToggle } from './ComposerBadge'
 import { getMentionableIcon } from './utils/get-metionable-icon'
@@ -13,6 +14,7 @@ function BadgeBase({
   onDelete,
   deleteAriaLabel,
   onClick,
+  primaryTitle,
   primaryAriaLabel,
   isFocused,
   visibilityToggle,
@@ -20,6 +22,7 @@ function BadgeBase({
   onDelete?: () => void
   deleteAriaLabel?: string
   onClick: () => void
+  primaryTitle?: string
   primaryAriaLabel?: string
   isFocused: boolean
   visibilityToggle?: ComposerBadgeVisibilityToggle
@@ -27,6 +30,7 @@ function BadgeBase({
   return (
     <ComposerBadge
       onClick={onClick}
+      primaryTitle={primaryTitle}
       primaryAriaLabel={primaryAriaLabel}
       primaryAriaPressed={isFocused}
       isFocused={isFocused}
@@ -66,17 +70,20 @@ function getStaticMentionableBadgeText(mentionable: StaticMentionable): {
 
 function StaticMentionableBadge({
   mentionable,
+  disambiguator,
   onDelete,
   onClick,
   isFocused,
 }: {
   mentionable: StaticMentionable
+  disambiguator?: string
   onDelete?: () => void
   onClick: () => void
   isFocused: boolean
 }) {
   const Icon = getMentionableIcon(mentionable)
   const { label, suffix } = getStaticMentionableBadgeText(mentionable)
+  const primaryTitle = getMentionableFullPath(mentionable)
   const isDesktopOnlyUrl = mentionable.type === 'url' && !Platform.isDesktop
   const displaySuffix = isDesktopOnlyUrl ? ' (Desktop only)' : suffix
   return (
@@ -84,6 +91,7 @@ function StaticMentionableBadge({
       onDelete={onDelete}
       deleteAriaLabel={`Remove ${label}${suffix ?? ''}`}
       onClick={onClick}
+      primaryTitle={primaryTitle}
       primaryAriaLabel={
         isDesktopOnlyUrl ? `${label} (Desktop only)` : undefined
       }
@@ -96,6 +104,11 @@ function StaticMentionableBadge({
             className="smtcmp-chat-user-input-file-badge-name-icon"
             aria-hidden="true"
           />
+        )}
+        {disambiguator && (
+          <span className="smtcmp-chat-user-input-file-badge-name-prefix">
+            {disambiguator}
+          </span>
         )}
         <span
           className={isDesktopOnlyUrl ? 'smtcmp-excluded-content' : undefined}
@@ -119,12 +132,14 @@ function StaticMentionableBadge({
 
 function CurrentFileBadge({
   mentionable,
+  disambiguator,
   onDelete,
   onClick,
   isFocused,
   hideCurrentFileToggle = false,
 }: {
   mentionable: MentionableCurrentFile
+  disambiguator?: string
   onDelete?: () => void
   onClick: () => void
   isFocused: boolean
@@ -144,6 +159,7 @@ function CurrentFileBadge({
   }, [setSettings])
 
   const Icon = getMentionableIcon(mentionable)
+  const primaryTitle = getMentionableFullPath(mentionable)
   const isExcluded =
     !hideCurrentFileToggle && !settings.chatOptions.includeCurrentFileContent
   return mentionable.file ? (
@@ -151,6 +167,7 @@ function CurrentFileBadge({
       onDelete={onDelete}
       deleteAriaLabel={`Remove ${mentionable.file.name} (Current File)`}
       onClick={onClick}
+      primaryTitle={primaryTitle}
       isFocused={isFocused}
       visibilityToggle={
         hideCurrentFileToggle
@@ -169,6 +186,16 @@ function CurrentFileBadge({
             className="smtcmp-chat-user-input-file-badge-name-icon"
             aria-hidden="true"
           />
+        )}
+        {disambiguator && (
+          <span
+            className={clsx(
+              'smtcmp-chat-user-input-file-badge-name-prefix',
+              isExcluded && 'smtcmp-excluded-content',
+            )}
+          >
+            {disambiguator}
+          </span>
         )}
         <span className={clsx(isExcluded && 'smtcmp-excluded-content')}>
           {mentionable.file.name}
@@ -190,6 +217,7 @@ function CurrentFileBadge({
 
 export default function MentionableBadge({
   mentionable,
+  disambiguator,
   onDelete,
   onClick,
   isFocused = false,
@@ -197,6 +225,7 @@ export default function MentionableBadge({
   hideCurrentFileToggle = false,
 }: {
   mentionable: Mentionable
+  disambiguator?: string
   onDelete?: () => void
   onClick: () => void
   isFocused?: boolean
@@ -208,6 +237,7 @@ export default function MentionableBadge({
     return (
       <CurrentFileBadge
         mentionable={mentionable}
+        disambiguator={disambiguator}
         onDelete={effectiveOnDelete}
         onClick={onClick}
         isFocused={isFocused}
@@ -219,6 +249,7 @@ export default function MentionableBadge({
   return (
     <StaticMentionableBadge
       mentionable={mentionable}
+      disambiguator={disambiguator}
       onDelete={effectiveOnDelete}
       onClick={onClick}
       isFocused={isFocused}

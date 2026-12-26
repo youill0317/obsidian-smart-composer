@@ -1,5 +1,4 @@
 import { $generateNodesFromSerializedNodes } from '@lexical/clipboard'
-import { BaseSerializedNode } from '@lexical/clipboard/clipboard'
 import { InitialEditorStateType } from '@lexical/react/LexicalComposer'
 import { $insertNodes, LexicalEditor } from 'lexical'
 import { App, Notice } from 'obsidian'
@@ -13,6 +12,10 @@ import { ObsidianButton } from '../common/ObsidianButton'
 import { ObsidianSetting } from '../common/ObsidianSetting'
 import { ObsidianTextInput } from '../common/ObsidianTextInput'
 import { ReactModal } from '../common/ReactModal'
+
+type BaseSerializedNode = Parameters<
+  typeof $generateNodesFromSerializedNodes
+>[0][number]
 
 type TemplateFormComponentProps = {
   app: App

@@ -39,7 +39,7 @@ const MAX_GEMINI_DIARIZATION_MS = 15 * 60 * 1000
  * Speaker numbers restart in every segment, so speakers are told apart only
  * in a recording of one segment.
  */
-export function shouldDiarize(
+function shouldDiarize(
   type: TranscriptionProviderType,
   { segments, durationMs }: Recording,
 ): boolean {

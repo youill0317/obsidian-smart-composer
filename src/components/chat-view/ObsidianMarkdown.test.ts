@@ -1,4 +1,6 @@
-import { ObsidianCodeBlock } from './ObsidianMarkdown'
+import { App, Component, MarkdownRenderer } from 'obsidian'
+
+import { ObsidianCodeBlock, renderMarkdownContent } from './ObsidianMarkdown'
 
 jest.mock('../../contexts/app-context', () => ({
   useApp: jest.fn(),
@@ -139,4 +141,96 @@ describe('ObsidianCodeBlock', () => {
       expect(markdown).toBe('```\nplain text\n```')
     },
   )
+})
+
+describe('renderMarkdownContent', () => {
+  let renderSpy: jest.SpyInstance
+
+  beforeEach(() => {
+    renderSpy = jest.spyOn(MarkdownRenderer, 'render')
+  })
+
+  afterEach(() => {
+    renderSpy.mockRestore()
+  })
+
+  function createFakeContainer() {
+    const children: unknown[] = []
+    const container = {
+      innerHTML: '',
+      childNodes: children,
+      ownerDocument: {
+        createElement: () => ({
+          childNodes: [] as unknown[],
+        }),
+      },
+      replaceChildren: jest.fn((...nodes: unknown[]) => {
+        children.splice(0, children.length, ...nodes)
+      }),
+      querySelectorAll: jest.fn(() => []),
+    }
+    return container
+  }
+
+  it('discards stale async renders when a newer render completes first', async () => {
+    const app = {
+      workspace: { getActiveFile: () => ({ path: 'note.md' }) },
+    } as unknown as App
+    const chatView = {} as unknown as Component
+    const container = createFakeContainer()
+
+    let resolveFirst!: () => void
+    let resolveSecond!: () => void
+
+    renderSpy
+      .mockImplementationOnce(
+        (_app, _content, target: { childNodes: unknown[] }) => {
+          return new Promise<void>((resolve) => {
+            resolveFirst = () => {
+              target.childNodes.push('stale-node')
+              resolve()
+            }
+          })
+        },
+      )
+      .mockImplementationOnce(
+        (_app, _content, target: { childNodes: unknown[] }) => {
+          return new Promise<void>((resolve) => {
+            resolveSecond = () => {
+              target.childNodes.push('fresh-node')
+              resolve()
+            }
+          })
+        },
+      )
+
+    let firstCancelled = false
+    const firstPromise = renderMarkdownContent({
+      app,
+      chatView,
+      content: 'first',
+      containerEl: container as unknown as HTMLElement,
+      isCancelled: () => firstCancelled,
+    })
+
+    // Simulate rapid toggle cancelling the first render and starting the second
+    firstCancelled = true
+    const secondPromise = renderMarkdownContent({
+      app,
+      chatView,
+      content: 'second',
+      containerEl: container as unknown as HTMLElement,
+      isCancelled: () => false,
+    })
+
+    resolveSecond()
+    await secondPromise
+    expect(container.childNodes).toEqual(['fresh-node'])
+
+    resolveFirst()
+    await firstPromise
+    expect(container.childNodes).toEqual(['fresh-node'])
+    expect(container.replaceChildren).toHaveBeenCalledTimes(1)
+    expect(container.querySelectorAll).toHaveBeenCalledTimes(1)
+  })
 })

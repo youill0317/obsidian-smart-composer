@@ -679,3 +679,345 @@ describe('VoiceRecordingController discard confirmation, restore errors, insertT
     }
   })
 })
+
+describe('VoiceRecordingController bounded concurrent transcription', () => {
+  function createDeferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason?: unknown) => void
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    return { promise, resolve, reject }
+  }
+
+  function createTranscriptionHarness(options: {
+    segmentCount: number
+    initialTranscripts?: string[]
+    transcriptionConcurrency?: number
+    transcribeImpl: (
+      target: unknown,
+      segment: Blob,
+      recording: { segments: number; durationMs: number },
+    ) => Promise<string>
+  }) {
+    let fileContent = '# Note\n'
+    const file = new TFile()
+    Object.assign(file, { path: 'note.md', basename: 'note' })
+
+    const segments = Array.from(
+      { length: options.segmentCount },
+      (_, i) => new Blob([`segment-${i}`], { type: 'audio/webm' }),
+    )
+
+    const app = {
+      loadLocalStorage: jest.fn(() => '11111111-1111-4111-8111-111111111111'),
+      saveLocalStorage: jest.fn(),
+      vault: {
+        adapter: {
+          exists: jest.fn().mockResolvedValue(false),
+          list: jest.fn().mockResolvedValue({ folders: [], files: [] }),
+          read: jest.fn(),
+          write: jest.fn().mockResolvedValue(undefined),
+          mkdir: jest.fn().mockResolvedValue(undefined),
+          rmdir: jest.fn().mockResolvedValue(undefined),
+        },
+        getFileByPath: jest.fn((path: string) =>
+          path === file.path ? file : null,
+        ),
+        getAbstractFileByPath: jest.fn((path: string) =>
+          path === file.path ? file : null,
+        ),
+        process: jest.fn(
+          async (_file: TFile, fn: (content: string) => string) => {
+            fileContent = fn(fileContent)
+            return fileContent
+          },
+        ),
+      },
+      workspace: {
+        getLeavesOfType: jest.fn(() => []),
+        getActiveFile: jest.fn(() => file),
+        getActiveViewOfType: jest.fn(() => null),
+      },
+    } as unknown as App
+
+    const listSpy = jest
+      .spyOn(VoiceNoteStore.prototype, 'list')
+      .mockResolvedValue([
+        {
+          id: 'multi-seg-note',
+          path: 'note.md',
+          offset: 7,
+          startedAt: 1000,
+          mimeType: 'audio/webm',
+          durationMs: options.segmentCount * 60_000,
+          transcripts: [...(options.initialTranscripts ?? [])],
+          transcript: null,
+          note: null,
+        },
+      ])
+    const readSegmentsSpy = jest
+      .spyOn(VoiceNoteStore.prototype, 'readSegments')
+      .mockResolvedValue(segments)
+    const saveSpy = jest
+      .spyOn(VoiceNoteStore.prototype, 'save')
+      .mockResolvedValue(undefined)
+    const deleteSpy = jest
+      .spyOn(VoiceNoteStore.prototype, 'delete')
+      .mockResolvedValue(undefined)
+
+    const transcribeMock = jest.fn(options.transcribeImpl)
+    const generateMock = jest.fn(async (transcript: string) => transcript)
+
+    const controller = new VoiceRecordingController({
+      app,
+      statusBarEl: null,
+      transcriptionService: {
+        getTarget: jest.fn(() => ({
+          providerId: 'openai',
+          model: 'whisper-1',
+        })),
+        transcribe: transcribeMock,
+      } as unknown as TranscriptionService,
+      voiceNoteGenerator: {
+        generate: generateMock,
+      } as unknown as VoiceNoteGenerator,
+      transcriptionConcurrency: options.transcriptionConcurrency,
+    })
+
+    return {
+      controller,
+      segments,
+      transcribeMock,
+      generateMock,
+      saveSpy,
+      deleteSpy,
+      getFileContent: () => fileContent,
+      restoreMocks: () => {
+        listSpy.mockRestore()
+        readSegmentsSpy.mockRestore()
+        saveSpy.mockRestore()
+        deleteSpy.mockRestore()
+      },
+    }
+  }
+
+  it('caps concurrent transcriptionService.transcribe calls at default 3 and assembles segments in exact index order when later segments resolve first', async () => {
+    const segmentCount = 6
+    let inFlight = 0
+    let maxInFlight = 0
+    const observedLabels: string[] = []
+
+    const harness = createTranscriptionHarness({
+      segmentCount,
+      transcribeImpl: async (_target, segment) => {
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        const text = await segment.text()
+        const index = Number(text.split('-')[1])
+        // Reverse delay so later segments resolve before earlier ones.
+        await new Promise((resolve) =>
+          setTimeout(resolve, (segmentCount - index) * 8),
+        )
+        inFlight -= 1
+        return `transcript-${index}`
+      },
+    })
+
+    const setStateSpy = jest.spyOn(
+      harness.controller as unknown as {
+        setState: (run: unknown, phase: string, label: string) => void
+      },
+      'setState',
+    )
+
+    try {
+      await harness.controller.restore()
+      const run = harness.controller.getRunToRetry()
+      if (!run) throw new Error('Expected a run to retry')
+
+      await harness.controller.retry(run)
+
+      for (const call of setStateSpy.mock.calls) {
+        if (call[2].startsWith('Transcribing')) {
+          observedLabels.push(call[2])
+        }
+      }
+
+      expect(maxInFlight).toBe(3)
+      expect(harness.transcribeMock).toHaveBeenCalledTimes(segmentCount)
+      expect(harness.generateMock).toHaveBeenCalledWith(
+        'transcript-0\ntranscript-1\ntranscript-2\ntranscript-3\ntranscript-4\ntranscript-5',
+        expect.anything(),
+      )
+      expect(observedLabels).toEqual([
+        'Transcribing 1/6...',
+        'Transcribing 2/6...',
+        'Transcribing 3/6...',
+        'Transcribing 4/6...',
+        'Transcribing 5/6...',
+        'Transcribing 6/6...',
+      ])
+    } finally {
+      setStateSpy.mockRestore()
+      harness.restoreMocks()
+    }
+  })
+
+  it('clamps transcriptionConcurrency to [1, 5]', async () => {
+    for (const [configured, expectedMax] of [
+      [0, 1],
+      [-3, 1],
+      [10, 5],
+    ] as const) {
+      let inFlight = 0
+      let maxInFlight = 0
+
+      const harness = createTranscriptionHarness({
+        segmentCount: 7,
+        transcriptionConcurrency: configured,
+        transcribeImpl: async (_target, segment) => {
+          inFlight += 1
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          inFlight -= 1
+          return await segment.text()
+        },
+      })
+
+      try {
+        await harness.controller.restore()
+        const run = harness.controller.getRunToRetry()
+        if (!run) throw new Error('Expected a run to retry')
+        await harness.controller.retry(run)
+        expect(maxInFlight).toBe(expectedMax)
+      } finally {
+        harness.restoreMocks()
+      }
+    }
+  })
+
+  it('stops dispatching queued segments and ignores late responses when run.abortController is aborted', async () => {
+    const deferreds = Array.from({ length: 6 }, () => createDeferred<string>())
+    const startedIndices: number[] = []
+
+    const harness = createTranscriptionHarness({
+      segmentCount: 6,
+      transcribeImpl: async (_target, segment) => {
+        const index = Number((await segment.text()).split('-')[1])
+        startedIndices.push(index)
+        return deferreds[index].promise
+      },
+    })
+
+    try {
+      await harness.controller.restore()
+      const run = harness.controller.getRunToRetry()
+      if (!run) throw new Error('Expected a run to retry')
+
+      const retryPromise = harness.controller.retry(run)
+      // Wait for initial batch of 3 segments to be dispatched.
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(startedIndices).toEqual([0, 1, 2])
+
+      const savesBeforeAbort = harness.saveSpy.mock.calls.length
+      run.abortController.abort()
+
+      // Resolve in-flight requests late.
+      deferreds[0].resolve('late-0')
+      deferreds[1].resolve('late-1')
+      deferreds[2].resolve('late-2')
+
+      await retryPromise
+      await new Promise((resolve) => setTimeout(resolve, 10))
+
+      // Queued segments 3, 4, 5 must never have been dispatched.
+      expect(startedIndices).toEqual([0, 1, 2])
+      // Late responses must not mutate run.transcripts or save to disk.
+      expect(run.transcripts).toEqual([])
+      expect(run.transcript).toBeNull()
+      expect(harness.saveSpy).toHaveBeenCalledTimes(savesBeforeAbort)
+      expect(harness.generateMock).not.toHaveBeenCalled()
+    } finally {
+      harness.restoreMocks()
+    }
+  })
+
+  it('persists only the contiguous completed prefix on mid-run failure and resumes cleanly on retry', async () => {
+    const deferreds = Array.from({ length: 6 }, () => createDeferred<string>())
+    const startedFirstAttempt: number[] = []
+    let attempt = 1
+    const startedSecondAttempt: number[] = []
+
+    const harness = createTranscriptionHarness({
+      segmentCount: 6,
+      transcribeImpl: async (_target, segment) => {
+        const index = Number((await segment.text()).split('-')[1])
+        if (attempt === 1) {
+          startedFirstAttempt.push(index)
+          return deferreds[index].promise
+        }
+        startedSecondAttempt.push(index)
+        return `seg-${index}`
+      },
+    })
+
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await harness.controller.restore()
+      const run = harness.controller.getRunToRetry()
+      if (!run) throw new Error('Expected a run to retry')
+
+      const firstRetry = harness.controller.retry(run)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(startedFirstAttempt).toEqual([0, 1, 2])
+
+      // Segment 2 finishes first (out of order): prefix cannot advance yet.
+      deferreds[2].resolve('seg-2')
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(run.transcripts).toEqual([])
+      // Worker that finished segment 2 picks up segment 3.
+      expect(startedFirstAttempt).toEqual([0, 1, 2, 3])
+
+      // Segment 0 finishes: contiguous prefix advances to ['seg-0'], worker picks up segment 4.
+      deferreds[0].resolve('seg-0')
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(run.transcripts).toEqual(['seg-0'])
+      expect(startedFirstAttempt).toEqual([0, 1, 2, 3, 4])
+
+      // Segment 1 fails: queued segment 5 must NOT start, and even when
+      // in-flight segments 3 and 4 resolve, contiguous prefix stays ['seg-0'].
+      deferreds[1].reject(new Error('transient provider failure'))
+      deferreds[3].resolve('seg-3')
+      deferreds[4].resolve('seg-4')
+
+      await firstRetry
+      await new Promise((resolve) => setTimeout(resolve, 10))
+
+      expect(startedFirstAttempt).not.toContain(5)
+      expect(run.phase).toBe('failed')
+      expect(run.transcripts).toEqual(['seg-0'])
+      expect(run.transcript).toBeNull()
+
+      const savedTranscriptsHistory = harness.saveSpy.mock.calls.map(
+        (call) => call[0].transcripts,
+      )
+      expect(savedTranscriptsHistory).toContainEqual(['seg-0'])
+      expect(savedTranscriptsHistory.every((t) => t.length <= 1)).toBe(true)
+
+      // Retry should resume from index 1 without re-transcribing segment 0.
+      attempt = 2
+      await harness.controller.retry(run)
+
+      expect(startedSecondAttempt).toEqual([1, 2, 3, 4, 5])
+      expect(harness.generateMock).toHaveBeenCalledWith(
+        'seg-0\nseg-1\nseg-2\nseg-3\nseg-4\nseg-5',
+        expect.anything(),
+      )
+    } finally {
+      errorSpy.mockRestore()
+      harness.restoreMocks()
+    }
+  })
+})

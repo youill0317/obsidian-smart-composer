@@ -11,6 +11,7 @@ import {
   ChatMessage,
   ChatToolMessage,
   ChatUserMessage,
+  ClientCompaction,
   CurrentFileCapture,
 } from '../../types/chat'
 import { ChatModel } from '../../types/chat-model.types'
@@ -37,6 +38,10 @@ import {
   readTFileContent,
 } from '../obsidian'
 
+import {
+  formatClientCompactionSummary,
+  isClientCompactionOnlyMessage,
+} from './compaction'
 import { YoutubeTranscript, isYoutubeUrl } from './youtube-transcript'
 
 export class PromptGenerator {
@@ -69,29 +74,16 @@ export class PromptGenerator {
     requestChars: number
     // Id of the first chat message sent, when older ones were left out
     requestStartId?: string
+    // Id of the first chat message sent before this request advanced the cutoff
+    previousRequestStartId?: string
+    // True when getHistoryStart moved the cutoff forward on this request
+    didAdvanceHistoryStart: boolean
   }> {
     if (messages.length === 0) {
       throw new Error('No messages provided')
     }
 
-    // Ensure all user messages have prompt content
-    // This is a fallback for cases where compilation was missed earlier in the process
-    const compiledMessages = await Promise.all(
-      messages.map(async (message) => {
-        if (message.role === 'user' && !message.promptContent) {
-          const { promptContent, similaritySearchResults } =
-            await this.compileUserMessagePrompt({
-              message,
-            })
-          return {
-            ...message,
-            promptContent,
-            similaritySearchResults,
-          }
-        }
-        return message
-      }),
-    )
+    const compiledMessages = await this.ensureCompiledUserMessages(messages)
 
     if (!compiledMessages.some((message) => message.role === 'user')) {
       throw new Error('No user messages found')
@@ -107,30 +99,107 @@ export class PromptGenerator {
     const capturingMessage = compiledMessages
       .filter((m): m is ChatUserMessage => m.role === 'user' && !!m.currentFile)
       .pop()
-    const { start, requestMessages, requestChars } = this.getHistoryStart({
-      messages: compiledMessages,
-      model,
-      contextWindow,
-      buildRequest: (from) =>
-        this.buildRequest({
-          messages: compiledMessages.slice(from),
-          model,
-          systemMessage,
-          customInstructionMessage,
-          capturingMessage,
-        }),
-    })
+    const { start, previousStart, didAdvance, requestMessages, requestChars } =
+      this.getHistoryStart({
+        messages: compiledMessages,
+        model,
+        contextWindow,
+        buildRequest: (from) =>
+          this.buildRequest({
+            messages: compiledMessages.slice(from),
+            model,
+            systemMessage,
+            customInstructionMessage,
+            capturingMessage,
+          }),
+      })
 
     return {
       requestMessages,
       requestChars,
       requestStartId: start > 0 ? compiledMessages[start].id : undefined,
+      previousRequestStartId:
+        previousStart > 0 ? compiledMessages[previousStart].id : undefined,
+      didAdvanceHistoryStart: didAdvance,
     }
   }
 
+  /**
+   * Builds the active conversation messages to summarize for client compaction,
+   * starting from the latest client compaction anchor or existing history
+   * cutoff so turns already excluded from outgoing requests are not resent.
+   */
+  public async generateCompactionHistoryMessages({
+    messages,
+    model,
+  }: {
+    messages: ChatMessage[]
+    model: Pick<ChatModel, 'providerType' | 'model'>
+  }): Promise<RequestMessage[]> {
+    if (messages.length === 0) {
+      return []
+    }
+
+    const compiledMessages = await this.ensureCompiledUserMessages(messages)
+    const historyStart = this.getExistingHistoryStart(compiledMessages)
+    let cut = -1
+    let compactionAnchor: CompactionAnchor | undefined
+    compiledMessages.forEach((message, index) => {
+      const found = getCompactionAnchor(message, model.providerType)
+      if (found) {
+        cut = index
+        compactionAnchor = found
+      }
+    })
+    let anchor = cut + 1
+    while (cut >= 0 && compiledMessages[anchor]?.role === 'tool') anchor++
+
+    if (compactionAnchor?.kind === 'client' && anchor >= historyStart) {
+      return [
+        {
+          role: 'user',
+          content: formatClientCompactionSummary(
+            compactionAnchor.compaction.summary,
+          ),
+        },
+        ...this.getChatHistoryMessages({
+          messages: compiledMessages.slice(anchor),
+        }),
+      ]
+    }
+
+    return this.getChatHistoryMessages({
+      messages: compiledMessages.slice(historyStart),
+    })
+  }
+
+  private async ensureCompiledUserMessages(
+    messages: ChatMessage[],
+  ): Promise<ChatMessage[]> {
+    // Ensure all user messages have prompt content
+    // This is a fallback for cases where compilation was missed earlier in the process
+    return Promise.all(
+      messages.map(async (message) => {
+        if (message.role === 'user' && !message.promptContent) {
+          const { promptContent, similaritySearchResults } =
+            await this.compileUserMessagePrompt({
+              message,
+            })
+          return {
+            ...message,
+            promptContent,
+            similaritySearchResults,
+          }
+        }
+        return message
+      }),
+    )
+  }
+
   // Builds the request for a history. A provider's adapter sends nothing
-  // before the provider's latest compaction, so the custom instructions and a
-  // current file captured before it follow the compacted turn instead.
+  // before the provider's latest compaction, and a client compaction anchor
+  // replaces all earlier history with its summary. Custom instructions and a
+  // current file captured before the anchor follow the compacted turn instead.
   // `requestChars` counts what the adapter sends.
   private buildRequest({
     messages,
@@ -146,8 +215,13 @@ export class PromptGenerator {
     capturingMessage?: ChatUserMessage
   }): { requestMessages: RequestMessage[]; requestChars: number } {
     let cut = -1
+    let compactionAnchor: CompactionAnchor | undefined
     messages.forEach((message, index) => {
-      if (getProviderCompaction(message, model.providerType)) cut = index
+      const found = getCompactionAnchor(message, model.providerType)
+      if (found) {
+        cut = index
+        compactionAnchor = found
+      }
     })
     let anchor = cut + 1
     while (cut >= 0 && messages[anchor]?.role === 'tool') anchor++
@@ -163,6 +237,36 @@ export class PromptGenerator {
             ? { message: capturingMessage, capture }
             : undefined,
       })
+
+    if (compactionAnchor?.kind === 'client') {
+      const sent: RequestMessage[] = [
+        {
+          role: 'user' as const,
+          content: formatClientCompactionSummary(
+            compactionAnchor.compaction.summary,
+          ),
+        },
+        ...(customInstructionMessage ? [customInstructionMessage] : []),
+        ...(capture && !sendsCapturingMessage
+          ? [
+              {
+                role: 'user' as const,
+                content: this.getCurrentFilePrompt(capture),
+              },
+            ]
+          : []),
+        ...history(messages.slice(anchor)),
+      ]
+
+      return {
+        requestMessages: [systemMessage, ...sent],
+        requestChars: [systemMessage, ...sent].reduce(
+          (sum, message) => sum + getRequestMessageChars(message),
+          0,
+        ),
+      }
+    }
+
     const sent: RequestMessage[] = [
       ...(cut >= 0 ? history(messages.slice(cut, anchor)) : []),
       ...(customInstructionMessage ? [customInstructionMessage] : []),
@@ -177,8 +281,8 @@ export class PromptGenerator {
       ...history(messages.slice(anchor)),
     ]
     const compaction =
-      cut >= 0
-        ? getProviderCompaction(messages[cut], model.providerType)
+      compactionAnchor?.kind === 'provider'
+        ? compactionAnchor.compaction
         : undefined
 
     return {
@@ -194,6 +298,33 @@ export class PromptGenerator {
         ) +
         (compaction && 'content' in compaction ? compaction.content.length : 0),
     }
+  }
+
+  private getExistingHistoryStart(messages: ChatMessage[]): number {
+    let currentTurn = 0
+    const messageIndexById = new Map<string, number>()
+    for (let index = 0; index < messages.length; index++) {
+      const message = messages[index]
+      if (!messageIndexById.has(message.id)) {
+        messageIndexById.set(message.id, index)
+      }
+      if (message.role === 'user') {
+        currentTurn = index
+      }
+    }
+    // A cut must name a user message that still exists up to the current turn
+    const cutIndex = (id: string | undefined, before: number) => {
+      const index = id ? (messageIndexById.get(id) ?? -1) : -1
+      return index > 0 && index <= before && messages[index].role === 'user'
+        ? index
+        : 0
+    }
+    let start = 0
+    for (const message of messages) {
+      if (message.role !== 'assistant') continue
+      start = Math.max(start, cutIndex(message.requestStartId, currentTurn))
+    }
+    return start
   }
 
   // Index of the first chat message to send. Whole turns are dropped from the
@@ -216,33 +347,20 @@ export class PromptGenerator {
     }
   }): {
     start: number
+    previousStart: number
+    didAdvance: boolean
     requestMessages: RequestMessage[]
     requestChars: number
   } {
     let currentTurn = 0
-    const messageIndexById = new Map<string, number>()
-    for (let index = 0; index < messages.length; index++) {
-      const message = messages[index]
-      if (!messageIndexById.has(message.id)) {
-        messageIndexById.set(message.id, index)
-      }
-      if (message.role === 'user') {
-        currentTurn = index
-      }
-    }
-    // A cut must name a user message that still exists up to the current turn
-    const cutIndex = (id: string | undefined, before: number) => {
-      const index = id ? (messageIndexById.get(id) ?? -1) : -1
-      return index > 0 && index <= before && messages[index].role === 'user'
-        ? index
-        : 0
-    }
-
-    let start = 0
+    messages.forEach((message, index) => {
+      if (message.role === 'user') currentTurn = index
+    })
+    const previousStart = this.getExistingHistoryStart(messages)
+    const start = previousStart
     let tokensPerChar = 0
     for (const message of messages) {
       if (message.role !== 'assistant') continue
-      start = Math.max(start, cutIndex(message.requestStartId, currentTurn))
       const promptTokens = message.metadata?.usage?.prompt_tokens
       if (promptTokens && message.requestChars) {
         tokensPerChar = promptTokens / message.requestChars
@@ -251,7 +369,12 @@ export class PromptGenerator {
 
     const historyLimit = getClientHistoryLimit(model, contextWindow)
     if (!historyLimit || tokensPerChar <= 0) {
-      return { start, ...buildRequest(start) }
+      return {
+        start,
+        previousStart,
+        didAdvance: false,
+        ...buildRequest(start),
+      }
     }
 
     const initialRequest = buildRequest(start)
@@ -259,7 +382,12 @@ export class PromptGenerator {
       tokensPerChar * initialRequest.requestChars < historyLimit.limit ||
       start === currentTurn
     ) {
-      return { start, ...initialRequest }
+      return {
+        start,
+        previousStart,
+        didAdvance: false,
+        ...initialRequest,
+      }
     }
 
     const candidateTurns: number[] = []
@@ -295,10 +423,19 @@ export class PromptGenerator {
     }
 
     if (best) {
-      return best
+      return {
+        ...best,
+        previousStart,
+        didAdvance: true,
+      }
     }
 
-    return { start: currentTurn, ...buildRequest(currentTurn) }
+    return {
+      start: currentTurn,
+      previousStart,
+      didAdvance: currentTurn > start,
+      ...buildRequest(currentTurn),
+    }
   }
 
   private getChatHistoryMessages({
@@ -401,6 +538,9 @@ export class PromptGenerator {
   }: {
     message: ChatAssistantMessage
   }): RequestMessage[] {
+    if (isClientCompactionOnlyMessage(message)) {
+      return []
+    }
     let citationContent: string | null = null
     if (message.annotations && message.annotations.length > 0) {
       citationContent = `Citations:
@@ -821,6 +961,37 @@ ${transcript
     )
     return chatModel?.promptLevel ?? PromptLevel.Default
   }
+}
+
+type CompactionAnchor =
+  | {
+      kind: 'client'
+      compaction: ClientCompaction
+    }
+  | {
+      kind: 'provider'
+      compaction: NonNullable<ReturnType<typeof getProviderCompaction>>
+    }
+
+function getCompactionAnchor(
+  message: ChatMessage,
+  providerType: ChatModel['providerType'],
+): CompactionAnchor | undefined {
+  if (message.role !== 'assistant') return undefined
+  if (message.clientCompaction) {
+    return {
+      kind: 'client',
+      compaction: message.clientCompaction,
+    }
+  }
+  const providerCompaction = getProviderCompaction(message, providerType)
+  if (providerCompaction) {
+    return {
+      kind: 'provider',
+      compaction: providerCompaction,
+    }
+  }
+  return undefined
 }
 
 // The compaction the provider's adapter resumes from, if the message has one

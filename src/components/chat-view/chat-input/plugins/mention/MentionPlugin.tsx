@@ -10,16 +10,17 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import { $createTextNode, COMMAND_PRIORITY_NORMAL, TextNode } from 'lexical'
 import React, { useCallback, useMemo, useState } from 'react'
-import { createPortal } from 'react-dom'
 
 import { Mentionable } from '../../../../../types/mentionable'
 import {
   getMentionableName,
   serializeMentionable,
 } from '../../../../../utils/chat/mentionable'
+import { getParentFolderPath } from '../../../../../utils/chat/mentionable-path'
 import { SearchableMentionable } from '../../../../../utils/fuzzy-search'
 import { getMentionableIcon } from '../../utils/get-metionable-icon'
 import { MenuOption, MenuTextMatch } from '../shared/LexicalMenu'
+import { TypeaheadPopoverMenu } from '../shared/TypeaheadPopoverMenu'
 import {
   LexicalTypeaheadMenuPlugin,
   useBasicTypeaheadTriggerMatch,
@@ -101,7 +102,7 @@ function getPossibleQueryMatch(text: string): MenuTextMatch | null {
   return checkForAtSignMentions(text, 0)
 }
 
-class MentionTypeaheadOption extends MenuOption {
+export class MentionTypeaheadOption extends MenuOption {
   name: string
   mentionable: Mentionable
   icon: React.ReactNode
@@ -127,45 +128,40 @@ class MentionTypeaheadOption extends MenuOption {
   }
 }
 
-function MentionsTypeaheadMenuItem({
-  index,
-  isSelected,
-  onClick,
-  onMouseEnter,
-  option,
-}: {
-  index: number
-  isSelected: boolean
-  onClick: () => void
-  onMouseEnter: () => void
-  option: MentionTypeaheadOption
-}) {
-  let className = 'item'
-  if (isSelected) {
-    className += ' selected'
+export function getMentionOptionTitle(
+  option: MentionTypeaheadOption,
+): string | undefined {
+  switch (option.mentionable.type) {
+    case 'file':
+      return option.mentionable.file.path
+    case 'folder':
+      return option.mentionable.folder.path
+    default:
+      return undefined
   }
+}
 
+export function renderMentionOptionContent(option: MentionTypeaheadOption) {
   const Icon = getMentionableIcon(option.mentionable)
+  const secondaryPath =
+    option.mentionable.type === 'folder'
+      ? option.mentionable.folder.path
+      : option.mentionable.type === 'file'
+        ? getParentFolderPath(option.mentionable.file.path)
+        : ''
+
   return (
-    <li
-      key={option.key}
-      tabIndex={-1}
-      className={className}
-      ref={(el) => option.setRefElement(el)}
-      role="option"
-      aria-selected={isSelected}
-      id={`typeahead-item-${index}`}
-      onMouseEnter={onMouseEnter}
-      onClick={onClick}
-    >
+    <>
       {Icon && <Icon size={14} className="smtcmp-popover-item-icon" />}
-      <span className="text">{option.name}</span>
-      {option.mentionable.type === 'folder' && (
+      <span className="text smtcmp-mention-popover-item-name">
+        {option.name}
+      </span>
+      {secondaryPath && (
         <span className="text smtcmp-mention-popover-folder-path">
-          {option.mentionable.folder.path}
+          {secondaryPath}
         </span>
       )}
-    </li>
+    </>
   )
 }
 
@@ -242,37 +238,18 @@ export default function NewMentionsPlugin({
       menuRenderFn={(
         anchorElementRef,
         { selectedIndex, selectOptionAndCleanUp, setHighlightedIndex },
-      ) =>
-        anchorElementRef.current && results.length
-          ? createPortal(
-              <div
-                className="smtcmp-popover smtcmp-mention-popover"
-                style={{
-                  position: 'fixed',
-                }}
-              >
-                <ul>
-                  {options.map((option, i: number) => (
-                    <MentionsTypeaheadMenuItem
-                      index={i}
-                      isSelected={selectedIndex === i}
-                      onClick={() => {
-                        setHighlightedIndex(i)
-                        selectOptionAndCleanUp(option)
-                      }}
-                      onMouseEnter={() => {
-                        setHighlightedIndex(i)
-                      }}
-                      key={option.key}
-                      option={option}
-                    />
-                  ))}
-                </ul>
-              </div>,
-              anchorElementRef.current,
-            )
-          : null
-      }
+      ) => (
+        <TypeaheadPopoverMenu
+          anchorElement={anchorElementRef.current}
+          options={options}
+          selectedIndex={selectedIndex}
+          selectOptionAndCleanUp={selectOptionAndCleanUp}
+          setHighlightedIndex={setHighlightedIndex}
+          popoverClassName="smtcmp-mention-popover"
+          getOptionTitle={getMentionOptionTitle}
+          renderOptionContent={renderMentionOptionContent}
+        />
+      )}
     />
   )
 }

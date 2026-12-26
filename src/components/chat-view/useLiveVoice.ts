@@ -208,7 +208,7 @@ export function useLiveVoice(params: UseLiveVoiceParams) {
       return
     }
     if (delegationRef.current !== delegation) return
-    const last = response.at(-1)
+    const last = response[response.length - 1]
     if (!last) {
       report(delegation, 'The user stopped the request.', true)
       return
