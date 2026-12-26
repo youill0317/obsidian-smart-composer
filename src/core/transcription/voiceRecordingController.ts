@@ -46,9 +46,9 @@ type VoiceNoteRun = VoiceNote &
 // Names this device's voice notes. Kept per device, never synced.
 const DEVICE_ID_STORAGE_KEY = 'smtcmp-voice-note-device-id'
 
-export const DEFAULT_TRANSCRIPTION_CONCURRENCY = 3
-export const MIN_TRANSCRIPTION_CONCURRENCY = 1
-export const MAX_TRANSCRIPTION_CONCURRENCY = 5
+const DEFAULT_TRANSCRIPTION_CONCURRENCY = 3
+const MIN_TRANSCRIPTION_CONCURRENCY = 1
+const MAX_TRANSCRIPTION_CONCURRENCY = 5
 
 function getDeviceId(app: App): string {
   const saved = voiceNoteIdSchema.safeParse(
