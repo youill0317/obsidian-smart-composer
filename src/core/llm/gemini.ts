@@ -1,16 +1,3 @@
-import {
-  Content,
-  FunctionCall,
-  GenerateContentParameters,
-  GenerateContentResponse,
-  GoogleGenAI,
-  Part,
-  Schema,
-  ThinkingConfig,
-  ThinkingLevel,
-  Tool,
-  Type,
-} from '@google/genai'
 import { v4 as uuidv4 } from 'uuid'
 
 import { ChatModel } from '../../types/chat-model.types'
@@ -28,7 +15,14 @@ import {
   ResponseUsage,
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
+import {
+  HttpRequestError,
+  getJson,
+  postJson,
+  postStream,
+} from '../../utils/llm/httpTransport'
 import { parseImageDataUrl } from '../../utils/llm/image'
+import { parseJsonSseStream } from '../../utils/llm/sse'
 
 import { BaseLLMProvider } from './base'
 import {
@@ -37,6 +31,135 @@ import {
   LLMRateLimitExceededException,
 } from './exception'
 import { GEMINI_THINKING_LEVELS } from './modelCompatibility'
+
+const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com'
+
+export type ThinkingLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH'
+
+export type ThinkingConfig = {
+  includeThoughts?: boolean
+  thinkingLevel?: ThinkingLevel
+}
+
+export type Schema = {
+  type?: string
+  description?: string
+  properties?: Record<string, Schema>
+  required?: string[]
+  items?: Schema
+  enum?: string[]
+  [key: string]: unknown
+}
+
+export type FunctionDeclaration = {
+  name: string
+  description?: string
+  parameters?: Schema
+}
+
+export type Tool = {
+  functionDeclarations?: FunctionDeclaration[]
+}
+
+export type FunctionCall = {
+  id?: string
+  name?: string
+  args?: Record<string, unknown>
+}
+
+export type FunctionResponse = {
+  id?: string
+  name: string
+  response: Record<string, unknown>
+}
+
+export type InlineData = {
+  data: string
+  mimeType: string
+}
+
+export type Part = {
+  text?: string
+  thought?: boolean
+  thoughtSignature?: string
+  inlineData?: InlineData
+  functionCall?: FunctionCall
+  functionResponse?: FunctionResponse
+}
+
+export type Content = {
+  role?: 'user' | 'model'
+  parts?: Part[]
+}
+
+export type GroundingMetadata = {
+  webSearchQueries?: string[]
+  groundingChunks?: Record<string, unknown>[]
+  groundingSupports?: Record<string, unknown>[]
+  searchEntryPoint?: Record<string, unknown>
+  [key: string]: unknown
+}
+
+export type GenerateContentCandidate = {
+  content?: Content
+  finishReason?: string
+  groundingMetadata?: GroundingMetadata
+}
+
+export type UsageMetadata = {
+  promptTokenCount?: number
+  candidatesTokenCount?: number
+  totalTokenCount?: number
+  cachedContentTokenCount?: number
+}
+
+export type GenerateContentResponse = {
+  candidates?: GenerateContentCandidate[]
+  usageMetadata?: UsageMetadata
+  groundingMetadata?: GroundingMetadata
+}
+
+export type GenerationConfig = {
+  maxOutputTokens?: number
+  temperature?: number
+  topP?: number
+  presencePenalty?: number
+  frequencyPenalty?: number
+  thinkingConfig?: ThinkingConfig
+}
+
+export type GenerateContentRequestBody = {
+  contents: Content[]
+  systemInstruction?: {
+    parts: [{ text: string }]
+  }
+  tools?: Tool[]
+  generationConfig?: GenerationConfig
+}
+
+export type Model = {
+  name?: string
+  inputTokenLimit?: number
+  outputTokenLimit?: number
+}
+
+export type BatchEmbedContentsRequestItem = {
+  model: string
+  content: {
+    parts: [{ text: string }]
+  }
+  outputDimensionality?: number
+}
+
+export type BatchEmbedContentsRequest = {
+  requests: BatchEmbedContentsRequestItem[]
+}
+
+export type BatchEmbedContentsResponse = {
+  embeddings?: {
+    values?: number[]
+  }[]
+}
 
 /**
  * Note on OpenAI Compatibility API:
@@ -48,18 +171,16 @@ import { GEMINI_THINKING_LEVELS } from './modelCompatibility'
 export class GeminiProvider extends BaseLLMProvider<
   Extract<LLMProvider, { type: 'gemini' }>
 > {
-  private client: GoogleGenAI
-  private apiKey: string
+  private readonly baseUrl: string
+  private readonly apiKey: string
+  private fetchFn?: typeof fetch
 
   constructor(provider: Extract<LLMProvider, { type: 'gemini' }>) {
     super(provider)
 
-    this.client = new GoogleGenAI({
-      apiKey: provider.apiKey ?? '',
-      httpOptions: provider.baseUrl
-        ? { baseUrl: provider.baseUrl.replace(/\/+$/, '') }
-        : undefined,
-    })
+    this.baseUrl = provider.baseUrl
+      ? provider.baseUrl.replace(/\/+$/, '')
+      : DEFAULT_GEMINI_BASE_URL
     this.apiKey = provider.apiKey ?? ''
   }
 
@@ -71,8 +192,16 @@ export class GeminiProvider extends BaseLLMProvider<
     this.validateRequest(model)
 
     try {
-      const result = await this.client.models.generateContent(
-        this.buildGenerateContentParams(model, request, options),
+      const modelPath = GeminiProvider.normalizeModelPath(request.model)
+      const body = this.buildGenerateContentBody(model, request)
+      const result = await postJson<GenerateContentResponse>(
+        `${this.baseUrl}/v1beta/${modelPath}:generateContent`,
+        body,
+        {
+          headers: this.getRequestHeaders(),
+          signal: options?.signal,
+          fetchFn: this.getFetchFn(),
+        },
       )
 
       const messageId = crypto.randomUUID() // Gemini does not return a message id
@@ -94,15 +223,42 @@ export class GeminiProvider extends BaseLLMProvider<
     this.validateRequest(model)
 
     try {
-      const stream = await this.client.models.generateContentStream(
-        this.buildGenerateContentParams(model, request, options),
+      const modelPath = GeminiProvider.normalizeModelPath(request.model)
+      const body = this.buildGenerateContentBody(model, request)
+      const streamSource = await postStream(
+        `${this.baseUrl}/v1beta/${modelPath}:streamGenerateContent?alt=sse`,
+        body,
+        {
+          headers: this.getRequestHeaders(),
+          signal: options?.signal,
+          fetchFn: this.getFetchFn(),
+        },
       )
 
       const messageId = crypto.randomUUID() // Gemini does not return a message id
-      return this.streamResponseGenerator(stream, request.model, messageId)
+      return this.streamResponseGenerator(
+        parseJsonSseStream<GenerateContentResponse>(streamSource),
+        request.model,
+        messageId,
+      )
     } catch (error) {
       this.handleRequestError(error)
     }
+  }
+
+  private getFetchFn(): typeof fetch {
+    return this.fetchFn ?? ((input, init) => globalThis.fetch(input, init))
+  }
+
+  private getRequestHeaders(): Record<string, string> {
+    return {
+      'x-goog-api-key': this.apiKey,
+    }
+  }
+
+  static normalizeModelPath(model: string): string {
+    const stripped = model.replace(/^\/+/, '').replace(/^(?:models\/)+/, '')
+    return `models/${stripped}`
   }
 
   private assertApiKey(): void {
@@ -123,35 +279,46 @@ export class GeminiProvider extends BaseLLMProvider<
     this.assertApiKey()
   }
 
-  private buildGenerateContentParams(
+  private buildGenerateContentBody(
     model: ChatModel & { providerType: 'gemini' },
     request: LLMRequest,
-    options?: LLMOptions,
-  ): GenerateContentParameters {
+  ): GenerateContentRequestBody {
     const systemMessages = request.messages.filter((m) => m.role === 'system')
     const systemInstruction: string | undefined =
       systemMessages.length > 0
         ? systemMessages.map((m) => m.content).join('\n')
         : undefined
 
+    const generationConfig: GenerationConfig = {
+      ...(request.max_tokens !== undefined && {
+        maxOutputTokens: request.max_tokens,
+      }),
+      ...(request.temperature !== undefined && {
+        temperature: request.temperature,
+      }),
+      ...(request.top_p !== undefined && { topP: request.top_p }),
+      ...(request.presence_penalty !== undefined && {
+        presencePenalty: request.presence_penalty,
+      }),
+      ...(request.frequency_penalty !== undefined && {
+        frequencyPenalty: request.frequency_penalty,
+      }),
+      thinkingConfig: GeminiProvider.buildThinkingConfig(model),
+    }
+
     return {
-      model: request.model,
       contents: request.messages
         .map((message) => GeminiProvider.parseRequestMessage(message))
         .filter((m): m is Content => m !== null),
-      config: {
-        maxOutputTokens: request.max_tokens,
-        temperature: request.temperature,
-        topP: request.top_p,
-        presencePenalty: request.presence_penalty,
-        frequencyPenalty: request.frequency_penalty,
-        systemInstruction: systemInstruction,
-        abortSignal: options?.signal,
-        tools: request.tools?.map((tool) =>
+      ...(systemInstruction !== undefined && {
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+      }),
+      ...(request.tools && {
+        tools: request.tools.map((tool) =>
           GeminiProvider.parseRequestTool(tool),
         ),
-        thinkingConfig: GeminiProvider.buildThinkingConfig(model),
-      },
+      }),
+      generationConfig,
     }
   }
 
@@ -178,7 +345,7 @@ export class GeminiProvider extends BaseLLMProvider<
   }
 
   private async *streamResponseGenerator(
-    stream: AsyncGenerator<GenerateContentResponse>,
+    stream: AsyncIterable<GenerateContentResponse>,
     model: string,
     messageId: string,
   ): AsyncIterable<LLMResponseStreaming> {
@@ -296,6 +463,8 @@ export class GeminiProvider extends BaseLLMProvider<
     const parts = response.candidates?.[0]?.content?.parts
     const thoughtSignature = GeminiProvider.extractThoughtSignature(parts)
     const reasoning = GeminiProvider.extractThoughtSummaries(parts)
+    const text = GeminiProvider.extractText(parts)
+    const functionCalls = GeminiProvider.extractFunctionCalls(parts)
 
     return {
       id: messageId,
@@ -303,12 +472,10 @@ export class GeminiProvider extends BaseLLMProvider<
         {
           finish_reason: response.candidates?.[0]?.finishReason ?? null,
           message: {
-            content: response.text ?? '',
+            content: text ?? '',
             reasoning: reasoning,
             role: 'assistant',
-            tool_calls: GeminiProvider.parseFunctionCalls(
-              response.functionCalls,
-            ),
+            tool_calls: GeminiProvider.parseFunctionCalls(functionCalls),
             providerMetadata: thoughtSignature
               ? { gemini: { thoughtSignature } }
               : undefined,
@@ -330,6 +497,8 @@ export class GeminiProvider extends BaseLLMProvider<
     const parts = chunk.candidates?.[0]?.content?.parts
     const thoughtSignature = GeminiProvider.extractThoughtSignature(parts)
     const reasoning = GeminiProvider.extractThoughtSummaries(parts)
+    const text = GeminiProvider.extractText(parts)
+    const functionCalls = GeminiProvider.extractFunctionCalls(parts)
 
     return {
       id: messageId,
@@ -337,11 +506,10 @@ export class GeminiProvider extends BaseLLMProvider<
         {
           finish_reason: chunk.candidates?.[0]?.finishReason ?? null,
           delta: {
-            content: chunk.text ?? null,
+            content: text ?? null,
             reasoning: reasoning,
-            tool_calls: GeminiProvider.parseFunctionCallsForStreaming(
-              chunk.functionCalls,
-            ),
+            tool_calls:
+              GeminiProvider.parseFunctionCallsForStreaming(functionCalls),
             providerMetadata: thoughtSignature
               ? { gemini: { thoughtSignature } }
               : undefined,
@@ -353,6 +521,37 @@ export class GeminiProvider extends BaseLLMProvider<
       object: 'chat.completion.chunk',
       usage: GeminiProvider.parseUsage(chunk.usageMetadata),
     }
+  }
+
+  private static extractText(parts: Part[] | undefined): string | undefined {
+    if (!parts || parts.length === 0) {
+      return undefined
+    }
+
+    let text = ''
+    let hasText = false
+    for (const part of parts) {
+      if (typeof part.text === 'string' && !part.thought) {
+        hasText = true
+        text += part.text
+      }
+    }
+
+    return hasText ? text : undefined
+  }
+
+  private static extractFunctionCalls(
+    parts: Part[] | undefined,
+  ): FunctionCall[] | undefined {
+    if (!parts || parts.length === 0) {
+      return undefined
+    }
+
+    const functionCalls = parts
+      .map((part) => part.functionCall)
+      .filter((fc): fc is FunctionCall => fc !== undefined)
+
+    return functionCalls.length > 0 ? functionCalls : undefined
   }
 
   // promptTokenCount already includes the cached tokens.
@@ -476,7 +675,7 @@ export class GeminiProvider extends BaseLLMProvider<
           name: tool.function.name,
           description: tool.function.description,
           parameters: {
-            type: Type.OBJECT,
+            type: 'OBJECT',
             properties: cleanedParameters.properties as Record<string, Schema>,
           },
         },
@@ -502,11 +701,10 @@ export class GeminiProvider extends BaseLLMProvider<
   }
 
   private static readonly THINKING_LEVEL_MAP: Record<string, ThinkingLevel> = {
-    low: ThinkingLevel.LOW,
-    medium: ThinkingLevel.MEDIUM,
-    high: ThinkingLevel.HIGH,
-    // Missing from the enum of the installed SDK
-    xhigh: 'XHIGH' as ThinkingLevel,
+    low: 'LOW',
+    medium: 'MEDIUM',
+    high: 'HIGH',
+    xhigh: 'XHIGH',
   }
 
   /**
@@ -529,44 +727,61 @@ export class GeminiProvider extends BaseLLMProvider<
   }
 
   override getContextWindow(model: string): Promise<number | undefined> {
-    return this.lookupContextWindow(
-      model,
-      async () =>
-        (
-          await this.client.models.get({
-            model,
-            config: {
-              httpOptions: {
-                timeout: BaseLLMProvider.MODEL_LIMIT_LOOKUP_TIMEOUT_MS,
-              },
-            },
-          })
-        ).inputTokenLimit,
-    )
+    return this.lookupContextWindow(model, async () => {
+      const modelPath = GeminiProvider.normalizeModelPath(model)
+      const result = await getJson<Model>(
+        `${this.baseUrl}/v1beta/${modelPath}`,
+        {
+          headers: this.getRequestHeaders(),
+          signal: AbortSignal.timeout(
+            BaseLLMProvider.MODEL_LIMIT_LOOKUP_TIMEOUT_MS,
+          ),
+          fetchFn: this.getFetchFn(),
+        },
+      )
+      return result.inputTokenLimit
+    })
   }
 
   private async requestEmbeddings(
     model: string,
-    contents: string | string[],
+    texts: string[],
     options?: { dimensions?: number },
-  ) {
+  ): Promise<BatchEmbedContentsResponse> {
     this.assertApiKey()
 
-    try {
-      return await this.client.models.embedContent({
-        model,
-        contents,
-        ...(options?.dimensions && {
-          config: { outputDimensionality: options.dimensions },
+    const modelPath = GeminiProvider.normalizeModelPath(model)
+    const body: BatchEmbedContentsRequest = {
+      requests: texts.map((text) => ({
+        model: modelPath,
+        content: {
+          parts: [{ text }],
+        },
+        ...(options?.dimensions !== undefined && {
+          outputDimensionality: options.dimensions,
         }),
-      })
+      })),
+    }
+
+    try {
+      return await postJson<BatchEmbedContentsResponse>(
+        `${this.baseUrl}/v1beta/${modelPath}:batchEmbedContents`,
+        body,
+        {
+          headers: this.getRequestHeaders(),
+          fetchFn: this.getFetchFn(),
+        },
+      )
     } catch (error) {
-      if (error.status === 429) {
+      if (
+        (error instanceof HttpRequestError && error.status === 429) ||
+        (error as { status?: unknown } | null)?.status === 429
+      ) {
         throw new LLMRateLimitExceededException(
           'Gemini API rate limit exceeded. Please try again later.',
         )
       }
-      throw error
+      this.handleRequestError(error)
     }
   }
 
@@ -575,7 +790,7 @@ export class GeminiProvider extends BaseLLMProvider<
     text: string,
     options?: { dimensions?: number },
   ): Promise<number[]> {
-    const response = await this.requestEmbeddings(model, text, options)
+    const response = await this.requestEmbeddings(model, [text], options)
     return response.embeddings?.[0]?.values ?? []
   }
 

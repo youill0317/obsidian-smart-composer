@@ -38,16 +38,61 @@ export class HttpRequestError extends Error {
   }
 }
 
-type PostOptions = {
+type RequestOptions = {
   headers?: Record<string, string>
   signal?: AbortSignal
   fetchFn?: typeof fetch
 }
 
+export async function getJson<T>(
+  endpoint: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  const { headers, signal, fetchFn } = options
+
+  if (fetchFn) {
+    const response = await fetchFn(endpoint, {
+      method: 'GET',
+      headers,
+      signal,
+    })
+
+    if (!response.ok) {
+      throw new HttpRequestError(
+        response.status,
+        await response.text().catch(() => ''),
+        response.headers?.get?.('x-request-id') ?? undefined,
+      )
+    }
+
+    return (await response.json()) as T
+  }
+
+  const response = await nodeRequest(
+    'GET',
+    endpoint,
+    undefined,
+    headers,
+    signal,
+  )
+  const status = response.statusCode ?? 0
+  const responseBody = await readStreamToString(response)
+  if (status < 200 || status >= 300) {
+    const requestId = response.headers['x-request-id']
+    throw new HttpRequestError(
+      status,
+      responseBody,
+      typeof requestId === 'string' ? requestId : undefined,
+    )
+  }
+
+  return JSON.parse(responseBody) as T
+}
+
 export async function postJson<T>(
   endpoint: string,
   body: unknown,
-  options: PostOptions = {},
+  options: RequestOptions = {},
 ): Promise<T> {
   const { headers, signal, fetchFn } = options
   const payload = JSON.stringify(body)
@@ -64,17 +109,26 @@ export async function postJson<T>(
     })
 
     if (!response.ok) {
-      throw new Error(`Request failed: ${response.status}`)
+      throw new HttpRequestError(
+        response.status,
+        await response.text().catch(() => ''),
+        response.headers?.get?.('x-request-id') ?? undefined,
+      )
     }
 
     return (await response.json()) as T
   }
 
-  const response = await nodePost(endpoint, payload, headers, signal)
+  const response = await nodeRequest('POST', endpoint, payload, headers, signal)
   const status = response.statusCode ?? 0
   const responseBody = await readStreamToString(response)
   if (status < 200 || status >= 300) {
-    throw new Error(`Request failed: ${status} ${responseBody}`)
+    const requestId = response.headers['x-request-id']
+    throw new HttpRequestError(
+      status,
+      responseBody,
+      typeof requestId === 'string' ? requestId : undefined,
+    )
   }
 
   return JSON.parse(responseBody) as T
@@ -83,7 +137,7 @@ export async function postJson<T>(
 export async function postStream(
   endpoint: string,
   body: unknown,
-  options: PostOptions = {},
+  options: RequestOptions = {},
 ): Promise<StreamSource> {
   const { headers, signal, fetchFn } = options
   const payload = JSON.stringify(body)
@@ -103,14 +157,14 @@ export async function postStream(
       throw new HttpRequestError(
         response.status,
         await response.text().catch(() => ''),
-        response.headers.get('x-request-id') ?? undefined,
+        response.headers?.get?.('x-request-id') ?? undefined,
       )
     }
 
     return response.body
   }
 
-  const response = await nodePost(endpoint, payload, headers, signal)
+  const response = await nodeRequest('POST', endpoint, payload, headers, signal)
   const status = response.statusCode ?? 0
   if (status < 200 || status >= 300) {
     const responseBody = await readStreamToString(response)
@@ -125,9 +179,10 @@ export async function postStream(
   return response
 }
 
-async function nodePost(
+async function nodeRequest(
+  method: 'GET' | 'POST',
   endpoint: string,
-  body: string,
+  body?: string,
   headers?: Record<string, string>,
   signal?: AbortSignal,
 ): Promise<IncomingMessage> {
@@ -141,10 +196,13 @@ async function nodePost(
   const https = require('https') as typeof import('https')
   const url = new URL(endpoint)
   const client = url.protocol === 'https:' ? https : http
-  const payloadLength = Buffer.byteLength(body)
   const requestHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'Content-Length': payloadLength.toString(),
+    ...(body !== undefined
+      ? {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body).toString(),
+        }
+      : {}),
     ...(headers ?? {}),
   }
 
@@ -155,7 +213,7 @@ async function nodePost(
         hostname: url.hostname,
         port: url.port ? Number(url.port) : undefined,
         path: `${url.pathname}${url.search}`,
-        method: 'POST',
+        method,
         headers: requestHeaders,
       },
       (response) => {
@@ -193,7 +251,9 @@ async function nodePost(
       })
     }
 
-    request.write(body)
+    if (body !== undefined) {
+      request.write(body)
+    }
     request.end()
   })
 }

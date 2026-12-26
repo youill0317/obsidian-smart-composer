@@ -181,20 +181,27 @@ describe('OpenAIAuthenticatedProvider.getEmbeddings', () => {
 })
 
 describe('GeminiProvider.getEmbeddings', () => {
+  const originalFetch = global.fetch
+
+  afterEach(() => {
+    global.fetch = originalFetch
+  })
+
   it('returns vectors in input order and forwards outputDimensionality', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        embeddings: [{ values: [0.1, 0.2] }, { values: [0.3, 0.4] }],
+      }),
+    })
+    global.fetch = fetchMock
+
     const provider = new GeminiProvider({
       id: 'gemini',
       type: 'gemini',
       apiKey: 'gem-test',
     })
-    const embedContentMock = jest.fn().mockResolvedValue({
-      embeddings: [{ values: [0.1, 0.2] }, { values: [0.3, 0.4] }],
-    })
-    ;(
-      provider as unknown as {
-        client: { models: { embedContent: jest.Mock } }
-      }
-    ).client.models.embedContent = embedContentMock
 
     const result = await provider.getEmbeddings(
       'gemini-embedding-001',
@@ -202,11 +209,30 @@ describe('GeminiProvider.getEmbeddings', () => {
       { dimensions: 2 },
     )
 
-    expect(embedContentMock).toHaveBeenCalledWith({
-      model: 'gemini-embedding-001',
-      contents: ['alpha', 'beta'],
-      config: { outputDimensionality: 2 },
-    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents',
+      expect.objectContaining({
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': 'gem-test',
+        },
+        body: JSON.stringify({
+          requests: [
+            {
+              model: 'models/gemini-embedding-001',
+              content: { parts: [{ text: 'alpha' }] },
+              outputDimensionality: 2,
+            },
+            {
+              model: 'models/gemini-embedding-001',
+              content: { parts: [{ text: 'beta' }] },
+              outputDimensionality: 2,
+            },
+          ],
+        }),
+      }),
+    )
     expect(result).toEqual([
       [0.1, 0.2],
       [0.3, 0.4],
@@ -214,35 +240,34 @@ describe('GeminiProvider.getEmbeddings', () => {
   })
 
   it('handles empty input cleanly without making a request', async () => {
+    const fetchMock = jest.fn()
+    global.fetch = fetchMock
+
     const provider = new GeminiProvider({
       id: 'gemini',
       type: 'gemini',
       apiKey: 'gem-test',
     })
-    const embedContentMock = jest.fn()
-    ;(
-      provider as unknown as {
-        client: { models: { embedContent: jest.Mock } }
-      }
-    ).client.models.embedContent = embedContentMock
 
     await expect(
       provider.getEmbeddings('gemini-embedding-001', []),
     ).resolves.toEqual([])
-    expect(embedContentMock).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('maps HTTP 429 to LLMRateLimitExceededException', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      text: async () =>
+        JSON.stringify({ error: { message: 'Quota exceeded' } }),
+    })
+
     const provider = new GeminiProvider({
       id: 'gemini',
       type: 'gemini',
       apiKey: 'gem-test',
     })
-    ;(
-      provider as unknown as {
-        client: { models: { embedContent: jest.Mock } }
-      }
-    ).client.models.embedContent = jest.fn().mockRejectedValue({ status: 429 })
 
     await expect(
       provider.getEmbeddings('gemini-embedding-001', ['alpha']),

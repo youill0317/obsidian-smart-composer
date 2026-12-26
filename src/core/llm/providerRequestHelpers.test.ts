@@ -247,6 +247,12 @@ describe('AnthropicProvider', () => {
 })
 
 describe('GeminiProvider', () => {
+  const originalFetch = global.fetch
+
+  afterEach(() => {
+    global.fetch = originalFetch
+  })
+
   const model: ChatModel = {
     providerType: 'gemini',
     providerId: 'gemini-test',
@@ -287,33 +293,33 @@ describe('GeminiProvider', () => {
     }
   })
 
-  it('assembles identical GenerateContentParameters across generateResponse and streamResponse', async () => {
+  it('assembles identical request bodies and forwards AbortSignal across generateResponse and streamResponse', async () => {
     const provider = createProvider('gem-key')
     const controller = new AbortController()
-    const modelsClient = (
-      provider as unknown as {
-        client: {
-          models: {
-            generateContent: jest.Mock
-            generateContentStream: jest.Mock
-          }
-        }
-      }
-    ).client.models
-
-    modelsClient.generateContent = jest.fn().mockResolvedValue({
-      candidates: [
-        {
-          content: { parts: [{ text: 'Hi' }] },
-          finishReason: 'STOP',
-        },
-      ],
-    })
-    modelsClient.generateContentStream = jest.fn().mockResolvedValue(
-      (async function* () {
-        // empty stream
-      })(),
-    )
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [
+            {
+              content: { parts: [{ text: 'Hi' }] },
+              finishReason: 'STOP',
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        body: new ReadableStream({
+          start(streamController) {
+            streamController.close()
+          },
+        }),
+      })
+    global.fetch = fetchMock
 
     await provider.generateResponse(model, nonStreamingRequest, {
       signal: controller.signal,
@@ -322,43 +328,40 @@ describe('GeminiProvider', () => {
       signal: controller.signal,
     })
 
-    expect(modelsClient.generateContent).toHaveBeenCalledTimes(1)
-    expect(modelsClient.generateContentStream).toHaveBeenCalledTimes(1)
-    expect(modelsClient.generateContentStream.mock.calls[0][0]).toEqual(
-      modelsClient.generateContent.mock.calls[0][0],
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/test-model:generateContent',
     )
-    expect(modelsClient.generateContent.mock.calls[0][0]).toMatchObject({
-      model: 'test-model',
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/test-model:streamGenerateContent?alt=sse',
+    )
+    const nonStreamInit = fetchMock.mock.calls[0][1] as RequestInit
+    const streamInit = fetchMock.mock.calls[1][1] as RequestInit
+    expect(streamInit.body).toEqual(nonStreamInit.body)
+    expect(nonStreamInit.signal).toBe(controller.signal)
+    expect(streamInit.signal).toBe(controller.signal)
+    expect(JSON.parse(nonStreamInit.body as string)).toMatchObject({
       contents: [{ role: 'user', parts: [{ text: 'Hello' }] }],
-      config: {
+      systemInstruction: { parts: [{ text: 'Be helpful.' }] },
+      generationConfig: {
         maxOutputTokens: 256,
         temperature: 0.5,
-        systemInstruction: 'Be helpful.',
-        abortSignal: controller.signal,
       },
     })
   })
 
   it('throws unified LLMAPIKeyInvalidException message on both generateResponse and streamResponse', async () => {
     const provider = createProvider('gem-bad')
-    const modelsClient = (
-      provider as unknown as {
-        client: {
-          models: {
-            generateContent: jest.Mock
-            generateContentStream: jest.Mock
-          }
-        }
-      }
-    ).client.models
 
     for (const rawMessage of [
       'Request failed: API_KEY_INVALID',
       'API key not valid. Please pass a valid API key.',
     ]) {
-      const apiError = new Error(rawMessage)
-      modelsClient.generateContent = jest.fn().mockRejectedValue(apiError)
-      modelsClient.generateContentStream = jest.fn().mockRejectedValue(apiError)
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        text: async () => rawMessage,
+      })
 
       for (const run of [
         () => provider.generateResponse(model, nonStreamingRequest),
