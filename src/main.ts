@@ -39,7 +39,7 @@ import {
 } from './settings/schema/setting.types'
 import { SmartComposerSettingTab } from './settings/SettingTab'
 import { UpdateVaultIndexResult } from './types/embedding'
-import { getMentionableBlockData } from './utils/obsidian'
+import { getMentionableBlockData, openPluginSettings } from './utils/obsidian'
 
 export default class SmartComposerPlugin extends Plugin {
   private credentialStore: CredentialSettingsStore
@@ -228,10 +228,7 @@ export default class SmartComposerPlugin extends Plugin {
 
   openSettings(section?: 'rag') {
     this.pendingSettingsSection = section ?? null
-    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
-    this.app.setting.open()
-    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
-    this.app.setting.openTabById('smart-composer')
+    openPluginSettings(this.app, this.manifest.id)
     if (section === 'rag') {
       requestAnimationFrame(() => {
         const el = document.getElementById('smtcmp-rag-section')
