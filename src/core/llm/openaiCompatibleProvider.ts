@@ -8,7 +8,9 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 import { formatMessages } from '../../utils/llm/request'
 
+import { BaseLLMProvider, ProviderModelInfo } from './base'
 import { LLMBaseUrlNotSetException } from './exception'
+import { fetchOpenAICompatibleModels } from './modelDiscovery'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 import { OpenAISdkEmbeddingProvider } from './openaiSdkProvider'
@@ -32,6 +34,21 @@ export class OpenAICompatibleProvider extends OpenAISdkEmbeddingProvider<
       }),
       new OpenAIMessageAdapter(),
     )
+  }
+
+  async listModels(): Promise<ProviderModelInfo[]> {
+    if (!this.provider.baseUrl) {
+      throw new LLMBaseUrlNotSetException(
+        `Provider ${this.provider.id} base URL is missing. Please set it in settings menu.`,
+      )
+    }
+
+    return fetchOpenAICompatibleModels({
+      action: `${this.provider.id} model discovery`,
+      baseUrl: this.provider.baseUrl,
+      apiKey: this.provider.apiKey,
+      timeoutMs: BaseLLMProvider.MODEL_DISCOVERY_TIMEOUT_MS,
+    })
   }
 
   protected override prepareRequest<

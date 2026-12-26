@@ -1,7 +1,8 @@
 import { App, Notice } from 'obsidian'
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { DEFAULT_PROVIDERS, PROVIDER_TYPES_INFO } from '../../../constants'
+import { ProviderModelInfo, supportsListModels } from '../../../core/llm/base'
 import { getProviderClient } from '../../../core/llm/manager'
 import { supportedDimensionsForIndex } from '../../../database/schema'
 import SmartComposerPlugin from '../../../main'
@@ -34,7 +35,7 @@ export class AddEmbeddingModelModal extends ReactModal<AddEmbeddingModelModalCom
   }
 }
 
-function AddEmbeddingModelModalComponent({
+export function AddEmbeddingModelModalComponent({
   plugin,
   onClose,
 }: AddEmbeddingModelModalComponentProps) {
@@ -46,6 +47,108 @@ function AddEmbeddingModelModalComponent({
     outputDimension: undefined,
   })
   const [outputDimensionInput, setOutputDimensionInput] = useState('')
+  const [discoveredModels, setDiscoveredModels] = useState<ProviderModelInfo[]>(
+    [],
+  )
+  const [selectedDiscoveredModel, setSelectedDiscoveredModel] = useState('')
+  const [isFetchingModels, setIsFetchingModels] = useState(false)
+
+  const isMountedRef = useRef(true)
+  const fetchRequestIdRef = useRef(0)
+  const lastSuggestedIdRef = useRef('')
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
+
+  const providerClient = useMemo(() => {
+    try {
+      return getProviderClient({
+        settings: plugin.settings,
+        providerId: formData.providerId,
+      })
+    } catch {
+      return null
+    }
+  }, [plugin.settings, formData.providerId])
+
+  const supportsModelDiscovery = supportsListModels(providerClient)
+
+  const discoveredModelOptions = useMemo(() => {
+    const options: Record<string, string> = {
+      '': 'Select a discovered model...',
+    }
+    for (const model of discoveredModels) {
+      options[model.id] = model.id
+    }
+    return options
+  }, [discoveredModels])
+
+  const handleFetchModels = async () => {
+    if (!supportsListModels(providerClient) || isFetchingModels) {
+      return
+    }
+
+    const requestId = ++fetchRequestIdRef.current
+    setIsFetchingModels(true)
+
+    try {
+      const models = await providerClient.listModels()
+      if (requestId !== fetchRequestIdRef.current || !isMountedRef.current) {
+        return
+      }
+
+      setDiscoveredModels(models)
+      setSelectedDiscoveredModel('')
+
+      if (models.length === 0) {
+        new Notice(
+          'No models found from this provider. You can still enter the model name manually.',
+        )
+      } else {
+        new Notice(
+          `Found ${models.length} model${models.length === 1 ? '' : 's'}.`,
+        )
+      }
+    } catch (error) {
+      if (requestId !== fetchRequestIdRef.current || !isMountedRef.current) {
+        return
+      }
+
+      setDiscoveredModels([])
+      setSelectedDiscoveredModel('')
+      new Notice(
+        error instanceof Error ? error.message : 'Failed to fetch models.',
+      )
+    } finally {
+      if (requestId === fetchRequestIdRef.current && isMountedRef.current) {
+        setIsFetchingModels(false)
+      }
+    }
+  }
+
+  const handleSelectDiscoveredModel = (modelId: string) => {
+    setSelectedDiscoveredModel(modelId)
+    if (!modelId) {
+      return
+    }
+
+    setFormData((prev) => {
+      const shouldSuggestId =
+        prev.id.trim() === '' || prev.id === lastSuggestedIdRef.current
+      if (shouldSuggestId) {
+        lastSuggestedIdRef.current = modelId
+      }
+      return {
+        ...prev,
+        model: modelId,
+        id: shouldSuggestId ? modelId : prev.id,
+      }
+    })
+  }
 
   const handleSubmit = async () => {
     try {
@@ -170,6 +273,10 @@ function AddEmbeddingModelModalComponent({
               new Notice(`Provider with ID ${value} not found`)
               return
             }
+            fetchRequestIdRef.current += 1
+            setIsFetchingModels(false)
+            setDiscoveredModels([])
+            setSelectedDiscoveredModel('')
             setFormData((prev) => ({
               ...prev,
               providerId: value,
@@ -177,7 +284,27 @@ function AddEmbeddingModelModalComponent({
             }))
           }}
         />
+        {supportsModelDiscovery && (
+          <ObsidianButton
+            text={isFetchingModels ? 'Fetching...' : 'Fetch models'}
+            disabled={isFetchingModels}
+            onClick={handleFetchModels}
+          />
+        )}
       </ObsidianSetting>
+
+      {supportsModelDiscovery && discoveredModels.length > 0 && (
+        <ObsidianSetting
+          name="Discovered Models"
+          desc="Select a model to fill the fields below, or edit them manually."
+        >
+          <ObsidianDropdown
+            value={selectedDiscoveredModel}
+            options={discoveredModelOptions}
+            onChange={handleSelectDiscoveredModel}
+          />
+        </ObsidianSetting>
+      )}
 
       <ObsidianSetting name="Model Name" required>
         <ObsidianTextInput

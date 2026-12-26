@@ -104,6 +104,7 @@ export const chatModelSchema = z.discriminatedUnion('providerType', [
   z.object({
     providerType: z.literal('openrouter'),
     ...baseChatModelSchema.shape,
+    contextWindow,
   }),
   z.object({
     providerType: z.literal('ollama'),
