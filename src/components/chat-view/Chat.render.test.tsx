@@ -1,4 +1,4 @@
-import { ReactNode, Ref, act, forwardRef } from 'react'
+import { ReactNode, Ref, act, forwardRef, memo } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import {
@@ -184,6 +184,8 @@ const renderCounts = {
   historicalAssistantGroups: 0,
   assistantTextRenderers: 0,
   historicalAssistantTextRenderers: 0,
+  chatListDropdown: 0,
+  chatUserInput: 0,
 }
 
 let activeAssistantId = ''
@@ -362,18 +364,22 @@ jest.mock('../modals/TemplateSectionModal', () => ({
     .mockImplementation(() => ({ open: jest.fn() })),
 }))
 
-jest.mock('./ChatListDropdown', () => ({
-  ChatListDropdown: ({
+jest.mock('./ChatListDropdown', () => {
+  const MockChatListDropdown = memo(function MockChatListDropdown({
     children,
     onSelect,
   }: {
     children: ReactNode
     onSelect: (conversationId: string) => Promise<void>
-  }) => {
+  }) {
+    renderCounts.chatListDropdown++
     chatDropdownOnSelect = onSelect
     return <div>{children}</div>
-  },
-}))
+  })
+  return {
+    ChatListDropdown: MockChatListDropdown,
+  }
+})
 
 jest.mock('./QueryProgress', () => ({
   __esModule: true,
@@ -390,11 +396,14 @@ jest.mock('./LiveVoicePanel', () => ({
 }))
 
 jest.mock('./chat-input/ChatUserInput', () => {
-  const MockChatUserInput = forwardRef(
-    (props: { onChange: (content: unknown) => void }, _ref: Ref<unknown>) => {
-      composerOnChange = props.onChange
-      return <div />
-    },
+  const MockChatUserInput = memo(
+    forwardRef(
+      (props: { onChange: (content: unknown) => void }, _ref: Ref<unknown>) => {
+        renderCounts.chatUserInput++
+        composerOnChange = props.onChange
+        return <div />
+      },
+    ),
   )
   MockChatUserInput.displayName = 'MockChatUserInput'
   return {
@@ -512,6 +521,8 @@ function resetRenderCounts() {
   renderCounts.historicalAssistantGroups = 0
   renderCounts.assistantTextRenderers = 0
   renderCounts.historicalAssistantTextRenderers = 0
+  renderCounts.chatListDropdown = 0
+  renderCounts.chatUserInput = 0
 }
 
 function runStreamingAndTypingSimulation(turns: number) {
@@ -609,6 +620,8 @@ describe('Chat memoization and callback stability', () => {
       expect(streamingCounts.historicalAssistantTextRenderers).toBe(0)
       expect(streamingCounts.assistantGroups).toBe(200)
       expect(streamingCounts.assistantTextRenderers).toBe(200)
+      expect(streamingCounts.chatListDropdown).toBe(0)
+      expect(streamingCounts.chatUserInput).toBe(0)
 
       expect(typingCounts.historicalUserMessageItems).toBe(0)
       expect(typingCounts.historicalAssistantGroups).toBe(0)
@@ -788,5 +801,21 @@ describe('Chat memoization and callback stability', () => {
     act(() => {
       root.unmount()
     })
+  })
+
+  it('wraps actual ChatListDropdown and ChatUserInput exports with React.memo', () => {
+    const actualDropdownModule = jest.requireActual<{
+      ChatListDropdown: { $$typeof?: symbol }
+    }>('./ChatListDropdown')
+    const actualUserInputModule = jest.requireActual<{
+      default: { $$typeof?: symbol }
+    }>('./chat-input/ChatUserInput')
+
+    expect(actualDropdownModule.ChatListDropdown.$$typeof).toBe(
+      Symbol.for('react.memo'),
+    )
+    expect(actualUserInputModule.default.$$typeof).toBe(
+      Symbol.for('react.memo'),
+    )
   })
 })

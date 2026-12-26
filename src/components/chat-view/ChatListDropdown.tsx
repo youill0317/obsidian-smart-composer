@@ -10,7 +10,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Notice } from 'obsidian'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ChatConversationMetadata } from '../../database/json/chat/types'
 
@@ -400,7 +400,7 @@ const FILTER_TABS: { id: ChatListFilterTab; label: string }[] = [
   { id: 'archived', label: 'Archived' },
 ]
 
-export function ChatListDropdown({
+export const ChatListDropdown = memo(function ChatListDropdown({
   chatList,
   currentConversationId,
   onSelect,
@@ -696,4 +696,4 @@ export function ChatListDropdown({
       </Popover.Portal>
     </Popover.Root>
   )
-}
+})
