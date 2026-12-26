@@ -21,7 +21,11 @@ import { EmbeddingDbManageModal } from '../modals/EmbeddingDbManageModal'
 import { ExcludedFilesModal } from '../modals/ExcludedFilesModal'
 import { IncludedFilesModal } from '../modals/IncludedFilesModal'
 
-import { RAGNumericField, validateRAGNumericField } from './ragValidation'
+import {
+  RAGNumericField,
+  getRAGFieldErrors,
+  validateRAGNumericField,
+} from './ragValidation'
 
 type RAGSectionProps = {
   app: App
@@ -49,9 +53,17 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
   const [limitInput, setLimitInput] = useState(
     String(settings.ragOptions.limit),
   )
-  const [fieldErrors, setFieldErrors] = useState<
-    Partial<Record<RAGNumericField, string>>
-  >({})
+
+  const fieldErrors = useMemo(
+    () =>
+      getRAGFieldErrors({
+        chunkSize: chunkSizeInput,
+        thresholdTokens: thresholdTokensInput,
+        minSimilarity: minSimilarityInput,
+        limit: limitInput,
+      }),
+    [chunkSizeInput, thresholdTokensInput, minSimilarityInput, limitInput],
+  )
 
   useEffect(() => {
     setChunkSizeInput(String(settings.ragOptions.chunkSize))
@@ -155,13 +167,8 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
     setInput(rawValue)
     const validation = validateRAGNumericField(field, rawValue)
     if (!validation.valid) {
-      setFieldErrors((prev) => ({ ...prev, [field]: validation.error }))
       return
     }
-    setFieldErrors((prev) => {
-      if (!prev[field]) return prev
-      return { ...prev, [field]: undefined }
-    })
     await setSettings((current) => ({
       ...current,
       ragOptions: {

@@ -6,12 +6,32 @@ export type RAGNumericField =
   | 'minSimilarity'
   | 'limit'
 
+export const RAG_NUMERIC_FIELDS: readonly RAGNumericField[] = [
+  'chunkSize',
+  'thresholdTokens',
+  'minSimilarity',
+  'limit',
+]
+
 export type RAGValidationResult =
   | { valid: true; value: number }
   | { valid: false; error: string }
 
 const INTEGER_PATTERN = /^-?\d+$/
 const DECIMAL_PATTERN = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/
+
+export function getRAGFieldErrors(
+  inputs: Record<RAGNumericField, string>,
+): Partial<Record<RAGNumericField, string>> {
+  const errors: Partial<Record<RAGNumericField, string>> = {}
+  for (const field of RAG_NUMERIC_FIELDS) {
+    const result = validateRAGNumericField(field, inputs[field])
+    if (!result.valid) {
+      errors[field] = result.error
+    }
+  }
+  return errors
+}
 
 export function validateRAGNumericField(
   field: RAGNumericField,

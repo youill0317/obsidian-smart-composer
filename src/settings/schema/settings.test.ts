@@ -61,24 +61,24 @@ it('keeps selected custom models when upgrades introduce the same ids', () => {
   ).toMatchObject(embedding)
 })
 
-it('falls back to safe defaults for out-of-range or non-integer ragOptions values', () => {
-  const settings = parseSmartComposerSettings({
+it('preserves previously saved numeric ragOptions values without silently resetting them', () => {
+  const legacyCustom = parseSmartComposerSettings({
     version: SETTINGS_SCHEMA_VERSION,
     ragOptions: {
-      chunkSize: 0,
-      thresholdTokens: -10,
-      minSimilarity: 1.5,
-      limit: -5,
+      chunkSize: 50,
+      thresholdTokens: 2000000,
+      minSimilarity: -0.5,
+      limit: 200,
       excludePatterns: ['archive/**'],
       includePatterns: ['notes/**'],
     },
   })
 
-  expect(settings.ragOptions).toMatchObject({
-    chunkSize: 1000,
-    thresholdTokens: 8192,
-    minSimilarity: 0.0,
-    limit: 10,
+  expect(legacyCustom.ragOptions).toMatchObject({
+    chunkSize: 50,
+    thresholdTokens: 2000000,
+    minSimilarity: -0.5,
+    limit: 200,
     excludePatterns: ['archive/**'],
     includePatterns: ['notes/**'],
   })
@@ -87,50 +87,39 @@ it('falls back to safe defaults for out-of-range or non-integer ragOptions value
     version: SETTINGS_SCHEMA_VERSION,
     ragOptions: {
       chunkSize: 500.5,
-      thresholdTokens: 1000001,
-      minSimilarity: -0.1,
-      limit: 101,
+      thresholdTokens: 8192,
+      minSimilarity: 0.75,
+      limit: 10,
     },
   })
 
   expect(nonIntSettings.ragOptions).toMatchObject({
-    chunkSize: 1000,
+    chunkSize: 500.5,
     thresholdTokens: 8192,
-    minSimilarity: 0.0,
+    minSimilarity: 0.75,
     limit: 10,
   })
 })
 
-it('preserves valid boundary ragOptions values', () => {
-  const minBounds = parseSmartComposerSettings({
+it('falls back to defaults for non-numeric or non-finite ragOptions values', () => {
+  const corrupted = parseSmartComposerSettings({
     version: SETTINGS_SCHEMA_VERSION,
     ragOptions: {
-      chunkSize: 100,
-      thresholdTokens: 0,
-      minSimilarity: 0.0,
-      limit: 1,
+      chunkSize: 'invalid',
+      thresholdTokens: null,
+      minSimilarity: Number.NaN,
+      limit: Number.POSITIVE_INFINITY,
+      excludePatterns: ['archive/**'],
+      includePatterns: ['notes/**'],
     },
-  })
-  expect(minBounds.ragOptions).toMatchObject({
-    chunkSize: 100,
-    thresholdTokens: 0,
-    minSimilarity: 0.0,
-    limit: 1,
   })
 
-  const maxBounds = parseSmartComposerSettings({
-    version: SETTINGS_SCHEMA_VERSION,
-    ragOptions: {
-      chunkSize: 10000,
-      thresholdTokens: 1000000,
-      minSimilarity: 1.0,
-      limit: 100,
-    },
-  })
-  expect(maxBounds.ragOptions).toMatchObject({
-    chunkSize: 10000,
-    thresholdTokens: 1000000,
-    minSimilarity: 1.0,
-    limit: 100,
+  expect(corrupted.ragOptions).toMatchObject({
+    chunkSize: 1000,
+    thresholdTokens: 8192,
+    minSimilarity: 0.0,
+    limit: 10,
+    excludePatterns: ['archive/**'],
+    includePatterns: ['notes/**'],
   })
 })

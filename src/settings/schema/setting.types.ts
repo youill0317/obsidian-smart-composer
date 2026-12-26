@@ -23,29 +23,16 @@ export const RAG_OPTION_LIMITS = {
 } as const
 
 const ragOptionsSchema = z.object({
-  chunkSize: z
-    .number()
-    .int()
-    .min(RAG_OPTION_LIMITS.chunkSize.min)
-    .max(RAG_OPTION_LIMITS.chunkSize.max)
-    .catch(RAG_OPTION_LIMITS.chunkSize.default),
+  chunkSize: z.number().finite().catch(RAG_OPTION_LIMITS.chunkSize.default),
   thresholdTokens: z
     .number()
-    .int()
-    .min(RAG_OPTION_LIMITS.thresholdTokens.min)
-    .max(RAG_OPTION_LIMITS.thresholdTokens.max)
+    .finite()
     .catch(RAG_OPTION_LIMITS.thresholdTokens.default),
   minSimilarity: z
     .number()
-    .min(RAG_OPTION_LIMITS.minSimilarity.min)
-    .max(RAG_OPTION_LIMITS.minSimilarity.max)
+    .finite()
     .catch(RAG_OPTION_LIMITS.minSimilarity.default),
-  limit: z
-    .number()
-    .int()
-    .min(RAG_OPTION_LIMITS.limit.min)
-    .max(RAG_OPTION_LIMITS.limit.max)
-    .catch(RAG_OPTION_LIMITS.limit.default),
+  limit: z.number().finite().catch(RAG_OPTION_LIMITS.limit.default),
   excludePatterns: z.array(z.string()).catch([]),
   includePatterns: z.array(z.string()).catch([]),
   embeddingModelManuallySelected: z.boolean().optional(),

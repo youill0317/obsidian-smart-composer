@@ -1,4 +1,4 @@
-import { validateRAGNumericField } from './ragValidation'
+import { getRAGFieldErrors, validateRAGNumericField } from './ragValidation'
 
 describe('validateRAGNumericField', () => {
   describe('chunkSize', () => {
@@ -111,5 +111,32 @@ describe('validateRAGNumericField', () => {
       expect(validateRAGNumericField('limit', '5.5').valid).toBe(false)
       expect(validateRAGNumericField('limit', '').valid).toBe(false)
     })
+  })
+})
+
+describe('getRAGFieldErrors', () => {
+  it('returns an empty object when all field values are valid', () => {
+    expect(
+      getRAGFieldErrors({
+        chunkSize: '1000',
+        thresholdTokens: '8192',
+        minSimilarity: '0',
+        limit: '10',
+      }),
+    ).toEqual({})
+  })
+
+  it('surfaces inline feedback for previously saved out-of-range values', () => {
+    const errors = getRAGFieldErrors({
+      chunkSize: '50',
+      thresholdTokens: '8192',
+      minSimilarity: '-0.5',
+      limit: '200',
+    })
+
+    expect(errors.chunkSize).toContain('100')
+    expect(errors.thresholdTokens).toBeUndefined()
+    expect(errors.minSimilarity).toContain('0.0')
+    expect(errors.limit).toContain('100')
   })
 })
