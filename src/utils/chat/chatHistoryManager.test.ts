@@ -268,7 +268,7 @@ describe('migrateToJsonDatabase legacy chat ID validation', () => {
       .mockImplementation(() => {})
 
     try {
-      await migrateToJsonDatabase(app)
+      await migrateToJsonDatabase(app, async () => null)
     } finally {
       consoleErrorSpy.mockRestore()
       consoleLogSpy.mockRestore()

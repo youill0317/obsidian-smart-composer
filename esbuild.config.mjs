@@ -8,7 +8,6 @@ const nodeBuiltins = [...builtins, ...builtins.map((mod) => `node:${mod}`)]
 const FORBIDDEN_BUNDLE_INPUTS = [
   '@electric-sql/pglite',
   'drizzle-orm',
-  'migrations.json',
   'import-meta-url-shim.js',
 ]
 

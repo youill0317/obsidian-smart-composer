@@ -14,6 +14,7 @@ import { ApplyView } from './ApplyView'
 import { ChatView } from './ChatView'
 import { ChatProps } from './components/chat-view/Chat'
 import { IndexProgress } from './components/chat-view/QueryProgress'
+import { InstallerUpdateRequiredModal } from './components/modals/InstallerUpdateRequiredModal'
 import { APPLY_VIEW_TYPE, CHAT_VIEW_TYPE } from './constants'
 import { CliManager } from './core/cli/cliManager'
 import { McpManager } from './core/mcp/mcpManager'
@@ -24,7 +25,10 @@ import { ToolManager } from './core/tools/toolManager'
 import { TranscriptionService } from './core/transcription/transcriptionService'
 import { VoiceNoteGenerator } from './core/transcription/voiceNoteGenerator'
 import { VoiceRecordingController } from './core/transcription/voiceRecordingController'
+import { DatabaseManager } from './database/DatabaseManager'
+import { PGLiteAbortedException } from './database/exception'
 import { migrateToJsonDatabase } from './database/json/migrateToJsonDatabase'
+import { migrateVectorsFromPglite } from './database/modules/vector/migrateFromPglite'
 import { VectorManager } from './database/modules/vector/VectorManager'
 import { VectorStore } from './database/modules/vector/VectorStore'
 import { CredentialSettingsStore } from './settings/credentialSettingsStore'
@@ -52,8 +56,10 @@ export default class SmartComposerPlugin extends Plugin {
   ocrConverter: OcrConverter
   voiceRecordingController: VoiceRecordingController
   mcpManager: McpManager | null = null
+  dbManager: DatabaseManager | null = null
   vectorManager: VectorManager | null = null
   ragEngine: RAGEngine | null = null
+  private dbManagerInitPromise: Promise<DatabaseManager | null> | null = null
   private vectorManagerInitPromise: Promise<VectorManager> | null = null
   private ragEngineInitPromise: Promise<RAGEngine> | null = null
   private timeoutIds: ReturnType<typeof setTimeout>[] = [] // Use ReturnType instead of number
@@ -147,9 +153,16 @@ export default class SmartComposerPlugin extends Plugin {
     this.ragEngine = null
 
     // Promise cleanup
+    this.dbManagerInitPromise = null
     this.vectorManagerInitPromise = null
     this.ragEngineInitPromise = null
     this.vectorManager = null
+
+    // DatabaseManager cleanup
+    if (this.dbManager) {
+      void this.dbManager.cleanup()
+      this.dbManager = null
+    }
 
     this.toolManager?.cli.cleanup()
 
@@ -483,6 +496,30 @@ export default class SmartComposerPlugin extends Plugin {
     }
   }
 
+  async getDbManager(): Promise<DatabaseManager | null> {
+    if (this.dbManager) {
+      return this.dbManager
+    }
+
+    if (!this.dbManagerInitPromise) {
+      this.dbManagerInitPromise = (async () => {
+        try {
+          this.dbManager = await DatabaseManager.create(this.app)
+          return this.dbManager
+        } catch (error) {
+          this.dbManagerInitPromise = null
+          if (error instanceof PGLiteAbortedException) {
+            new InstallerUpdateRequiredModal(this.app).open()
+          }
+          throw error
+        }
+      })()
+    }
+
+    // if initialization is running, wait for it to complete instead of creating a new initialization promise
+    return this.dbManagerInitPromise
+  }
+
   async getVectorManager(): Promise<VectorManager> {
     if (this.vectorManager) {
       return this.vectorManager
@@ -492,6 +529,10 @@ export default class SmartComposerPlugin extends Plugin {
       this.vectorManagerInitPromise = (async () => {
         try {
           const store = new VectorStore(this.app.vault.adapter)
+          await migrateVectorsFromPglite(this.app, store, async () => {
+            const dbManager = await this.getDbManager()
+            return dbManager?.getDb() ?? null
+          })
           this.vectorManager = new VectorManager(this.app, store)
           return this.vectorManager
         } catch (error) {
@@ -554,10 +595,14 @@ export default class SmartComposerPlugin extends Plugin {
 
   private async migrateToJsonStorage() {
     try {
-      await migrateToJsonDatabase(this.app, async () => {
-        await this.reloadChatView()
-        console.log('Migration to JSON storage completed successfully')
-      })
+      await migrateToJsonDatabase(
+        this.app,
+        () => this.getDbManager(),
+        async () => {
+          await this.reloadChatView()
+          console.log('Migration to JSON storage completed successfully')
+        },
+      )
     } catch (error) {
       console.error('Failed to migrate to JSON storage:', error)
       new Notice(
