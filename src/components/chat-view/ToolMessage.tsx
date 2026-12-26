@@ -1,12 +1,13 @@
 import { clsx } from 'clsx'
 import { Check, Loader2, Terminal, Wrench, X } from 'lucide-react'
 import { Notice } from 'obsidian'
-import { memo, useCallback, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useSettings } from '../../contexts/settings-context'
 import { useTools } from '../../contexts/tools-context'
 import { InvalidToolNameException } from '../../core/mcp/exception'
 import { parseToolName } from '../../core/mcp/tool-name-utils'
+import { ToolManager } from '../../core/tools/toolManager'
 import { ChatToolMessage } from '../../types/chat'
 import { CLI_TOOL_NAME, CliExecution } from '../../types/cli.types'
 import {
@@ -14,7 +15,10 @@ import {
   ToolCallResponse,
   ToolCallResponseStatus,
 } from '../../types/tool-call.types'
-import { getToolCallExecutionId } from '../../utils/chat/tool-calls'
+import {
+  getToolCallExecutionId,
+  isToolCallFinished,
+} from '../../utils/chat/tool-calls'
 import {
   extractCliId,
   extractToolParameterSummary,
@@ -63,6 +67,66 @@ export type ToolCallUpdateHandler = (
   response: ToolCallResponse,
 ) => void
 
+export async function runPendingToolCallsSequentially({
+  messageId,
+  callsToRun,
+  conversationId,
+  toolManager,
+  onToolCallUpdate,
+  runningToolIds,
+  shouldSkipCall,
+}: {
+  messageId: string
+  callsToRun: ChatToolMessage['toolCalls']
+  conversationId: string
+  toolManager: Pick<ToolManager, 'callTool'>
+  onToolCallUpdate: ToolCallUpdateHandler
+  runningToolIds: Set<string>
+  shouldSkipCall?: (toolCallId: string) => boolean
+}): Promise<void> {
+  if (callsToRun.length === 0) return
+
+  // Mark all pending calls as Running synchronously first so continuation
+  // waits until every call in the batch finishes.
+  for (const toolCall of callsToRun) {
+    runningToolIds.add(toolCall.request.id)
+    const approved =
+      'execution' in toolCall.response ? toolCall.response.execution : undefined
+    onToolCallUpdate(messageId, toolCall.request.id, {
+      status: ToolCallResponseStatus.Running,
+      execution: approved,
+    })
+  }
+
+  // Execute bulk-approved calls sequentially in order so calls that depend on
+  // earlier calls or touch the same resource do not race.
+  for (const toolCall of callsToRun) {
+    const approved =
+      'execution' in toolCall.response ? toolCall.response.execution : undefined
+    const executionId = getToolCallExecutionId(messageId, toolCall.request.id)
+    try {
+      if (shouldSkipCall?.(toolCall.request.id)) {
+        continue
+      }
+      const response = await toolManager.callTool({
+        name: toolCall.request.name,
+        args: toolCall.request.arguments,
+        id: executionId,
+        approved,
+        conversationId,
+      })
+      onToolCallUpdate(messageId, toolCall.request.id, response)
+    } catch (error) {
+      onToolCallUpdate(messageId, toolCall.request.id, {
+        status: ToolCallResponseStatus.Error,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    } finally {
+      runningToolIds.delete(toolCall.request.id)
+    }
+  }
+}
+
 const ToolMessage = memo(function ToolMessage({
   message,
   conversationId,
@@ -74,6 +138,16 @@ const ToolMessage = memo(function ToolMessage({
 }) {
   const toolManager = useTools()
   const runningToolIdsRef = useRef<Set<string>>(new Set())
+  const latestMessageRef = useRef(message)
+  latestMessageRef.current = message
+
+  const isMountedRef = useRef(true)
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   const pendingToolCalls = useMemo(
     () =>
@@ -92,49 +166,21 @@ const ToolMessage = memo(function ToolMessage({
     )
     if (callsToRun.length === 0) return
 
-    // Mark all pending calls as Running synchronously first so continuation
-    // waits until every call in the batch finishes.
-    for (const toolCall of callsToRun) {
-      runningToolIdsRef.current.add(toolCall.request.id)
-      const approved =
-        'execution' in toolCall.response
-          ? toolCall.response.execution
-          : undefined
-      onToolCallUpdate(message.id, toolCall.request.id, {
-        status: ToolCallResponseStatus.Running,
-        execution: approved,
-      })
-    }
-
-    void Promise.all(
-      callsToRun.map(async (toolCall) => {
-        const approved =
-          'execution' in toolCall.response
-            ? toolCall.response.execution
-            : undefined
-        const executionId = getToolCallExecutionId(
-          message.id,
-          toolCall.request.id,
+    void runPendingToolCallsSequentially({
+      messageId: message.id,
+      callsToRun,
+      conversationId,
+      toolManager,
+      onToolCallUpdate,
+      runningToolIds: runningToolIdsRef.current,
+      shouldSkipCall: (toolCallId) => {
+        if (!isMountedRef.current) return true
+        const latestCall = latestMessageRef.current.toolCalls.find(
+          (tc) => tc.request.id === toolCallId,
         )
-        try {
-          const response = await toolManager.callTool({
-            name: toolCall.request.name,
-            args: toolCall.request.arguments,
-            id: executionId,
-            approved,
-            conversationId,
-          })
-          onToolCallUpdate(message.id, toolCall.request.id, response)
-        } catch (error) {
-          onToolCallUpdate(message.id, toolCall.request.id, {
-            status: ToolCallResponseStatus.Error,
-            error: error instanceof Error ? error.message : String(error),
-          })
-        } finally {
-          runningToolIdsRef.current.delete(toolCall.request.id)
-        }
-      }),
-    )
+        return !latestCall || isToolCallFinished(latestCall.response)
+      },
+    })
   }, [
     conversationId,
     message.id,

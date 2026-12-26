@@ -3,9 +3,15 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { useSettings } from '../../contexts/settings-context'
 import { useTools } from '../../contexts/tools-context'
 import { CLI_TOOL_NAME } from '../../types/cli.types'
-import { ToolCallResponseStatus } from '../../types/tool-call.types'
+import {
+  ToolCallResponse,
+  ToolCallResponseStatus,
+} from '../../types/tool-call.types'
 
-import ToolMessage, { StatusIcon } from './ToolMessage'
+import ToolMessage, {
+  StatusIcon,
+  runPendingToolCallsSequentially,
+} from './ToolMessage'
 
 jest.mock('../../contexts/settings-context', () => ({
   useSettings: jest.fn(),
@@ -131,5 +137,128 @@ describe('ToolMessage', () => {
     expect(html).not.toContain('data-testid="code-block"')
     // Both MCP and CLI cards render a SplitButton trigger
     expect(html.match(/smtcmp-split-button-toggle/g)?.length).toBe(2)
+  })
+})
+
+describe('runPendingToolCallsSequentially', () => {
+  it('marks all calls Running upfront and executes them sequentially in order', async () => {
+    const events: string[] = []
+    let resolveFirst!: (response: ToolCallResponse) => void
+    const firstCallPromise = new Promise<ToolCallResponse>((resolve) => {
+      resolveFirst = resolve
+    })
+
+    const callTool = jest
+      .fn()
+      .mockImplementationOnce(async ({ id }: { id: string }) => {
+        events.push(`start:${id}`)
+        const response = await firstCallPromise
+        events.push(`end:${id}`)
+        return response
+      })
+      .mockImplementationOnce(async ({ id }: { id: string }) => {
+        events.push(`start:${id}`)
+        events.push(`end:${id}`)
+        return {
+          status: ToolCallResponseStatus.Success,
+          data: { type: 'text', text: 'second ok' },
+        }
+      })
+
+    const onToolCallUpdate = jest.fn()
+    const runningToolIds = new Set<string>()
+
+    const runPromise = runPendingToolCallsSequentially({
+      messageId: 'tool-msg-1',
+      conversationId: 'conv-1',
+      callsToRun: [
+        {
+          request: { id: 'call-1', name: 'fs__write_file', arguments: '{}' },
+          response: { status: ToolCallResponseStatus.PendingApproval },
+        },
+        {
+          request: { id: 'call-2', name: 'fs__read_file', arguments: '{}' },
+          response: { status: ToolCallResponseStatus.PendingApproval },
+        },
+      ],
+      toolManager: { callTool },
+      onToolCallUpdate,
+      runningToolIds,
+    })
+
+    // Both calls are marked Running synchronously before the first call finishes
+    expect(onToolCallUpdate).toHaveBeenNthCalledWith(
+      1,
+      'tool-msg-1',
+      'call-1',
+      {
+        status: ToolCallResponseStatus.Running,
+        execution: undefined,
+      },
+    )
+    expect(onToolCallUpdate).toHaveBeenNthCalledWith(
+      2,
+      'tool-msg-1',
+      'call-2',
+      {
+        status: ToolCallResponseStatus.Running,
+        execution: undefined,
+      },
+    )
+
+    // Second call must not start while first call is still in flight
+    await Promise.resolve()
+    expect(callTool).toHaveBeenCalledTimes(1)
+    expect(events).toEqual(['start:tool-msg-1:call-1'])
+
+    resolveFirst({
+      status: ToolCallResponseStatus.Success,
+      data: { type: 'text', text: 'first ok' },
+    })
+
+    await runPromise
+
+    expect(callTool).toHaveBeenCalledTimes(2)
+    expect(events).toEqual([
+      'start:tool-msg-1:call-1',
+      'end:tool-msg-1:call-1',
+      'start:tool-msg-1:call-2',
+      'end:tool-msg-1:call-2',
+    ])
+    expect(runningToolIds.size).toBe(0)
+  })
+
+  it('skips subsequent calls when shouldSkipCall returns true (e.g. aborted)', async () => {
+    const callTool = jest.fn().mockResolvedValue({
+      status: ToolCallResponseStatus.Success,
+      data: { type: 'text', text: 'ok' },
+    })
+    const onToolCallUpdate = jest.fn()
+    const runningToolIds = new Set<string>()
+
+    await runPendingToolCallsSequentially({
+      messageId: 'tool-msg-1',
+      conversationId: 'conv-1',
+      callsToRun: [
+        {
+          request: { id: 'call-1', name: 'fs__write_file', arguments: '{}' },
+          response: { status: ToolCallResponseStatus.PendingApproval },
+        },
+        {
+          request: { id: 'call-2', name: 'fs__read_file', arguments: '{}' },
+          response: { status: ToolCallResponseStatus.PendingApproval },
+        },
+      ],
+      toolManager: { callTool },
+      onToolCallUpdate,
+      runningToolIds,
+      shouldSkipCall: (toolCallId) => toolCallId === 'call-2',
+    })
+
+    expect(callTool).toHaveBeenCalledTimes(1)
+    expect(callTool).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'tool-msg-1:call-1' }),
+    )
+    expect(runningToolIds.size).toBe(0)
   })
 })
