@@ -2,6 +2,7 @@ import fuzzysort from 'fuzzysort'
 import { App, TFile, TFolder } from 'obsidian'
 
 import { SearchableMentionable, fuzzySearch } from './fuzzy-search'
+import { createVaultExclusionMatcher } from './glob-utils'
 import { calculatePathDistanceFromSegments, getOpenFiles } from './obsidian'
 
 jest.mock('fuzzysort', () => ({
@@ -608,5 +609,72 @@ describe('fuzzySearch', () => {
       expect(actual.length).toBeLessThanOrEqual(20)
       expect(actual.map(mentionableKey)).toEqual(expected.map(mentionableKey))
     }
+  })
+
+  it('omits excluded files and excluded folders from both empty and non-empty queries while preserving WeakMap caching', () => {
+    const files = [
+      createMockFile({ path: 'Work/public.md', mtime: fixedNow }),
+      createMockFile({
+        path: 'Work/Confidential/secret.md',
+        mtime: fixedNow,
+      }),
+      createMockFile({ path: '.trash/deleted.md', mtime: fixedNow }),
+      createMockFile({ path: 'ObsidianIgnored/draft.md', mtime: fixedNow }),
+    ]
+    const folders = [
+      createMockFolder('Work'),
+      createMockFolder('Work/Confidential'),
+      createMockFolder('.trash'),
+      createMockFolder('ObsidianIgnored'),
+    ]
+
+    const { app } = createMockApp({
+      files,
+      folders,
+      activeFile: files[1],
+      openFiles: [files[0], files[1]],
+    })
+    ;(
+      app.vault as unknown as { getConfig?: (key: string) => unknown }
+    ).getConfig = jest.fn(() => ['ObsidianIgnored'])
+
+    const matcher = createVaultExclusionMatcher(
+      {
+        excludePatterns: ['Work/Confidential/**'],
+        excludeHiddenFiles: true,
+        respectObsidianIgnoreFilters: true,
+      },
+      app.vault,
+    )
+
+    const prepareSpy = jest.spyOn(fuzzysort, 'prepare')
+
+    const emptyKeys = fuzzySearch(app, '', matcher).map(mentionableKey)
+    expect(emptyKeys).toContain('file:Work/public.md')
+    expect(emptyKeys).toContain('folder:Work')
+    expect(emptyKeys).not.toContain('file:Work/Confidential/secret.md')
+    expect(emptyKeys).not.toContain('folder:Work/Confidential')
+    expect(emptyKeys).not.toContain('file:.trash/deleted.md')
+    expect(emptyKeys).not.toContain('folder:.trash')
+    expect(emptyKeys).not.toContain('file:ObsidianIgnored/draft.md')
+    expect(emptyKeys).not.toContain('folder:ObsidianIgnored')
+
+    const queryKeys1 = fuzzySearch(app, 'secret', matcher).map(mentionableKey)
+    expect(queryKeys1).not.toContain('file:Work/Confidential/secret.md')
+    expect(queryKeys1).not.toContain('folder:Work/Confidential')
+
+    const workQuery1 = fuzzySearch(app, 'work', matcher).map(mentionableKey)
+    expect(workQuery1).toContain('file:Work/public.md')
+    expect(workQuery1).toContain('folder:Work')
+    expect(workQuery1).not.toContain('file:Work/Confidential/secret.md')
+    expect(workQuery1).not.toContain('folder:Work/Confidential')
+
+    // Second search on the same files/folders should reuse WeakMap cache without calling fuzzysort.prepare again.
+    prepareSpy.mockClear()
+    const workQuery2 = fuzzySearch(app, 'public', matcher).map(mentionableKey)
+    expect(workQuery2).toContain('file:Work/public.md')
+    expect(prepareSpy).not.toHaveBeenCalled()
+
+    prepareSpy.mockRestore()
   })
 })

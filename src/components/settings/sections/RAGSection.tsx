@@ -10,13 +10,17 @@ import {
   formatProviderDisplayName,
 } from '../../../core/rag/ragErrors'
 import SmartComposerPlugin from '../../../main'
-import { findFilesMatchingPatterns } from '../../../utils/glob-utils'
+import {
+  findExcludedFiles,
+  findFilesMatchingPatterns,
+} from '../../../utils/glob-utils'
 import { IndexProgress } from '../../chat-view/QueryProgress'
 import { ObsidianButton } from '../../common/ObsidianButton'
 import { ObsidianDropdown } from '../../common/ObsidianDropdown'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
 import { ObsidianTextArea } from '../../common/ObsidianTextArea'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
+import { ObsidianToggle } from '../../common/ObsidianToggle'
 import { EmbeddingDbManageModal } from '../modals/EmbeddingDbManageModal'
 import { ExcludedFilesModal } from '../modals/ExcludedFilesModal'
 import { IncludedFilesModal } from '../modals/IncludedFilesModal'
@@ -307,14 +311,13 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
 
       <ObsidianSetting
         name="Exclude patterns"
-        desc="Specify glob patterns to exclude files from indexing (one per line). Example: use 'notes/**' for all files in the notes folder. Leave empty to exclude nothing. Requires 'Rebuild entire vault index' after changes."
+        desc="Specify glob patterns to exclude files and folders from RAG indexing, @-mention autocomplete, @folder expansion, and active-file capture (one per line). Example: use 'Private/**' for all files in the Private folder. Incremental index updates prune newly excluded files automatically."
       >
         <ObsidianButton
           text="Test patterns"
           onClick={async () => {
-            const patterns = settings.ragOptions.excludePatterns
-            const excludedFiles = await findFilesMatchingPatterns(
-              patterns,
+            const excludedFiles = await findExcludedFiles(
+              settings.ragOptions,
               plugin.app.vault,
             )
             new ExcludedFilesModal(app, excludedFiles).open()
@@ -335,6 +338,42 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
               ragOptions: {
                 ...current.ragOptions,
                 excludePatterns: patterns,
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
+        name="Exclude hidden files and folders"
+        desc="Exclude dot-files and dot-folders (such as .trash and .obsidian) from RAG indexing and chat context."
+      >
+        <ObsidianToggle
+          value={settings.ragOptions.excludeHiddenFiles}
+          onChange={async (value) => {
+            await setSettings((current) => ({
+              ...current,
+              ragOptions: {
+                ...current.ragOptions,
+                excludeHiddenFiles: value,
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
+        name="Respect Obsidian excluded files"
+        desc="Also exclude files and folders listed in Obsidian's Files & Links -> Excluded files setting."
+      >
+        <ObsidianToggle
+          value={settings.ragOptions.respectObsidianIgnoreFilters}
+          onChange={async (value) => {
+            await setSettings((current) => ({
+              ...current,
+              ragOptions: {
+                ...current.ragOptions,
+                respectObsidianIgnoreFilters: value,
               },
             }))
           }}

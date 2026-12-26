@@ -85,6 +85,9 @@ export class RAGEngine {
         chunkSize: this.settings.ragOptions.chunkSize,
         excludePatterns: this.settings.ragOptions.excludePatterns,
         includePatterns: this.settings.ragOptions.includePatterns,
+        excludeHiddenFiles: this.settings.ragOptions.excludeHiddenFiles,
+        respectObsidianIgnoreFilters:
+          this.settings.ragOptions.respectObsidianIgnoreFilters,
         reindexAll: options.reindexAll,
         scope: options.scope,
       },

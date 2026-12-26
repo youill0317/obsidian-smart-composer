@@ -7,6 +7,7 @@ import {
   MentionableVault,
 } from '../types/mentionable'
 
+import { VaultExclusionMatcher } from './glob-utils'
 import { calculatePathDistanceFromSegments, getOpenFiles } from './obsidian'
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24
@@ -293,7 +294,11 @@ function getEmptyQueryResult({
   return topItems
 }
 
-export function fuzzySearch(app: App, query: string): SearchableMentionable[] {
+export function fuzzySearch(
+  app: App,
+  query: string,
+  exclusionMatcher?: VaultExclusionMatcher,
+): SearchableMentionable[] {
   const currentFile = app.workspace.getActiveFile()
   const currentFilePathSegments = currentFile
     ? currentFile.path.split('/')
@@ -301,8 +306,16 @@ export function fuzzySearch(app: App, query: string): SearchableMentionable[] {
   const openFilePaths = new Set(getOpenFiles(app).map((f) => f.path))
   const now = Date.now()
 
-  const allSupportedFiles = app.vault.getMarkdownFiles()
-  const allFolders = app.vault.getAllFolders()
+  const allSupportedFiles = exclusionMatcher
+    ? app.vault
+        .getMarkdownFiles()
+        .filter((file) => !exclusionMatcher.isExcluded(file.path))
+    : app.vault.getMarkdownFiles()
+  const allFolders = exclusionMatcher
+    ? app.vault
+        .getAllFolders()
+        .filter((folder) => !exclusionMatcher.isFolderExcluded(folder.path))
+    : app.vault.getAllFolders()
 
   if (!query) {
     return getEmptyQueryResult({

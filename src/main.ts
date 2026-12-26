@@ -39,6 +39,10 @@ import {
 import { SmartComposerSettingTab } from './settings/SettingTab'
 import { UpdateVaultIndexResult } from './types/embedding'
 import { getMentionableBlockData } from './utils/obsidian'
+import {
+  populateFileExclusionMenu,
+  populateFilesExclusionMenu,
+} from './utils/vault-exclusion-menu'
 
 export default class SmartComposerPlugin extends Plugin {
   private credentialStore: CredentialSettingsStore
@@ -122,6 +126,7 @@ export default class SmartComposerPlugin extends Plugin {
     })
 
     this.registerOcrEntryPoints()
+    this.registerExclusionMenuEntryPoints()
     this.registerTranscriptionEntryPoints()
     this.registerEditorExtension(this.voiceRecordingController.editorExtension)
     // Voice notes of earlier sessions, once their notes can be found.
@@ -410,6 +415,35 @@ export default class SmartComposerPlugin extends Plugin {
               .setSection('action')
               .onClick(() => void this.convertPdfsWithOcr(pdfs)),
           )
+        },
+      ),
+    )
+  }
+
+  private registerExclusionMenuEntryPoints() {
+    this.registerEvent(
+      this.app.workspace.on('file-menu', (menu: Menu, file: TAbstractFile) => {
+        populateFileExclusionMenu({
+          menu,
+          file,
+          vault: this.app.vault,
+          settings: this.settings,
+          setSettings: (update) => this.setSettings(update),
+        })
+      }),
+    )
+
+    this.registerEvent(
+      this.app.workspace.on(
+        'files-menu',
+        (menu: Menu, files: TAbstractFile[]) => {
+          populateFilesExclusionMenu({
+            menu,
+            files,
+            vault: this.app.vault,
+            settings: this.settings,
+            setSettings: (update) => this.setSettings(update),
+          })
         },
       ),
     )

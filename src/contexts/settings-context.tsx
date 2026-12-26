@@ -52,6 +52,10 @@ export const SettingsProvider = ({
   )
 }
 
+export const useOptionalSettings = () => {
+  return React.useContext(SettingsContext)
+}
+
 export const useSettings = () => {
   const settings = React.useContext(SettingsContext)
   if (!settings) {

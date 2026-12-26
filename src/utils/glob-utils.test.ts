@@ -2,8 +2,14 @@ import { minimatch } from 'minimatch'
 import { TFile, Vault } from 'obsidian'
 
 import {
+  buildExclusionPatternForPath,
   compileGlobPatterns,
+  createVaultExclusionMatcher,
+  escapeGlobPath,
+  findExcludedFiles,
   findFilesMatchingPatterns,
+  getVaultExclusionMatcher,
+  isHiddenPath,
   matchesAnyGlob,
 } from './glob-utils'
 
@@ -70,4 +76,179 @@ describe('glob-utils', () => {
       expect(matchedFiles.map((file) => file.path)).toEqual(expectedPaths)
     },
   )
+
+  it('compiles glob patterns with dot: true so explicit globs match dot-paths', () => {
+    const matcher = createVaultExclusionMatcher({
+      excludePatterns: ['.trash/**', '**/.secret/*.md'],
+      excludeHiddenFiles: false,
+    })
+
+    expect(matcher.isExcluded('.trash/old.md')).toBe(true)
+    expect(matcher.isExcluded('notes/.secret/key.md')).toBe(true)
+    expect(matcher.isExcluded('.obsidian/workspace.json')).toBe(false)
+    expect(matcher.isExcluded('notes/public.md')).toBe(false)
+  })
+
+  it('blocks dot-files and dot-folders when excludeHiddenFiles is enabled', () => {
+    expect(isHiddenPath('.trash/old.md')).toBe(true)
+    expect(isHiddenPath('notes/.hidden.md')).toBe(true)
+    expect(isHiddenPath('a/.b/c.md')).toBe(true)
+    expect(isHiddenPath('notes/public.md')).toBe(false)
+    expect(isHiddenPath('notes/v1.2/doc.md')).toBe(false)
+
+    const matcher = createVaultExclusionMatcher({
+      excludePatterns: [],
+      excludeHiddenFiles: true,
+    })
+    expect(matcher.isExcluded('.trash/old.md')).toBe(true)
+    expect(matcher.isExcluded('notes/.hidden.md')).toBe(true)
+    expect(matcher.isFolderExcluded('.trash')).toBe(true)
+    expect(matcher.isFolderExcluded('notes/.hidden')).toBe(true)
+    expect(matcher.isExcluded('notes/public.md')).toBe(false)
+    expect(matcher.isFolderExcluded('notes')).toBe(false)
+    expect(matcher.isFolderExcluded('/')).toBe(false)
+    expect(matcher.isFolderExcluded('')).toBe(false)
+  })
+
+  it('handles Obsidian userIgnoreFilters for both regex and plain path strings', () => {
+    const getConfig = jest.fn(() => [
+      'Private/Journal',
+      'Templates/',
+      '/\\.tmp$/',
+      '/^Secret\\//i',
+      '/draft/g',
+      '/[invalid-regex/',
+    ])
+    const vault = {
+      getConfig,
+    } as unknown as Vault
+
+    const disabledMatcher = createVaultExclusionMatcher(
+      {
+        excludePatterns: [],
+        respectObsidianIgnoreFilters: false,
+      },
+      vault,
+    )
+    expect(getConfig).not.toHaveBeenCalled()
+    expect(disabledMatcher.isExcluded('Private/Journal/entry.md')).toBe(false)
+
+    const matcher = createVaultExclusionMatcher(
+      {
+        excludePatterns: [],
+        respectObsidianIgnoreFilters: true,
+      },
+      vault,
+    )
+    expect(getConfig).toHaveBeenCalledWith('userIgnoreFilters')
+
+    // Plain path filters match exact path and descendants on path-segment boundaries.
+    expect(matcher.isExcluded('Private/Journal/entry.md')).toBe(true)
+    expect(matcher.isFolderExcluded('Private/Journal')).toBe(true)
+    expect(matcher.isExcluded('Private/Journal2/entry.md')).toBe(false)
+    expect(matcher.isExcluded('Templates/daily.md')).toBe(true)
+    expect(matcher.isExcluded('Templates2/daily.md')).toBe(false)
+
+    // Regex filters match with flags and remain deterministic across repeated calls.
+    expect(matcher.isExcluded('notes/cache.tmp')).toBe(true)
+    expect(matcher.isExcluded('secret/plan.md')).toBe(true)
+    expect(matcher.isFolderExcluded('secret')).toBe(true)
+    expect(matcher.isExcluded('notes/draft-1.md')).toBe(true)
+    expect(matcher.isExcluded('notes/draft-1.md')).toBe(true)
+    expect(matcher.isExcluded('notes/final.md')).toBe(false)
+  })
+
+  it('escapes glob metacharacters in file and folder paths', () => {
+    const trickyFile = 'Projects [2025]/Client (A+B)/#1 {a,b}*?.md'
+    const escapedFile = escapeGlobPath(trickyFile)
+    const filePattern = buildExclusionPatternForPath(trickyFile, false)
+    expect(filePattern).toBe(escapedFile)
+
+    const fileMatcher = createVaultExclusionMatcher({
+      excludePatterns: [filePattern ?? ''],
+    })
+    expect(fileMatcher.isExcluded(trickyFile)).toBe(true)
+    expect(fileMatcher.isExcluded('Projects 2/Client A/other.md')).toBe(false)
+
+    const leadingHashFile = '#todo.md'
+    const hashPattern = buildExclusionPatternForPath(leadingHashFile, false)
+    const hashMatcher = createVaultExclusionMatcher({
+      excludePatterns: [hashPattern ?? ''],
+    })
+    expect(hashMatcher.isExcluded(leadingHashFile)).toBe(true)
+
+    const trickyFolder = 'Archive {2024,2025}/[Drafts]'
+    const folderPattern = buildExclusionPatternForPath(trickyFolder, true)
+    expect(folderPattern).toBe('Archive \\{2024,2025\\}/\\[Drafts\\]/**')
+    const folderMatcher = createVaultExclusionMatcher({
+      excludePatterns: [folderPattern ?? ''],
+    })
+    expect(folderMatcher.isExcluded(`${trickyFolder}/note.md`)).toBe(true)
+    expect(folderMatcher.isFolderExcluded(trickyFolder)).toBe(true)
+    expect(buildExclusionPatternForPath('/', true)).toBeNull()
+    expect(buildExclusionPatternForPath('', true)).toBeNull()
+  })
+
+  it('memoizes getVaultExclusionMatcher by settings snapshot without re-reading vault config', () => {
+    const getConfig = jest.fn(() => ['ObsidianIgnored'])
+    const vault = { getConfig } as unknown as Vault
+
+    const matcher1 = getVaultExclusionMatcher(
+      {
+        excludePatterns: ['Private/**'],
+        excludeHiddenFiles: true,
+        respectObsidianIgnoreFilters: true,
+      },
+      vault,
+    )
+    const matcher2 = getVaultExclusionMatcher(
+      {
+        excludePatterns: ['Private/**'],
+        excludeHiddenFiles: true,
+        respectObsidianIgnoreFilters: true,
+      },
+      vault,
+    )
+
+    expect(matcher2).toBe(matcher1)
+    expect(getConfig).toHaveBeenCalledTimes(1)
+
+    const matcher3 = getVaultExclusionMatcher(
+      {
+        excludePatterns: ['Private/**', 'Archive/**'],
+        excludeHiddenFiles: true,
+        respectObsidianIgnoreFilters: true,
+      },
+      vault,
+    )
+    expect(matcher3).not.toBe(matcher1)
+    expect(getConfig).toHaveBeenCalledTimes(2)
+  })
+
+  it('findExcludedFiles returns all files blocked by globs, hidden paths, and Obsidian ignore filters', async () => {
+    const paths = [
+      'notes/keep.md',
+      'Private/secret.md',
+      '.trash/deleted.md',
+      'Ignored/draft.md',
+    ]
+    const vault = createMockVault(paths)
+    ;(vault as unknown as { getConfig?: (key: string) => unknown }).getConfig =
+      jest.fn(() => ['Ignored'])
+
+    const excluded = await findExcludedFiles(
+      {
+        excludePatterns: ['Private/**'],
+        excludeHiddenFiles: true,
+        respectObsidianIgnoreFilters: true,
+      },
+      vault,
+    )
+
+    expect(excluded.map((file) => file.path)).toEqual([
+      'Private/secret.md',
+      '.trash/deleted.md',
+      'Ignored/draft.md',
+    ])
+  })
 })

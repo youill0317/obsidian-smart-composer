@@ -584,4 +584,55 @@ describe('VectorManager empty-file handling in getFilesToIndex', () => {
       expect.objectContaining({ path: 'notes/empty-without-size.md' }),
     )
   })
+
+  it('prunes files blocked by unified exclusion rules on incremental update without a full rebuild', async () => {
+    const fileContents: Record<string, string> = {
+      'notes/keep.md': 'Keep this note',
+      'Private/secret.md': 'Private note',
+      '.trash/old.md': 'Trashed note',
+      'IgnoredByObsidian/draft.md': 'Obsidian ignored note',
+    }
+    const app = createMockApp(fileContents)
+    ;(
+      app.vault as unknown as { getConfig?: (key: string) => unknown }
+    ).getConfig = jest.fn(() => ['IgnoredByObsidian'])
+
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const getEmbedding = jest.fn(async () => [0.1, 0.2, 0.3])
+    const model = createModel({ getEmbedding })
+
+    // Initial index with all exclusions disabled indexes every file.
+    const initial = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      excludeHiddenFiles: false,
+      respectObsidianIgnoreFilters: false,
+    })
+    expect(initial.indexedFiles).toBe(4)
+
+    const index = await store.getIndex(model)
+    expect(index.paths().sort()).toEqual([
+      '.trash/old.md',
+      'IgnoredByObsidian/draft.md',
+      'Private/secret.md',
+      'notes/keep.md',
+    ])
+
+    // Incremental update with unified exclusions enabled prunes stale vectors without re-embedding kept files.
+    getEmbedding.mockClear()
+    const incremental = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: ['Private/**'],
+      includePatterns: [],
+      excludeHiddenFiles: true,
+      respectObsidianIgnoreFilters: true,
+      reindexAll: false,
+    })
+
+    expect(incremental.indexedFiles).toBe(0)
+    expect(getEmbedding).not.toHaveBeenCalled()
+    expect(index.paths()).toEqual(['notes/keep.md'])
+  })
 })

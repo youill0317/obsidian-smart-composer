@@ -140,6 +140,9 @@ function EmbeddingDbManageModalComponent() {
           chunkSize: settings.ragOptions.chunkSize,
           excludePatterns: settings.ragOptions.excludePatterns,
           includePatterns: settings.ragOptions.includePatterns,
+          excludeHiddenFiles: settings.ragOptions.excludeHiddenFiles,
+          respectObsidianIgnoreFilters:
+            settings.ragOptions.respectObsidianIgnoreFilters,
           reindexAll: true,
         },
         (progress) => {

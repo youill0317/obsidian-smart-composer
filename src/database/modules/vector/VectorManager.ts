@@ -27,7 +27,12 @@ import {
 import { chunkArray } from '../../../utils/common/chunk-array'
 import { diagnosticsBuffer } from '../../../utils/diagnostics/diagnostics'
 import { classifyError } from '../../../utils/diagnostics/error-classifier'
-import { compileGlobPatterns, matchesAnyGlob } from '../../../utils/glob-utils'
+import {
+  VaultExclusionMatcher,
+  compileGlobPatterns,
+  getVaultExclusionMatcher,
+  matchesAnyGlob,
+} from '../../../utils/glob-utils'
 
 import { MarkdownTextSplitter } from './markdownTextSplitter'
 import {
@@ -139,6 +144,8 @@ export class VectorManager {
       chunkSize: number
       excludePatterns: string[]
       includePatterns: string[]
+      excludeHiddenFiles?: boolean
+      respectObsidianIgnoreFilters?: boolean
       reindexAll?: boolean
       scope?: { files: string[]; folders: string[] }
     },
@@ -151,7 +158,14 @@ export class VectorManager {
     }
     const index = await this.store.getIndex(embeddingModel)
     const compiledPatterns: CompiledIndexPatterns = {
-      excludeMatchers: compileGlobPatterns(options.excludePatterns),
+      exclusionMatcher: getVaultExclusionMatcher(
+        {
+          excludePatterns: options.excludePatterns,
+          excludeHiddenFiles: options.excludeHiddenFiles,
+          respectObsidianIgnoreFilters: options.respectObsidianIgnoreFilters,
+        },
+        this.app.vault,
+      ),
       includeMatchers: compileGlobPatterns(options.includePatterns),
     }
     let filesToIndex: TFile[]
@@ -671,15 +685,15 @@ export class VectorManager {
 }
 
 type CompiledIndexPatterns = {
-  excludeMatchers: Minimatch[]
+  exclusionMatcher: VaultExclusionMatcher
   includeMatchers: Minimatch[]
 }
 
 function matchesIndexPatterns(
   filePath: string,
-  { excludeMatchers, includeMatchers }: CompiledIndexPatterns,
+  { exclusionMatcher, includeMatchers }: CompiledIndexPatterns,
 ): boolean {
-  if (matchesAnyGlob(filePath, excludeMatchers)) {
+  if (exclusionMatcher.isExcluded(filePath)) {
     return false
   }
   return (

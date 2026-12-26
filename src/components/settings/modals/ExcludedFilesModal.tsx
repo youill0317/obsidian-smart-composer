@@ -23,7 +23,7 @@ function ExcludedFilesModalComponent({
   files,
 }: ExcludedFilesModalComponentProps) {
   return files.length === 0 ? (
-    <div>No files match the exclusion patterns</div>
+    <div>No files match the current exclusion rules</div>
   ) : (
     <ul>
       {files.map((file) => (

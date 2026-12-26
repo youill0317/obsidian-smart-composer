@@ -1,4 +1,4 @@
-import { App, Platform, htmlToMarkdown } from 'obsidian'
+import { App, Notice, Platform, htmlToMarkdown } from 'obsidian'
 
 import { editorStateToPlainText } from '../../components/chat-view/chat-input/utils/editor-state-to-plain-text'
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
@@ -30,6 +30,7 @@ import {
   isPublicHttpUrl,
   requestPublicUrl,
 } from '../fetch-utils'
+import { getVaultExclusionMatcher } from '../glob-utils'
 import { tokenCount } from '../llm/token'
 import {
   getNestedFiles,
@@ -468,15 +469,28 @@ ${message.annotations
       onQueryProgressChange?.({
         type: 'reading-mentionables',
       })
+      const exclusionMatcher = getVaultExclusionMatcher(
+        this.settings.ragOptions,
+        this.app.vault,
+      )
       const files = message.mentionables
         .filter((m): m is MentionableFile => m.type === 'file')
         .map((m) => m.file)
       const folders = message.mentionables
         .filter((m): m is MentionableFolder => m.type === 'folder')
         .map((m) => m.folder)
-      const nestedFiles = folders.flatMap((folder) =>
+      const allNestedFiles = folders.flatMap((folder) =>
         getNestedFiles(folder, this.app.vault),
       )
+      const nestedFiles = allNestedFiles.filter(
+        (file) => !exclusionMatcher.isExcluded(file.path),
+      )
+      const skippedNestedCount = allNestedFiles.length - nestedFiles.length
+      if (skippedNestedCount > 0) {
+        new Notice(
+          `Skipped ${skippedNestedCount} excluded ${skippedNestedCount === 1 ? 'file' : 'files'} from mentioned ${folders.length === 1 ? 'folder' : 'folders'}.`,
+        )
+      }
       const allFiles = [...files, ...nestedFiles]
       const fileContents = await readMultipleTFiles(allFiles, this.app)
 
@@ -677,6 +691,13 @@ ${customInstruction}
       (m) => m.type === 'current-file',
     )?.file
     if (!currentFile || !this.settings.chatOptions.includeCurrentFileContent) {
+      return undefined
+    }
+    const exclusionMatcher = getVaultExclusionMatcher(
+      this.settings.ragOptions,
+      this.app.vault,
+    )
+    if (exclusionMatcher.isExcluded(currentFile.path)) {
       return undefined
     }
     const content = await readTFileContent(currentFile, this.app)
