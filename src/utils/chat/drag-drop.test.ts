@@ -3,6 +3,7 @@ import { App, TAbstractFile, TFile, TFolder } from 'obsidian'
 import {
   hasDraggableVaultItems,
   isPotentialVaultDrag,
+  resolveVaultDrop,
   resolveVaultDropMentionables,
 } from './drag-drop'
 
@@ -207,5 +208,107 @@ describe('resolveVaultDropMentionables', () => {
     expect(hasDraggableVaultItems(app)).toBe(false)
     expect(isPotentialVaultDrag(app, null)).toBe(false)
     expect(resolveVaultDropMentionables(app, null)).toEqual([])
+  })
+})
+
+describe('resolveVaultDrop', () => {
+  it('classifies markdown notes, supported raster images, folders, and unsupported files', () => {
+    const note = createMockFile('Notes/Roadmap.md')
+    const upperMd = createMockFile('Notes/README.MD')
+    const png = createMockFile('Assets/diagram.png')
+    const upperJpeg = createMockFile('Assets/photo.JPEG')
+    const webp = createMockFile('Assets/chart.webp')
+    const gif = createMockFile('Assets/demo.gif')
+    const pdf = createMockFile('Docs/manual.pdf')
+    const mp3 = createMockFile('Audio/memo.mp3')
+    const svg = createMockFile('Assets/icon.svg')
+    const folder = createMockFolder('Projects/Alpha')
+    const app = createMockApp({
+      draggable: {
+        type: 'files',
+        files: [
+          note,
+          upperMd,
+          png,
+          upperJpeg,
+          webp,
+          gif,
+          pdf,
+          mp3,
+          svg,
+          folder,
+          png,
+          pdf,
+        ],
+      },
+    })
+
+    const result = resolveVaultDrop(app, createMockDataTransfer())
+
+    expect(result).toEqual({
+      mentionables: [
+        { type: 'file', file: note },
+        { type: 'file', file: upperMd },
+        { type: 'folder', folder },
+      ],
+      imageFiles: [png, upperJpeg, webp, gif],
+      unsupportedFiles: [pdf, mp3, svg],
+    })
+    expect(hasDraggableVaultItems(app)).toBe(true)
+    expect(resolveVaultDropMentionables(app, createMockDataTransfer())).toEqual(
+      [
+        { type: 'file', file: note },
+        { type: 'file', file: upperMd },
+        { type: 'folder', folder },
+      ],
+    )
+  })
+
+  it('routes vault images and unsupported files dropped via obsidian://open URI', () => {
+    const img = createMockFile('Assets/screenshot.jpg')
+    const pdf = createMockFile('Docs/spec.pdf')
+    const app = createMockApp({
+      vaultName: 'My Vault',
+      filesByPath: {
+        'Assets/screenshot.jpg': img,
+        'Docs/spec.pdf': pdf,
+      },
+      omitDragManager: true,
+    })
+
+    const dataTransfer = createMockDataTransfer({
+      'text/uri-list': [
+        'obsidian://open?vault=My%20Vault&file=Assets%2Fscreenshot.jpg',
+        'obsidian://open?vault=My%20Vault&file=Docs%2Fspec.pdf',
+      ].join('\n'),
+    })
+
+    expect(resolveVaultDrop(app, dataTransfer)).toEqual({
+      mentionables: [],
+      imageFiles: [img],
+      unsupportedFiles: [pdf],
+    })
+  })
+
+  it('routes embedded image wikilinks to imageFiles and unsupported wikilinks to unsupportedFiles', () => {
+    const img = createMockFile('Assets/mock.png')
+    const audio = createMockFile('Audio/clip.mp3')
+    const app = createMockApp({
+      linkTargets: {
+        'Assets/mock.png': img,
+        'Audio/clip.mp3': audio,
+      },
+      omitDragManager: true,
+    })
+
+    const dataTransfer = createMockDataTransfer({
+      'text/plain': '![[Assets/mock.png]]\n[[Audio/clip.mp3]]',
+    })
+
+    expect(resolveVaultDrop(app, dataTransfer)).toEqual({
+      mentionables: [],
+      imageFiles: [img],
+      unsupportedFiles: [audio],
+    })
   })
 })

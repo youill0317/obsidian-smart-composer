@@ -1,5 +1,6 @@
 import clsx from 'clsx'
 import { LexicalEditor, SerializedEditorState } from 'lexical'
+import { Notice } from 'obsidian'
 import {
   Dispatch,
   DragEvent,
@@ -15,13 +16,16 @@ import { Mentionable } from '../../../types/mentionable'
 import {
   hasDraggableVaultItems,
   isPotentialVaultDrag,
-  resolveVaultDropMentionables,
+  resolveVaultDrop,
 } from '../../../utils/chat/drag-drop'
 import {
   getMentionableKey,
   serializeMentionable,
 } from '../../../utils/chat/mentionable'
-import { filesToMentionableImages } from '../../../utils/llm/image'
+import {
+  filesToMentionableImages,
+  vaultFilesToMentionableImages,
+} from '../../../utils/llm/image'
 
 import { ImageUploadButton } from './ImageUploadButton'
 import LexicalContentEditable from './LexicalContentEditable'
@@ -104,8 +108,15 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
     )
 
     const handleUploadImages = async (images: File[]) => {
-      const mentionableImages = await filesToMentionableImages(images)
-      handleCreateImageMentionables(mentionableImages)
+      try {
+        const mentionableImages = await filesToMentionableImages(images)
+        if (mentionableImages.length > 0) {
+          handleCreateImageMentionables(mentionableImages)
+        }
+      } catch (error) {
+        console.error('Failed to read uploaded images', error)
+        new Notice('Failed to attach image.')
+      }
     }
 
     const handleSubmit = (options: { useVaultSearch?: boolean } = {}) => {
@@ -151,15 +162,51 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
       dragCounterRef.current = 0
       setIsDragOver(false)
 
-      const droppedMentionables = resolveVaultDropMentionables(
-        app,
-        event.dataTransfer,
-      )
-      if (droppedMentionables.length === 0) return
+      const {
+        mentionables: droppedMentionables,
+        imageFiles,
+        unsupportedFiles,
+      } = resolveVaultDrop(app, event.dataTransfer)
+      if (
+        droppedMentionables.length === 0 &&
+        imageFiles.length === 0 &&
+        unsupportedFiles.length === 0
+      ) {
+        return
+      }
 
       event.preventDefault()
       event.stopPropagation()
-      addMentionables(droppedMentionables)
+
+      if (droppedMentionables.length > 0) {
+        addMentionables(droppedMentionables)
+      }
+
+      if (unsupportedFiles.length > 0) {
+        const skippedNames = unsupportedFiles
+          .map((file) => file.name)
+          .join(', ')
+        new Notice(
+          `Skipped unsupported file${unsupportedFiles.length > 1 ? 's' : ''}: ${skippedNames}. Only Markdown notes and images are supported.`,
+        )
+      }
+
+      if (imageFiles.length > 0) {
+        void (async () => {
+          try {
+            const mentionableImages = await vaultFilesToMentionableImages(
+              imageFiles,
+              app,
+            )
+            if (mentionableImages.length > 0) {
+              handleCreateImageMentionables(mentionableImages)
+            }
+          } catch (error) {
+            console.error('Failed to read dropped vault images', error)
+            new Notice('Failed to attach dropped image.')
+          }
+        })()
+      }
     }
 
     return (

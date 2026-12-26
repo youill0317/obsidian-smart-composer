@@ -1,10 +1,18 @@
 import { App, TAbstractFile, TFile, TFolder, normalizePath } from 'obsidian'
 
 import { MentionableFile, MentionableFolder } from '../../types/mentionable'
-
-import { getMentionableKey, serializeMentionable } from './mentionable'
+import { getVaultImageMimeType } from '../llm/image'
+import { isMarkdownFile } from '../obsidian'
 
 export type VaultDropMentionable = MentionableFile | MentionableFolder
+
+export type VaultDropResolution = {
+  mentionables: VaultDropMentionable[]
+  imageFiles: TFile[]
+  unsupportedFiles: TFile[]
+}
+
+type VaultDropItem = TFile | TFolder
 
 type ObsidianDraggable = {
   type?: unknown
@@ -27,34 +35,61 @@ type DragDataTransferLike = Pick<DataTransfer, 'getData'> & {
 
 const WIKILINK_LINE_REGEX = /^!?\[\[([^\]]+)\]\]$/
 
-function toVaultMentionable(item: unknown): VaultDropMentionable | null {
-  if (item instanceof TFile) {
-    return {
-      type: 'file',
-      file: item,
-    }
-  }
-  if (item instanceof TFolder) {
-    return {
-      type: 'folder',
-      folder: item,
-    }
+function toVaultItem(item: unknown): VaultDropItem | null {
+  if (item instanceof TFile || item instanceof TFolder) {
+    return item
   }
   return null
 }
 
-function deduplicateMentionables(
-  mentionables: VaultDropMentionable[],
-): VaultDropMentionable[] {
+function deduplicateVaultItems(items: VaultDropItem[]): VaultDropItem[] {
   const seen = new Set<string>()
-  const result: VaultDropMentionable[] = []
-  for (const mentionable of mentionables) {
-    const key = getMentionableKey(serializeMentionable(mentionable))
+  const result: VaultDropItem[] = []
+  for (const item of items) {
+    const key =
+      item instanceof TFolder ? `folder:${item.path}` : `file:${item.path}`
     if (seen.has(key)) continue
     seen.add(key)
-    result.push(mentionable)
+    result.push(item)
   }
   return result
+}
+
+function classifyVaultItems(items: VaultDropItem[]): VaultDropResolution {
+  const mentionables: VaultDropMentionable[] = []
+  const imageFiles: TFile[] = []
+  const unsupportedFiles: TFile[] = []
+
+  for (const item of deduplicateVaultItems(items)) {
+    if (item instanceof TFolder) {
+      mentionables.push({
+        type: 'folder',
+        folder: item,
+      })
+      continue
+    }
+
+    if (isMarkdownFile(item)) {
+      mentionables.push({
+        type: 'file',
+        file: item,
+      })
+    } else if (getVaultImageMimeType(item.extension) !== null) {
+      imageFiles.push(item)
+    } else {
+      unsupportedFiles.push(item)
+    }
+  }
+
+  return { mentionables, imageFiles, unsupportedFiles }
+}
+
+function hasAnyResolvedItems(resolution: VaultDropResolution): boolean {
+  return (
+    resolution.mentionables.length > 0 ||
+    resolution.imageFiles.length > 0 ||
+    resolution.unsupportedFiles.length > 0
+  )
 }
 
 function getDraggable(app: App): ObsidianDraggable | null {
@@ -69,32 +104,32 @@ function getDraggable(app: App): ObsidianDraggable | null {
   return draggable
 }
 
-function getMentionablesFromDragManager(app: App): VaultDropMentionable[] {
+function getVaultItemsFromDragManager(app: App): VaultDropItem[] {
   const draggable = getDraggable(app)
   if (!draggable) return []
 
-  const items: VaultDropMentionable[] = []
+  const items: VaultDropItem[] = []
 
   if (Array.isArray(draggable.files)) {
     for (const entry of draggable.files) {
-      const mentionable = toVaultMentionable(entry)
-      if (mentionable) {
-        items.push(mentionable)
+      const item = toVaultItem(entry)
+      if (item) {
+        items.push(item)
       }
     }
   }
 
-  const singleFile = toVaultMentionable(draggable.file)
+  const singleFile = toVaultItem(draggable.file)
   if (singleFile) {
     items.push(singleFile)
   }
 
-  const singleFolder = toVaultMentionable(draggable.folder)
+  const singleFolder = toVaultItem(draggable.folder)
   if (singleFolder) {
     items.push(singleFolder)
   }
 
-  return deduplicateMentionables(items)
+  return deduplicateVaultItems(items)
 }
 
 function parseObsidianOpenUri(rawLine: string, app: App): string | null {
@@ -173,10 +208,10 @@ function extractCandidatePathsFromText(
   return paths
 }
 
-function resolvePathToVaultMentionable(
+function resolvePathToVaultItem(
   rawPath: string,
   app: App,
-): VaultDropMentionable | null {
+): VaultDropItem | null {
   const cleaned = rawPath.trim().replace(/^\/+/, '')
   if (!cleaned) return null
 
@@ -184,21 +219,21 @@ function resolvePathToVaultMentionable(
 
   const direct: TAbstractFile | null =
     app.vault.getAbstractFileByPath(normalized)
-  const directMentionable = toVaultMentionable(direct)
-  if (directMentionable) {
-    return directMentionable
+  const directItem = toVaultItem(direct)
+  if (directItem) {
+    return directItem
   }
 
   if (!normalized.endsWith('.md')) {
     const withMd = app.vault.getAbstractFileByPath(`${normalized}.md`)
-    const mdMentionable = toVaultMentionable(withMd)
-    if (mdMentionable) {
-      return mdMentionable
+    const mdItem = toVaultItem(withMd)
+    if (mdItem) {
+      return mdItem
     }
   }
 
   const linked = app.metadataCache.getFirstLinkpathDest(normalized, '')
-  return toVaultMentionable(linked)
+  return toVaultItem(linked)
 }
 
 function safeGetData(
@@ -223,7 +258,7 @@ function getDataTransferTypes(
 }
 
 export function hasDraggableVaultItems(app: App): boolean {
-  return getMentionablesFromDragManager(app).length > 0
+  return getVaultItemsFromDragManager(app).length > 0
 }
 
 export function isPotentialVaultDrag(
@@ -242,24 +277,24 @@ export function isPotentialVaultDrag(
   return types.includes('text/uri-list')
 }
 
-export function resolveVaultDropMentionables(
+export function resolveVaultDrop(
   app: App,
   dataTransfer: DragDataTransferLike | null | undefined,
-): VaultDropMentionable[] {
-  const fromDragManager = getMentionablesFromDragManager(app)
+): VaultDropResolution {
+  const fromDragManager = getVaultItemsFromDragManager(app)
   if (fromDragManager.length > 0) {
-    return fromDragManager
+    return classifyVaultItems(fromDragManager)
   }
 
   const uriListText = safeGetData(dataTransfer, 'text/uri-list')
   if (uriListText) {
     const uriPaths = extractCandidatePathsFromText(uriListText, app, true)
-    const resolvedFromUriList = deduplicateMentionables(
+    const resolvedFromUriList = classifyVaultItems(
       uriPaths
-        .map((path) => resolvePathToVaultMentionable(path, app))
-        .filter((item): item is VaultDropMentionable => item !== null),
+        .map((path) => resolvePathToVaultItem(path, app))
+        .filter((item): item is VaultDropItem => item !== null),
     )
-    if (resolvedFromUriList.length > 0) {
+    if (hasAnyResolvedItems(resolvedFromUriList)) {
       return resolvedFromUriList
     }
   }
@@ -267,12 +302,23 @@ export function resolveVaultDropMentionables(
   const plainText = safeGetData(dataTransfer, 'text/plain')
   if (plainText) {
     const plainPaths = extractCandidatePathsFromText(plainText, app, false)
-    return deduplicateMentionables(
+    return classifyVaultItems(
       plainPaths
-        .map((path) => resolvePathToVaultMentionable(path, app))
-        .filter((item): item is VaultDropMentionable => item !== null),
+        .map((path) => resolvePathToVaultItem(path, app))
+        .filter((item): item is VaultDropItem => item !== null),
     )
   }
 
-  return []
+  return {
+    mentionables: [],
+    imageFiles: [],
+    unsupportedFiles: [],
+  }
+}
+
+export function resolveVaultDropMentionables(
+  app: App,
+  dataTransfer: DragDataTransferLike | null | undefined,
+): VaultDropMentionable[] {
+  return resolveVaultDrop(app, dataTransfer).mentionables
 }

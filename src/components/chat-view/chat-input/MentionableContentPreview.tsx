@@ -7,7 +7,7 @@ import {
   getMentionableKey,
   serializeMentionable,
 } from '../../../utils/chat/mentionable'
-import { readTFileContent } from '../../../utils/obsidian'
+import { isMarkdownFile, readTFileContent } from '../../../utils/obsidian'
 import { ObsidianMarkdown } from '../ObsidianMarkdown'
 
 // Rendering a huge note can freeze Obsidian; the preview only needs the start.
@@ -47,10 +47,16 @@ export function MentionableContentPreview({
         displayedMentionable.type === 'file' ||
         displayedMentionable.type === 'current-file'
       ) {
-        if (!displayedMentionable.file) return null
+        if (
+          !displayedMentionable.file ||
+          !isMarkdownFile(displayedMentionable.file)
+        ) {
+          return null
+        }
         const content = await readTFileContent(displayedMentionable.file, app)
         return content.slice(0, MAX_PREVIEW_LENGTH)
       } else if (displayedMentionable.type === 'block') {
+        if (!isMarkdownFile(displayedMentionable.file)) return null
         const fileContent = await readTFileContent(
           displayedMentionable.file,
           app,

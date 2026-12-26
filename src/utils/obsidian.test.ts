@@ -1,6 +1,10 @@
+import { TFile, TFolder, Vault } from 'obsidian'
+
 import {
   calculatePathDistanceFromSegments,
+  getNestedFiles,
   insertTextIntoFileContent,
+  isMarkdownFile,
 } from './obsidian'
 
 it('inserts a voice note at the editor position without changing CRLF line endings', () => {
@@ -77,5 +81,60 @@ describe('calculatePathDistanceFromSegments', () => {
       )
     }
     expect(calculatePathDistanceFromSegments([], 'Projects/a.md')).toBeNull()
+  })
+})
+
+describe('isMarkdownFile and getNestedFiles', () => {
+  function createMockFile(path: string): TFile {
+    const file = Object.create(TFile.prototype) as TFile
+    const name = path.split('/').pop() ?? path
+    Object.assign(file, {
+      path,
+      name,
+      basename: name.replace(/\.[^.]+$/, ''),
+      extension: name.includes('.') ? (name.split('.').pop() ?? '') : '',
+    })
+    return file
+  }
+
+  function createMockFolder(
+    path: string,
+    children: (TFile | TFolder)[],
+  ): TFolder {
+    const folder = Object.create(TFolder.prototype) as TFolder
+    const name = path.split('/').pop() ?? path
+    Object.assign(folder, {
+      path,
+      name,
+      children,
+    })
+    return folder
+  }
+
+  it('recognizes markdown files case-insensitively and rejects binary files', () => {
+    expect(isMarkdownFile(createMockFile('note.md'))).toBe(true)
+    expect(isMarkdownFile(createMockFile('NOTES/README.MD'))).toBe(true)
+    expect(isMarkdownFile(createMockFile('assets/image.png'))).toBe(false)
+    expect(isMarkdownFile(createMockFile('docs/report.pdf'))).toBe(false)
+    expect(isMarkdownFile(createMockFile('LICENSE'))).toBe(false)
+  })
+
+  it('returns only nested markdown files and skips binary assets', () => {
+    const rootNote = createMockFile('Project/Overview.md')
+    const rootPdf = createMockFile('Project/Spec.pdf')
+    const rootImage = createMockFile('Project/Diagram.png')
+    const nestedNote = createMockFile('Project/Sub/Details.MD')
+    const nestedAudio = createMockFile('Project/Sub/Recording.mp3')
+    const subFolder = createMockFolder('Project/Sub', [nestedNote, nestedAudio])
+    const rootFolder = createMockFolder('Project', [
+      rootNote,
+      rootPdf,
+      rootImage,
+      subFolder,
+    ])
+
+    const result = getNestedFiles(rootFolder, {} as Vault)
+
+    expect(result).toEqual([rootNote, nestedNote])
   })
 })

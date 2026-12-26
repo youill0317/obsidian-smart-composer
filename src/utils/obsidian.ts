@@ -21,11 +21,20 @@ export async function readMultipleTFiles(
   return await Promise.all(readPromises)
 }
 
+export function isMarkdownFile(file: TFile): boolean {
+  if (typeof file.extension === 'string' && file.extension.length > 0) {
+    return file.extension.toLowerCase() === 'md'
+  }
+  return file.path.toLowerCase().endsWith('.md')
+}
+
 export function getNestedFiles(folder: TFolder, vault: Vault): TFile[] {
   const files: TFile[] = []
   for (const child of folder.children) {
     if (child instanceof TFile) {
-      files.push(child)
+      if (isMarkdownFile(child)) {
+        files.push(child)
+      }
     } else if (child instanceof TFolder) {
       files.push(...getNestedFiles(child, vault))
     }

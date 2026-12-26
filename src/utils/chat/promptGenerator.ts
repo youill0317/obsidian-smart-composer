@@ -33,6 +33,7 @@ import {
 import { tokenCount } from '../llm/token'
 import {
   getNestedFiles,
+  isMarkdownFile,
   readMultipleTFiles,
   readTFileContent,
 } from '../obsidian'
@@ -469,7 +470,10 @@ ${message.annotations
         type: 'reading-mentionables',
       })
       const files = message.mentionables
-        .filter((m): m is MentionableFile => m.type === 'file')
+        .filter(
+          (m): m is MentionableFile =>
+            m.type === 'file' && isMarkdownFile(m.file),
+        )
         .map((m) => m.file)
       const folders = message.mentionables
         .filter((m): m is MentionableFolder => m.type === 'folder')

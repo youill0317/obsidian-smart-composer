@@ -1,4 +1,4 @@
-import { App, Platform, TFile, requestUrl } from 'obsidian'
+import { App, Platform, TFile, TFolder, requestUrl } from 'obsidian'
 
 import { plainTextToEditorState } from '../../components/chat-view/chat-input/utils/plain-text-to-editor-state'
 import { smartComposerSettingsSchema } from '../../settings/schema/setting.types'
@@ -107,5 +107,82 @@ describe('PromptGenerator mobile URL handling', () => {
     expect(requestPublicUrlSpy).not.toHaveBeenCalled()
     expect(youtubeSpy).not.toHaveBeenCalled()
     expect(requestUrlMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('PromptGenerator binary file filtering', () => {
+  function createMockFile(path: string): TFile {
+    const file = Object.create(TFile.prototype) as TFile
+    const name = path.split('/').pop() ?? path
+    Object.assign(file, {
+      path,
+      name,
+      basename: name.replace(/\.[^.]+$/, ''),
+      extension: name.includes('.') ? (name.split('.').pop() ?? '') : '',
+    })
+    return file
+  }
+
+  function createMockFolder(
+    path: string,
+    children: (TFile | TFolder)[],
+  ): TFolder {
+    const folder = Object.create(TFolder.prototype) as TFolder
+    const name = path.split('/').pop() ?? path
+    Object.assign(folder, {
+      path,
+      name,
+      children,
+    })
+    return folder
+  }
+
+  it('reads only markdown files from mentioned files and folders', async () => {
+    const mdFile = createMockFile('Notes/Plan.md')
+    const legacyPdf = createMockFile('Docs/Report.pdf')
+    const folderNote = createMockFile('Project/Spec.md')
+    const folderImage = createMockFile('Project/Diagram.png')
+    const folderAudio = createMockFile('Project/Memo.mp3')
+    const folder = createMockFolder('Project', [
+      folderNote,
+      folderImage,
+      folderAudio,
+    ])
+
+    const cachedRead = jest.fn(async (file: TFile) => `content of ${file.path}`)
+    const app = {
+      vault: { cachedRead },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'binary-filter-msg',
+      content: plainTextToEditorState('Summarize these notes'),
+      promptContent: null,
+      mentionables: [
+        { type: 'file', file: mdFile },
+        { type: 'file', file: legacyPdf },
+        { type: 'folder', folder },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessagePrompt({ message })
+    const promptText = JSON.stringify(compiled.promptContent)
+
+    expect(cachedRead).toHaveBeenCalledTimes(2)
+    expect(cachedRead).toHaveBeenCalledWith(mdFile)
+    expect(cachedRead).toHaveBeenCalledWith(folderNote)
+    expect(promptText).toContain('content of Notes/Plan.md')
+    expect(promptText).toContain('content of Project/Spec.md')
+    expect(promptText).not.toContain('Docs/Report.pdf')
+    expect(promptText).not.toContain('Project/Diagram.png')
+    expect(promptText).not.toContain('Project/Memo.mp3')
   })
 })

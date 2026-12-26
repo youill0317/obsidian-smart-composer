@@ -1,5 +1,6 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import { COMMAND_PRIORITY_LOW, PASTE_COMMAND, PasteCommandType } from 'lexical'
+import { Notice } from 'obsidian'
 import { useEffect } from 'react'
 
 import { MentionableImage } from '../../../../../types/mentionable'
@@ -23,9 +24,16 @@ export default function ImagePastePlugin({
       )
       if (images.length === 0) return false
 
-      filesToMentionableImages(images).then((mentionableImages) => {
-        onCreateImageMentionables?.(mentionableImages)
-      })
+      void filesToMentionableImages(images)
+        .then((mentionableImages) => {
+          if (mentionableImages.length > 0) {
+            onCreateImageMentionables?.(mentionableImages)
+          }
+        })
+        .catch((error) => {
+          console.error('Failed to read pasted images', error)
+          new Notice('Failed to attach pasted image.')
+        })
       return true
     }
 
