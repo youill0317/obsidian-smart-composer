@@ -154,11 +154,11 @@ function createEditorState(text: string): SerializedEditorState {
   } as unknown as SerializedEditorState
 }
 
-function createMockFile(path: string, mtime: number): TFile {
+function createMockFile(path: string, mtime: number, size = 100): TFile {
   return {
     path,
     name: path.split('/').pop() ?? path,
-    stat: { mtime, ctime: mtime, size: 100 },
+    stat: { mtime, ctime: mtime, size },
   } as unknown as TFile
 }
 
@@ -338,10 +338,10 @@ describe('useComposerTokenCount', () => {
     expect(latest.draftTokens).toBe(10)
     expect(latest.attachedFileTokens).toBe(42)
 
-    // Update file mtime -> cache invalidates and file is re-read
+    // Update file mtime -> cache invalidates and file is re-read without re-counting unchanged draft
     const fileV2 = createMockFile('notes/spec.md', 2000)
     mockReadTFileContent.mockResolvedValue('updated longer content version two')
-    mockTokenCount.mockResolvedValueOnce(10).mockResolvedValueOnce(99)
+    mockTokenCount.mockResolvedValueOnce(99)
 
     act(() => {
       root.render(
@@ -547,5 +547,151 @@ describe('useComposerTokenCount', () => {
 
     expect(latest.attachedFileTokens).toBe(20)
     expect(latest.excludedMentionables).toEqual(['vault', 'url', 'image'])
+  })
+
+  it('does not enumerate attached folders or re-read files on draft updates', async () => {
+    const folder = createMockFolder('large-folder')
+    const nestedA = createMockFile('large-folder/a.md', 100, 80)
+    const nestedB = createMockFile('large-folder/b.md', 200, 120)
+
+    mockGetNestedFiles.mockReturnValue([nestedA, nestedB])
+    mockReadTFileContent.mockResolvedValue('folder note content')
+    mockTokenCount.mockResolvedValue(25)
+
+    let latest!: ComposerTokenCountResult
+    const onResult = (r: ComposerTokenCountResult) => {
+      latest = r
+    }
+
+    const mentionables: Mentionable[] = [{ type: 'folder', folder }]
+
+    act(() => {
+      root.render(
+        createElement(Harness, {
+          draftContent: createEditorState('initial'),
+          mentionables,
+          onResult,
+        }),
+      )
+    })
+
+    // Folder enumeration is debounced and not executed synchronously during render/commit
+    expect(mockGetNestedFiles).not.toHaveBeenCalled()
+
+    await act(async () => {
+      jest.advanceTimersByTime(TOKEN_COUNT_DEBOUNCE_MS)
+      await flushMicrotasks()
+    })
+
+    expect(mockGetNestedFiles).toHaveBeenCalledTimes(1)
+    expect(mockReadTFileContent).toHaveBeenCalledTimes(2)
+    expect(latest.attachedFileTokens).toBe(50)
+
+    // Subsequent draft updates must NOT re-enumerate folders or re-read files
+    mockTokenCount.mockResolvedValue(12)
+    for (const text of ['typing a', 'typing ab', 'typing abc']) {
+      act(() => {
+        root.render(
+          createElement(Harness, {
+            draftContent: createEditorState(text),
+            mentionables: [{ type: 'folder', folder }],
+            onResult,
+          }),
+        )
+      })
+    }
+
+    await act(async () => {
+      jest.advanceTimersByTime(TOKEN_COUNT_DEBOUNCE_MS)
+      await flushMicrotasks()
+    })
+
+    expect(mockGetNestedFiles).toHaveBeenCalledTimes(1)
+    expect(mockReadTFileContent).toHaveBeenCalledTimes(2)
+    expect(latest.draftTokens).toBe(12)
+    expect(latest.attachedFileTokens).toBe(50)
+  })
+
+  it('stops reading uncached files after exhausting the exact-token budget', async () => {
+    const folder = createMockFolder('big-vault')
+    const exactFile = createMockFile(
+      'big-vault/first.md',
+      100,
+      APPROXIMATE_CHAR_THRESHOLD,
+    )
+    const uncachedAfterBudget = createMockFile('big-vault/second.md', 200, 4000)
+    const anotherUncached = createMockFile('big-vault/third.md', 300, 8000)
+
+    mockGetNestedFiles.mockReturnValue([
+      exactFile,
+      uncachedAfterBudget,
+      anotherUncached,
+    ])
+    mockReadTFileContent.mockResolvedValue(
+      'x'.repeat(APPROXIMATE_CHAR_THRESHOLD),
+    )
+    mockTokenCount.mockResolvedValueOnce(25_000)
+
+    let latest!: ComposerTokenCountResult
+    const onResult = (r: ComposerTokenCountResult) => {
+      latest = r
+    }
+
+    act(() => {
+      root.render(
+        createElement(Harness, {
+          draftContent: null,
+          mentionables: [{ type: 'folder', folder }],
+          onResult,
+        }),
+      )
+    })
+
+    await act(async () => {
+      jest.advanceTimersByTime(TOKEN_COUNT_DEBOUNCE_MS)
+      await flushMicrotasks()
+    })
+
+    // Only the first file within budget is read and tokenized; remaining uncached notes are estimated from stat.size
+    expect(mockReadTFileContent).toHaveBeenCalledTimes(1)
+    expect(mockReadTFileContent).toHaveBeenCalledWith(exactFile, app)
+    expect(mockTokenCount).toHaveBeenCalledTimes(1)
+    expect(latest.attachedFileTokens).toBe(25_000 + 1000 + 2000)
+    expect(latest.isApproximate).toBe(true)
+  })
+
+  it('estimates oversized uncached files from file.stat.size without reading disk', async () => {
+    const hugeFile = createMockFile(
+      'notes/huge.md',
+      100,
+      APPROXIMATE_CHAR_THRESHOLD + 400,
+    )
+
+    let latest!: ComposerTokenCountResult
+    const onResult = (r: ComposerTokenCountResult) => {
+      latest = r
+    }
+
+    act(() => {
+      root.render(
+        createElement(Harness, {
+          draftContent: null,
+          mentionables: [{ type: 'file', file: hugeFile }],
+          onResult,
+        }),
+      )
+    })
+
+    await act(async () => {
+      jest.advanceTimersByTime(TOKEN_COUNT_DEBOUNCE_MS)
+      await flushMicrotasks()
+    })
+
+    expect(mockReadTFileContent).not.toHaveBeenCalled()
+    expect(mockTokenCount).not.toHaveBeenCalled()
+    expect(latest.attachedFileTokens).toBe(
+      Math.ceil((APPROXIMATE_CHAR_THRESHOLD + 400) / 4),
+    )
+    expect(latest.isApproximate).toBe(true)
   })
 })

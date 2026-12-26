@@ -39,6 +39,34 @@ function estimateTokensByChars(text: string): number {
   return Math.ceil(text.length / 4)
 }
 
+function estimateTokensByByteSize(size: number): number {
+  return size > 0 ? Math.ceil(size / 4) : 0
+}
+
+function getCountableMentionablesKey(mentionables: Mentionable[]): string {
+  const parts: string[] = []
+  for (const mentionable of mentionables) {
+    if (mentionable.type === 'file') {
+      parts.push(
+        `file:${mentionable.file.path}:${mentionable.file.stat?.mtime ?? ''}:${mentionable.file.stat?.size ?? ''}`,
+      )
+    } else if (mentionable.type === 'current-file') {
+      if (mentionable.file) {
+        parts.push(
+          `current-file:${mentionable.file.path}:${mentionable.file.stat?.mtime ?? ''}:${mentionable.file.stat?.size ?? ''}`,
+        )
+      }
+    } else if (mentionable.type === 'folder') {
+      parts.push(`folder:${mentionable.folder.path}`)
+    } else if (mentionable.type === 'block') {
+      parts.push(
+        `block:${mentionable.file.path}:${mentionable.startLine}:${mentionable.endLine}:${mentionable.content}`,
+      )
+    }
+  }
+  return parts.join('\0')
+}
+
 function setCachedFileTokens(path: string, entry: FileTokenCacheEntry): void {
   if (fileTokenCache.size >= MAX_FILE_CACHE_ENTRIES) {
     const oldest = fileTokenCache.keys().next()
@@ -155,32 +183,42 @@ export function useComposerTokenCount({
     [mentionables],
   )
 
-  const [counts, setCounts] = useState<{
-    draftTokens: number
-    attachedFileTokens: number
+  const countableMentionablesKey = useMemo(
+    () => getCountableMentionablesKey(mentionables),
+    [mentionables],
+  )
+
+  const mentionablesRef = useRef(mentionables)
+  mentionablesRef.current = mentionables
+
+  const [draftCount, setDraftCount] = useState<{
+    tokens: number
     isApproximate: boolean
   }>({
-    draftTokens: 0,
-    attachedFileTokens: 0,
+    tokens: 0,
     isApproximate: false,
   })
 
-  const runIdRef = useRef(0)
+  const [attachedCount, setAttachedCount] = useState<{
+    tokens: number
+    isApproximate: boolean
+  }>({
+    tokens: 0,
+    isApproximate: false,
+  })
+
+  const draftRunIdRef = useRef(0)
+  const attachedRunIdRef = useRef(0)
 
   useEffect(() => {
-    const runId = ++runIdRef.current
+    const runId = ++draftRunIdRef.current
     let cancelled = false
 
-    const files = collectMentionableFiles(mentionables, app)
-    const blocks = collectMentionableBlocks(mentionables)
-
-    if (draftText.length === 0 && files.length === 0 && blocks.length === 0) {
-      setCounts((prev) =>
-        prev.draftTokens === 0 &&
-        prev.attachedFileTokens === 0 &&
-        !prev.isApproximate
+    if (draftText.length === 0) {
+      setDraftCount((prev) =>
+        prev.tokens === 0 && !prev.isApproximate
           ? prev
-          : { draftTokens: 0, attachedFileTokens: 0, isApproximate: false },
+          : { tokens: 0, isApproximate: false },
       )
       return () => {
         cancelled = true
@@ -189,27 +227,62 @@ export function useComposerTokenCount({
 
     const timer = setTimeout(() => {
       void (async () => {
-        let remainingExactCharBudget = APPROXIMATE_CHAR_THRESHOLD
-        let isApproximate = false
-
         const draftResult = await countTextTokens(
           draftText,
-          remainingExactCharBudget,
+          APPROXIMATE_CHAR_THRESHOLD,
         )
-        if (cancelled || runIdRef.current !== runId) return
+        if (cancelled || draftRunIdRef.current !== runId) return
 
-        remainingExactCharBudget = Math.max(
-          0,
-          remainingExactCharBudget - draftResult.charsConsumed,
-        )
-        if (draftResult.isApproximate) {
-          isApproximate = true
+        setDraftCount({
+          tokens: draftResult.tokens,
+          isApproximate: draftResult.isApproximate,
+        })
+      })()
+    }, TOKEN_COUNT_DEBOUNCE_MS)
+
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [draftText])
+
+  useEffect(() => {
+    const runId = ++attachedRunIdRef.current
+    let cancelled = false
+
+    if (countableMentionablesKey === '') {
+      setAttachedCount((prev) =>
+        prev.tokens === 0 && !prev.isApproximate
+          ? prev
+          : { tokens: 0, isApproximate: false },
+      )
+      return () => {
+        cancelled = true
+      }
+    }
+
+    const timer = setTimeout(() => {
+      void (async () => {
+        const currentMentionables = mentionablesRef.current
+        const files = collectMentionableFiles(currentMentionables, app)
+        const blocks = collectMentionableBlocks(currentMentionables)
+
+        if (files.length === 0 && blocks.length === 0) {
+          if (cancelled || attachedRunIdRef.current !== runId) return
+          setAttachedCount((prev) =>
+            prev.tokens === 0 && !prev.isApproximate
+              ? prev
+              : { tokens: 0, isApproximate: false },
+          )
+          return
         }
 
+        let remainingExactCharBudget = APPROXIMATE_CHAR_THRESHOLD
+        let isApproximate = false
         let attachedFileTokens = 0
 
         for (const file of files) {
-          if (cancelled || runIdRef.current !== runId) return
+          if (cancelled || attachedRunIdRef.current !== runId) return
 
           const mtime = file.stat?.mtime
           const cached =
@@ -223,6 +296,22 @@ export function useComposerTokenCount({
             continue
           }
 
+          const size = file.stat?.size
+          const hasValidSize =
+            typeof size === 'number' && Number.isFinite(size) && size >= 0
+
+          if (
+            remainingExactCharBudget <= 0 ||
+            (hasValidSize && size > remainingExactCharBudget)
+          ) {
+            isApproximate = true
+            if (hasValidSize) {
+              attachedFileTokens += estimateTokensByByteSize(size)
+            }
+            remainingExactCharBudget = 0
+            continue
+          }
+
           let content: string
           try {
             content = await readTFileContent(file, app)
@@ -231,13 +320,13 @@ export function useComposerTokenCount({
             continue
           }
 
-          if (cancelled || runIdRef.current !== runId) return
+          if (cancelled || attachedRunIdRef.current !== runId) return
 
           const fileResult = await countTextTokens(
             content,
             remainingExactCharBudget,
           )
-          if (cancelled || runIdRef.current !== runId) return
+          if (cancelled || attachedRunIdRef.current !== runId) return
 
           remainingExactCharBudget = Math.max(
             0,
@@ -248,7 +337,11 @@ export function useComposerTokenCount({
             isApproximate = true
           }
 
-          if (typeof mtime === 'number') {
+          if (
+            typeof mtime === 'number' &&
+            (!fileResult.isApproximate ||
+              content.length > APPROXIMATE_CHAR_THRESHOLD)
+          ) {
             setCachedFileTokens(file.path, {
               mtime,
               tokens: fileResult.tokens,
@@ -258,13 +351,13 @@ export function useComposerTokenCount({
         }
 
         for (const blockContent of blocks) {
-          if (cancelled || runIdRef.current !== runId) return
+          if (cancelled || attachedRunIdRef.current !== runId) return
 
           const blockResult = await countTextTokens(
             blockContent,
             remainingExactCharBudget,
           )
-          if (cancelled || runIdRef.current !== runId) return
+          if (cancelled || attachedRunIdRef.current !== runId) return
 
           remainingExactCharBudget = Math.max(
             0,
@@ -276,11 +369,10 @@ export function useComposerTokenCount({
           }
         }
 
-        if (cancelled || runIdRef.current !== runId) return
+        if (cancelled || attachedRunIdRef.current !== runId) return
 
-        setCounts({
-          draftTokens: draftResult.tokens,
-          attachedFileTokens,
+        setAttachedCount({
+          tokens: attachedFileTokens,
           isApproximate,
         })
       })()
@@ -290,14 +382,14 @@ export function useComposerTokenCount({
       cancelled = true
       clearTimeout(timer)
     }
-  }, [app, draftText, mentionables])
+  }, [app, countableMentionablesKey])
 
   return {
-    draftTokens: counts.draftTokens,
-    attachedFileTokens: counts.attachedFileTokens,
+    draftTokens: draftCount.tokens,
+    attachedFileTokens: attachedCount.tokens,
     thresholdTokens,
-    exceedsRagThreshold: counts.attachedFileTokens > thresholdTokens,
-    isApproximate: counts.isApproximate,
+    exceedsRagThreshold: attachedCount.tokens > thresholdTokens,
+    isApproximate: draftCount.isApproximate || attachedCount.isApproximate,
     excludedMentionables,
   }
 }
