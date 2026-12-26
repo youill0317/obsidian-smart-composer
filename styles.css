@@ -181,6 +181,36 @@ button.smtcmp-disclosure-trigger {
   flex-direction: column;
   flex-grow: 1;
   min-height: 0;
+
+  button.smtcmp-scroll-to-bottom-btn {
+    position: absolute;
+    bottom: var(--size-4-2);
+    right: var(--size-4-3);
+    z-index: 1000;
+    width: var(--size-4-8);
+    height: var(--size-4-8);
+    padding: 0;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--background-primary);
+    color: var(--text-muted);
+    border: 1px solid var(--background-modifier-border);
+    box-shadow: var(--shadow-s);
+    cursor: pointer;
+
+    &:hover {
+      color: var(--text-normal);
+      background-color: var(--background-modifier-hover);
+      border-color: var(--background-modifier-border-hover);
+    }
+
+    &:focus-visible {
+      outline: none;
+      box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+    }
+  }
 }
 
 .smtcmp-chat-messages {
