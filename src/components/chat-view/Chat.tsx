@@ -6,6 +6,7 @@ import {
   Download,
   History,
   Plus,
+  Search,
 } from 'lucide-react'
 import { App, Notice, apiVersion } from 'obsidian'
 import {
@@ -43,6 +44,7 @@ import {
   MentionableBlock,
   MentionableBlockData,
   MentionableCurrentFile,
+  MentionableFile,
 } from '../../types/mentionable'
 import {
   applyChangesToFile,
@@ -108,6 +110,7 @@ import {
 } from './useChatStreamManager'
 import { useLiveVoice } from './useLiveVoice'
 import UserMessageItem from './UserMessageItem'
+import { VaultSearchPanel, VaultSearchPanelRef } from './VaultSearchPanel'
 
 type InlineChatError =
   | {
@@ -150,10 +153,12 @@ export type ChatRef = {
   openNewChat: (selectedBlock?: MentionableBlockData) => void
   addSelectionToChat: (selectedBlock: MentionableBlockData) => void
   focusMessage: () => void
+  openVaultSearch: () => void
 }
 
 export type ChatProps = {
   selectedBlock?: MentionableBlockData
+  openVaultSearch?: boolean
 }
 
 const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
@@ -215,6 +220,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const [isManualCompacting, setIsManualCompacting] = useState(false)
   const [autoCompactionProgress, setAutoCompactionProgress] =
     useState<AutoCompactionProgress | null>(null)
+  const [isVaultSearchOpen, setIsVaultSearchOpen] = useState<boolean>(
+    Boolean(props.openVaultSearch),
+  )
+  const vaultSearchPanelRef = useRef<VaultSearchPanelRef>(null)
   const activeManualCompactionRef = useRef<{
     id: number
     controller: AbortController
@@ -310,6 +319,48 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       },
       [updateInputMessage],
     )
+
+  const attachedFilePaths = useMemo(() => {
+    const paths = new Set<string>()
+    for (const mentionable of inputMessage.mentionables) {
+      if (mentionable.type === 'file') {
+        paths.add(mentionable.file.path)
+      }
+    }
+    return paths
+  }, [inputMessage.mentionables])
+
+  const handleAttachFileToChat = useCallback(
+    (filePath: string) => {
+      const file = app.vault.getFileByPath(filePath)
+      if (!file) {
+        new Notice('File not found in vault')
+        return
+      }
+      const mentionable: MentionableFile = {
+        type: 'file',
+        file,
+      }
+      const mentionableKey = getMentionableKey(
+        serializeMentionable(mentionable),
+      )
+      updateInputMessage((prevInputMessage) => {
+        if (
+          prevInputMessage.mentionables.some(
+            (m) =>
+              getMentionableKey(serializeMentionable(m)) === mentionableKey,
+          )
+        ) {
+          return prevInputMessage
+        }
+        return {
+          ...prevInputMessage,
+          mentionables: [...prevInputMessage.mentionables, mentionable],
+        }
+      })
+    },
+    [app.vault, updateInputMessage],
+  )
 
   const sanitizeClassifiedError = useCallback(
     (classified: ClassifiedError): ClassifiedError => {
@@ -1302,6 +1353,12 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     focusMessage: () => {
       bottomComposerRef.current?.focus()
     },
+    openVaultSearch: () => {
+      setIsVaultSearchOpen(true)
+      requestAnimationFrame(() => {
+        vaultSearchPanelRef.current?.focusInput()
+      })
+    },
   }))
 
   // User message IDs where older turns were dropped via requestStartId cutoff
@@ -1337,6 +1394,17 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       <div className="smtcmp-chat-header">
         <h1 className="smtcmp-chat-header-title">Chat</h1>
         <div className="smtcmp-chat-header-buttons">
+          <button
+            type="button"
+            onClick={() => setIsVaultSearchOpen((prev) => !prev)}
+            className={
+              isVaultSearchOpen ? 'clickable-icon is-active' : 'clickable-icon'
+            }
+            aria-label="Search Vault"
+            aria-expanded={isVaultSearchOpen}
+          >
+            <Search size={18} />
+          </button>
           <button
             onClick={() => handleNewChat()}
             className="clickable-icon"
@@ -1377,6 +1445,14 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           </button>
         </div>
       </div>
+      {isVaultSearchOpen && (
+        <VaultSearchPanel
+          ref={vaultSearchPanelRef}
+          attachedFilePaths={attachedFilePaths}
+          onAttachFile={handleAttachFileToChat}
+          onClose={() => setIsVaultSearchOpen(false)}
+        />
+      )}
       <div className="smtcmp-chat-messages-container">
         <div className="smtcmp-chat-messages" ref={chatMessagesRef}>
           {(() => {

@@ -111,4 +111,8 @@ export class ChatView extends ItemView {
   focusMessage() {
     this.chatRef.current?.focusMessage()
   }
+
+  openVaultSearch() {
+    this.chatRef.current?.openVaultSearch()
+  }
 }

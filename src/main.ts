@@ -127,6 +127,14 @@ export default class SmartComposerPlugin extends Plugin {
       },
     })
 
+    this.addCommand({
+      id: 'open-vault-semantic-search',
+      name: 'Search vault semantically',
+      callback: () => {
+        void this.openVaultSearch()
+      },
+    })
+
     this.registerOcrEntryPoints()
     this.registerTranscriptionEntryPoints()
     this.registerEditorExtension(this.voiceRecordingController.editorExtension)
@@ -371,6 +379,19 @@ export default class SmartComposerPlugin extends Plugin {
     const chatView = leaves[0].view
     chatView.addSelectionToChat(data)
     chatView.focusMessage()
+  }
+
+  async openVaultSearch() {
+    const leaves = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)
+    if (leaves.length === 0 || !(leaves[0].view instanceof ChatView)) {
+      await this.activateChatView({
+        openVaultSearch: true,
+      })
+      return
+    }
+
+    await this.app.workspace.revealLeaf(leaves[0])
+    leaves[0].view.openVaultSearch()
   }
 
   private registerOcrEntryPoints() {

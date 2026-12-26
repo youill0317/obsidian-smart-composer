@@ -29,7 +29,7 @@ import {
 } from '../../utils/chat/apply'
 import { readTFileContent } from '../../utils/obsidian'
 
-import Chat from './Chat'
+import Chat, { ChatRef } from './Chat'
 import { plainTextToEditorState } from './chat-input/utils/plain-text-to-editor-state'
 import { ToolCallUpdateHandler } from './ToolMessage'
 
@@ -111,6 +111,12 @@ class NodeShim {
   removeEventListener(type: string, fn: (...args: unknown[]) => void) {
     if (!this._listeners[type]) return
     this._listeners[type] = this._listeners[type].filter((f) => f !== fn)
+  }
+
+  focus() {
+    if (this.ownerDocument) {
+      this.ownerDocument.activeElement = this
+    }
   }
 
   set textContent(v: string) {
@@ -233,9 +239,20 @@ const mockGetChatMessagesById = jest.fn<
 >()
 const mockHandleToolMessage = jest.fn(() => false)
 const mockSetViewState = jest.fn().mockResolvedValue(undefined)
+const mockGetFileByPath = jest.fn<TFile | null, [string]>(() => null)
+const mockProcessVaultQuery = jest.fn<Promise<unknown[]>, unknown[]>()
+
+jest.mock('path-browserify', () => ({
+  __esModule: true,
+  default:
+    jest.requireActual<typeof import('path-browserify')>('path-browserify'),
+}))
 
 jest.mock('../../contexts/app-context', () => {
   const app = {
+    vault: {
+      getFileByPath: (filePath: string) => mockGetFileByPath(filePath),
+    },
     workspace: {
       getActiveFile: () => null,
       on: jest.fn(),
@@ -255,7 +272,11 @@ jest.mock('../../contexts/plugin-context', () => {
 })
 
 jest.mock('../../contexts/rag-context', () => {
-  const rag = { getRAGEngine: jest.fn() }
+  const rag = {
+    getRAGEngine: jest.fn().mockResolvedValue({
+      processQuery: (...args: unknown[]) => mockProcessVaultQuery(...args),
+    }),
+  }
   return { useRAG: () => rag }
 })
 
@@ -1598,6 +1619,187 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
         (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
       ),
     ).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('keeps VaultSearchPanel collapsed by default, toggles via header button, and attaches matched files without duplicates', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const matchedFile = {
+      path: 'notes/design.md',
+      name: 'design.md',
+      basename: 'design',
+      extension: 'md',
+    } as unknown as TFile
+    mockGetFileByPath.mockImplementation((filePath) =>
+      filePath === 'notes/design.md' ? matchedFile : null,
+    )
+    mockProcessVaultQuery.mockResolvedValue([
+      {
+        id: 1,
+        path: 'notes/design.md',
+        mtime: 1000,
+        content: 'Design details',
+        model: 'test-embed',
+        dimension: 1536,
+        metadata: { startLine: 10, endLine: 20 },
+        similarity: 0.912,
+      },
+    ])
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    // Panel is collapsed by default
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-vault-search-panel',
+      ),
+    ).toBeNull()
+
+    const toggleBtn = findNode(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        n.attributes.get('aria-label') === 'Search Vault',
+    )
+    expect(toggleBtn).not.toBeNull()
+
+    // Expand panel
+    act(() => {
+      if (toggleBtn) triggerReactClick(toggleBtn)
+    })
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-vault-search-panel',
+      ),
+    ).not.toBeNull()
+
+    // Enter query and submit
+    const searchInput = findNode(
+      container,
+      (n) =>
+        n.tagName === 'INPUT' &&
+        getClassName(n) === 'smtcmp-vault-search-input',
+    )
+    const searchForm = findNode(
+      container,
+      (n) =>
+        n.tagName === 'FORM' && getClassName(n) === 'smtcmp-vault-search-form',
+    )
+    expect(searchInput).not.toBeNull()
+    expect(searchForm).not.toBeNull()
+
+    act(() => {
+      const inputProps = searchInput
+        ? (searchInput as unknown as Record<string, Record<string, unknown>>)[
+            Object.keys(searchInput).find((k) =>
+              k.startsWith('__reactProps$'),
+            ) ?? ''
+          ]
+        : null
+      const onChange = inputProps?.onChange as
+        | ((e: { target: { value: string } }) => void)
+        | undefined
+      onChange?.({ target: { value: 'architecture' } })
+    })
+
+    await act(async () => {
+      const formProps = searchForm
+        ? (searchForm as unknown as Record<string, Record<string, unknown>>)[
+            Object.keys(searchForm).find((k) =>
+              k.startsWith('__reactProps$'),
+            ) ?? ''
+          ]
+        : null
+      const onSubmit = formProps?.onSubmit as
+        | ((e: { preventDefault: () => void }) => void)
+        | undefined
+      onSubmit?.({ preventDefault: jest.fn() })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Zero LLM completion calls
+    expect(mockMutate).not.toHaveBeenCalled()
+    expect(mockProcessVaultQuery).toHaveBeenCalledTimes(1)
+
+    // Attach result twice; should only add MentionableFile once
+    const attachBtn = findNode(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        getClassName(n).includes('smtcmp-vault-search-attach-btn'),
+    )
+    expect(attachBtn).not.toBeNull()
+
+    act(() => {
+      if (attachBtn) triggerReactClick(attachBtn)
+    })
+    act(() => {
+      if (attachBtn) triggerReactClick(attachBtn)
+    })
+
+    const attachedFileMentionables = composerMentionables.filter(
+      (m) => m.type === 'file',
+    )
+    expect(attachedFileMentionables).toHaveLength(1)
+    expect(attachedFileMentionables[0]).toEqual({
+      type: 'file',
+      file: matchedFile,
+    })
+
+    // Collapse panel via header button
+    act(() => {
+      if (toggleBtn) triggerReactClick(toggleBtn)
+    })
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-vault-search-panel',
+      ),
+    ).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('expands VaultSearchPanel when opened via ref.openVaultSearch', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const chatRef: { current: ChatRef | null } = { current: null }
+
+    act(() => {
+      root.render(<Chat ref={chatRef} />)
+    })
+
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-vault-search-panel',
+      ),
+    ).toBeNull()
+
+    act(() => {
+      chatRef.current?.openVaultSearch()
+    })
+
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-vault-search-panel',
+      ),
+    ).not.toBeNull()
 
     act(() => {
       root.unmount()
