@@ -376,6 +376,30 @@ export class ModelVectorIndex {
     return this.files.get(path)?.mtime
   }
 
+  hasFile(path: string): boolean {
+    return this.files.has(path)
+  }
+
+  getFileCentroidVector(path: string): number[] | null {
+    const file = this.files.get(path)
+    if (!file || file.norms.length === 0) {
+      return null
+    }
+    const dimension = this.dimension
+    const centroid = new Array<number>(dimension).fill(0)
+    let validChunkCount = 0
+    for (let c = 0; c < file.norms.length; c++) {
+      const norm = file.norms[c]
+      if (!(norm > 0)) continue
+      const offset = c * dimension
+      for (let j = 0; j < dimension; j++) {
+        centroid[j] += file.vectors[offset + j] / norm
+      }
+      validChunkCount += 1
+    }
+    return validChunkCount > 0 ? centroid : null
+  }
+
   // Replaces every chunk of the file.
   setFile(path: string, mtime: number, chunks: EmbeddedChunk[]) {
     if (chunks.length === 0) {
@@ -426,7 +450,12 @@ export class ModelVectorIndex {
 
   search(
     queryVector: number[],
-    options: { minSimilarity: number; limit: number; scope?: SearchScope },
+    options: {
+      minSimilarity: number
+      limit: number
+      scope?: SearchScope
+      excludePaths?: string[]
+    },
   ): EmbeddingSearchResult[] {
     const dimension = this.dimension
     if (queryVector.length !== dimension) {
@@ -479,9 +508,14 @@ export class ModelVectorIndex {
       }
     }
 
+    const excludedPaths =
+      options.excludePaths && options.excludePaths.length > 0
+        ? new Set(options.excludePaths)
+        : null
     const scope = options.scope
     if (scope && scope.files.length > 0 && scope.folders.length === 0) {
       for (const path of new Set(scope.files)) {
+        if (excludedPaths?.has(path)) continue
         const file = this.files.get(path)
         if (file) {
           scoreFile(file)
@@ -490,13 +524,15 @@ export class ModelVectorIndex {
     } else if (scope && (scope.files.length > 0 || scope.folders.length > 0)) {
       const matchesScope = createScopeMatcher(scope)
       for (const file of this.files.values()) {
-        if (matchesScope(file.path)) {
+        if (!excludedPaths?.has(file.path) && matchesScope(file.path)) {
           scoreFile(file)
         }
       }
     } else {
       for (const file of this.files.values()) {
-        scoreFile(file)
+        if (!excludedPaths?.has(file.path)) {
+          scoreFile(file)
+        }
       }
     }
 

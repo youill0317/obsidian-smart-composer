@@ -1835,6 +1835,46 @@ button.smtcmp-chat-input-model-select {
   color: var(--text-muted);
 }
 
+.smtcmp-vault-search-notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  padding: var(--size-4-2);
+  border-radius: var(--radius-s);
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-primary);
+  font-size: var(--font-ui-smaller);
+}
+
+.smtcmp-vault-search-notice-header {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+}
+
+.smtcmp-vault-search-notice-message {
+  margin: 0;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.smtcmp-vault-search-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+  margin-top: var(--size-2-1);
+}
+
+.smtcmp-vault-search-notice-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+}
+
 .smtcmp-vault-search-error {
   display: flex;
   flex-direction: column;

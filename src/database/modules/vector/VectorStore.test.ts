@@ -216,6 +216,46 @@ describe('ModelVectorIndex.search', () => {
       })
     }
   })
+
+  it('computes normalized file centroids and supports excludePaths across scopes', async () => {
+    const { adapter } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+    index.setFile('notes/source.md', 1, [
+      chunk('s1', [2, 0, 0]),
+      chunk('s2', [0, 4, 0]),
+      chunk('zero', [0, 0, 0]),
+    ])
+    index.setFile('notes/diag.md', 2, [chunk('d1', [1, 1, 0])])
+    index.setFile('notes/other.md', 3, [chunk('o1', [0, 0, 1])])
+
+    expect(index.hasFile('notes/source.md')).toBe(true)
+    expect(index.hasFile('notes/missing.md')).toBe(false)
+    expect(index.getFileCentroidVector('notes/missing.md')).toBeNull()
+
+    const centroid = index.getFileCentroidVector('notes/source.md')
+    expect(centroid).not.toBeNull()
+    expect(centroid?.[0]).toBeCloseTo(1, 5)
+    expect(centroid?.[1]).toBeCloseTo(1, 5)
+    expect(centroid?.[2]).toBeCloseTo(0, 5)
+
+    // Full vault search excluding source.md returns diag.md first and never source.md
+    const results = index.search(centroid ?? [1, 1, 0], {
+      minSimilarity: 0.5,
+      limit: 5,
+      excludePaths: ['notes/source.md'],
+    })
+    expect(results.map((r) => r.path)).toEqual(['notes/diag.md'])
+    expect(results[0].similarity).toBeCloseTo(1, 5)
+
+    // File-only scope also respects excludePaths
+    const scopedResults = index.search(centroid ?? [1, 1, 0], {
+      minSimilarity: 0.5,
+      limit: 5,
+      scope: { files: ['notes/source.md', 'notes/diag.md'], folders: [] },
+      excludePaths: ['notes/source.md'],
+    })
+    expect(scopedResults.map((r) => r.path)).toEqual(['notes/diag.md'])
+  })
 })
 
 describe('ModelVectorIndex.flush', () => {

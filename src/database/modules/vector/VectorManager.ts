@@ -133,6 +133,36 @@ export class VectorManager {
     return index.search(queryVector, options)
   }
 
+  async findRelatedChunksByIndexedPath(
+    filePath: string,
+    model: { id: string; dimension: number },
+    options: {
+      minSimilarity: number
+      limit: number
+      scope?: {
+        files: string[]
+        folders: string[]
+      }
+    },
+  ): Promise<{
+    indexed: boolean
+    results: EmbeddingSearchResult[]
+  }> {
+    const index = await this.store.getIndex(model)
+    if (!index.hasFile(filePath)) {
+      return { indexed: false, results: [] }
+    }
+    const queryVector = index.getFileCentroidVector(filePath)
+    if (!queryVector) {
+      return { indexed: true, results: [] }
+    }
+    const results = index.search(queryVector, {
+      ...options,
+      excludePaths: [filePath],
+    })
+    return { indexed: true, results }
+  }
+
   async updateVaultIndex(
     embeddingModel: EmbeddingModelClient,
     options: {

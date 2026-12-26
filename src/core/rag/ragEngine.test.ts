@@ -257,4 +257,52 @@ describe('RAGEngine preflight validation and error propagation', () => {
       warnSpy.mockRestore()
     }
   })
+
+  it('runs findRelatedNotesLocally without API keys, remote embedding calls, or updateVaultIndex', async () => {
+    // Default settings have no OpenAI API key configured.
+    const settings = createSettings({
+      embeddingModelId: 'openai/text-embedding-3-small',
+    })
+    const expected = {
+      indexed: true,
+      results: [
+        {
+          id: 2,
+          path: 'notes/related.md',
+          mtime: 2000,
+          content: 'related chunk',
+          model: 'openai/text-embedding-3-small',
+          dimension: 1536,
+          metadata: { startLine: 1, endLine: 5 },
+          similarity: 0.91,
+        },
+      ],
+    }
+    const updateVaultIndex = jest.fn()
+    const performSimilaritySearch = jest.fn()
+    const findRelatedChunksByIndexedPath = jest.fn().mockResolvedValue(expected)
+    const vectorManager = {
+      updateVaultIndex,
+      performSimilaritySearch,
+      findRelatedChunksByIndexedPath,
+    } as unknown as VectorManager
+
+    const engine = new RAGEngine(settings, vectorManager)
+    const result = await engine.findRelatedNotesLocally({
+      filePath: 'notes/current.md',
+    })
+
+    expect(result).toEqual(expected)
+    expect(findRelatedChunksByIndexedPath).toHaveBeenCalledWith(
+      'notes/current.md',
+      { id: 'openai/text-embedding-3-small', dimension: 1536 },
+      {
+        minSimilarity: settings.ragOptions.minSimilarity,
+        limit: settings.ragOptions.limit,
+        scope: undefined,
+      },
+    )
+    expect(updateVaultIndex).not.toHaveBeenCalled()
+    expect(performSimilaritySearch).not.toHaveBeenCalled()
+  })
 })

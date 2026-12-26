@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import { RAGSetupException } from '../../core/rag/ragErrors'
-import { openMarkdownFile, readTFileContent } from '../../utils/obsidian'
+import { openMarkdownFile } from '../../utils/obsidian'
 
 import { QueryProgressState } from './QueryProgress'
 import { VaultSearchPanel, VaultSearchResultChunk } from './VaultSearchPanel'
@@ -224,6 +224,17 @@ const mockProcessQuery = jest.fn<
     },
   ]
 >()
+const mockFindRelatedNotesLocally = jest.fn<
+  Promise<{ indexed: boolean; results: VaultSearchResultChunk[] }>,
+  [{ filePath: string }]
+>()
+const mockUpdateVaultIndex = jest.fn<
+  Promise<{ indexedFiles: number; failedFiles: unknown[] }>,
+  [
+    { reindexAll: boolean; scope?: { files: string[]; folders: string[] } },
+    ((state: QueryProgressState) => void)?,
+  ]
+>()
 const mockGetRAGEngine = jest.fn()
 
 jest.mock('../../contexts/app-context', () => {
@@ -259,13 +270,27 @@ jest.mock('../../contexts/settings-context', () => ({
   useSettings: () => ({
     settings: {
       embeddingModelId: 'openai/text-embedding-3-small',
+      embeddingModels: [
+        {
+          id: 'openai/text-embedding-3-small',
+          providerId: 'openai',
+          providerType: 'openai',
+          model: 'text-embedding-3-small',
+          dimension: 1536,
+        },
+      ],
+      providers: [
+        {
+          id: 'openai',
+          type: 'openai',
+        },
+      ],
     },
   }),
 }))
 
 jest.mock('../../utils/obsidian', () => ({
   openMarkdownFile: jest.fn(),
-  readTFileContent: jest.fn(),
 }))
 
 function createMockChunk(
@@ -311,6 +336,8 @@ describe('VaultSearchPanel', () => {
     jest.clearAllMocks()
     mockGetRAGEngine.mockResolvedValue({
       processQuery: mockProcessQuery,
+      findRelatedNotesLocally: mockFindRelatedNotesLocally,
+      updateVaultIndex: mockUpdateVaultIndex,
     })
   })
 
@@ -451,23 +478,18 @@ describe('VaultSearchPanel', () => {
     expect(onAttachFile).toHaveBeenCalledWith('projects/alpha/design.md')
   })
 
-  it('finds related notes for the active Markdown file and excludes the active file itself', async () => {
-    ;(readTFileContent as jest.Mock).mockResolvedValue(
-      'Notes about vector search and embeddings.',
-    )
-    mockProcessQuery.mockResolvedValue([
-      createMockChunk({
-        id: 1,
-        path: 'notes/current.md',
-        similarity: 0.999,
-      }),
-      createMockChunk({
-        id: 2,
-        path: 'notes/related.md',
-        similarity: 0.842,
-        metadata: { startLine: 5, endLine: 20 },
-      }),
-    ])
+  it('finds related notes for an indexed active Markdown file locally without calling processQuery or updateVaultIndex', async () => {
+    mockFindRelatedNotesLocally.mockResolvedValue({
+      indexed: true,
+      results: [
+        createMockChunk({
+          id: 2,
+          path: 'notes/related.md',
+          similarity: 0.842,
+          metadata: { startLine: 5, endLine: 20 },
+        }),
+      ],
+    })
 
     renderPanel()
 
@@ -489,15 +511,91 @@ describe('VaultSearchPanel', () => {
       await Promise.resolve()
     })
 
-    expect(readTFileContent).toHaveBeenCalledWith(activeFile, expect.anything())
-    expect(mockProcessQuery).toHaveBeenCalledWith(
-      expect.objectContaining({
-        query: 'Notes about vector search and embeddings.',
-      }),
-    )
+    expect(mockFindRelatedNotesLocally).toHaveBeenCalledWith({
+      filePath: 'notes/current.md',
+    })
+    expect(mockProcessQuery).not.toHaveBeenCalled()
+    expect(mockUpdateVaultIndex).not.toHaveBeenCalled()
     expect(container.textContent).toContain('related.md')
-    expect(container.textContent).not.toContain('0.999')
-    expect(container.textContent).toContain('Related to current (1)')
+    expect(container.textContent).toContain(
+      'Related to current (1) · Local index',
+    )
+  })
+
+  it('discloses provider transfer and requires opt-in before indexing an unindexed active note', async () => {
+    mockFindRelatedNotesLocally
+      .mockResolvedValueOnce({ indexed: false, results: [] })
+      .mockResolvedValueOnce({
+        indexed: true,
+        results: [
+          createMockChunk({
+            id: 4,
+            path: 'notes/after-index.md',
+            similarity: 0.888,
+          }),
+        ],
+      })
+    mockUpdateVaultIndex.mockResolvedValue({
+      indexedFiles: 1,
+      failedFiles: [],
+    })
+
+    renderPanel()
+
+    const relatedBtn = findNode(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        getClassName(n).includes('smtcmp-vault-search-related-btn'),
+    )
+    await act(async () => {
+      const onClick = getReactProps(relatedBtn)?.onClick as
+        | (() => void)
+        | undefined
+      onClick?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // No remote call happens until the user opts in
+    expect(mockProcessQuery).not.toHaveBeenCalled()
+    expect(mockUpdateVaultIndex).not.toHaveBeenCalled()
+    expect(container.textContent).toContain(
+      '"current.md" is not in the local index yet.',
+    )
+    expect(container.textContent).toContain('No note text was sent.')
+    expect(container.textContent).toContain(
+      'saved contents (not unsaved edits) to OpenAI',
+    )
+
+    // User explicitly opts in to index the saved note
+    const indexBtn = findNodes(container, (n) => n.tagName === 'BUTTON').find(
+      (b) => b.textContent.includes('Index saved note & search'),
+    )
+    expect(indexBtn).toBeDefined()
+
+    await act(async () => {
+      const onClick = getReactProps(indexBtn ?? null)?.onClick as
+        | (() => void)
+        | undefined
+      onClick?.()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockUpdateVaultIndex).toHaveBeenCalledWith(
+      {
+        reindexAll: false,
+        scope: { files: ['notes/current.md'], folders: [] },
+      },
+      expect.any(Function),
+    )
+    expect(mockProcessQuery).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('after-index.md')
+    expect(container.textContent).toContain(
+      'Related to current (1) · Local index',
+    )
   })
 
   it('disables related-notes action when no Markdown file is active and does not auto-search on file switch', () => {

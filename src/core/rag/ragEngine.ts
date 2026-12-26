@@ -147,6 +147,38 @@ export class RAGEngine {
     return queryResult
   }
 
+  async findRelatedNotesLocally({
+    filePath,
+    scope,
+  }: {
+    filePath: string
+    scope?: {
+      files: string[]
+      folders: string[]
+    }
+  }): Promise<{
+    indexed: boolean
+    results: (Omit<SelectEmbedding, 'embedding'> & {
+      similarity: number
+    })[]
+  }> {
+    const model = this.settings.embeddingModels.find(
+      (m) => m.id === this.settings.embeddingModelId,
+    )
+    if (!model || !this.vectorManager) {
+      return { indexed: false, results: [] }
+    }
+    return await this.vectorManager.findRelatedChunksByIndexedPath(
+      filePath,
+      { id: model.id, dimension: model.dimension },
+      {
+        minSimilarity: this.settings.ragOptions.minSimilarity,
+        limit: this.settings.ragOptions.limit,
+        scope,
+      },
+    )
+  }
+
   private async getQueryEmbedding(query: string): Promise<number[]> {
     const embeddingModel = this.ensureEmbeddingModelReady()
     return embeddingModel.getEmbedding(query, { purpose: 'query' })

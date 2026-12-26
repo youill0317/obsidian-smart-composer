@@ -1,6 +1,7 @@
 import {
   AlertCircle,
   Check,
+  Database,
   FileSearch,
   Paperclip,
   RotateCcw,
@@ -20,13 +21,18 @@ import {
   useState,
 } from 'react'
 
+import { PROVIDER_TYPES_INFO } from '../../constants'
 import { useApp } from '../../contexts/app-context'
 import { usePlugin } from '../../contexts/plugin-context'
 import { useRAG } from '../../contexts/rag-context'
 import { useSettings } from '../../contexts/settings-context'
-import { RAGErrorSummary, classifyRAGError } from '../../core/rag/ragErrors'
+import {
+  RAGErrorSummary,
+  classifyRAGError,
+  formatProviderDisplayName,
+} from '../../core/rag/ragErrors'
 import { SelectEmbedding } from '../../database/schema'
-import { readTFileContent } from '../../utils/obsidian'
+import { SmartComposerSettings } from '../../settings/schema/setting.types'
 import DotLoader from '../common/DotLoader'
 
 import { QueryProgressState } from './QueryProgress'
@@ -48,9 +54,10 @@ export type VaultSearchPanelProps = {
 
 type SearchMode = 'query' | 'related'
 
-type LastSearchRequest = { mode: 'query'; query: string } | { mode: 'related' }
-
-const MAX_RELATED_NOTE_QUERY_CHARS = 8000
+type LastSearchRequest =
+  | { mode: 'query'; query: string }
+  | { mode: 'related' }
+  | { mode: 'related-index'; file: TFile }
 
 function isMarkdownFile(file: TFile | null): file is TFile {
   if (!file) return false
@@ -58,6 +65,29 @@ function isMarkdownFile(file: TFile | null): file is TFile {
     return file.extension.toLowerCase() === 'md'
   }
   return file.path.toLowerCase().endsWith('.md')
+}
+
+function getConfiguredEmbeddingProviderDisplay(
+  settings: SmartComposerSettings,
+): string {
+  const model = settings.embeddingModels?.find(
+    (m) => m.id === settings.embeddingModelId,
+  )
+  const provider = model
+    ? settings.providers?.find((p) => p.id === model.providerId)
+    : undefined
+  if (!provider) {
+    return 'the configured embedding provider'
+  }
+  const providerLabel = PROVIDER_TYPES_INFO[provider.type]?.label
+  return (
+    formatProviderDisplayName({
+      providerId: provider.id,
+      providerLabel,
+    }) ??
+    providerLabel ??
+    provider.id
+  )
 }
 
 export const VaultSearchPanel = forwardRef<
@@ -92,6 +122,11 @@ export const VaultSearchPanel = forwardRef<
   })
   const [error, setError] = useState<RAGErrorSummary | null>(null)
   const [infoMessage, setInfoMessage] = useState<string | null>(null)
+  const [unindexedRelatedFile, setUnindexedRelatedFile] =
+    useState<TFile | null>(null)
+
+  const embeddingProviderDisplay =
+    getConfiguredEmbeddingProviderDisplay(settings)
 
   useImperativeHandle(ref, () => ({
     focusInput: () => {
@@ -106,7 +141,11 @@ export const VaultSearchPanel = forwardRef<
   useEffect(() => {
     const syncActiveFile = () => {
       const file = app.workspace.getActiveFile()
-      setActiveMarkdownFile(isMarkdownFile(file) ? file : null)
+      const nextFile = isMarkdownFile(file) ? file : null
+      setActiveMarkdownFile(nextFile)
+      setUnindexedRelatedFile((prev) =>
+        prev && prev.path === nextFile?.path ? prev : null,
+      )
     }
 
     syncActiveFile()
@@ -134,6 +173,7 @@ export const VaultSearchPanel = forwardRef<
       setIsSearching(true)
       setError(null)
       setInfoMessage(null)
+      setUnindexedRelatedFile(null)
       setLastMode('query')
       setLastRequest({ mode: 'query', query: trimmed })
       setRelatedSourceName(null)
@@ -178,6 +218,7 @@ export const VaultSearchPanel = forwardRef<
     if (!isMarkdownFile(activeFile)) {
       setActiveMarkdownFile(null)
       setError(null)
+      setUnindexedRelatedFile(null)
       setInfoMessage('Open a Markdown note to find related notes.')
       return
     }
@@ -187,46 +228,30 @@ export const VaultSearchPanel = forwardRef<
     setIsSearching(true)
     setError(null)
     setInfoMessage(null)
+    setUnindexedRelatedFile(null)
     setLastMode('related')
     setLastRequest({ mode: 'related' })
     setRelatedSourceName(activeFile.basename ?? activeFile.name)
     setProgress({ type: 'querying' })
 
     try {
-      const content = await readTFileContent(activeFile, app)
-      if (requestIdRef.current !== requestId) return
-
-      const trimmedContent = content.trim()
-      if (!trimmedContent) {
-        setResults([])
-        setHasSearched(false)
-        setProgress({ type: 'idle' })
-        setInfoMessage('The active note has no content to search.')
-        return
-      }
-
-      const queryText =
-        trimmedContent.length > MAX_RELATED_NOTE_QUERY_CHARS
-          ? trimmedContent.slice(0, MAX_RELATED_NOTE_QUERY_CHARS)
-          : trimmedContent
-
       const ragEngine = await getRAGEngine()
       if (requestIdRef.current !== requestId) return
 
-      const queryResults = await ragEngine.processQuery({
-        query: queryText,
-        onQueryProgressChange: (nextProgress) => {
-          if (requestIdRef.current === requestId) {
-            setProgress(nextProgress)
-          }
-        },
+      const localResult = await ragEngine.findRelatedNotesLocally({
+        filePath: activeFile.path,
       })
       if (requestIdRef.current !== requestId) return
 
-      const filteredResults = queryResults.filter(
-        (chunk) => chunk.path !== activeFile.path,
-      )
-      setResults(filteredResults)
+      if (!localResult.indexed) {
+        setResults([])
+        setHasSearched(false)
+        setUnindexedRelatedFile(activeFile)
+        setProgress({ type: 'idle' })
+        return
+      }
+
+      setResults(localResult.results)
       setHasSearched(true)
       setProgress({ type: 'idle' })
     } catch (err) {
@@ -242,7 +267,72 @@ export const VaultSearchPanel = forwardRef<
         setIsSearching(false)
       }
     }
-  }, [app, getRAGEngine, settings.embeddingModelId])
+  }, [app.workspace, getRAGEngine, settings.embeddingModelId])
+
+  const runIndexAndFindRelatedNotes = useCallback(
+    async (targetFile: TFile) => {
+      const requestId = ++requestIdRef.current
+      setIsSearching(true)
+      setError(null)
+      setInfoMessage(null)
+      setUnindexedRelatedFile(null)
+      setLastMode('related')
+      setLastRequest({ mode: 'related-index', file: targetFile })
+      setRelatedSourceName(targetFile.basename ?? targetFile.name)
+      setProgress({ type: 'querying' })
+
+      try {
+        const ragEngine = await getRAGEngine()
+        if (requestIdRef.current !== requestId) return
+
+        await ragEngine.updateVaultIndex(
+          {
+            reindexAll: false,
+            scope: { files: [targetFile.path], folders: [] },
+          },
+          (nextProgress) => {
+            if (requestIdRef.current === requestId) {
+              setProgress(nextProgress)
+            }
+          },
+        )
+        if (requestIdRef.current !== requestId) return
+
+        setProgress({ type: 'querying' })
+        const localResult = await ragEngine.findRelatedNotesLocally({
+          filePath: targetFile.path,
+        })
+        if (requestIdRef.current !== requestId) return
+
+        if (!localResult.indexed) {
+          setResults([])
+          setHasSearched(false)
+          setInfoMessage(
+            `"${targetFile.name}" could not be indexed. The saved file may be empty or excluded by RAG settings.`,
+          )
+          setProgress({ type: 'idle' })
+          return
+        }
+
+        setResults(localResult.results)
+        setHasSearched(true)
+        setProgress({ type: 'idle' })
+      } catch (err) {
+        if (requestIdRef.current !== requestId) return
+        setError(
+          classifyRAGError(err, {
+            modelId: settings.embeddingModelId,
+          }),
+        )
+        setProgress({ type: 'idle' })
+      } finally {
+        if (requestIdRef.current === requestId) {
+          setIsSearching(false)
+        }
+      }
+    },
+    [getRAGEngine, settings.embeddingModelId],
+  )
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -253,6 +343,8 @@ export const VaultSearchPanel = forwardRef<
     if (!lastRequest) return
     if (lastRequest.mode === 'query') {
       void runFreeTextSearch(lastRequest.query)
+    } else if (lastRequest.mode === 'related-index') {
+      void runIndexAndFindRelatedNotes(lastRequest.file)
     } else {
       void runRelatedNotesSearch()
     }
@@ -308,7 +400,7 @@ export const VaultSearchPanel = forwardRef<
           disabled={!activeMarkdownFile}
           title={
             activeMarkdownFile
-              ? `Find notes related to ${activeMarkdownFile.name}`
+              ? `Find notes related to ${activeMarkdownFile.name} from the local index`
               : 'Open a Markdown note to find related notes'
           }
         >
@@ -346,6 +438,39 @@ export const VaultSearchPanel = forwardRef<
               <DotLoader />
             </span>
           )}
+        </div>
+      )}
+
+      {unindexedRelatedFile && !isSearching && !error && (
+        <div className="smtcmp-vault-search-notice" role="status">
+          <div className="smtcmp-vault-search-notice-header">
+            <Database size={14} />
+            <span>
+              {`"${unindexedRelatedFile.name}" is not in the local index yet.`}
+            </span>
+          </div>
+          <p className="smtcmp-vault-search-notice-message">
+            {`No note text was sent. Indexing this note will send its saved contents (not unsaved edits) to ${embeddingProviderDisplay} to generate embeddings.`}
+          </p>
+          <div className="smtcmp-vault-search-notice-actions">
+            <button
+              type="button"
+              className="mod-cta smtcmp-vault-search-notice-btn"
+              onClick={() => {
+                void runIndexAndFindRelatedNotes(unindexedRelatedFile)
+              }}
+            >
+              <span>Index saved note &amp; search</span>
+            </button>
+            <button
+              type="button"
+              className="smtcmp-vault-search-notice-btn"
+              onClick={() => plugin.openSettings('rag')}
+            >
+              <Settings size={13} />
+              <span>Open RAG Settings</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -389,7 +514,7 @@ export const VaultSearchPanel = forwardRef<
         <div className="smtcmp-vault-search-results-section">
           <div className="smtcmp-vault-search-results-meta">
             {lastMode === 'related' && relatedSourceName
-              ? `Related to ${relatedSourceName} (${results.length})`
+              ? `Related to ${relatedSourceName} (${results.length}) · Local index`
               : `${results.length} ${results.length === 1 ? 'result' : 'results'}`}
           </div>
           {results.length === 0 ? (
