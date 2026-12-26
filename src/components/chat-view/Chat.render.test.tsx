@@ -1,4 +1,5 @@
-import { ReactNode, Ref, act, forwardRef } from 'react'
+import { SerializedEditorState } from 'lexical'
+import { ReactNode, Ref, act, forwardRef, useImperativeHandle } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import {
@@ -16,6 +17,7 @@ import {
   applyChangesToFile,
   resolveApplyTargetFile,
 } from '../../utils/chat/apply'
+import { PromptGenerator } from '../../utils/chat/promptGenerator'
 import { readTFileContent } from '../../utils/obsidian'
 
 import Chat from './Chat'
@@ -202,8 +204,23 @@ const toolCallUpdateHandlersByMessageId = new Map<
   string,
   ToolCallUpdateHandler
 >()
+const groupActionsByFirstMessageId = new Map<
+  string,
+  {
+    onBranch?: () => void
+    onDelete?: () => void
+    isActionsDisabled?: boolean
+  }
+>()
 
 const mockMutate = jest.fn()
+const mockSaveConversation = jest
+  .fn<Promise<void>, [string, ChatMessage[], { title?: string }?]>()
+  .mockResolvedValue(undefined)
+const mockDeleteConversation = jest
+  .fn<Promise<void>, [string]>()
+  .mockResolvedValue(undefined)
+const mockFocusComposer = jest.fn()
 const mockGetChatMessagesById = jest.fn<
   Promise<ChatMessage[] | null>,
   [string]
@@ -279,8 +296,9 @@ jest.mock('../../utils/obsidian', () => ({
 jest.mock('../../hooks/useChatHistory', () => {
   const history = {
     createOrUpdateConversation: jest.fn(),
-    saveConversation: jest.fn().mockResolvedValue(undefined),
-    deleteConversation: jest.fn().mockResolvedValue(undefined),
+    saveConversation: (...args: [string, ChatMessage[], { title?: string }?]) =>
+      mockSaveConversation(...args),
+    deleteConversation: (id: string) => mockDeleteConversation(id),
     getChatMessagesById: (id: string) => mockGetChatMessagesById(id),
     updateConversationTitle: jest.fn().mockResolvedValue(undefined),
     togglePinConversation: jest.fn().mockResolvedValue(undefined),
@@ -391,8 +409,12 @@ jest.mock('./LiveVoicePanel', () => ({
 
 jest.mock('./chat-input/ChatUserInput', () => {
   const MockChatUserInput = forwardRef(
-    (props: { onChange: (content: unknown) => void }, _ref: Ref<unknown>) => {
+    (props: { onChange: (content: unknown) => void }, ref: Ref<unknown>) => {
       composerOnChange = props.onChange
+      useImperativeHandle(ref, () => ({
+        focus: mockFocusComposer,
+        removeMentionables: jest.fn(),
+      }))
       return <div />
     },
   )
@@ -413,10 +435,27 @@ jest.mock('./chat-input/MentionableContentPreview', () => ({
 
 jest.mock('./AssistantToolMessageGroupActions', () => ({
   __esModule: true,
-  default: ({ messages }: { messages: { id: string }[] }) => {
+  default: ({
+    messages,
+    onBranch,
+    onDelete,
+    isActionsDisabled,
+  }: {
+    messages: { id: string }[]
+    onBranch?: () => void
+    onDelete?: () => void
+    isActionsDisabled?: boolean
+  }) => {
     renderCounts.assistantGroups++
     if (!messages.some((m) => m.id === activeAssistantId)) {
       renderCounts.historicalAssistantGroups++
+    }
+    if (messages[0]) {
+      groupActionsByFirstMessageId.set(messages[0].id, {
+        onBranch,
+        onDelete,
+        isActionsDisabled,
+      })
     }
     return null
   },
@@ -595,6 +634,7 @@ describe('Chat memoization and callback stability', () => {
     jest.clearAllMocks()
     applyHandlersByCode.clear()
     toolCallUpdateHandlersByMessageId.clear()
+    groupActionsByFirstMessageId.clear()
     resetRenderCounts()
   })
 
@@ -785,6 +825,497 @@ describe('Chat memoization and callback stability', () => {
     expect(seenValues.length).toBeGreaterThanOrEqual(2)
     expect(seenValues[0]).toBe(seenValues[seenValues.length - 1])
 
+    act(() => {
+      root.unmount()
+    })
+  })
+})
+
+function makeSerializedTextState(text: string): SerializedEditorState {
+  return {
+    root: {
+      children: [
+        {
+          children: [
+            {
+              detail: 0,
+              format: 0,
+              mode: 'normal',
+              style: '',
+              text,
+              type: 'text',
+              version: 1,
+            },
+          ],
+          direction: 'ltr',
+          format: '',
+          indent: 0,
+          type: 'paragraph',
+          version: 1,
+        },
+      ],
+      direction: 'ltr',
+      format: '',
+      indent: 0,
+      type: 'root',
+      version: 1,
+    },
+  } as unknown as SerializedEditorState
+}
+
+function findAllNodes(
+  root: NodeShim,
+  predicate: (node: NodeShim) => boolean,
+): NodeShim[] {
+  const result: NodeShim[] = []
+  const visit = (node: NodeShim) => {
+    if (predicate(node)) {
+      result.push(node)
+    }
+    for (const child of node.childNodes) {
+      visit(child)
+    }
+  }
+  visit(root)
+  return result
+}
+
+function getReactProps(node: NodeShim): Record<string, unknown> | undefined {
+  const key = Object.keys(node).find((k) => k.startsWith('__reactProps$'))
+  return key
+    ? ((node as unknown as Record<string, unknown>)[key] as Record<
+        string,
+        unknown
+      >)
+    : undefined
+}
+
+function clickButton(node: NodeShim | undefined) {
+  expect(node).toBeDefined()
+  if (!node) return
+  const props = getReactProps(node)
+  expect(typeof props?.onClick).toBe('function')
+  ;(props?.onClick as () => void)()
+}
+
+describe('Chat message delete and branching', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    applyHandlersByCode.clear()
+    toolCallUpdateHandlersByMessageId.clear()
+    groupActionsByFirstMessageId.clear()
+    resetRenderCounts()
+    isStreamPending = false
+  })
+
+  it('deletes a single user message and disables delete while streaming', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const u1: ChatUserMessage = {
+      role: 'user',
+      id: 'u1',
+      content: makeSerializedTextState('First question'),
+      promptContent: 'First question',
+      mentionables: [],
+    }
+    const a1: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a1',
+      content: 'First answer',
+    }
+    const u2: ChatUserMessage = {
+      role: 'user',
+      id: 'u2',
+      content: makeSerializedTextState('Second question'),
+      promptContent: 'Second question',
+      mentionables: [],
+    }
+    const a2: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a2',
+      content: 'Second answer',
+    }
+
+    isStreamPending = true
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => [u1, a1, u2, a2])
+    })
+
+    const disabledDeleteButtons = findAllNodes(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        n.attributes.get('aria-label') === 'Delete message',
+    )
+    expect(disabledDeleteButtons).toHaveLength(2)
+    expect(getReactProps(disabledDeleteButtons[0])?.disabled).toBe(true)
+    expect(groupActionsByFirstMessageId.get('a1')?.isActionsDisabled).toBe(true)
+
+    // End streaming and delete u2
+    isStreamPending = false
+    act(() => {
+      streamSetChatMessages?.((prev) => prev.slice())
+    })
+
+    const deleteButtons = findAllNodes(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        n.attributes.get('aria-label') === 'Delete message',
+    )
+    expect(deleteButtons).toHaveLength(2)
+    expect(getReactProps(deleteButtons[1])?.disabled).toBe(false)
+
+    act(() => {
+      clickButton(deleteButtons[1])
+    })
+
+    const remainingDeleteButtons = findAllNodes(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        n.attributes.get('aria-label') === 'Delete message',
+    )
+    expect(remainingDeleteButtons).toHaveLength(1)
+    expect(container.textContent).toContain('First question')
+    expect(container.textContent).not.toContain('Second question')
+    expect(mockDeleteConversation).not.toHaveBeenCalled()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('deletes a full assistant and tool group and cancels an active apply in that group', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    let capturedSignal: AbortSignal | undefined
+    ;(applyChangesToFile as jest.Mock).mockImplementationOnce(
+      ({ signal }: { signal: AbortSignal }) => {
+        capturedSignal = signal
+        return new Promise(() => {
+          // Keep pending until aborted
+        })
+      },
+    )
+
+    const u1: ChatUserMessage = {
+      role: 'user',
+      id: 'u1',
+      content: makeSerializedTextState('Prompt 1'),
+      promptContent: 'Prompt 1',
+      mentionables: [],
+    }
+    const a1: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a1',
+      content: '<smtcmp_block filename="note.md">apply-target</smtcmp_block>',
+    }
+    const t1: ChatToolMessage = {
+      role: 'tool',
+      id: 't1',
+      toolCalls: [],
+    }
+    const a1b: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a1b',
+      content: 'Follow-up in same group',
+    }
+    const u2: ChatUserMessage = {
+      role: 'user',
+      id: 'u2',
+      content: makeSerializedTextState('Prompt 2'),
+      promptContent: 'Prompt 2',
+      mentionables: [],
+    }
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => [u1, a1, t1, a1b, u2])
+    })
+
+    // Start apply on a1
+    const applyHandler = applyHandlersByCode.get('apply-target')
+    expect(applyHandler).toBeDefined()
+    await act(async () => {
+      applyHandler?.('apply-target', 'note.md')
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(capturedSignal).toBeDefined()
+    expect(capturedSignal?.aborted).toBe(false)
+
+    // Delete the [a1, t1, a1b] assistant+tool group
+    const groupActions = groupActionsByFirstMessageId.get('a1')
+    expect(groupActions?.onDelete).toBeDefined()
+    act(() => {
+      groupActions?.onDelete?.()
+    })
+
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(container.textContent).not.toContain('Follow-up in same group')
+    expect(container.textContent).toContain('Prompt 1')
+    expect(container.textContent).toContain('Prompt 2')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('cleans up stored conversation and switches to a fresh ID when the last message is deleted', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const u1: ChatUserMessage = {
+      role: 'user',
+      id: 'u-only',
+      content: makeSerializedTextState('Only message'),
+      promptContent: 'Only message',
+      mentionables: [],
+    }
+    mockGetChatMessagesById.mockResolvedValue([u1])
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-to-empty')
+    })
+
+    const deleteButtons = findAllNodes(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        n.attributes.get('aria-label') === 'Delete message',
+    )
+    expect(deleteButtons).toHaveLength(1)
+
+    await act(async () => {
+      clickButton(deleteButtons[0])
+      await Promise.resolve()
+    })
+
+    expect(mockDeleteConversation).toHaveBeenCalledWith('conv-to-empty')
+    expect(container.textContent).not.toContain('Only message')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('branches from an assistant group into a new chat without mutating the original conversation', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const u1: ChatUserMessage = {
+      role: 'user',
+      id: 'u1',
+      content: makeSerializedTextState('Original topic'),
+      promptContent: 'Original topic',
+      mentionables: [],
+    }
+    const a1: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a1',
+      content: 'First reply',
+      requestStartId: 'u1',
+    }
+    const t1: ChatToolMessage = {
+      role: 'tool',
+      id: 't1',
+      toolCalls: [],
+    }
+    const a1b: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a1b',
+      content: 'Tool follow-up',
+      requestStartId: 'u1',
+    }
+    const u2: ChatUserMessage = {
+      role: 'user',
+      id: 'u2',
+      content: makeSerializedTextState('Drifted turn'),
+      promptContent: 'Drifted turn',
+      mentionables: [],
+    }
+    const a2: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a2',
+      content: 'Drifted reply',
+    }
+    const originalMessages: ChatMessage[] = [u1, a1, t1, a1b, u2, a2]
+    mockGetChatMessagesById.mockResolvedValue(originalMessages)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-original')
+    })
+    mockSaveConversation.mockClear()
+    mockFocusComposer.mockClear()
+
+    const groupActions = groupActionsByFirstMessageId.get('a1')
+    expect(groupActions?.onBranch).toBeDefined()
+    await act(async () => {
+      groupActions?.onBranch?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // First save persists the original conversation untouched
+    expect(mockSaveConversation).toHaveBeenNthCalledWith(
+      1,
+      'conv-original',
+      originalMessages,
+    )
+
+    // Second save persists the cloned prefix under a brand-new conversation ID
+    expect(mockSaveConversation).toHaveBeenCalledTimes(2)
+    const [branchedConvId, branchedMessages, saveOptions] =
+      mockSaveConversation.mock.calls[1]
+    expect(branchedConvId).not.toBe('conv-original')
+    expect(branchedMessages).toHaveLength(4)
+    expect(saveOptions).toEqual({ title: 'Original topic (branch)' })
+
+    // All message IDs are fresh and requestStartId is remapped to the cloned u1 ID
+    const originalIds = new Set(originalMessages.map((m) => m.id))
+    for (const msg of branchedMessages) {
+      expect(originalIds.has(msg.id)).toBe(false)
+    }
+    expect((branchedMessages[1] as ChatAssistantMessage).requestStartId).toBe(
+      branchedMessages[0].id,
+    )
+    expect((branchedMessages[3] as ChatAssistantMessage).requestStartId).toBe(
+      branchedMessages[0].id,
+    )
+
+    // Active view switched to branched messages and composer was focused
+    expect(container.textContent).toContain('Tool follow-up')
+    expect(container.textContent).not.toContain('Drifted turn')
+    expect(mockFocusComposer).toHaveBeenCalledTimes(1)
+
+    // Original messages array was never mutated
+    expect(originalMessages).toHaveLength(6)
+    expect(a1.requestStartId).toBe('u1')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('branches into a new chat when clicking Save in New Chat on an earlier user message edit', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const compileSpy = jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'Compiled edited message',
+        similaritySearchResults: undefined,
+      })
+
+    const u1: ChatUserMessage = {
+      role: 'user',
+      id: 'u1',
+      content: makeSerializedTextState('First turn'),
+      promptContent: 'First turn',
+      mentionables: [],
+    }
+    const a1: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a1',
+      content: 'First answer',
+    }
+    const u2: ChatUserMessage = {
+      role: 'user',
+      id: 'u2',
+      content: makeSerializedTextState('Second turn'),
+      promptContent: 'Second turn',
+      mentionables: [],
+    }
+    const a2: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a2',
+      content: 'Second answer',
+    }
+    const originalMessages: ChatMessage[] = [u1, a1, u2, a2]
+    mockGetChatMessagesById.mockResolvedValue(originalMessages)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-edit-source')
+    })
+    mockSaveConversation.mockClear()
+    mockFocusComposer.mockClear()
+
+    // Click Edit message on u2 (which has a2 after it, so hasLaterMessages is true)
+    const editButtons = findAllNodes(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        n.attributes.get('aria-label') === 'Edit message',
+    )
+    expect(editButtons).toHaveLength(2)
+    act(() => {
+      clickButton(editButtons[1])
+    })
+
+    const saveInNewChatButton = findAllNodes(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' && n.textContent.trim() === 'Save in New Chat',
+    )[0]
+    expect(saveInNewChatButton).toBeDefined()
+
+    await act(async () => {
+      clickButton(saveInNewChatButton)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Original conversation was saved intact
+    expect(mockSaveConversation).toHaveBeenNthCalledWith(
+      1,
+      'conv-edit-source',
+      originalMessages,
+    )
+
+    // New branched conversation was saved with cloned prefix [u1, a1] + edited u2
+    expect(mockSaveConversation).toHaveBeenCalledTimes(2)
+    const [branchedConvId, branchedMessages, saveOptions] =
+      mockSaveConversation.mock.calls[1]
+    expect(branchedConvId).not.toBe('conv-edit-source')
+    expect(branchedMessages).toHaveLength(3)
+    expect(saveOptions).toEqual({ title: 'First turn (branch)' })
+    expect(branchedMessages[0].id).not.toBe('u1')
+    expect(branchedMessages[1].id).not.toBe('a1')
+    expect(branchedMessages[2].id).not.toBe('u2')
+
+    // Submission ran on the new branched conversation ID
+    expect(mockMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: branchedConvId,
+      }),
+    )
+    expect(mockFocusComposer).toHaveBeenCalledTimes(1)
+
+    compileSpy.mockRestore()
     act(() => {
       root.unmount()
     })

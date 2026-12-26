@@ -1,3 +1,5 @@
+import { v4 as uuidv4 } from 'uuid'
+
 import {
   AssistantToolMessageGroup,
   ChatAssistantMessage,
@@ -84,4 +86,94 @@ export function getContextMessagesForMessage(
   return grouped
     .slice(0, groupIndex + 1)
     .flatMap((item): ChatMessage[] => (Array.isArray(item) ? item : [item]))
+}
+
+export function removeUserMessage(
+  messages: ChatMessage[],
+  messageId: string,
+): ChatMessage[] {
+  if (
+    !messages.some(
+      (message) => message.role === 'user' && message.id === messageId,
+    )
+  ) {
+    return messages
+  }
+  return messages.filter(
+    (message) => !(message.role === 'user' && message.id === messageId),
+  )
+}
+
+export function removeAssistantMessageGroup(
+  messages: ChatMessage[],
+  group: AssistantToolMessageGroup,
+): ChatMessage[] {
+  if (group.length === 0) return messages
+  const idsToRemove = new Set(group.map((message) => message.id))
+  if (!messages.some((message) => idsToRemove.has(message.id))) {
+    return messages
+  }
+  return messages.filter((message) => !idsToRemove.has(message.id))
+}
+
+export function cloneMessagesWithFreshIds(
+  messages: ChatMessage[],
+  createId: () => string = uuidv4,
+): ChatMessage[] {
+  const idMap = new Map<string, string>()
+  for (const message of messages) {
+    idMap.set(message.id, createId())
+  }
+
+  return messages.map((message): ChatMessage => {
+    const id = idMap.get(message.id) ?? createId()
+    switch (message.role) {
+      case 'user':
+        return {
+          ...message,
+          id,
+          mentionables: [...message.mentionables],
+          ...(message.similaritySearchResults
+            ? { similaritySearchResults: [...message.similaritySearchResults] }
+            : {}),
+        }
+      case 'assistant': {
+        const { requestStartId, ...rest } = message
+        const remappedRequestStartId = requestStartId
+          ? idMap.get(requestStartId)
+          : undefined
+        return {
+          ...rest,
+          id,
+          ...(remappedRequestStartId
+            ? { requestStartId: remappedRequestStartId }
+            : {}),
+          ...(message.annotations
+            ? { annotations: [...message.annotations] }
+            : {}),
+          ...(message.toolCallRequests
+            ? { toolCallRequests: [...message.toolCallRequests] }
+            : {}),
+        }
+      }
+      case 'tool':
+        return {
+          ...message,
+          id,
+          toolCalls: message.toolCalls.map((toolCall) => ({ ...toolCall })),
+        }
+    }
+  })
+}
+
+export function cloneConversationPrefixForMessage(
+  messages: ChatMessage[],
+  messageId: string,
+  createId: () => string = uuidv4,
+): ChatMessage[] {
+  if (!messages.some((message) => message.id === messageId)) {
+    return []
+  }
+  const prefix = getContextMessagesForMessage(messages, messageId)
+  return cloneMessagesWithFreshIds(prefix, createId)
 }

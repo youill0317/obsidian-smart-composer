@@ -1,5 +1,5 @@
 import * as Tooltip from '@radix-ui/react-tooltip'
-import { Check, CopyIcon, RotateCw } from 'lucide-react'
+import { Check, CopyIcon, GitBranch, RotateCw, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
 import { useApp } from '../../contexts/app-context'
@@ -164,14 +164,86 @@ function RegenerateButton({
   )
 }
 
+function BranchButton({
+  onBranch,
+  disabled,
+}: {
+  onBranch?: () => void
+  disabled?: boolean
+}) {
+  const isDisabled = Boolean(disabled) || !onBranch
+
+  return (
+    <Tooltip.Provider delayDuration={0}>
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <button
+            type="button"
+            onClick={isDisabled ? undefined : onBranch}
+            disabled={isDisabled}
+            className="clickable-icon"
+            aria-label="Continue in new chat"
+          >
+            <GitBranch size={12} />
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content className="smtcmp-tooltip-content">
+            Continue in new chat
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
+  )
+}
+
+function DeleteButton({
+  onDelete,
+  disabled,
+}: {
+  onDelete?: () => void
+  disabled?: boolean
+}) {
+  const isDisabled = Boolean(disabled) || !onDelete
+
+  return (
+    <Tooltip.Provider delayDuration={0}>
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <button
+            type="button"
+            onClick={isDisabled ? undefined : onDelete}
+            disabled={isDisabled}
+            className="clickable-icon"
+            aria-label="Delete message"
+          >
+            <Trash2 size={12} />
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content className="smtcmp-tooltip-content">
+            Delete message
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
+  )
+}
+
 export default function AssistantToolMessageGroupActions({
   messages,
   onRegenerate,
   isRegenerateDisabled,
+  onBranch,
+  onDelete,
+  isActionsDisabled,
 }: {
   messages: AssistantToolMessageGroup
   onRegenerate?: () => void
   isRegenerateDisabled?: boolean
+  onBranch?: () => void
+  onDelete?: () => void
+  isActionsDisabled?: boolean
 }) {
   return (
     <div className="smtcmp-assistant-message-actions">
@@ -180,7 +252,9 @@ export default function AssistantToolMessageGroupActions({
         onRegenerate={onRegenerate}
         disabled={isRegenerateDisabled}
       />
+      <BranchButton onBranch={onBranch} disabled={isActionsDisabled} />
       <CopyButton messages={messages} />
+      <DeleteButton onDelete={onDelete} disabled={isActionsDisabled} />
     </div>
   )
 }

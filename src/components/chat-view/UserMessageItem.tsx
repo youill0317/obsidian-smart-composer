@@ -1,7 +1,7 @@
 import * as Tooltip from '@radix-ui/react-tooltip'
 import clsx from 'clsx'
 import { LexicalEditor, SerializedEditorState } from 'lexical'
-import { Check, CopyIcon, Pencil } from 'lucide-react'
+import { Check, CopyIcon, Pencil, Trash2 } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useApp } from '../../contexts/app-context'
@@ -29,6 +29,7 @@ export type UserMessageItemProps = {
   message: ChatUserMessage
   isEditing: boolean
   hasLaterMessages: boolean
+  isActionsDisabled?: boolean
   onEditStart: (messageId: string) => void
   onEditCancel: () => void
   onEditSave: (
@@ -36,6 +37,12 @@ export type UserMessageItemProps = {
     content: SerializedEditorState,
     mentionables: Mentionable[],
   ) => void
+  onEditBranch?: (
+    messageId: string,
+    content: SerializedEditorState,
+    mentionables: Mentionable[],
+  ) => void
+  onDelete?: (messageId: string) => void
 }
 
 function getVisibleMentionables(mentionables: Mentionable[]): Mentionable[] {
@@ -47,9 +54,13 @@ function getVisibleMentionables(mentionables: Mentionable[]): Mentionable[] {
 function UserMessageReadOnlyBubble({
   message,
   onEditStart,
+  onDelete,
+  isDeleteDisabled,
 }: {
   message: ChatUserMessage
   onEditStart: () => void
+  onDelete?: () => void
+  isDeleteDisabled?: boolean
 }) {
   const app = useApp()
   const { displayedMentionableKey, handleMentionableClick } =
@@ -88,6 +99,8 @@ function UserMessageReadOnlyBubble({
       setCopied(false)
     }, 1500)
   }
+
+  const isDeleteButtonDisabled = Boolean(isDeleteDisabled) || !onDelete
 
   const actionButtons = (
     <div
@@ -128,6 +141,24 @@ function UserMessageReadOnlyBubble({
           <Tooltip.Portal>
             <Tooltip.Content className="smtcmp-tooltip-content">
               Edit message
+            </Tooltip.Content>
+          </Tooltip.Portal>
+        </Tooltip.Root>
+        <Tooltip.Root>
+          <Tooltip.Trigger asChild>
+            <button
+              type="button"
+              onClick={isDeleteButtonDisabled ? undefined : onDelete}
+              disabled={isDeleteButtonDisabled}
+              className="clickable-icon"
+              aria-label="Delete message"
+            >
+              <Trash2 size={12} />
+            </button>
+          </Tooltip.Trigger>
+          <Tooltip.Portal>
+            <Tooltip.Content className="smtcmp-tooltip-content">
+              Delete message
             </Tooltip.Content>
           </Tooltip.Portal>
         </Tooltip.Root>
@@ -201,13 +232,20 @@ function UserMessageReadOnlyBubble({
 function UserMessageInlineEditor({
   message,
   hasLaterMessages,
+  isBranchDisabled,
   onCancel,
   onSave,
+  onBranch,
 }: {
   message: ChatUserMessage
   hasLaterMessages: boolean
+  isBranchDisabled?: boolean
   onCancel: () => void
   onSave: (content: SerializedEditorState, mentionables: Mentionable[]) => void
+  onBranch?: (
+    content: SerializedEditorState,
+    mentionables: Mentionable[],
+  ) => void
 }) {
   const app = useApp()
   const editorRef = useRef<LexicalEditor | null>(null)
@@ -247,6 +285,14 @@ function UserMessageInlineEditor({
       editorRef.current?.getEditorState()?.toJSON() ?? draftContent
     if (!content || userMessageToPlainText(content).trim() === '') return
     onSave(content, draftMentionables)
+  }
+
+  const handleBranch = () => {
+    if (!onBranch || isBranchDisabled) return
+    const content =
+      editorRef.current?.getEditorState()?.toJSON() ?? draftContent
+    if (!content || userMessageToPlainText(content).trim() === '') return
+    onBranch(content, draftMentionables)
   }
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -323,6 +369,16 @@ function UserMessageInlineEditor({
         >
           Cancel
         </button>
+        {hasLaterMessages && onBranch && (
+          <button
+            type="button"
+            className="smtcmp-user-message-edit-branch"
+            onClick={handleBranch}
+            disabled={isSaveDisabled || Boolean(isBranchDisabled)}
+          >
+            Save in New Chat
+          </button>
+        )}
         <button
           type="button"
           className="mod-cta smtcmp-user-message-edit-save"
@@ -340,9 +396,12 @@ const UserMessageItem = memo(function UserMessageItem({
   message,
   isEditing,
   hasLaterMessages,
+  isActionsDisabled,
   onEditStart,
   onEditCancel,
   onEditSave,
+  onEditBranch,
+  onDelete,
 }: UserMessageItemProps) {
   const handleEditStart = useCallback(() => {
     onEditStart(message.id)
@@ -355,6 +414,17 @@ const UserMessageItem = memo(function UserMessageItem({
     [onEditSave, message.id],
   )
 
+  const handleEditBranch = useCallback(
+    (content: SerializedEditorState, mentionables: Mentionable[]) => {
+      onEditBranch?.(message.id, content, mentionables)
+    },
+    [onEditBranch, message.id],
+  )
+
+  const handleDelete = useCallback(() => {
+    onDelete?.(message.id)
+  }, [onDelete, message.id])
+
   return (
     <div className="smtcmp-chat-messages-user">
       {isEditing ? (
@@ -362,13 +432,17 @@ const UserMessageItem = memo(function UserMessageItem({
           key={message.id}
           message={message}
           hasLaterMessages={hasLaterMessages}
+          isBranchDisabled={isActionsDisabled}
           onCancel={onEditCancel}
           onSave={handleEditSave}
+          onBranch={onEditBranch ? handleEditBranch : undefined}
         />
       ) : (
         <UserMessageReadOnlyBubble
           message={message}
           onEditStart={handleEditStart}
+          onDelete={onDelete ? handleDelete : undefined}
+          isDeleteDisabled={isActionsDisabled}
         />
       )}
       {message.similaritySearchResults && (

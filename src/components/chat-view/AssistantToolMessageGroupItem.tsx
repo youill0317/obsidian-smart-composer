@@ -26,6 +26,9 @@ export type AssistantToolMessageGroupItemProps = {
   onToolCallUpdate: ToolCallUpdateHandler
   onRegenerate?: (group: AssistantToolMessageGroup) => void
   isRegenerateDisabled?: boolean
+  onBranch?: (group: AssistantToolMessageGroup) => void
+  onDelete?: (group: AssistantToolMessageGroup) => void
+  isActionsDisabled?: boolean
   // Set while this group is being generated
   streamStartedAt?: number
 }
@@ -48,6 +51,9 @@ function areAssistantToolMessageGroupItemPropsEqual(
     prev.onToolCallUpdate === next.onToolCallUpdate &&
     prev.onRegenerate === next.onRegenerate &&
     prev.isRegenerateDisabled === next.isRegenerateDisabled &&
+    prev.onBranch === next.onBranch &&
+    prev.onDelete === next.onDelete &&
+    prev.isActionsDisabled === next.isActionsDisabled &&
     prev.streamStartedAt === next.streamStartedAt
   )
 }
@@ -63,11 +69,22 @@ const AssistantToolMessageGroupItem = memo(
     onToolCallUpdate,
     onRegenerate,
     isRegenerateDisabled,
+    onBranch,
+    onDelete,
+    isActionsDisabled,
     streamStartedAt,
   }: AssistantToolMessageGroupItemProps) {
     const handleRegenerate = useMemo(
       () => (onRegenerate ? () => onRegenerate(messages) : undefined),
       [onRegenerate, messages],
+    )
+    const handleBranch = useMemo(
+      () => (onBranch ? () => onBranch(messages) : undefined),
+      [onBranch, messages],
+    )
+    const handleDelete = useMemo(
+      () => (onDelete ? () => onDelete(messages) : undefined),
+      [onDelete, messages],
     )
     // Reasoning and tool calls are gathered into work items; answer text
     // (with its annotations) stays outside and splits them.
@@ -211,6 +228,9 @@ const AssistantToolMessageGroupItem = memo(
             messages={messages}
             onRegenerate={handleRegenerate}
             isRegenerateDisabled={isRegenerateDisabled}
+            onBranch={handleBranch}
+            onDelete={handleDelete}
+            isActionsDisabled={isActionsDisabled}
           />
         )}
       </div>

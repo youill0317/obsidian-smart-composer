@@ -33,12 +33,20 @@ export type ExportConversationOptions = {
   includeThinking?: boolean
 }
 
+export type SaveConversationOptions = {
+  title?: string
+}
+
 type UseChatHistory = {
   createOrUpdateConversation: (
     id: string,
     messages: ChatMessage[],
   ) => Promise<void> | undefined
-  saveConversation: (id: string, messages: ChatMessage[]) => Promise<void>
+  saveConversation: (
+    id: string,
+    messages: ChatMessage[],
+    options?: SaveConversationOptions,
+  ) => Promise<void>
   deleteConversation: (id: string) => Promise<void>
   getChatMessagesById: (id: string) => Promise<ChatMessage[] | null>
   updateConversationTitle: (id: string, title: string) => Promise<void>
@@ -90,7 +98,11 @@ export function useChatHistory(): UseChatHistory {
   // Queues its write before the first await, so a load started after it reads
   // what it writes.
   const save = useCallback(
-    async (id: string, messages: ChatMessage[]): Promise<void> => {
+    async (
+      id: string,
+      messages: ChatMessage[],
+      options?: SaveConversationOptions,
+    ): Promise<void> => {
       const serialized = messages.map(serializeChatMessage)
       const pending = pendingSaves.current.get(id)
       const snapshot = snapshotRef.current
@@ -106,13 +118,15 @@ export function useChatHistory(): UseChatHistory {
       if (storedIdsRef.current.has(id)) {
         write = chatManager.updateChat(id, { messages: serialized })
       } else {
+        const customTitle = options?.title?.trim()
         const firstUserMessage = messages.find((v) => v.role === 'user')
         // Counted by code point, so a surrogate pair is never split.
-        const title = firstUserMessage?.content
+        const derivedTitle = firstUserMessage?.content
           ? Array.from(editorStateToPlainText(firstUserMessage.content))
               .slice(0, 50)
               .join('')
           : ''
+        const title = customTitle ? customTitle : derivedTitle
 
         write = chatManager.createChat({
           id,
@@ -152,20 +166,29 @@ export function useChatHistory(): UseChatHistory {
   )
 
   const saveConversation = useCallback(
-    (id: string, messages: ChatMessage[]): Promise<void> => {
+    (
+      id: string,
+      messages: ChatMessage[],
+      options?: SaveConversationOptions,
+    ): Promise<void> => {
       // The pending call has older messages of the same chat.
       createOrUpdateConversation.cancel()
-      return save(id, messages)
+      return save(id, messages, options)
     },
     [createOrUpdateConversation, save],
   )
 
   const deleteConversation = useCallback(
     async (id: string): Promise<void> => {
+      createOrUpdateConversation.cancel()
       await chatManager.deleteChat(id)
+      storedIdsRef.current.delete(id)
+      if (snapshotRef.current?.id === id) {
+        snapshotRef.current = null
+      }
       await fetchChatList()
     },
-    [chatManager, fetchChatList],
+    [chatManager, createOrUpdateConversation, fetchChatList],
   )
 
   const getChatMessagesById = useCallback(

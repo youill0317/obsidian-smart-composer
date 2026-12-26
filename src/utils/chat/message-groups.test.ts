@@ -8,8 +8,12 @@ import {
 
 import {
   areMessageGroupsEqual,
+  cloneConversationPrefixForMessage,
+  cloneMessagesWithFreshIds,
   getContextMessagesForMessage,
   groupAssistantAndToolMessages,
+  removeAssistantMessageGroup,
+  removeUserMessage,
 } from './message-groups'
 
 const makeUser = (id: string): ChatUserMessage => ({
@@ -112,5 +116,92 @@ describe('message-groups', () => {
     ])
     // Active final group
     expect(getContextMessagesForMessage(messages, 'a3')).toEqual(messages)
+  })
+
+  it('removes a single user message without mutating the original list', () => {
+    const u1 = makeUser('u1')
+    const a1 = makeAssistant('a1', 'reply 1')
+    const u2 = makeUser('u2')
+    const a2 = makeAssistant('a2', 'reply 2')
+    const messages: ChatMessage[] = [u1, a1, u2, a2]
+
+    const next = removeUserMessage(messages, 'u2')
+    expect(next).toEqual([u1, a1, a2])
+    expect(messages).toHaveLength(4)
+
+    // Non-existent or non-user ID returns the same reference
+    expect(removeUserMessage(messages, 'missing')).toBe(messages)
+    expect(removeUserMessage(messages, 'a1')).toBe(messages)
+  })
+
+  it('removes all assistant and tool messages belonging to a group', () => {
+    const u1 = makeUser('u1')
+    const a1 = makeAssistant('a1', 'first')
+    const t1 = makeTool('t1')
+    const a2 = makeAssistant('a2', 'second')
+    const u2 = makeUser('u2')
+    const a3 = makeAssistant('a3', 'third')
+    const messages: ChatMessage[] = [u1, a1, t1, a2, u2, a3]
+
+    const group: AssistantToolMessageGroup = [a1, t1, a2]
+    const next = removeAssistantMessageGroup(messages, group)
+    expect(next).toEqual([u1, u2, a3])
+    expect(messages).toHaveLength(6)
+
+    expect(removeAssistantMessageGroup(messages, [])).toBe(messages)
+    expect(
+      removeAssistantMessageGroup(messages, [makeAssistant('missing', 'x')]),
+    ).toBe(messages)
+  })
+
+  it('clones a conversation prefix with fresh IDs and remapped requestStartId links', () => {
+    const u1 = makeUser('u1')
+    const a1: ChatAssistantMessage = {
+      ...makeAssistant('a1', 'first'),
+      requestStartId: 'u1',
+    }
+    const t1 = makeTool('t1')
+    const a2: ChatAssistantMessage = {
+      ...makeAssistant('a2', 'second'),
+      requestStartId: 'deleted-id',
+    }
+    const u2 = makeUser('u2')
+    const a3 = makeAssistant('a3', 'third')
+    const messages: ChatMessage[] = [u1, a1, t1, a2, u2, a3]
+
+    let seq = 0
+    const nextId = () => `clone-${++seq}`
+
+    const cloned = cloneConversationPrefixForMessage(messages, 'a1', nextId)
+    expect(cloned).toHaveLength(4)
+    expect(cloned.map((m) => m.id)).toEqual([
+      'clone-1',
+      'clone-2',
+      'clone-3',
+      'clone-4',
+    ])
+    expect((cloned[1] as ChatAssistantMessage).requestStartId).toBe('clone-1')
+    // Dangling requestStartId pointing outside the cloned prefix is cleared
+    expect((cloned[3] as ChatAssistantMessage).requestStartId).toBeUndefined()
+
+    // Original messages remain untouched
+    expect(u1.id).toBe('u1')
+    expect(a1.requestStartId).toBe('u1')
+    expect(a2.requestStartId).toBe('deleted-id')
+
+    // Missing message ID returns empty array
+    expect(cloneConversationPrefixForMessage(messages, 'unknown')).toEqual([])
+  })
+
+  it('clones arbitrary slices with independent nested arrays', () => {
+    const u1 = makeUser('u1')
+    const t1 = makeTool('t1')
+    const cloned = cloneMessagesWithFreshIds([u1, t1], () => 'fresh-id')
+
+    expect(cloned[0]).not.toBe(u1)
+    expect((cloned[0] as ChatUserMessage).mentionables).not.toBe(
+      u1.mentionables,
+    )
+    expect((cloned[1] as ChatToolMessage).toolCalls).not.toBe(t1.toolCalls)
   })
 })

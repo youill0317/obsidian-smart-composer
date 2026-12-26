@@ -48,8 +48,12 @@ import {
   mergeCompiledMessages,
 } from '../../utils/chat/merge-response-messages'
 import {
+  cloneConversationPrefixForMessage,
+  cloneMessagesWithFreshIds,
   getContextMessagesForMessage,
   groupAssistantAndToolMessages,
+  removeAssistantMessageGroup,
+  removeUserMessage,
 } from '../../utils/chat/message-groups'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
 import { isToolCallFinished } from '../../utils/chat/tool-calls'
@@ -777,12 +781,61 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   const liveVoiceRef = useRef(liveVoice)
   liveVoiceRef.current = liveVoice
+  const chatListRef = useRef(chatList)
+  chatListRef.current = chatList
   const submitChatMutateRef = useRef(submitChatMutation.mutate)
   submitChatMutateRef.current = submitChatMutation.mutate
   const isSubmitPendingRef = useRef(submitChatMutation.isPending)
   isSubmitPendingRef.current = submitChatMutation.isPending
   const handleUserMessageSubmitRef = useRef(handleUserMessageSubmit)
   handleUserMessageSubmitRef.current = handleUserMessageSubmit
+
+  const getBranchTitle = useCallback(
+    (sourceMessages: ChatMessage[]): string | undefined => {
+      const currentChat = chatListRef.current.find(
+        (chat) => chat.id === currentConversationIdRef.current,
+      )
+      const currentTitle = currentChat?.title?.trim()
+      const baseTitle = currentTitle
+        ? currentTitle
+        : (() => {
+            const firstUserMessage = sourceMessages.find(
+              (message): message is ChatUserMessage => message.role === 'user',
+            )
+            return firstUserMessage?.content
+              ? Array.from(editorStateToPlainText(firstUserMessage.content))
+                  .slice(0, 50)
+                  .join('')
+                  .trim()
+              : ''
+          })()
+      if (!baseTitle) return undefined
+      return baseTitle.endsWith(' (branch)')
+        ? baseTitle
+        : `${baseTitle} (branch)`
+    },
+    [],
+  )
+
+  const resetEmptyConversation = useCallback(() => {
+    const emptyConversationId = currentConversationIdRef.current
+    cancelActiveApply()
+    endLiveVoice()
+    clearConversationDraft(
+      draftsByConversationIdRef.current,
+      emptyConversationId,
+    )
+    const newConversationId = uuidv4()
+    currentConversationIdRef.current = newConversationId
+    setCurrentConversationId(newConversationId)
+    setEditingMessageId(null)
+    setQueryProgress({ type: 'idle' })
+    setFailedSubmission(null)
+    setInlineError(null)
+    void deleteConversation(emptyConversationId).catch((error) => {
+      console.error('Failed to delete empty conversation', error)
+    })
+  }, [cancelActiveApply, deleteConversation, endLiveVoice])
 
   const handleUserMessageEditStart = useCallback((messageId: string) => {
     setEditingMessageId(messageId)
@@ -813,6 +866,197 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       bottomComposerRef.current?.focus()
     },
     [],
+  )
+
+  const handleDeleteUserMessage = useCallback(
+    (messageId: string) => {
+      if (isSubmitPendingRef.current || conversationLoadRef.current) return
+      const currentMessages = latestChatMessagesRef.current
+      const nextMessages = removeUserMessage(currentMessages, messageId)
+      if (nextMessages === currentMessages) return
+
+      setEditingMessageId((prev) => (prev === messageId ? null : prev))
+      updateChatMessages(() => nextMessages)
+      if (nextMessages.length === 0) {
+        resetEmptyConversation()
+      }
+    },
+    [resetEmptyConversation, updateChatMessages],
+  )
+
+  const handleDeleteAssistantGroup = useCallback(
+    (group: AssistantToolMessageGroup) => {
+      if (isSubmitPendingRef.current || conversationLoadRef.current) return
+      if (group.length === 0) return
+
+      const currentMessages = latestChatMessagesRef.current
+      const nextMessages = removeAssistantMessageGroup(currentMessages, group)
+      if (nextMessages === currentMessages) return
+
+      if (
+        activeApplyRef.current &&
+        group.some((message) =>
+          activeApplyRef.current?.blockId.startsWith(`${message.id}:`),
+        )
+      ) {
+        cancelActiveApply()
+      }
+
+      updateChatMessages(() => nextMessages)
+      if (nextMessages.length === 0) {
+        resetEmptyConversation()
+      }
+    },
+    [cancelActiveApply, resetEmptyConversation, updateChatMessages],
+  )
+
+  const handleBranchFromAssistantGroup = useCallback(
+    async (group: AssistantToolMessageGroup) => {
+      if (isSubmitPendingRef.current || conversationLoadRef.current) return
+      const firstGroupMessage = group[0]
+      if (!firstGroupMessage) return
+
+      const sourceMessages = latestChatMessagesRef.current
+      const clonedPrefix = cloneConversationPrefixForMessage(
+        sourceMessages,
+        firstGroupMessage.id,
+      )
+      if (clonedPrefix.length === 0) return
+
+      const load = {}
+      conversationLoadRef.current = load
+      try {
+        cancelActiveApply()
+        endLiveVoice()
+        abortActiveStreams()
+        await saveCurrentConversation()
+        if (conversationLoadRef.current !== load) return
+
+        saveConversationDraft(
+          draftsByConversationIdRef.current,
+          currentConversationIdRef.current,
+          latestInputMessageRef.current,
+        )
+
+        const newConversationId = uuidv4()
+        const branchTitle = getBranchTitle(sourceMessages)
+        await saveConversation(newConversationId, clonedPrefix, {
+          title: branchTitle,
+        })
+        if (conversationLoadRef.current !== load) return
+
+        currentConversationIdRef.current = newConversationId
+        setCurrentConversationId(newConversationId)
+        setEditingMessageId(null)
+        updateChatMessages(() => clonedPrefix)
+        updateInputMessage(getNewInputMessage(app))
+        setQueryProgress({ type: 'idle' })
+        setFailedSubmission(null)
+        setInlineError(null)
+        new Notice('Branched conversation into a new chat')
+        bottomComposerRef.current?.focus()
+      } catch (error) {
+        notifySaveError(error)
+      } finally {
+        if (conversationLoadRef.current === load) {
+          conversationLoadRef.current = null
+        }
+      }
+    },
+    [
+      abortActiveStreams,
+      app,
+      cancelActiveApply,
+      endLiveVoice,
+      getBranchTitle,
+      saveConversation,
+      saveCurrentConversation,
+      updateChatMessages,
+      updateInputMessage,
+    ],
+  )
+
+  const handleUserMessageEditBranch = useCallback(
+    async (
+      messageId: string,
+      content: SerializedEditorState,
+      mentionables: Mentionable[],
+    ) => {
+      if (editorStateToPlainText(content).trim() === '') return
+      if (isSubmitPendingRef.current || conversationLoadRef.current) return
+
+      const sourceMessages = latestChatMessagesRef.current
+      const messageIndex = sourceMessages.findIndex(
+        (message) => message.id === messageId,
+      )
+      if (messageIndex === -1) return
+
+      const clonedPrefix = cloneMessagesWithFreshIds(
+        sourceMessages.slice(0, messageIndex),
+      )
+
+      const load = {}
+      conversationLoadRef.current = load
+      try {
+        cancelActiveApply()
+        endLiveVoice()
+        abortActiveStreams()
+        await saveCurrentConversation()
+        if (conversationLoadRef.current !== load) return
+
+        saveConversationDraft(
+          draftsByConversationIdRef.current,
+          currentConversationIdRef.current,
+          latestInputMessageRef.current,
+        )
+
+        const newConversationId = uuidv4()
+        const branchTitle = getBranchTitle(sourceMessages)
+        const branchedUserMessage: ChatUserMessage = {
+          role: 'user',
+          content,
+          promptContent: null,
+          id: uuidv4(),
+          mentionables: [...mentionables],
+        }
+        await saveConversation(
+          newConversationId,
+          [...clonedPrefix, branchedUserMessage],
+          { title: branchTitle },
+        )
+        if (conversationLoadRef.current !== load) return
+
+        currentConversationIdRef.current = newConversationId
+        setCurrentConversationId(newConversationId)
+        setEditingMessageId(null)
+        updateChatMessages(() => clonedPrefix)
+        updateInputMessage(getNewInputMessage(app))
+        setQueryProgress({ type: 'idle' })
+        setFailedSubmission(null)
+        setInlineError(null)
+        conversationLoadRef.current = null
+
+        void handleUserMessageSubmitRef.current(branchedUserMessage, false)
+        bottomComposerRef.current?.focus()
+      } catch (error) {
+        notifySaveError(error)
+      } finally {
+        if (conversationLoadRef.current === load) {
+          conversationLoadRef.current = null
+        }
+      }
+    },
+    [
+      abortActiveStreams,
+      app,
+      cancelActiveApply,
+      endLiveVoice,
+      getBranchTitle,
+      saveConversation,
+      saveCurrentConversation,
+      updateChatMessages,
+      updateInputMessage,
+    ],
   )
 
   const handleRegenerate = useCallback((group: AssistantToolMessageGroup) => {
@@ -1114,9 +1358,12 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                   message={messageOrGroup}
                   isEditing={editingMessageId === messageOrGroup.id}
                   hasLaterMessages={index < groupedChatMessages.length - 1}
+                  isActionsDisabled={submitChatMutation.isPending}
                   onEditStart={handleUserMessageEditStart}
                   onEditCancel={handleUserMessageEditCancel}
                   onEditSave={handleUserMessageEditSave}
+                  onEditBranch={handleUserMessageEditBranch}
+                  onDelete={handleDeleteUserMessage}
                 />
               ) : (
                 <AssistantToolMessageGroupItem
@@ -1134,6 +1381,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                   isRegenerateDisabled={
                     submitChatMutation.isPending || !hasPrecedingUserMessage
                   }
+                  onBranch={handleBranchFromAssistantGroup}
+                  onDelete={handleDeleteAssistantGroup}
+                  isActionsDisabled={submitChatMutation.isPending}
                   streamStartedAt={
                     submitChatMutation.isPending &&
                     messageOrGroup.some(
