@@ -43,17 +43,47 @@ export function validateCustomModelBase({
   return null
 }
 
+export async function submitCustomModelForm({
+  id,
+  providerId,
+  getExistingModels,
+  getProviders,
+  onSubmit,
+  onValidationError,
+}: {
+  id: string
+  providerId: string
+  getExistingModels: () => readonly { id: string }[]
+  getProviders: () => readonly { id: string }[]
+  onSubmit: () => Promise<void> | void
+  onValidationError: (message: string) => void
+}): Promise<boolean> {
+  const validationError = validateCustomModelBase({
+    id,
+    providerId,
+    existingModels: getExistingModels(),
+    providers: getProviders(),
+  })
+  if (validationError) {
+    onValidationError(validationError)
+    return false
+  }
+
+  await onSubmit()
+  return true
+}
+
 type CustomModelFormModalProps = {
   id: string
   idPlaceholder: string
   onIdChange: (value: string) => void
   providerId: string
-  providers: readonly LLMProvider[]
+  getProviders: () => readonly LLMProvider[]
   providerCapability: ProviderCapability
   onProviderChange: (provider: LLMProvider) => void
   model: string
   onModelChange: (value: string) => void
-  existingModels: readonly { id: string }[]
+  getExistingModels: () => readonly { id: string }[]
   onSubmit: () => Promise<void> | void
   onClose: () => void
   children?: ReactNode
@@ -64,29 +94,27 @@ export function CustomModelFormModal({
   idPlaceholder,
   onIdChange,
   providerId,
-  providers,
+  getProviders,
   providerCapability,
   onProviderChange,
   model,
   onModelChange,
-  existingModels,
+  getExistingModels,
   onSubmit,
   onClose,
   children,
 }: CustomModelFormModalProps) {
   const handleSubmit = async () => {
-    const validationError = validateCustomModelBase({
+    await submitCustomModelForm({
       id,
       providerId,
-      existingModels,
-      providers,
+      getExistingModels,
+      getProviders,
+      onSubmit,
+      onValidationError: (message) => {
+        new Notice(message)
+      },
     })
-    if (validationError) {
-      new Notice(validationError)
-      return
-    }
-
-    await onSubmit()
   }
 
   return (
@@ -107,11 +135,11 @@ export function CustomModelFormModal({
         <ObsidianDropdown
           value={providerId}
           options={getProviderOptionsByCapability(
-            providers,
+            getProviders(),
             providerCapability,
           )}
           onChange={(value: string) => {
-            const provider = providers.find((p) => p.id === value)
+            const provider = getProviders().find((p) => p.id === value)
             if (!provider) {
               new Notice(`Provider with ID ${value} not found`)
               return

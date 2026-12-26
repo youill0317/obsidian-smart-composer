@@ -83,7 +83,7 @@ function AddChatModelModalComponent({
         setFormData((prev) => ({ ...prev, id: value }))
       }
       providerId={formData.providerId}
-      providers={plugin.settings.providers}
+      getProviders={() => plugin.settings.providers}
       providerCapability="supportChat"
       onProviderChange={(provider) =>
         // Cast required because we're changing the discriminant field
@@ -100,7 +100,7 @@ function AddChatModelModalComponent({
       onModelChange={(value: string) =>
         setFormData((prev) => ({ ...prev, model: value }))
       }
-      existingModels={plugin.settings.chatModels}
+      getExistingModels={() => plugin.settings.chatModels}
       onSubmit={handleSubmit}
       onClose={onClose}
     >

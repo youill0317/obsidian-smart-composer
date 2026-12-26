@@ -14,7 +14,10 @@ import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { ReactModal } from '../../common/ReactModal'
 import { ConfirmModal } from '../../modals/ConfirmModal'
 
-import { CustomModelFormModal } from './CustomModelFormModal'
+import {
+  CustomModelFormModal,
+  validateCustomModelBase,
+} from './CustomModelFormModal'
 
 type AddEmbeddingModelModalComponentProps = {
   plugin: SmartComposerPlugin
@@ -108,6 +111,16 @@ function AddEmbeddingModelModalComponent({
         )
       }
 
+      const saveTimeValidationError = validateCustomModelBase({
+        id: embeddingModel.id,
+        providerId: embeddingModel.providerId,
+        existingModels: plugin.settings.embeddingModels,
+        providers: plugin.settings.providers,
+      })
+      if (saveTimeValidationError) {
+        throw new Error(saveTimeValidationError)
+      }
+
       await plugin.setSettings((current) => ({
         ...current,
         embeddingModels: [...current.embeddingModels, embeddingModel],
@@ -129,7 +142,7 @@ function AddEmbeddingModelModalComponent({
         setFormData((prev) => ({ ...prev, id: value }))
       }
       providerId={formData.providerId}
-      providers={plugin.settings.providers}
+      getProviders={() => plugin.settings.providers}
       providerCapability="supportEmbedding"
       onProviderChange={(provider) =>
         setFormData((prev) => ({
@@ -142,7 +155,7 @@ function AddEmbeddingModelModalComponent({
       onModelChange={(value: string) =>
         setFormData((prev) => ({ ...prev, model: value }))
       }
-      existingModels={plugin.settings.embeddingModels}
+      getExistingModels={() => plugin.settings.embeddingModels}
       onSubmit={handleSubmit}
       onClose={onClose}
     >
