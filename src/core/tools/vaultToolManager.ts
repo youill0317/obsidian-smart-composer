@@ -185,7 +185,14 @@ export class VaultToolManager {
     private readonly getSettings: () => SmartComposerSettings,
   ) {}
 
+  isEnabled(): boolean {
+    return this.getSettings().chatOptions.enableVaultTools
+  }
+
   listAvailableTools(): McpTool[] {
+    if (!this.isEnabled()) {
+      return []
+    }
     return VAULT_TOOLS.map((tool) => ({
       ...tool,
       inputSchema: { ...tool.inputSchema },
@@ -202,6 +209,14 @@ export class VaultToolManager {
       return {
         status: Status.Error,
         error: `Unknown vault tool: ${params.name}`,
+      }
+    }
+
+    if (!this.isEnabled()) {
+      return {
+        status: Status.Error,
+        error:
+          'Built-in vault tools are disabled. Enable them in Chat settings to allow vault tool access.',
       }
     }
 

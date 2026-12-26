@@ -44,6 +44,7 @@ type FakeVaultFixture = {
   files: Map<string, { file: TFile; content: string }>
   folders: Set<string>
   setViewStateMock: jest.Mock
+  cachedReadMock: jest.Mock
   modifyMock: jest.Mock
   createMock: jest.Mock
   createFolderMock: jest.Mock
@@ -58,9 +59,11 @@ function createFixture(options?: {
   configDir?: string
   resolvedLinks?: Record<string, Record<string, number>>
   unresolvedLinks?: Record<string, Record<string, number>>
+  enableVaultTools?: boolean
 }): FakeVaultFixture {
   const settings = smartComposerSettingsSchema.parse({})
   settings.ragOptions.excludePatterns = options?.excludePatterns ?? []
+  settings.chatOptions.enableVaultTools = options?.enableVaultTools ?? true
 
   const files = new Map<string, { file: TFile; content: string }>()
   const folders = new Set<string>()
@@ -85,6 +88,11 @@ function createFixture(options?: {
   }
 
   const setViewStateMock = jest.fn().mockResolvedValue(undefined)
+  const cachedReadMock = jest.fn(async (file: TFile) => {
+    const entry = files.get(file.path)
+    if (!entry) throw new Error(`Missing file: ${file.path}`)
+    return entry.content
+  })
   const modifyMock = jest.fn().mockResolvedValue(undefined)
   const createMock = jest.fn(async (path: string, content: string) => {
     return registerFile(path, content, 2000)
@@ -118,11 +126,7 @@ function createFixture(options?: {
         }
         return null
       }),
-      cachedRead: jest.fn(async (file: TFile) => {
-        const entry = files.get(file.path)
-        if (!entry) throw new Error(`Missing file: ${file.path}`)
-        return entry.content
-      }),
+      cachedRead: cachedReadMock,
       modify: modifyMock,
       create: createMock,
       createFolder: createFolderMock,
@@ -147,6 +151,7 @@ function createFixture(options?: {
     files,
     folders,
     setViewStateMock,
+    cachedReadMock,
     modifyMock,
     createMock,
     createFolderMock,
@@ -159,8 +164,35 @@ function createFixture(options?: {
 }
 
 describe('VaultToolManager', () => {
-  it('lists all 6 built-in vault tools', () => {
-    const { manager } = createFixture()
+  it('defaults to disabled and advertises zero tools or blocks calls until opted in', async () => {
+    const defaultSettings = smartComposerSettingsSchema.parse({})
+    expect(defaultSettings.chatOptions.enableVaultTools).toBe(false)
+
+    const { manager, cachedReadMock } = createFixture({
+      enableVaultTools: false,
+      files: {
+        'Notes/Secret.md': { content: 'Top secret content' },
+      },
+    })
+
+    expect(manager.isEnabled()).toBe(false)
+    expect(manager.listAvailableTools()).toEqual([])
+
+    const res = await manager.callTool({
+      id: 'read-disabled',
+      name: 'vault_read_note',
+      args: JSON.stringify({ path: 'Notes/Secret.md' }),
+    })
+    expect(res.status).toBe(Status.Error)
+    if (res.status === Status.Error) {
+      expect(res.error).toContain('disabled')
+    }
+    expect(cachedReadMock).not.toHaveBeenCalled()
+  })
+
+  it('lists all 6 built-in vault tools when opted in', () => {
+    const { manager } = createFixture({ enableVaultTools: true })
+    expect(manager.isEnabled()).toBe(true)
     const names = manager.listAvailableTools().map((tool) => tool.name)
     expect(names).toEqual([
       'vault_list_files',

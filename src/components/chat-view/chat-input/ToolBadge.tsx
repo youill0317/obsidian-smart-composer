@@ -58,7 +58,13 @@ export default function ToolBadge() {
       cancelled = true
       unsubscribe?.()
     }
-  }, [toolManager, plugin, settings.cli, settings.mcp])
+  }, [
+    toolManager,
+    plugin,
+    settings.cli,
+    settings.mcp,
+    settings.chatOptions.enableVaultTools,
+  ])
 
   return (
     <ComposerBadge

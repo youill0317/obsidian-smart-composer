@@ -116,6 +116,7 @@ export const smartComposerSettingsSchema = z.object({
     .object({
       includeCurrentFileContent: z.boolean().catch(true),
       enableTools: z.boolean().catch(true),
+      enableVaultTools: z.boolean().catch(false),
       maxAutoIterations: z.number().catch(1),
       exportFolder: z.string().catch(''),
       includeThinkingInExport: z.boolean().catch(false),
@@ -123,6 +124,7 @@ export const smartComposerSettingsSchema = z.object({
     .catch({
       includeCurrentFileContent: true,
       enableTools: true,
+      enableVaultTools: false,
       maxAutoIterations: 1,
       exportFolder: '',
       includeThinkingInExport: false,

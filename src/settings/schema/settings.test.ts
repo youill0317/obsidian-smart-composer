@@ -17,6 +17,7 @@ it('upgrades unversioned settings without resetting the prompt or API key', () =
 
   expect(settings.version).toBe(SETTINGS_SCHEMA_VERSION)
   expect(settings.systemPrompt).toBe('Keep my prompt')
+  expect(settings.chatOptions.enableVaultTools).toBe(false)
   expect(settings.providers.find((p) => p.id === 'openai')?.apiKey).toBe(
     'user-key',
   )

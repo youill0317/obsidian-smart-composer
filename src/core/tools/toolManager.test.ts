@@ -10,7 +10,8 @@ import { McpManager } from '../mcp/mcpManager'
 import { ToolManager } from './toolManager'
 import { VaultToolManager } from './vaultToolManager'
 
-function createToolManagerMocks() {
+function createToolManagerMocks(options?: { vaultEnabled?: boolean }) {
+  const vaultEnabled = options?.vaultEnabled ?? true
   const vaultTools: McpTool[] = [
     ...VAULT_READ_ONLY_TOOL_NAMES,
     ...VAULT_WRITE_TOOL_NAMES,
@@ -43,7 +44,8 @@ function createToolManagerMocks() {
   })
   const vaultAbortToolCall = jest.fn(() => false)
   const vault = {
-    listAvailableTools: jest.fn(() => vaultTools),
+    isEnabled: jest.fn(() => vaultEnabled),
+    listAvailableTools: jest.fn(() => (vaultEnabled ? vaultTools : [])),
     callTool: vaultCallTool,
     abortToolCall: vaultAbortToolCall,
   } as unknown as VaultToolManager
@@ -65,8 +67,25 @@ function createToolManagerMocks() {
 }
 
 describe('ToolManager built-in vault tool routing', () => {
-  it('returns vault tools even when MCP initialization fails or is unavailable', async () => {
-    const { manager, getMcp } = createToolManagerMocks()
+  it('does not advertise vault tools and rejects vault prepareCall when disabled', async () => {
+    const { manager, getMcp } = createToolManagerMocks({ vaultEnabled: false })
+
+    const tools = await manager.listAvailableTools()
+    expect(tools).toEqual([])
+
+    const response = await manager.prepareCall(
+      { id: 'req-read', name: 'vault_read_note', arguments: '{}' },
+      'conv-1',
+    )
+    expect(response.status).toBe(Status.Error)
+    if (response.status === Status.Error) {
+      expect(response.error).toContain('disabled')
+    }
+    expect(getMcp).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns vault tools when enabled even when MCP initialization fails or is unavailable', async () => {
+    const { manager, getMcp } = createToolManagerMocks({ vaultEnabled: true })
     getMcp.mockRejectedValueOnce(new Error('MCP disabled on mobile'))
 
     const tools = await manager.listAvailableTools()
@@ -76,18 +95,13 @@ describe('ToolManager built-in vault tool routing', () => {
     ])
   })
 
-  it('auto-approves read-only vault tools and gates write vault tools on PendingApproval', async () => {
-    const { manager, getMcp } = createToolManagerMocks()
+  it('requires PendingApproval for both read-only and write vault tools', async () => {
+    const { manager, getMcp } = createToolManagerMocks({ vaultEnabled: true })
 
-    for (const toolName of VAULT_READ_ONLY_TOOL_NAMES) {
-      const response = await manager.prepareCall(
-        { id: `req-${toolName}`, name: toolName, arguments: '{}' },
-        'conv-1',
-      )
-      expect(response).toEqual({ status: Status.Running })
-    }
-
-    for (const toolName of VAULT_WRITE_TOOL_NAMES) {
+    for (const toolName of [
+      ...VAULT_READ_ONLY_TOOL_NAMES,
+      ...VAULT_WRITE_TOOL_NAMES,
+    ]) {
       const response = await manager.prepareCall(
         { id: `req-${toolName}`, name: toolName, arguments: '{}' },
         'conv-1',
@@ -106,7 +120,7 @@ describe('ToolManager built-in vault tool routing', () => {
       cliExecute,
       cliAbortToolCall,
       getMcp,
-    } = createToolManagerMocks()
+    } = createToolManagerMocks({ vaultEnabled: true })
 
     const result = await manager.callTool({
       name: 'vault_read_note',
@@ -129,15 +143,18 @@ describe('ToolManager built-in vault tool routing', () => {
     expect(cliAbortToolCall).not.toHaveBeenCalled()
   })
 
-  it('does not allow vault write tools to be auto-allowed for a conversation', async () => {
-    const { manager, getMcp } = createToolManagerMocks()
+  it('does not allow vault read or write tools to be auto-allowed for a conversation', async () => {
+    const { manager, getMcp } = createToolManagerMocks({ vaultEnabled: true })
+    await manager.allowToolForConversation('vault_read_note', 'conv-1')
     await manager.allowToolForConversation('vault_propose_edit', 'conv-1')
     expect(getMcp).not.toHaveBeenCalled()
 
-    const response = await manager.prepareCall(
-      { id: 'req-edit', name: 'vault_propose_edit', arguments: '{}' },
-      'conv-1',
-    )
-    expect(response).toEqual({ status: Status.PendingApproval })
+    for (const toolName of ['vault_read_note', 'vault_propose_edit']) {
+      const response = await manager.prepareCall(
+        { id: `req-${toolName}`, name: toolName, arguments: '{}' },
+        'conv-1',
+      )
+      expect(response).toEqual({ status: Status.PendingApproval })
+    }
   })
 })

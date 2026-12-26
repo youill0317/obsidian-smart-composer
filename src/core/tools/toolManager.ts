@@ -4,10 +4,7 @@ import {
   ToolCallRequest,
   ToolCallResponse,
 } from '../../types/tool-call.types'
-import {
-  isReadOnlyVaultTool,
-  isVaultToolName,
-} from '../../types/vault-tools.types'
+import { isVaultToolName } from '../../types/vault-tools.types'
 import { CliManager } from '../cli/cliManager'
 import { McpManager } from '../mcp/mcpManager'
 
@@ -39,10 +36,15 @@ export class ToolManager {
     conversationId: string,
   ): Promise<ToolCallResponse> {
     if (isVaultToolName(request.name)) {
+      if (!this.vault.isEnabled()) {
+        return {
+          status: Status.Error,
+          error:
+            'Built-in vault tools are disabled. Enable them in Chat settings to allow vault tool access.',
+        }
+      }
       return {
-        status: isReadOnlyVaultTool(request.name)
-          ? Status.Running
-          : Status.PendingApproval,
+        status: Status.PendingApproval,
       }
     }
     if (request.name === CLI_TOOL_NAME) {

@@ -100,7 +100,7 @@ export function ChatSection() {
 
       <ObsidianSetting
         name="Enable tools"
-        desc="Allow the AI to use MCP and CLI tools."
+        desc="Allow the AI to use enabled built-in vault, MCP, and CLI tools."
       >
         <ObsidianToggle
           value={settings.chatOptions.enableTools}
@@ -110,6 +110,24 @@ export function ChatSection() {
               chatOptions: {
                 ...current.chatOptions,
                 enableTools: value,
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
+        name="Enable built-in vault tools"
+        desc="Opt in to let the AI list, search, read, inspect links, and propose diff-reviewed edits to Markdown notes in your vault. Every tool call requires your approval before running, and excluded RAG paths are respected."
+      >
+        <ObsidianToggle
+          value={settings.chatOptions.enableVaultTools}
+          onChange={async (value) => {
+            await setSettings((current) => ({
+              ...current,
+              chatOptions: {
+                ...current.chatOptions,
+                enableVaultTools: value,
               },
             }))
           }}

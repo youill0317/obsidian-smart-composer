@@ -227,11 +227,7 @@ describe('ResponseGenerator built-in vault tool gating', () => {
 
     const prepareCall =
       options.prepareCall ??
-      jest.fn(async (req: { name: string }) =>
-        req.name === 'vault_read_note'
-          ? { status: 'running' }
-          : { status: 'pending_approval' },
-      )
+      jest.fn(async () => ({ status: 'pending_approval' }))
 
     const callTool =
       options.callTool ??
@@ -299,7 +295,7 @@ describe('ResponseGenerator built-in vault tool gating', () => {
     expect(requestArg.tools).toBeUndefined()
   })
 
-  it('auto-executes read-only vault tools and pauses on PendingApproval for write vault tools', async () => {
+  it('pauses on PendingApproval for vault read tools instead of auto-executing without approval', async () => {
     const { generator, streamResponse, callTool } = createToolTestSetup({
       enableTools: true,
       streamResponses: [
@@ -328,31 +324,6 @@ describe('ResponseGenerator built-in vault tool gating', () => {
             ],
           },
         ],
-        [
-          {
-            id: 'c2',
-            model: 'gpt-4o',
-            object: 'chat.completion.chunk',
-            choices: [
-              {
-                finish_reason: 'tool_calls',
-                delta: {
-                  tool_calls: [
-                    {
-                      index: 0,
-                      id: 'tc-edit',
-                      type: 'function',
-                      function: {
-                        name: 'vault_propose_edit',
-                        arguments: '{"path":"Notes/A.md","newContent":"New"}',
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-          },
-        ],
       ],
     })
 
@@ -363,16 +334,12 @@ describe('ResponseGenerator built-in vault tool gating', () => {
 
     await generator.run()
 
-    expect(streamResponse).toHaveBeenCalledTimes(2)
-    expect(callTool).toHaveBeenCalledTimes(1)
-    expect(callTool).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'vault_read_note' }),
-    )
+    expect(streamResponse).toHaveBeenCalledTimes(1)
+    expect(callTool).not.toHaveBeenCalled()
 
     const toolMessages = latestMessages.filter((m) => m.role === 'tool')
-    expect(toolMessages).toHaveLength(2)
-    expect(toolMessages[0].toolCalls[0].response.status).toBe('success')
-    expect(toolMessages[1].toolCalls[0].response.status).toBe(
+    expect(toolMessages).toHaveLength(1)
+    expect(toolMessages[0].toolCalls[0].response.status).toBe(
       'pending_approval',
     )
   })
