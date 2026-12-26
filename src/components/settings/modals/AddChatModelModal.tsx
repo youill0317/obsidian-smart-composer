@@ -88,20 +88,23 @@ export function validateChatModelInput({
   }
 
   const trimmedProviderId = formData.providerId.trim()
-  if (!trimmedProviderId) {
-    const hasChatProvider = providers.some(
-      (provider) => PROVIDER_TYPES_INFO[provider.type].supportChat,
-    )
-    return {
-      ok: false,
-      error: hasChatProvider
-        ? 'Provider is required.'
-        : 'No configured provider supports chat models.',
-    }
-  }
-
-  const provider = providers.find((p) => p.id === trimmedProviderId)
+  const provider =
+    providers.find((p) => p.id === formData.providerId) ??
+    (trimmedProviderId
+      ? providers.find((p) => p.id === trimmedProviderId)
+      : undefined)
   if (!provider) {
+    if (!trimmedProviderId) {
+      const hasChatProvider = providers.some(
+        (p) => PROVIDER_TYPES_INFO[p.type].supportChat,
+      )
+      return {
+        ok: false,
+        error: hasChatProvider
+          ? 'Provider is required.'
+          : 'No configured provider supports chat models.',
+      }
+    }
     return { ok: false, error: 'Selected provider does not exist.' }
   }
 

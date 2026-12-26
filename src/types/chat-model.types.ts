@@ -7,19 +7,16 @@ const baseChatModelSchema = z.object({
     .string({
       required_error: 'provider ID is required',
     })
-    .trim()
     .min(1, 'provider ID is required'),
   id: z
     .string({
       required_error: 'id is required',
     })
-    .trim()
     .min(1, 'id is required'),
   model: z
     .string({
       required_error: 'model is required',
     })
-    .trim()
     .min(1, 'model is required'),
   promptLevel: z
     .nativeEnum(PromptLevel)

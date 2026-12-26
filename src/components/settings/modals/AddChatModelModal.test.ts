@@ -164,27 +164,13 @@ describe('AddChatModelModal helpers', () => {
     })
   })
 
-  describe('chatModelSchema and error formatting', () => {
-    it('trims string fields and rejects whitespace-only values', () => {
-      const valid = chatModelSchema.safeParse({
-        providerType: 'openai',
-        providerId: ' openai ',
-        id: ' chat-1 ',
-        model: ' gpt-4o ',
-        promptLevel: PromptLevel.Default,
-      })
-      expect(valid.success).toBe(true)
-      if (valid.success) {
-        expect(valid.data.providerId).toBe('openai')
-        expect(valid.data.id).toBe('chat-1')
-        expect(valid.data.model).toBe('gpt-4o')
-      }
-
+  describe('formatChatModelValidationError', () => {
+    it('maps schema validation issues to plain field error messages', () => {
       const invalid = chatModelSchema.safeParse({
         providerType: 'openai',
         providerId: 'openai',
-        id: '   ',
-        model: '   ',
+        id: '',
+        model: '',
       })
       expect(invalid.success).toBe(false)
       if (!invalid.success) {

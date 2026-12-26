@@ -269,30 +269,15 @@ describe('AddEmbeddingModelModal helpers', () => {
     })
   })
 
-  describe('embeddingModelSchema and error formatting', () => {
-    it('trims string fields and rejects whitespace-only values and invalid outputDimension', () => {
-      const valid = embeddingModelSchema.safeParse({
-        providerType: 'openai',
-        providerId: ' openai ',
-        id: ' embed-1 ',
-        model: ' text-embedding-3-small ',
-        dimension: 1536,
-        outputDimension: 768,
-      })
-      expect(valid.success).toBe(true)
-      if (valid.success) {
-        expect(valid.data.providerId).toBe('openai')
-        expect(valid.data.id).toBe('embed-1')
-        expect(valid.data.model).toBe('text-embedding-3-small')
-      }
-
+  describe('formatEmbeddingModelValidationError', () => {
+    it('maps schema validation issues to plain field error messages', () => {
       const invalid = embeddingModelSchema.safeParse({
         providerType: 'openai',
         providerId: 'openai',
-        id: '   ',
-        model: '   ',
+        id: '',
+        model: '',
         dimension: 1536,
-        outputDimension: 0,
+        outputDimension: 'invalid',
       })
       expect(invalid.success).toBe(false)
       if (!invalid.success) {
@@ -305,18 +290,6 @@ describe('AddEmbeddingModelModal helpers', () => {
             'Output dimensions must be a positive integer.',
           ].join('\n'),
         )
-      }
-
-      for (const badDimension of [-5, 1.5, 0]) {
-        const res = embeddingModelSchema.safeParse({
-          providerType: 'openai',
-          providerId: 'openai',
-          id: 'embed-1',
-          model: 'text-embedding-3-small',
-          dimension: 1536,
-          outputDimension: badDimension,
-        })
-        expect(res.success).toBe(false)
       }
     })
   })

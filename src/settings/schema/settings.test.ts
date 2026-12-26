@@ -60,3 +60,76 @@ it('keeps selected custom models when upgrades introduce the same ids', () => {
     settings.embeddingModels.find((m) => m.id === settings.embeddingModelId),
   ).toMatchObject(embedding)
 })
+
+it('preserves previously saved embedding models with legacy outputDimension values', () => {
+  const legacyEmbedding = {
+    id: 'custom/legacy-embed',
+    providerId: 'openai',
+    providerType: 'openai',
+    model: 'text-embedding-3-small',
+    dimension: 1536,
+    outputDimension: 0,
+  }
+  const secondEmbedding = {
+    id: 'custom/valid-embed',
+    providerId: 'openai',
+    providerType: 'openai',
+    model: 'text-embedding-3-large',
+    dimension: 3072,
+  }
+
+  const settings = parseSmartComposerSettings({
+    version: SETTINGS_SCHEMA_VERSION,
+    embeddingModels: [legacyEmbedding, secondEmbedding],
+    embeddingModelId: secondEmbedding.id,
+  })
+
+  expect(settings.embeddingModels).toEqual([legacyEmbedding, secondEmbedding])
+  expect(
+    settings.embeddingModels.find((m) => m.id === settings.embeddingModelId),
+  ).toMatchObject(secondEmbedding)
+})
+
+it('preserves untrimmed ids on previously saved models so existing model references stay valid', () => {
+  const provider = {
+    id: ' custom-provider ',
+    type: 'openai-compatible',
+    baseUrl: 'https://gateway.example/v1',
+  }
+  const chat = {
+    id: ' custom-chat ',
+    providerId: provider.id,
+    providerType: provider.type,
+    model: ' my-chat-model ',
+  }
+  const embedding = {
+    id: ' custom-embed ',
+    providerId: provider.id,
+    providerType: provider.type,
+    model: ' my-embed-model ',
+    dimension: 768,
+  }
+
+  const settings = parseSmartComposerSettings({
+    version: SETTINGS_SCHEMA_VERSION,
+    providers: [provider],
+    chatModels: [chat],
+    chatModelId: chat.id,
+    applyModelId: chat.id,
+    embeddingModels: [embedding],
+    embeddingModelId: embedding.id,
+  })
+
+  expect(
+    settings.chatModels.find((m) => m.id === settings.chatModelId),
+  ).toMatchObject(chat)
+  expect(
+    settings.chatModels.find((m) => m.id === settings.applyModelId),
+  ).toMatchObject(chat)
+  expect(
+    settings.embeddingModels.find((m) => m.id === settings.embeddingModelId),
+  ).toMatchObject(embedding)
+  expect(
+    settings.providers.find((p) => p.id === settings.chatModels[0].providerId),
+  ).toMatchObject(provider)
+})

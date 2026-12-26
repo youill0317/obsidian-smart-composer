@@ -115,20 +115,23 @@ export function validateEmbeddingModelInput({
   }
 
   const trimmedProviderId = formData.providerId.trim()
-  if (!trimmedProviderId) {
-    const hasEmbeddingProvider = providers.some(
-      (provider) => PROVIDER_TYPES_INFO[provider.type].supportEmbedding,
-    )
-    return {
-      ok: false,
-      error: hasEmbeddingProvider
-        ? 'Provider is required.'
-        : 'No configured provider supports embeddings.',
-    }
-  }
-
-  const provider = providers.find((p) => p.id === trimmedProviderId)
+  const provider =
+    providers.find((p) => p.id === formData.providerId) ??
+    (trimmedProviderId
+      ? providers.find((p) => p.id === trimmedProviderId)
+      : undefined)
   if (!provider) {
+    if (!trimmedProviderId) {
+      const hasEmbeddingProvider = providers.some(
+        (p) => PROVIDER_TYPES_INFO[p.type].supportEmbedding,
+      )
+      return {
+        ok: false,
+        error: hasEmbeddingProvider
+          ? 'Provider is required.'
+          : 'No configured provider supports embeddings.',
+      }
+    }
     return { ok: false, error: 'Selected provider does not exist.' }
   }
 
