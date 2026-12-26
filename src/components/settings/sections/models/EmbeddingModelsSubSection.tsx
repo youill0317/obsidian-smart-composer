@@ -1,13 +1,13 @@
-import { Trash2 } from 'lucide-react'
 import { App, Notice } from 'obsidian'
 
 import { DEFAULT_EMBEDDING_MODELS } from '../../../../constants'
 import { useSettings } from '../../../../contexts/settings-context'
 import { getEmbeddingModelClient } from '../../../../core/rag/embedding'
 import SmartComposerPlugin from '../../../../main'
-import { ObsidianButton } from '../../../common/ObsidianButton'
 import { ConfirmModal } from '../../../modals/ConfirmModal'
 import { AddEmbeddingModelModal } from '../../modals/AddEmbeddingModelModal'
+
+import { ModelsSubSectionTable } from './ModelsSubSectionTable'
 
 type EmbeddingModelsSubSectionProps = {
   app: App
@@ -61,57 +61,15 @@ export function EmbeddingModelsSubSection({
   }
 
   return (
-    <div>
-      <div className="smtcmp-settings-sub-header">Embedding Models</div>
-      <div className="smtcmp-settings-desc-container">
-        <div className="smtcmp-settings-desc">
-          Models used for generating embeddings for RAG
-        </div>
-        <ObsidianButton
-          text="Add custom model"
-          onClick={() => new AddEmbeddingModelModal(app, plugin).open()}
-        />
-      </div>
-
-      <div className="smtcmp-settings-table-container">
-        <table className="smtcmp-settings-table">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Provider ID</th>
-              <th>Model</th>
-              <th>Dimension</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {settings.embeddingModels.map((embeddingModel) => (
-              <tr key={embeddingModel.id}>
-                <td>{embeddingModel.id}</td>
-                <td>{embeddingModel.providerId}</td>
-                <td>{embeddingModel.model}</td>
-                <td>{embeddingModel.dimension}</td>
-                <td>
-                  <div className="smtcmp-settings-actions">
-                    {!DEFAULT_EMBEDDING_MODELS.some(
-                      (v) => v.id === embeddingModel.id,
-                    ) && (
-                      <button
-                        onClick={() =>
-                          handleDeleteEmbeddingModel(embeddingModel.id)
-                        }
-                        className="clickable-icon"
-                      >
-                        <Trash2 />
-                      </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <ModelsSubSectionTable
+      title="Embedding Models"
+      description="Models used for generating embeddings for RAG"
+      onAddCustomModel={() => new AddEmbeddingModelModal(app, plugin).open()}
+      customColumnHeader="Dimension"
+      models={settings.embeddingModels}
+      defaultModels={DEFAULT_EMBEDDING_MODELS}
+      renderCustomCell={(embeddingModel) => embeddingModel.dimension}
+      onDeleteModel={handleDeleteEmbeddingModel}
+    />
   )
 }

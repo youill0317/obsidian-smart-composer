@@ -1,20 +1,20 @@
 import { App, Notice } from 'obsidian'
 import { useState } from 'react'
 
-import { DEFAULT_PROVIDERS, PROVIDER_TYPES_INFO } from '../../../constants'
+import { DEFAULT_PROVIDERS } from '../../../constants'
 import { MANUAL_CONTEXT_WINDOW_PROVIDERS } from '../../../core/llm/modelCompatibility'
 import SmartComposerPlugin from '../../../main'
 import { ChatModel, chatModelSchema } from '../../../types/chat-model.types'
 import { PromptLevel } from '../../../types/prompt-level.types'
-import { ObsidianButton } from '../../common/ObsidianButton'
 import { ObsidianDropdown } from '../../common/ObsidianDropdown'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
-import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { ReactModal } from '../../common/ReactModal'
 import {
   ContextWindowSetting,
   parseContextWindow,
 } from '../sections/models/ContextWindowSetting'
+
+import { CustomModelFormModal } from './CustomModelFormModal'
 
 type AddChatModelModalComponentProps = {
   plugin: SmartComposerPlugin
@@ -51,20 +51,6 @@ function AddChatModelModalComponent({
   )
 
   const handleSubmit = async () => {
-    if (plugin.settings.chatModels.some((p) => p.id === formData.id)) {
-      new Notice('Model with this ID already exists. Try a different ID.')
-      return
-    }
-
-    if (
-      !plugin.settings.providers.some(
-        (provider) => provider.id === formData.providerId,
-      )
-    ) {
-      new Notice('Provider with this ID does not exist')
-      return
-    }
-
     const parsedContextWindow = parseContextWindow(contextWindow)
     if (entersContextWindow && !parsedContextWindow) {
       new Notice('Context window must be a positive integer')
@@ -90,62 +76,34 @@ function AddChatModelModalComponent({
   }
 
   return (
-    <>
-      <ObsidianSetting
-        name="ID"
-        desc="Choose an ID to identify this model in your settings. This is just for your reference."
-        required
-      >
-        <ObsidianTextInput
-          value={formData.id}
-          placeholder="my-custom-model"
-          onChange={(value: string) =>
-            setFormData((prev) => ({ ...prev, id: value }))
-          }
-        />
-      </ObsidianSetting>
-
-      <ObsidianSetting name="Provider ID" required>
-        <ObsidianDropdown
-          value={formData.providerId}
-          options={Object.fromEntries(
-            plugin.settings.providers
-              .filter(
-                (provider) => PROVIDER_TYPES_INFO[provider.type].supportChat,
-              )
-              .map((provider) => [provider.id, provider.id]),
-          )}
-          onChange={(value: string) => {
-            const provider = plugin.settings.providers.find(
-              (p) => p.id === value,
-            )
-            if (!provider) {
-              new Notice(`Provider with ID ${value} not found`)
-              return
-            }
-            // Cast required because we're changing the discriminant field
-            setFormData(
-              (prev) =>
-                ({
-                  ...prev,
-                  providerId: value,
-                  providerType: provider.type,
-                }) as ChatModel,
-            )
-          }}
-        />
-      </ObsidianSetting>
-
-      <ObsidianSetting name="Model Name" required>
-        <ObsidianTextInput
-          value={formData.model}
-          placeholder="Enter the model name"
-          onChange={(value: string) =>
-            setFormData((prev) => ({ ...prev, model: value }))
-          }
-        />
-      </ObsidianSetting>
-
+    <CustomModelFormModal
+      id={formData.id}
+      idPlaceholder="my-custom-model"
+      onIdChange={(value: string) =>
+        setFormData((prev) => ({ ...prev, id: value }))
+      }
+      providerId={formData.providerId}
+      providers={plugin.settings.providers}
+      providerCapability="supportChat"
+      onProviderChange={(provider) =>
+        // Cast required because we're changing the discriminant field
+        setFormData(
+          (prev) =>
+            ({
+              ...prev,
+              providerId: provider.id,
+              providerType: provider.type,
+            }) as ChatModel,
+        )
+      }
+      model={formData.model}
+      onModelChange={(value: string) =>
+        setFormData((prev) => ({ ...prev, model: value }))
+      }
+      existingModels={plugin.settings.chatModels}
+      onSubmit={handleSubmit}
+      onClose={onClose}
+    >
       {entersContextWindow && (
         <ContextWindowSetting
           value={contextWindow}
@@ -173,11 +131,6 @@ function AddChatModelModalComponent({
           }
         />
       </ObsidianSetting>
-
-      <ObsidianSetting>
-        <ObsidianButton text="Add" onClick={handleSubmit} cta />
-        <ObsidianButton text="Cancel" onClick={onClose} />
-      </ObsidianSetting>
-    </>
+    </CustomModelFormModal>
   )
 }

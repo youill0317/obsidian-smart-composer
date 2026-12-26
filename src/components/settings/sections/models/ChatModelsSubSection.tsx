@@ -1,6 +1,5 @@
-import { Settings, Trash2 } from 'lucide-react'
+import { Settings } from 'lucide-react'
 import { App, Notice } from 'obsidian'
-import { ObsidianButton } from 'src/components/common/ObsidianButton'
 import { ObsidianToggle } from 'src/components/common/ObsidianToggle'
 
 import { DEFAULT_CHAT_MODELS } from '../../../../constants'
@@ -13,6 +12,7 @@ import {
   ChatModelSettingsModal,
   hasChatModelSettings,
 } from './ChatModelSettings'
+import { ModelsSubSectionTable } from './ModelsSubSectionTable'
 
 type ChatModelsSubSectionProps = {
   app: App
@@ -72,83 +72,41 @@ export function ChatModelsSubSection({
   }
 
   return (
-    <div>
-      <div className="smtcmp-settings-sub-header">Chat Models</div>
-      <div className="smtcmp-settings-desc-container">
-        <div className="smtcmp-settings-desc">
-          Models used for chat and apply
-        </div>
-        <ObsidianButton
-          text="Add custom model"
-          onClick={() => new AddChatModelModal(app, plugin).open()}
+    <ModelsSubSectionTable
+      title="Chat Models"
+      description="Models used for chat and apply"
+      onAddCustomModel={() => new AddChatModelModal(app, plugin).open()}
+      colgroup={
+        <colgroup>
+          <col />
+          <col />
+          <col />
+          <col width={60} />
+          <col width={60} />
+        </colgroup>
+      }
+      customColumnHeader="Enable"
+      models={settings.chatModels}
+      defaultModels={DEFAULT_CHAT_MODELS}
+      renderCustomCell={(chatModel) => (
+        <ObsidianToggle
+          value={isEnabled(chatModel.enable)}
+          onChange={(value) => handleToggleEnableChatModel(chatModel.id, value)}
         />
-      </div>
-
-      <div className="smtcmp-settings-table-container">
-        <table className="smtcmp-settings-table">
-          <colgroup>
-            <col />
-            <col />
-            <col />
-            <col width={60} />
-            <col width={60} />
-          </colgroup>
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Provider ID</th>
-              <th>Model</th>
-              <th>Enable</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {settings.chatModels.map((chatModel) => (
-              <tr key={chatModel.id}>
-                <td>{chatModel.id}</td>
-                <td>{chatModel.providerId}</td>
-                <td>{chatModel.model}</td>
-                <td>
-                  <ObsidianToggle
-                    value={isEnabled(chatModel.enable)}
-                    onChange={(value) =>
-                      handleToggleEnableChatModel(chatModel.id, value)
-                    }
-                  />
-                </td>
-                <td>
-                  <div className="smtcmp-settings-actions">
-                    {hasChatModelSettings(chatModel) && (
-                      <button
-                        onClick={() => {
-                          new ChatModelSettingsModal(
-                            chatModel,
-                            app,
-                            plugin,
-                          ).open()
-                        }}
-                        className="clickable-icon"
-                      >
-                        <Settings />
-                      </button>
-                    )}
-                    {!DEFAULT_CHAT_MODELS.some(
-                      (v) => v.id === chatModel.id,
-                    ) && (
-                      <button
-                        onClick={() => handleDeleteChatModel(chatModel.id)}
-                        className="clickable-icon"
-                      >
-                        <Trash2 />
-                      </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
+      )}
+      renderExtraActions={(chatModel) =>
+        hasChatModelSettings(chatModel) && (
+          <button
+            onClick={() => {
+              new ChatModelSettingsModal(chatModel, app, plugin).open()
+            }}
+            className="clickable-icon"
+          >
+            <Settings />
+          </button>
+        )
+      }
+      onDeleteModel={handleDeleteChatModel}
+    />
   )
 }

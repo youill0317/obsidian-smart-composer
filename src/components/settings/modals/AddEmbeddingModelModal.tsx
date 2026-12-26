@@ -1,7 +1,7 @@
 import { App, Notice } from 'obsidian'
 import { useState } from 'react'
 
-import { DEFAULT_PROVIDERS, PROVIDER_TYPES_INFO } from '../../../constants'
+import { DEFAULT_PROVIDERS } from '../../../constants'
 import { getProviderClient } from '../../../core/llm/manager'
 import { supportedDimensionsForIndex } from '../../../database/schema'
 import SmartComposerPlugin from '../../../main'
@@ -9,12 +9,12 @@ import {
   EmbeddingModel,
   embeddingModelSchema,
 } from '../../../types/embedding-model.types'
-import { ObsidianButton } from '../../common/ObsidianButton'
-import { ObsidianDropdown } from '../../common/ObsidianDropdown'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { ReactModal } from '../../common/ReactModal'
 import { ConfirmModal } from '../../modals/ConfirmModal'
+
+import { CustomModelFormModal } from './CustomModelFormModal'
 
 type AddEmbeddingModelModalComponentProps = {
   plugin: SmartComposerPlugin
@@ -49,20 +49,6 @@ function AddEmbeddingModelModalComponent({
 
   const handleSubmit = async () => {
     try {
-      if (plugin.settings.embeddingModels.some((p) => p.id === formData.id)) {
-        throw new Error(
-          'Model with this ID already exists. Try a different ID.',
-        )
-      }
-
-      if (
-        !plugin.settings.providers.some(
-          (provider) => provider.id === formData.providerId,
-        )
-      ) {
-        throw new Error('Provider with this ID does not exist')
-      }
-
       const providerClient = getProviderClient({
         settings: plugin.settings,
         providerId: formData.providerId,
@@ -136,59 +122,30 @@ function AddEmbeddingModelModalComponent({
   }
 
   return (
-    <>
-      <ObsidianSetting
-        name="ID"
-        desc="Choose an ID to identify this model in your settings. This is just for your reference."
-        required
-      >
-        <ObsidianTextInput
-          value={formData.id}
-          placeholder="my-custom-embedding-model"
-          onChange={(value: string) =>
-            setFormData((prev) => ({ ...prev, id: value }))
-          }
-        />
-      </ObsidianSetting>
-
-      <ObsidianSetting name="Provider ID" required>
-        <ObsidianDropdown
-          value={formData.providerId}
-          options={Object.fromEntries(
-            plugin.settings.providers
-              .filter(
-                (provider) =>
-                  PROVIDER_TYPES_INFO[provider.type].supportEmbedding,
-              )
-              .map((provider) => [provider.id, provider.id]),
-          )}
-          onChange={(value: string) => {
-            const provider = plugin.settings.providers.find(
-              (p) => p.id === value,
-            )
-            if (!provider) {
-              new Notice(`Provider with ID ${value} not found`)
-              return
-            }
-            setFormData((prev) => ({
-              ...prev,
-              providerId: value,
-              providerType: provider.type,
-            }))
-          }}
-        />
-      </ObsidianSetting>
-
-      <ObsidianSetting name="Model Name" required>
-        <ObsidianTextInput
-          value={formData.model}
-          placeholder="Enter the model name"
-          onChange={(value: string) =>
-            setFormData((prev) => ({ ...prev, model: value }))
-          }
-        />
-      </ObsidianSetting>
-
+    <CustomModelFormModal
+      id={formData.id}
+      idPlaceholder="my-custom-embedding-model"
+      onIdChange={(value: string) =>
+        setFormData((prev) => ({ ...prev, id: value }))
+      }
+      providerId={formData.providerId}
+      providers={plugin.settings.providers}
+      providerCapability="supportEmbedding"
+      onProviderChange={(provider) =>
+        setFormData((prev) => ({
+          ...prev,
+          providerId: provider.id,
+          providerType: provider.type,
+        }))
+      }
+      model={formData.model}
+      onModelChange={(value: string) =>
+        setFormData((prev) => ({ ...prev, model: value }))
+      }
+      existingModels={plugin.settings.embeddingModels}
+      onSubmit={handleSubmit}
+      onClose={onClose}
+    >
       <ObsidianSetting
         name="Output Dimensions"
         desc="Optional. Request a specific output dimension from models that support Matryoshka Representation Learning (MRL), such as OpenAI's text-embedding-3-* or Google's gemini-embedding-001. Leave empty to use the model's default dimension."
@@ -206,11 +163,6 @@ function AddEmbeddingModelModalComponent({
           }}
         />
       </ObsidianSetting>
-
-      <ObsidianSetting>
-        <ObsidianButton text="Add" onClick={handleSubmit} cta />
-        <ObsidianButton text="Cancel" onClick={onClose} />
-      </ObsidianSetting>
-    </>
+    </CustomModelFormModal>
   )
 }
