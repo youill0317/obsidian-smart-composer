@@ -1289,10 +1289,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           updateInputMessage(getNewInputMessage(app))
         }}
         mentionables={inputMessage.mentionables}
-        setMentionables={(mentionables) => {
+        setMentionables={(mentionablesOrUpdater) => {
           updateInputMessage((prevInputMessage) => ({
             ...prevInputMessage,
-            mentionables,
+            mentionables:
+              typeof mentionablesOrUpdater === 'function'
+                ? mentionablesOrUpdater(prevInputMessage.mentionables)
+                : mentionablesOrUpdater,
           }))
         }}
         autoFocus
