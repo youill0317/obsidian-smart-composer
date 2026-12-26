@@ -1,8 +1,19 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 
+import { useSettings } from '../../contexts/settings-context'
+import { useTools } from '../../contexts/tools-context'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
 
-import { StatusIcon } from './ToolMessage'
+import ToolMessage, { StatusIcon } from './ToolMessage'
+
+jest.mock('clsx', () => {
+  const fn = (...args: unknown[]) => args.filter(Boolean).join(' ')
+  return {
+    __esModule: true,
+    default: fn,
+    clsx: fn,
+  }
+})
 
 jest.mock('../../contexts/settings-context', () => ({
   useSettings: jest.fn(),
@@ -47,5 +58,51 @@ describe('StatusIcon', () => {
       <StatusIcon status={ToolCallResponseStatus.PendingApproval} />,
     )
     expect(html).toBe('')
+  })
+})
+
+describe('ToolMessage built-in vault tool approval controls', () => {
+  it('renders plain Allow and Reject buttons without MCP auto-allow split menu for vault_propose_edit', () => {
+    ;(useSettings as jest.Mock).mockReturnValue({
+      settings: { mcp: { servers: [] } },
+      setSettings: jest.fn(),
+    })
+    ;(useTools as jest.Mock).mockReturnValue({
+      callTool: jest.fn(),
+      allowToolForConversation: jest.fn(),
+      abortToolCall: jest.fn(),
+    })
+
+    const html = renderToStaticMarkup(
+      <ToolMessage
+        message={{
+          role: 'tool',
+          id: 'tool-msg-1',
+          toolCalls: [
+            {
+              request: {
+                id: 'tc-1',
+                name: 'vault_propose_edit',
+                arguments: JSON.stringify({
+                  path: 'Notes/Test.md',
+                  newContent: '# Updated',
+                }),
+              },
+              response: {
+                status: ToolCallResponseStatus.PendingApproval,
+              },
+            },
+          ],
+        }}
+        conversationId="conv-1"
+        onToolCallUpdate={jest.fn()}
+      />,
+    )
+
+    expect(html).toContain('vault_propose_edit')
+    expect(html).toContain('>Allow</button>')
+    expect(html).toContain('>Reject</button>')
+    expect(html).not.toContain('Always allow this tool')
+    expect(html).not.toContain('Allow for this chat')
   })
 })

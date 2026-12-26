@@ -13,6 +13,7 @@ import {
   ToolCallResponse,
   ToolCallResponseStatus,
 } from '../../types/tool-call.types'
+import { isVaultToolName } from '../../types/vault-tools.types'
 import { getToolCallExecutionId } from '../../utils/chat/tool-calls'
 import { Disclosure } from '../common/Disclosure'
 import { SplitButton } from '../common/SplitButton'
@@ -225,7 +226,8 @@ function ToolCallItem({
         <div className="smtcmp-toolcall-footer">
           {response.status === ToolCallResponseStatus.PendingApproval && (
             <div className="smtcmp-toolcall-footer-actions">
-              {request.name === CLI_TOOL_NAME ? (
+              {request.name === CLI_TOOL_NAME ||
+              isVaultToolName(request.name) ? (
                 <button
                   onClick={() => {
                     void handleToolCall()

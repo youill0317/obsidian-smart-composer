@@ -22,6 +22,7 @@ import { OcrConverter, isPdf } from './core/ocr/ocrConverter'
 import { RAGEngine } from './core/rag/ragEngine'
 import { RAGErrorSummary, classifyRAGError } from './core/rag/ragErrors'
 import { ToolManager } from './core/tools/toolManager'
+import { VaultToolManager } from './core/tools/vaultToolManager'
 import { TranscriptionService } from './core/transcription/transcriptionService'
 import { VoiceNoteGenerator } from './core/transcription/voiceNoteGenerator'
 import { VoiceRecordingController } from './core/transcription/voiceRecordingController'
@@ -70,6 +71,7 @@ export default class SmartComposerPlugin extends Plugin {
     this.toolManager = new ToolManager(
       new CliManager(this.app, () => this.settings),
       () => this.getMcpManager(),
+      new VaultToolManager(this.app, () => this.settings),
     )
     this.ocrConverter = new OcrConverter(this.app, () => this.settings)
     this.voiceRecordingController = new VoiceRecordingController({
@@ -162,6 +164,7 @@ export default class SmartComposerPlugin extends Plugin {
     this.dbManager?.cleanup()
     this.dbManager = null
 
+    this.toolManager?.vault.cleanup()
     this.toolManager?.cli.cleanup()
 
     // McpManager cleanup
