@@ -92,6 +92,34 @@ describe('BaseLLMProvider.getEmbeddings default fallback', () => {
     expect(provider.maxInFlight).toBeLessThanOrEqual(4)
     expect(provider.maxInFlight).toBeGreaterThan(1)
   })
+
+  it('stops dispatching after the first rejection, waits for active workers to settle, and rethrows the first error', async () => {
+    const texts = ['t0', 't1', 't2', 't3', 't4', 't5', 't6', 't7']
+    const firstErr = new Error('first embedding failure')
+    const secondErr = new Error('second embedding failure')
+    let settledSiblings = 0
+
+    const provider = new StubSingleEmbeddingProvider(async (text) => {
+      if (text === 't0') {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        throw firstErr
+      }
+      if (text === 't1') {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        settledSiblings += 1
+        throw secondErr
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      settledSiblings += 1
+      return [1, 2]
+    })
+
+    await expect(provider.getEmbeddings('m', texts)).rejects.toThrow(firstErr)
+
+    expect(provider.calls).toEqual(['t0', 't1', 't2', 't3'])
+    expect(settledSiblings).toBe(3)
+    expect(provider.inFlight).toBe(0)
+  })
 })
 
 describe('OpenAIAuthenticatedProvider.getEmbeddings', () => {
@@ -195,7 +223,7 @@ describe('GeminiProvider.getEmbeddings', () => {
         embeddings: [{ values: [0.1, 0.2] }, { values: [0.3, 0.4] }],
       }),
     })
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new GeminiProvider({
       id: 'gemini',
@@ -241,7 +269,7 @@ describe('GeminiProvider.getEmbeddings', () => {
 
   it('handles empty input cleanly without making a request', async () => {
     const fetchMock = jest.fn()
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new GeminiProvider({
       id: 'gemini',
@@ -261,7 +289,7 @@ describe('GeminiProvider.getEmbeddings', () => {
       status: 429,
       text: async () =>
         JSON.stringify({ error: { message: 'Quota exceeded' } }),
-    }) as unknown as typeof fetch
+    })
 
     const provider = new GeminiProvider({
       id: 'gemini',
@@ -293,7 +321,7 @@ describe('VoyageProvider.getEmbeddings', () => {
         ],
       }),
     })
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new VoyageProvider({
       id: 'voyage',
@@ -327,7 +355,7 @@ describe('VoyageProvider.getEmbeddings', () => {
 
   it('handles empty input cleanly without calling fetch', async () => {
     const fetchMock = jest.fn()
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new VoyageProvider({
       id: 'voyage',
@@ -349,7 +377,7 @@ describe('VoyageProvider.getEmbeddings', () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: false,
       status: 429,
-    }) as unknown as typeof fetch
+    })
     await expect(
       provider.getEmbeddings('voyage-3', ['one']),
     ).rejects.toBeInstanceOf(LLMRateLimitExceededException)
@@ -357,7 +385,7 @@ describe('VoyageProvider.getEmbeddings', () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: false,
       status: 401,
-    }) as unknown as typeof fetch
+    })
     await expect(
       provider.getEmbeddings('voyage-3', ['one']),
     ).rejects.toBeInstanceOf(LLMAPIKeyInvalidException)

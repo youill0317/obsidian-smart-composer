@@ -1,8 +1,12 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import {
   $createTextNode,
+  $getSelection,
+  $isRangeSelection,
   $parseSerializedNode,
   COMMAND_PRIORITY_NORMAL,
+  LexicalEditor,
+  LexicalNode,
   TextNode,
 } from 'lexical'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -42,17 +46,45 @@ class TemplateTypeaheadOption extends MenuOption {
 
 const COMPACT_COMMAND_NAME = 'compact'
 
-function matchesCompactCommand(query: string | null): boolean {
+export function matchesCompactCommand(query: string | null): boolean {
   if (query === null) return false
   const normalized = query.trim().toLowerCase()
   return normalized === '' || COMPACT_COMMAND_NAME.startsWith(normalized)
 }
 
-export default function TemplatePlugin() {
+export function isTriggerAtStartOfEditor(
+  anchorNode: LexicalNode,
+  leadOffset: number,
+): boolean {
+  if (anchorNode.getTextContent().slice(0, leadOffset).trim() !== '') {
+    return false
+  }
+  let current: LexicalNode | null = anchorNode
+  while (current !== null) {
+    let sibling = current.getPreviousSibling()
+    while (sibling !== null) {
+      if (sibling.getTextContent().trim() !== '') {
+        return false
+      }
+      sibling = sibling.getPreviousSibling()
+    }
+    current = current.getParent()
+  }
+  return true
+}
+
+export type TemplatePluginProps = {
+  enableCompactCommand?: boolean
+}
+
+export default function TemplatePlugin({
+  enableCompactCommand = false,
+}: TemplatePluginProps) {
   const [editor] = useLexicalComposerContext()
   const templateManager = useTemplateManager()
 
   const [queryString, setQueryString] = useState<string | null>(null)
+  const [isTriggerAtStart, setIsTriggerAtStart] = useState(false)
   const [searchResults, setSearchResults] = useState<Template[]>([])
 
   useEffect(() => {
@@ -61,17 +93,20 @@ export default function TemplatePlugin() {
   }, [queryString, templateManager])
 
   const options = useMemo(() => {
-    const commandOptions = matchesCompactCommand(queryString)
-      ? [
-          new TemplateTypeaheadOption({
-            key: 'command:compact',
-            name: '/compact',
-            description: 'Summarize conversation',
-            kind: 'command',
-            commandText: '/compact ',
-          }),
-        ]
-      : []
+    const commandOptions =
+      enableCompactCommand &&
+      isTriggerAtStart &&
+      matchesCompactCommand(queryString)
+        ? [
+            new TemplateTypeaheadOption({
+              key: 'command:compact',
+              name: '/compact',
+              description: 'Summarize conversation',
+              kind: 'command',
+              commandText: '/compact ',
+            }),
+          ]
+        : []
 
     const templateOptions = searchResults.map(
       (result) =>
@@ -84,11 +119,28 @@ export default function TemplatePlugin() {
     )
 
     return [...commandOptions, ...templateOptions]
-  }, [queryString, searchResults])
+  }, [enableCompactCommand, isTriggerAtStart, queryString, searchResults])
 
-  const checkForTriggerMatch = useBasicTypeaheadTriggerMatch('/', {
+  const baseTriggerMatch = useBasicTypeaheadTriggerMatch('/', {
     minLength: 0,
   })
+
+  const checkForTriggerMatch = useCallback(
+    (text: string, activeEditor: LexicalEditor) => {
+      const match = baseTriggerMatch(text, activeEditor)
+      if (!match) {
+        setIsTriggerAtStart(false)
+        return null
+      }
+      const selection = $getSelection()
+      const atStart =
+        $isRangeSelection(selection) &&
+        isTriggerAtStartOfEditor(selection.anchor.getNode(), match.leadOffset)
+      setIsTriggerAtStart(atStart)
+      return match
+    },
+    [baseTriggerMatch],
+  )
 
   const onSelectOption = useCallback(
     (

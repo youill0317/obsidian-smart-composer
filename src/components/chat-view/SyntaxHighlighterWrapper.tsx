@@ -38,7 +38,7 @@ async function getObsidianPrism(): Promise<PrismLike | null> {
       .then(() => loadPrism() as Promise<unknown>)
       .then((loaded) => {
         if (loaded && typeof loaded === 'object') {
-          cachedPrism = loaded as PrismLike
+          cachedPrism = loaded
           return cachedPrism
         }
         prismLoadPromise = null

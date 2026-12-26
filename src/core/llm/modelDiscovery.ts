@@ -1,10 +1,10 @@
-import { RequestUrlParam, RequestUrlResponse, requestUrl } from 'obsidian'
-
-import { createRequestError } from '../../utils/request-url'
+import { requestJsonWithTimeout } from '../../utils/request-url'
 
 import { ProviderModelInfo } from './base'
 
-export const DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS = 5000
+export { requestJsonWithTimeout }
+
+const DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS = 5000
 
 export function buildAuthHeaders(apiKey?: string): Record<string, string> {
   const headers: Record<string, string> = {
@@ -21,49 +21,6 @@ export function toPositiveInteger(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value > 0
     ? value
     : undefined
-}
-
-export async function requestJsonWithTimeout<T>(
-  action: string,
-  params: Omit<RequestUrlParam, 'throw'>,
-  timeoutMs: number = DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const requestPromise = requestUrl({ ...params, throw: false })
-  // Prevent unhandled rejection if requestUrl rejects after timeout wins.
-  void requestPromise.catch(() => undefined)
-
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(
-        new Error(
-          `${action} timed out after ${Math.round(timeoutMs / 1000)} seconds.`,
-        ),
-      )
-    }, timeoutMs)
-  })
-
-  let response: RequestUrlResponse
-  try {
-    response = await Promise.race([requestPromise, timeoutPromise])
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer)
-    }
-  }
-
-  if (response.status < 200 || response.status >= 300) {
-    throw createRequestError(action, response)
-  }
-
-  try {
-    if (typeof response.text === 'string' && response.text.length > 0) {
-      return JSON.parse(response.text) as T
-    }
-    return response.json as T
-  } catch {
-    throw new Error(`${action} returned an invalid JSON response.`)
-  }
 }
 
 type OpenAIModelEntry = {

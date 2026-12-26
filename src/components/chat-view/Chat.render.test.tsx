@@ -1,11 +1,12 @@
 import { SerializedEditorState } from 'lexical'
-import { TFile } from 'obsidian'
+import { TFile, TFolder } from 'obsidian'
 import {
   Dispatch,
   ReactNode,
   Ref,
   SetStateAction,
   act,
+  createRef,
   forwardRef,
   memo,
 } from 'react'
@@ -29,7 +30,7 @@ import {
 } from '../../utils/chat/apply'
 import { readTFileContent } from '../../utils/obsidian'
 
-import Chat from './Chat'
+import Chat, { ChatRef } from './Chat'
 import { plainTextToEditorState } from './chat-input/utils/plain-text-to-editor-state'
 import { ToolCallUpdateHandler } from './ToolMessage'
 
@@ -213,6 +214,15 @@ let composerOnSubmit:
 let composerSetMentionables: Dispatch<SetStateAction<Mentionable[]>> | null =
   null
 let isStreamPending = false
+type CapturedErrorCardProps = {
+  kind: 'chat' | 'apply'
+  classified: { retryable: boolean; message: string }
+  onRetry?: () => void
+  isRetrying?: boolean
+}
+let lastErrorCardProps: CapturedErrorCardProps | null = null
+const getLastErrorCardProps = (): CapturedErrorCardProps | null =>
+  lastErrorCardProps
 let chatDropdownOnSelect: ((conversationId: string) => Promise<void>) | null =
   null
 const regenerateHandlersByFirstMessageId = new Map<string, () => void>()
@@ -425,7 +435,15 @@ jest.mock('./QueryProgress', () => ({
 
 jest.mock('./ChatErrorCard', () => ({
   __esModule: true,
-  default: () => null,
+  default: (props: {
+    kind: 'chat' | 'apply'
+    classified: { retryable: boolean; message: string }
+    onRetry?: () => void
+    isRetrying?: boolean
+  }) => {
+    lastErrorCardProps = props
+    return null
+  },
 }))
 
 jest.mock('./LiveVoicePanel', () => ({
@@ -1154,7 +1172,7 @@ describe('Chat memoization and callback stability', () => {
     })
   })
 
-  it('intercepts /compact submissions, persists anchor on success, and preserves draft on error', async () => {
+  it('clears composer immediately on /compact, shows Stop Compacting, prevents duplicates, supports retry with customInstructions, and discloses saved summaries', async () => {
     const doc = installDomShim()
     const container = doc.createElement('div')
     const root = createRoot(container as unknown as Element)
@@ -1175,6 +1193,7 @@ describe('Chat memoization and callback stability', () => {
     ]
 
     isStreamPending = false
+    lastErrorCardProps = null
     mockMutate.mockClear()
     mockGenerateResponse.mockReset()
 
@@ -1185,31 +1204,66 @@ describe('Chat memoization and callback stability', () => {
       streamSetChatMessages?.(() => history)
     })
 
-    // First test error: draft should remain intact and chat history unchanged
+    // 1. Submit /compact while pending: clears composer immediately, shows Stop Compacting,
+    // renders non-interactive progress divider, and ignores duplicate /compact submissions.
+    let rejectFirstCompaction: ((err: Error) => void) | null = null
+    mockGenerateResponse.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFirstCompaction = reject
+        }),
+    )
+
     const draftState = plainTextToEditorState('/compact focus on citations')
     act(() => {
       composerOnChange?.(draftState)
     })
-    mockGenerateResponse.mockRejectedValueOnce(new Error('Provider error'))
+
+    await act(async () => {
+      composerOnSubmit?.(draftState, false)
+      await Promise.resolve()
+    })
+
+    expect(mockMutate).not.toHaveBeenCalled()
+    expect(composerInitialState).toBeNull()
+    expect(container.textContent).toContain('Compacting conversation…')
+    expect(container.textContent).toContain('Stop Compacting')
+    expect(container.textContent).not.toContain('Stop Generation')
+    expect(
+      findNode(
+        container,
+        (n) =>
+          n.attributes.get('role') === 'separator' &&
+          n.attributes.get('aria-label') === 'Compacting conversation…',
+      ),
+    ).not.toBeNull()
+
+    // Duplicate /compact while running is ignored
+    await act(async () => {
+      composerOnSubmit?.(draftState, false)
+      await Promise.resolve()
+    })
+    expect(mockGenerateResponse).toHaveBeenCalledTimes(1)
+
+    // 2. Retryable failure sets retryCompaction metadata so ChatErrorCard renders Retry
     const consoleErrorSpy = jest
       .spyOn(console, 'error')
       .mockImplementation(() => {})
 
     await act(async () => {
-      composerOnSubmit?.(draftState, false)
+      rejectFirstCompaction?.(new Error('503 Service Unavailable'))
       await Promise.resolve()
       await Promise.resolve()
     })
 
     consoleErrorSpy.mockRestore()
-    expect(mockMutate).not.toHaveBeenCalled()
-    act(() => {
-      composerSetMentionables?.((prev) => [...prev])
-    })
-    expect(composerInitialState).toBe(draftState)
     expect(container.textContent).not.toContain('Conversation compacted')
+    const errorCardProps = getLastErrorCardProps()
+    expect(errorCardProps).not.toBeNull()
+    expect(errorCardProps?.onRetry).toBeDefined()
+    expect(errorCardProps?.isRetrying).toBe(false)
 
-    // Now test success: anchor is persisted and composer clears
+    // 3. Clicking Retry re-runs compaction with original customInstructions and persists summary
     mockGenerateResponse.mockResolvedValueOnce({
       id: 'compact-1',
       model: 'gpt-4o',
@@ -1223,14 +1277,44 @@ describe('Chat memoization and callback stability', () => {
     })
 
     await act(async () => {
-      composerOnSubmit?.(draftState, false)
+      errorCardProps?.onRetry?.()
       await Promise.resolve()
       await Promise.resolve()
     })
 
-    expect(mockMutate).not.toHaveBeenCalled()
-    expect(composerInitialState).toBeNull()
+    expect(mockGenerateResponse).toHaveBeenCalledTimes(2)
+    const secondRequest = mockGenerateResponse.mock.calls[1]?.[1] as {
+      messages: { content: string }[]
+    }
+    expect(
+      secondRequest.messages[secondRequest.messages.length - 1]?.content,
+    ).toContain('focus on citations')
     expect(container.textContent).toContain('Conversation compacted')
+    expect(container.textContent).not.toContain('Compacted citation summary')
+
+    // 4. Clicking the completed CompactionDivider expands customInstructions and summary
+    const dividerToggle = findNode(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        getClassName(n).includes('smtcmp-compaction-divider-toggle'),
+    )
+    expect(dividerToggle).not.toBeNull()
+    expect(dividerToggle?.attributes.get('aria-expanded')).toBe('false')
+
+    act(() => {
+      if (dividerToggle) triggerReactClick(dividerToggle)
+    })
+
+    expect(dividerToggle?.attributes.get('aria-expanded')).toBe('true')
+    expect(container.textContent).toContain('focus on citations')
+    expect(container.textContent).toContain('Compacted citation summary')
+
+    act(() => {
+      if (dividerToggle) triggerReactClick(dividerToggle)
+    })
+    expect(dividerToggle?.attributes.get('aria-expanded')).toBe('false')
+    expect(container.textContent).not.toContain('Compacted citation summary')
 
     act(() => {
       root.unmount()
@@ -1381,7 +1465,13 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
     expect(messagesEl).not.toBeNull()
     if (!messagesEl) return
 
-    // Initially hidden
+    // Initially hidden (wrapper unmounted when idle at the bottom)
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+      ),
+    ).toBeNull()
     expect(
       findNode(
         container,
@@ -1399,6 +1489,12 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
     expect(
       findNode(
         container,
+        (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+      ),
+    ).toBeNull()
+    expect(
+      findNode(
+        container,
         (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
       ),
     ).toBeNull()
@@ -1408,14 +1504,21 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
       dispatchScroll(messagesEl)
     })
 
-    const jumpBtn = findNode(
+    const floatingControls = findNode(
       container,
-      (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
     )
+    expect(floatingControls).not.toBeNull()
+    const jumpBtn = floatingControls
+      ? findNode(
+          floatingControls,
+          (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+        )
+      : null
     expect(jumpBtn).not.toBeNull()
     expect(jumpBtn?.attributes.get('aria-label')).toBe('Scroll to bottom')
 
-    // Clicking the button scrolls to maxScrollTop and hides the button
+    // Clicking the button scrolls to maxScrollTop and unmounts the wrapper
     act(() => {
       if (jumpBtn) triggerReactClick(jumpBtn)
     })
@@ -1424,6 +1527,106 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
     expect(
       findNode(
         container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+      ),
+    ).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('groups stop-generation and jump-to-bottom buttons inside .smtcmp-chat-floating-controls during streaming scroll-away', () => {
+    isStreamPending = true
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const messagesEl = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-messages',
+    )
+    expect(messagesEl).not.toBeNull()
+    if (!messagesEl) return
+
+    // Streaming at the bottom: wrapper mounts with only Stop Generation
+    const initialWrapper = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+    )
+    expect(initialWrapper).not.toBeNull()
+    if (!initialWrapper) return
+    expect(
+      findNode(
+        initialWrapper,
+        (n) => getClassName(n) === 'smtcmp-stop-gen-btn',
+      ),
+    ).not.toBeNull()
+    expect(
+      findNode(
+        initialWrapper,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    // Scroll away during streaming: both buttons mount inside the shared wrapper
+    messagesEl.clientHeight = 400
+    messagesEl.scrollHeight = 1200
+    messagesEl.scrollTop = 250
+    act(() => {
+      dispatchScroll(messagesEl)
+    })
+
+    const streamingWrapper = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+    )
+    expect(streamingWrapper).not.toBeNull()
+    if (!streamingWrapper) return
+
+    const stopBtn = findNode(
+      streamingWrapper,
+      (n) => getClassName(n) === 'smtcmp-stop-gen-btn',
+    )
+    const jumpBtn = findNode(
+      streamingWrapper,
+      (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+    )
+    expect(stopBtn).not.toBeNull()
+    expect(jumpBtn).not.toBeNull()
+    expect(jumpBtn?.attributes.get('aria-label')).toBe('Scroll to bottom')
+
+    // Clicking scroll-to-bottom returns to bottom and hides jumpBtn while keeping stopBtn in the wrapper
+    act(() => {
+      if (jumpBtn) triggerReactClick(jumpBtn)
+    })
+
+    expect(messagesEl.scrollTop).toBe(800)
+    const afterJumpWrapper = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+    )
+    expect(afterJumpWrapper).not.toBeNull()
+    if (!afterJumpWrapper) return
+    expect(
+      findNode(
+        afterJumpWrapper,
+        (n) => getClassName(n) === 'smtcmp-stop-gen-btn',
+      ),
+    ).not.toBeNull()
+    expect(
+      findNode(
+        afterJumpWrapper,
         (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
       ),
     ).toBeNull()
@@ -1598,6 +1801,65 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
         (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
       ),
     ).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('merges initialMentionables and deduplicates addMentionablesToChat calls', () => {
+    const container = document.createElement('div') as unknown as HTMLElement
+    const root = createRoot(container)
+    const chatRef = createRef<ChatRef>()
+
+    const noteA = Object.assign(Object.create(TFile.prototype) as TFile, {
+      path: 'Notes/A.md',
+      name: 'A.md',
+      extension: 'md',
+    })
+    const noteB = Object.assign(Object.create(TFile.prototype) as TFile, {
+      path: 'Notes/B.md',
+      name: 'B.md',
+      extension: 'md',
+    })
+    const folder = Object.assign(Object.create(TFolder.prototype) as TFolder, {
+      path: 'Projects',
+      name: 'Projects',
+      children: [],
+    })
+
+    act(() => {
+      root.render(
+        <Chat
+          ref={chatRef}
+          initialMentionables={[
+            { type: 'file', file: noteA },
+            { type: 'file', file: noteA },
+          ]}
+        />,
+      )
+    })
+
+    expect(composerMentionables).toEqual([
+      { type: 'current-file', file: null },
+      { type: 'file', file: noteA },
+    ])
+
+    act(() => {
+      chatRef.current?.addMentionablesToChat([
+        { type: 'file', file: noteA },
+        { type: 'folder', folder },
+        { type: 'file', file: noteB },
+        { type: 'folder', folder },
+      ])
+    })
+
+    expect(composerMentionables).toEqual([
+      { type: 'current-file', file: null },
+      { type: 'file', file: noteA },
+      { type: 'folder', folder },
+      { type: 'file', file: noteB },
+    ])
 
     act(() => {
       root.unmount()

@@ -80,9 +80,9 @@ export class CliManager {
       throw new Error('CLI requires a local vault.')
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const path = require('path') as typeof import('path')
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const fs = (require('fs') as typeof import('fs')).promises
     const vaultPath = this.app.vault.adapter.getBasePath()
     const cwd =
@@ -105,7 +105,7 @@ export class CliManager {
       }
     }
     // Resolve before approval, so the preview identifies the executable actually run.
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const which: (name: string) => Promise<string> = require('which')
     command = path.isAbsolute(command) ? command : await which(command)
     command = await fs.realpath(command)

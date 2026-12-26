@@ -243,7 +243,7 @@ describe('ResponseGenerator automatic client compaction', () => {
         providerId: 'ollama',
         providerType: 'ollama',
         model: 'llama3',
-      } as ChatModel,
+      },
       messages: buildLongHistory(),
       conversationId: 'conv-default-off',
       enableTools: false,
@@ -333,7 +333,7 @@ describe('ResponseGenerator automatic client compaction', () => {
         providerId: 'ollama',
         providerType: 'ollama',
         model: 'llama3',
-      } as ChatModel,
+      },
       messages: buildLongHistory(),
       conversationId: 'conv-auto',
       enableTools: false,
@@ -466,7 +466,9 @@ describe('ResponseGenerator automatic client compaction', () => {
             role: m.role === 'user' ? 'user' : 'assistant',
             content:
               m.role === 'user'
-                ? String(m.promptContent ?? '')
+                ? typeof m.promptContent === 'string'
+                  ? m.promptContent
+                  : ''
                 : m.role === 'assistant'
                   ? m.content
                   : '',
@@ -490,7 +492,7 @@ describe('ResponseGenerator automatic client compaction', () => {
         providerId: 'ollama',
         providerType: 'ollama',
         model: 'llama3',
-      } as ChatModel,
+      },
       messages: historyWithPriorCutoff,
       conversationId: 'conv-cutoff-respect',
       enableTools: false,
@@ -555,7 +557,7 @@ describe('ResponseGenerator automatic client compaction', () => {
         providerId: 'gemini',
         providerType: 'gemini',
         model: 'gemini-2.5-pro',
-      } as ChatModel,
+      },
       messages: buildLongHistory(),
       conversationId: 'conv-fallback',
       enableTools: false,
@@ -623,7 +625,7 @@ describe('ResponseGenerator automatic client compaction', () => {
         providerId: 'deepseek',
         providerType: 'deepseek',
         model: 'deepseek-chat',
-      } as ChatModel,
+      },
       messages: buildLongHistory(),
       conversationId: 'conv-abort',
       enableTools: false,

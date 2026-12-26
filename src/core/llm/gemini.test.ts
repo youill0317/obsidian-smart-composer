@@ -60,7 +60,7 @@ describe('GeminiProvider direct REST and SSE client', () => {
         },
       }),
     })
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new GeminiProvider({
       id: 'gemini-unit',
@@ -164,7 +164,7 @@ describe('GeminiProvider direct REST and SSE client', () => {
         ],
       }),
     })
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new GeminiProvider({
       id: 'gemini-unit',
@@ -362,7 +362,7 @@ describe('GeminiProvider direct REST and SSE client', () => {
       status: 200,
       body: sseBody,
     })
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new GeminiProvider({
       id: 'gemini-unit',
@@ -444,7 +444,7 @@ describe('GeminiProvider direct REST and SSE client', () => {
           })
         })
       })
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new GeminiProvider({
       id: 'gemini-unit',
@@ -494,7 +494,7 @@ describe('GeminiProvider direct REST and SSE client', () => {
         inputTokenLimit: 1_048_576,
       }),
     })
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new GeminiProvider({
       id: 'gemini-ctx-unit',
@@ -527,7 +527,7 @@ describe('GeminiProvider direct REST and SSE client', () => {
         embeddings: [{ values: [0.5, 0.6, 0.7] }],
       }),
     })
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new GeminiProvider({
       id: 'gemini-unit',
@@ -591,7 +591,7 @@ describe('GeminiProvider direct REST and SSE client', () => {
             details: [{ reason: 'API_KEY_INVALID' }],
           },
         }),
-    }) as unknown as typeof fetch
+    })
 
     await expect(
       provider.generateResponse(baseModel, {
@@ -605,7 +605,7 @@ describe('GeminiProvider direct REST and SSE client', () => {
       ok: false,
       status: 429,
       text: async () => '{"error":{"message":"Resource exhausted"}}',
-    }) as unknown as typeof fetch
+    })
 
     await expect(
       provider.getEmbedding('gemini-embedding-001', 'hi'),

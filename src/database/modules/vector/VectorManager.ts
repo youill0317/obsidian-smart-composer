@@ -24,6 +24,7 @@ import {
   EmbeddingModelClient,
   UpdateVaultIndexResult,
 } from '../../../types/embedding'
+import { mapWithConcurrency } from '../../../utils/common/bounded-concurrency'
 import { chunkArray } from '../../../utils/common/chunk-array'
 import { diagnosticsBuffer } from '../../../utils/diagnostics/diagnostics'
 import { classifyError } from '../../../utils/diagnostics/error-classifier'
@@ -451,30 +452,10 @@ export class VectorManager {
         }
       }
 
-      const embeddingChunks: (EmbeddedPositionedChunk | null)[] = new Array(
-        batchChunk.length,
-      )
-      let nextChunkIndex = 0
-      let fallbackAborted = false
-      const workerCount = Math.min(
+      const embeddingChunks = await mapWithConcurrency(
+        batchChunk,
         FALLBACK_EMBEDDING_CONCURRENCY,
-        batchChunk.length,
-      )
-      await Promise.all(
-        Array.from({ length: workerCount }, async () => {
-          while (!fallbackAborted && nextChunkIndex < batchChunk.length) {
-            const currentIndex = nextChunkIndex++
-            try {
-              embeddingChunks[currentIndex] = await embedChunkSingle(
-                batchChunk[currentIndex],
-                batchFailures,
-              )
-            } catch (error) {
-              fallbackAborted = true
-              throw error
-            }
-          }
-        }),
+        (chunk) => embedChunkSingle(chunk, batchFailures),
       )
 
       return {
@@ -494,40 +475,28 @@ export class VectorManager {
         throwBatchFailure(failedChunks)
       }
 
-      let nextBatchIndex = 0
-      let aborted = false
-      const batchWorkerCount = Math.min(
+      await mapWithConcurrency(
+        batchChunks,
         MAX_CONCURRENT_BATCHES,
-        batchChunks.length,
-      )
-      await Promise.all(
-        Array.from({ length: batchWorkerCount }, async () => {
-          while (!aborted && nextBatchIndex < batchChunks.length) {
-            const batchChunk = batchChunks[nextBatchIndex++]
-            try {
-              const { embedded: validEmbeddingChunks, batchFailures } =
-                await embedBatchWithFallback(batchChunk)
-              // If all chunks in this batch failed, stop processing and surface structured error
-              if (validEmbeddingChunks.length === 0 && batchChunk.length > 0) {
-                throwBatchFailure(batchFailures)
-              }
-              for (const { path, position, ...chunk } of validEmbeddingChunks) {
-                const pending = pendingFiles.get(path)
-                if (!pending) continue
-                pending.chunks[position] = chunk
-                pending.remaining -= 1
-                if (pending.remaining === 0) {
-                  index.setFile(path, pending.mtime, pending.chunks)
-                  pendingFiles.delete(path)
-                  indexedFilesCount += 1
-                }
-              }
-            } catch (error) {
-              aborted = true
-              throw error
+        async (batchChunk) => {
+          const { embedded: validEmbeddingChunks, batchFailures } =
+            await embedBatchWithFallback(batchChunk)
+          // If all chunks in this batch failed, stop processing and surface structured error
+          if (validEmbeddingChunks.length === 0 && batchChunk.length > 0) {
+            throwBatchFailure(batchFailures)
+          }
+          for (const { path, position, ...chunk } of validEmbeddingChunks) {
+            const pending = pendingFiles.get(path)
+            if (!pending) continue
+            pending.chunks[position] = chunk
+            pending.remaining -= 1
+            if (pending.remaining === 0) {
+              index.setFile(path, pending.mtime, pending.chunks)
+              pendingFiles.delete(path)
+              indexedFilesCount += 1
             }
           }
-        }),
+        },
       )
     } catch (error) {
       const classified = classifyError(error)

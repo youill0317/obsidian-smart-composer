@@ -120,7 +120,7 @@ export function CliSection({
           if (!(app.vault.adapter instanceof FileSystemAdapter)) {
             throw new Error('CLI requires a local vault.')
           }
-          // eslint-disable-next-line @typescript-eslint/no-var-requires
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
           const { win32 } = require('path') as typeof import('path')
           const vaultPath = app.vault.adapter.getBasePath()
           if (

@@ -267,6 +267,131 @@ describe('VectorManager.updateVaultIndex', () => {
     expect(getEmbeddingsMock).toHaveBeenCalledTimes(8)
     expect(getEmbeddingMock).not.toHaveBeenCalled()
   })
+
+  it('stops dispatching new batches on fatal error and waits for active batch workers to settle before saving', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 500; i++) {
+      fileContents[`notes/doc-${i}.md`] = `Batch chunk ${i}`
+    }
+
+    const app = createMockApp(fileContents)
+    const baseAdapter = memoryAdapter()
+    const events: string[] = []
+    const adapter: VectorStorageAdapter = {
+      ...baseAdapter,
+      writeBinary: async (path, data) => {
+        events.push('save')
+        return baseAdapter.writeBinary(path, data)
+      },
+    }
+    const store = new VectorStore(adapter)
+    const manager = new VectorManager(app, store)
+
+    const firstErr = new LLMAPIKeyInvalidException('Invalid API key')
+    let batchCallIndex = 0
+    const getEmbeddingsMock = jest.fn(async (texts: string[]) => {
+      const currentBatch = batchCallIndex++
+      events.push(`start-${currentBatch}`)
+      if (currentBatch === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        events.push(`fail-${currentBatch}`)
+        throw firstErr
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      events.push(`settle-${currentBatch}`)
+      return texts.map(() => [0.1, 0.2, 0.3])
+    })
+
+    const model: EmbeddingModelClient = {
+      id: 'openai/test-model',
+      dimension: 3,
+      getEmbedding: jest.fn(),
+      getEmbeddings: getEmbeddingsMock,
+    }
+
+    await expect(
+      manager.updateVaultIndex(model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+      }),
+    ).rejects.toThrow(firstErr)
+
+    // Only MAX_CONCURRENT_BATCHES (3) batches should have been dispatched; batches 3 and 4 never start
+    expect(getEmbeddingsMock).toHaveBeenCalledTimes(3)
+    const saveIndex = events.indexOf('save')
+    expect(saveIndex).toBeGreaterThan(-1)
+    expect(events.indexOf('settle-1')).toBeGreaterThan(-1)
+    expect(events.indexOf('settle-2')).toBeGreaterThan(-1)
+    expect(events.indexOf('settle-1')).toBeLessThan(saveIndex)
+    expect(events.indexOf('settle-2')).toBeLessThan(saveIndex)
+  })
+
+  it('stops dispatching per-chunk fallback work on fatal error and waits for active fallback workers to settle before saving', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 8; i++) {
+      fileContents[`notes/fallback-${i}.md`] = `Fallback chunk ${i}`
+    }
+
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    const firstErr = new LLMAPIKeyInvalidException('Invalid API key')
+    const secondErr = new LLMAPIKeyNotSetException('Secondary error')
+    const events: string[] = []
+    let chunkCallIndex = 0
+
+    const getEmbeddingMock = jest.fn(async () => {
+      const currentChunk = chunkCallIndex++
+      events.push(`start-${currentChunk}`)
+      if (currentChunk === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        events.push(`fail-${currentChunk}`)
+        throw firstErr
+      }
+      if (currentChunk === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        events.push(`settle-${currentChunk}`)
+        throw secondErr
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      events.push(`settle-${currentChunk}`)
+      return [0.1, 0.2, 0.3]
+    })
+
+    const model = createModel({
+      getEmbedding: getEmbeddingMock,
+    })
+
+    const index = await store.getIndex(model)
+    const flushSpy = jest.spyOn(index, 'flush').mockImplementation(async () => {
+      events.push('flush')
+    })
+
+    try {
+      await expect(
+        manager.updateVaultIndex(model, {
+          chunkSize: 1000,
+          excludePatterns: [],
+          includePatterns: [],
+        }),
+      ).rejects.toThrow(firstErr)
+
+      // Only FALLBACK_EMBEDDING_CONCURRENCY (4) chunks should have started
+      expect(getEmbeddingMock).toHaveBeenCalledTimes(4)
+      const flushIndex = events.indexOf('flush')
+      expect(flushIndex).toBeGreaterThan(-1)
+      expect(events.indexOf('settle-1')).toBeGreaterThan(-1)
+      expect(events.indexOf('settle-2')).toBeGreaterThan(-1)
+      expect(events.indexOf('settle-3')).toBeGreaterThan(-1)
+      expect(events.indexOf('settle-1')).toBeLessThan(flushIndex)
+      expect(events.indexOf('settle-2')).toBeLessThan(flushIndex)
+      expect(events.indexOf('settle-3')).toBeLessThan(flushIndex)
+    } finally {
+      flushSpy.mockRestore()
+    }
+  })
 })
 
 describe('VectorManager error propagation and classification', () => {

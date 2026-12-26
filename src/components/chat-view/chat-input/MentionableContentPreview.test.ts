@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { App, Platform } from 'obsidian'
+import { Platform } from 'obsidian'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
@@ -42,7 +42,7 @@ describe('MentionableContentPreview mobile URL notice', () => {
   const urlKey = getMentionableKey(serializeMentionable(urlMentionable))
 
   beforeEach(() => {
-    mockUseApp.mockReturnValue({} as App)
+    mockUseApp.mockReturnValue({})
   })
 
   afterEach(() => {
