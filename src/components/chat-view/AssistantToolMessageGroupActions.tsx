@@ -9,7 +9,7 @@ import {
 } from '../../types/chat'
 import { ChatModel } from '../../types/chat-model.types'
 import { ResponseUsage } from '../../types/llm/response'
-import { formatAssistantContentToMarkdown } from '../../utils/chat/export-markdown'
+import { formatAssistantContentsToMarkdown } from '../../utils/chat/export-markdown'
 import { calculateMessageGroupCost } from '../../utils/llm/price-calculator'
 
 import LLMResponseInfoPopover from './LLMResponseInfoPopover'
@@ -20,20 +20,37 @@ function CopyButton({ messages }: { messages: AssistantToolMessageGroup }) {
   const [copied, setCopied] = useState(false)
 
   const handleCopy = async () => {
-    const formattedParts = await Promise.all(
-      messages.map(async (message) => {
-        switch (message.role) {
-          case 'assistant':
-            if (message.content === '') return null
-            return await formatAssistantContentToMarkdown(message.content, {
-              app,
-              includeThinking: false,
-            })
-          case 'tool':
-            return getToolMessageContent(message)
-        }
-      }),
+    const assistantIndices: number[] = []
+    const assistantContents: string[] = []
+    messages.forEach((message, index) => {
+      if (message.role === 'assistant' && message.content !== '') {
+        assistantIndices.push(index)
+        assistantContents.push(message.content)
+      }
+    })
+
+    const formattedAssistantParts =
+      assistantContents.length > 0
+        ? await formatAssistantContentsToMarkdown(assistantContents, {
+            app,
+            includeThinking: false,
+          })
+        : []
+    const formattedAssistantByIndex = new Map<number, string>(
+      assistantIndices.map((messageIndex, i) => [
+        messageIndex,
+        formattedAssistantParts[i],
+      ]),
     )
+
+    const formattedParts = messages.map((message, index) => {
+      switch (message.role) {
+        case 'assistant':
+          return formattedAssistantByIndex.get(index) ?? null
+        case 'tool':
+          return getToolMessageContent(message)
+      }
+    })
     const content = formattedParts.filter(Boolean).join('\n\n')
     await navigator.clipboard.writeText(content)
     setCopied(true)
