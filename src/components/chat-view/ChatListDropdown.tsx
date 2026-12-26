@@ -1,36 +1,149 @@
 import * as Popover from '@radix-ui/react-popover'
-import { Pencil, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { clsx } from 'clsx'
+import {
+  Archive,
+  ArchiveRestore,
+  Pencil,
+  Pin,
+  PinOff,
+  Search,
+  Trash2,
+} from 'lucide-react'
+import { Notice } from 'obsidian'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ChatConversationMetadata } from '../../database/json/chat/types'
+
+export type ChatListFilterTab = 'all' | 'pinned' | 'archived'
+
+const MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const
+
+export function formatChatTimestamp(
+  timestamp: number,
+  now: number = Date.now(),
+): string {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) {
+    return ''
+  }
+
+  const diffMs = now - timestamp
+  if (diffMs >= 0 && diffMs < 60_000) {
+    return 'Just now'
+  }
+
+  const date = new Date(timestamp)
+  const nowDate = new Date(now)
+  const isSameYear = date.getFullYear() === nowDate.getFullYear()
+  const isSameDay =
+    isSameYear &&
+    date.getMonth() === nowDate.getMonth() &&
+    date.getDate() === nowDate.getDate()
+
+  if (isSameDay) {
+    const hours = String(date.getHours()).padStart(2, '0')
+    const minutes = String(date.getMinutes()).padStart(2, '0')
+    return `${hours}:${minutes}`
+  }
+
+  const monthDay = `${MONTH_NAMES[date.getMonth()]} ${date.getDate()}`
+  return isSameYear ? monthDay : `${monthDay}, ${date.getFullYear()}`
+}
+
+export function filterChatList(
+  chatList: ChatConversationMetadata[],
+  { query, tab }: { query: string; tab: ChatListFilterTab },
+): ChatConversationMetadata[] {
+  const normalizedQuery = query.trim().toLowerCase()
+
+  return chatList.filter((chat) => {
+    if (tab === 'all' && chat.archived) return false
+    if (tab === 'pinned' && (chat.archived || !chat.pinned)) return false
+    if (tab === 'archived' && !chat.archived) return false
+
+    if (normalizedQuery.length > 0) {
+      return chat.title.toLowerCase().includes(normalizedQuery)
+    }
+    return true
+  })
+}
+
+export async function finishConversationRename({
+  title,
+  onUpdateTitle,
+  onCloseEdit,
+}: {
+  title: string
+  onUpdateTitle: (newTitle: string) => Promise<void>
+  onCloseEdit: () => void
+}): Promise<boolean> {
+  const trimmedTitle = title.trim()
+  if (trimmedTitle.length === 0) {
+    new Notice('Conversation title cannot be empty')
+    return false
+  }
+  try {
+    await onUpdateTitle(trimmedTitle)
+    return true
+  } catch (error) {
+    console.error('Failed to rename conversation', error)
+    new Notice('Failed to rename conversation')
+    return false
+  } finally {
+    onCloseEdit()
+  }
+}
 
 export function handleTitleInputKeyDown(
   e: Pick<React.KeyboardEvent, 'key' | 'preventDefault' | 'stopPropagation'>,
   value: string,
   onSubmit: (title: string) => Promise<void>,
   onCancel: () => void,
-) {
+): 'submitted' | 'cancelled' | 'invalid' | 'ignored' {
   e.stopPropagation()
   if (e.key === 'Enter') {
     e.preventDefault()
-    void onSubmit(value)
+    const trimmed = value.trim()
+    if (trimmed.length === 0) {
+      new Notice('Conversation title cannot be empty')
+      return 'invalid'
+    }
+    void onSubmit(trimmed)
+    return 'submitted'
   } else if (e.key === 'Escape') {
     e.preventDefault()
     onCancel()
+    return 'cancelled'
   }
+  return 'ignored'
 }
 
 export function TitleInput({
   title,
   onSubmit,
   onCancel,
+  onBlurCancel,
 }: {
   title: string
   onSubmit: (title: string) => Promise<void>
   onCancel: () => void
+  onBlurCancel?: () => void
 }) {
   const [value, setValue] = useState(title)
   const inputRef = useRef<HTMLInputElement>(null)
+  const finishedRef = useRef(false)
 
   useEffect(() => {
     if (inputRef.current) {
@@ -49,7 +162,28 @@ export function TitleInput({
       className="smtcmp-chat-list-dropdown-item-title-input"
       onClick={(e) => e.stopPropagation()}
       onChange={(e) => setValue(e.target.value)}
-      onKeyDown={(e) => handleTitleInputKeyDown(e, value, onSubmit, onCancel)}
+      onBlur={() => {
+        if (finishedRef.current) return
+        finishedRef.current = true
+        ;(onBlurCancel ?? onCancel)()
+      }}
+      onKeyDown={(e) => {
+        const result = handleTitleInputKeyDown(
+          e,
+          value,
+          async (trimmedTitle) => {
+            finishedRef.current = true
+            await onSubmit(trimmedTitle)
+          },
+          () => {
+            finishedRef.current = true
+            onCancel()
+          },
+        )
+        if (result === 'submitted' || result === 'cancelled') {
+          finishedRef.current = true
+        }
+      }}
       maxLength={100}
     />
   )
@@ -57,6 +191,9 @@ export function TitleInput({
 
 export function ChatListItem({
   title,
+  updatedAt,
+  pinned,
+  archived,
   isCurrent,
   isFocused,
   isEditing,
@@ -68,8 +205,13 @@ export function ChatListItem({
   onStartEdit,
   onFinishEdit,
   onCancelEdit,
+  onTogglePin,
+  onToggleArchive,
 }: {
   title: string
+  updatedAt?: number
+  pinned?: boolean
+  archived?: boolean
   isCurrent: boolean
   isFocused: boolean
   isEditing: boolean
@@ -81,6 +223,8 @@ export function ChatListItem({
   onStartEdit: () => void
   onFinishEdit: (title: string) => Promise<void>
   onCancelEdit: () => void
+  onTogglePin?: () => Promise<void>
+  onToggleArchive?: () => Promise<void>
 }) {
   const itemRef = useRef<HTMLLIElement>(null)
   const renameButtonRef = useRef<HTMLButtonElement>(null)
@@ -116,12 +260,15 @@ export function ChatListItem({
     [titleButtonRef],
   )
 
+  const formattedTimestamp =
+    updatedAt !== undefined ? formatChatTimestamp(updatedAt) : ''
+
   return (
     <li
       ref={itemRef}
       onMouseEnter={onMouseEnter}
       onFocus={onFocus}
-      className={isFocused ? 'selected' : ''}
+      className={clsx(isFocused && 'selected', pinned && 'pinned')}
     >
       {isEditing ? (
         <TitleInput
@@ -135,19 +282,67 @@ export function ChatListItem({
             onCancelEdit()
             renameButtonRef.current?.focus()
           }}
+          onBlurCancel={() => {
+            restoreFocusTargetRef.current = null
+            onCancelEdit()
+          }}
         />
       ) : (
-        <button
-          ref={setTitleButtonElement}
-          type="button"
-          className="smtcmp-chat-list-dropdown-item-title"
-          aria-current={isCurrent ? 'true' : undefined}
-          onClick={onSelect}
-        >
-          {title}
-        </button>
+        <div className="smtcmp-chat-list-dropdown-item-main">
+          <button
+            ref={setTitleButtonElement}
+            type="button"
+            className="smtcmp-chat-list-dropdown-item-title"
+            aria-current={isCurrent ? 'true' : undefined}
+            onClick={onSelect}
+          >
+            {title}
+          </button>
+          {formattedTimestamp && (
+            <span className="smtcmp-chat-list-dropdown-item-timestamp">
+              {formattedTimestamp}
+            </span>
+          )}
+        </div>
       )}
       <div className="smtcmp-chat-list-dropdown-item-actions">
+        {onTogglePin && (
+          <button
+            type="button"
+            aria-label={pinned ? `Unpin ${title}` : `Pin ${title}`}
+            onClick={async (e) => {
+              e.stopPropagation()
+              await onTogglePin()
+            }}
+            className={clsx(
+              'clickable-icon smtcmp-chat-list-dropdown-item-icon',
+              pinned && 'is-active',
+            )}
+          >
+            {pinned ? (
+              <PinOff aria-hidden="true" />
+            ) : (
+              <Pin aria-hidden="true" />
+            )}
+          </button>
+        )}
+        {onToggleArchive && (
+          <button
+            type="button"
+            aria-label={archived ? `Unarchive ${title}` : `Archive ${title}`}
+            onClick={async (e) => {
+              e.stopPropagation()
+              await onToggleArchive()
+            }}
+            className="clickable-icon smtcmp-chat-list-dropdown-item-icon"
+          >
+            {archived ? (
+              <ArchiveRestore aria-hidden="true" />
+            ) : (
+              <Archive aria-hidden="true" />
+            )}
+          </button>
+        )}
         <button
           ref={renameButtonRef}
           type="button"
@@ -199,32 +394,53 @@ export function getClampedIndexAfterDelete(
   return Math.min(deletedIndex, remainingLength - 1)
 }
 
+const FILTER_TABS: { id: ChatListFilterTab; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'pinned', label: 'Pinned' },
+  { id: 'archived', label: 'Archived' },
+]
+
 export function ChatListDropdown({
   chatList,
   currentConversationId,
   onSelect,
   onDelete,
   onUpdateTitle,
+  onTogglePin,
+  onToggleArchive,
   children,
 }: {
   chatList: ChatConversationMetadata[]
   currentConversationId: string
   onSelect: (conversationId: string) => Promise<void>
-  onDelete: (conversationId: string) => Promise<void>
+  onDelete: (conversationId: string) => Promise<boolean> | Promise<void>
   onUpdateTitle: (conversationId: string, newTitle: string) => Promise<void>
+  onTogglePin?: (conversationId: string) => Promise<void>
+  onToggleArchive?: (conversationId: string) => Promise<void>
   children: React.ReactNode
 }) {
   const [open, setOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [activeTab, setActiveTab] = useState<ChatListFilterTab>('all')
   const [focusedIndex, setFocusedIndex] = useState<number>(0)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const titleButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
   const emptyStateRef = useRef<HTMLLIElement>(null)
   const wasOpenRef = useRef(false)
   const pendingDeleteRef = useRef<{ id: string; index: number } | null>(null)
 
+  const filteredChatList = useMemo(
+    () => filterChatList(chatList, { query: searchQuery, tab: activeTab }),
+    [chatList, searchQuery, activeTab],
+  )
+
   useEffect(() => {
     if (open && !wasOpenRef.current) {
-      const currentIndex = chatList.findIndex(
+      setSearchQuery('')
+      setActiveTab('all')
+      const activeChats = filterChatList(chatList, { query: '', tab: 'all' })
+      const currentIndex = activeChats.findIndex(
         (chat) => chat.id === currentConversationId,
       )
       setFocusedIndex(currentIndex === -1 ? 0 : currentIndex)
@@ -240,60 +456,71 @@ export function ChatListDropdown({
     const pendingDelete = pendingDeleteRef.current
     if (
       pendingDelete &&
-      !chatList.some((chat) => chat.id === pendingDelete.id)
+      !filteredChatList.some((chat) => chat.id === pendingDelete.id)
     ) {
       pendingDeleteRef.current = null
-      if (chatList.length === 0) {
+      if (filteredChatList.length === 0) {
         setFocusedIndex(0)
         emptyStateRef.current?.focus()
       } else {
         const nextIndex = getClampedIndexAfterDelete(
           pendingDelete.index,
-          chatList.length,
+          filteredChatList.length,
         )
         setFocusedIndex(nextIndex)
-        titleButtonRefs.current.get(chatList[nextIndex].id)?.focus()
+        titleButtonRefs.current.get(filteredChatList[nextIndex].id)?.focus()
       }
       return
     }
 
-    if (chatList.length === 0) {
+    if (filteredChatList.length === 0) {
       setFocusedIndex(0)
-    } else if (focusedIndex >= chatList.length) {
-      setFocusedIndex(chatList.length - 1)
+    } else if (focusedIndex >= filteredChatList.length) {
+      setFocusedIndex(filteredChatList.length - 1)
     }
-  }, [open, chatList, focusedIndex])
+  }, [open, filteredChatList, focusedIndex])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (chatList.length === 0 || editingId !== null) return
+      if (filteredChatList.length === 0 || editingId !== null) return
+
+      const target = e.target as HTMLElement | null
+      const isInSearchInput = Boolean(
+        target?.closest?.('.smtcmp-chat-list-dropdown-search-input'),
+      )
 
       const nextIndex = getNextFocusedIndexAfterKey(
         e.key,
         focusedIndex,
-        chatList.length,
+        filteredChatList.length,
       )
       if (nextIndex !== null) {
         e.preventDefault()
         setFocusedIndex(nextIndex)
-        titleButtonRefs.current.get(chatList[nextIndex].id)?.focus()
+        if (!isInSearchInput) {
+          titleButtonRefs.current.get(filteredChatList[nextIndex].id)?.focus()
+        }
         return
       }
 
       if (e.key === 'Enter') {
-        const target = e.target as HTMLElement | null
-        if (target?.closest?.('button, input')) {
+        if (!isInSearchInput && target?.closest?.('button, input')) {
           return
         }
-        const targetChat = chatList[focusedIndex]
+        const targetChat = filteredChatList[focusedIndex]
         if (!targetChat) return
         e.preventDefault()
-        onSelect(targetChat.id)
+        void onSelect(targetChat.id)
         setOpen(false)
       }
     },
-    [chatList, editingId, focusedIndex, onSelect],
+    [filteredChatList, editingId, focusedIndex, onSelect],
   )
+
+  const emptyMessage =
+    chatList.length === 0 && activeTab === 'all' && searchQuery.trim() === ''
+      ? 'No conversations'
+      : 'No matching conversations'
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -310,6 +537,7 @@ export function ChatListDropdown({
       <Popover.Portal>
         <Popover.Content
           className="smtcmp-popover smtcmp-chat-list-dropdown-content"
+          collisionPadding={8}
           onKeyDown={handleKeyDown}
           onEscapeKeyDown={(e) => {
             if (editingId !== null) {
@@ -318,31 +546,85 @@ export function ChatListDropdown({
           }}
           onOpenAutoFocus={(e) => {
             e.preventDefault()
-            if (chatList.length === 0) {
+            if (searchInputRef.current) {
+              searchInputRef.current.focus()
+              return
+            }
+            if (filteredChatList.length === 0) {
               emptyStateRef.current?.focus()
               return
             }
-            const currentIndex = chatList.findIndex(
+            const currentIndex = filteredChatList.findIndex(
               (chat) => chat.id === currentConversationId,
             )
             const initialIndex = currentIndex === -1 ? 0 : currentIndex
-            titleButtonRefs.current.get(chatList[initialIndex].id)?.focus()
+            titleButtonRefs.current
+              .get(filteredChatList[initialIndex].id)
+              ?.focus()
           }}
         >
+          <div className="smtcmp-chat-list-dropdown-header">
+            <div className="smtcmp-chat-list-dropdown-search">
+              <Search
+                size={14}
+                aria-hidden="true"
+                className="smtcmp-chat-list-dropdown-search-icon"
+              />
+              <input
+                ref={searchInputRef}
+                type="search"
+                aria-label="Search conversations"
+                placeholder="Search chats..."
+                value={searchQuery}
+                className="smtcmp-chat-list-dropdown-search-input"
+                onChange={(e) => {
+                  setSearchQuery(e.target.value)
+                  setFocusedIndex(0)
+                }}
+              />
+            </div>
+            <div
+              role="tablist"
+              aria-label="Filter conversations"
+              className="smtcmp-chat-list-dropdown-tabs"
+            >
+              {FILTER_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === tab.id}
+                  className={clsx(
+                    'smtcmp-chat-list-dropdown-tab',
+                    activeTab === tab.id && 'is-active',
+                  )}
+                  onClick={() => {
+                    setActiveTab(tab.id)
+                    setFocusedIndex(0)
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <ul aria-label="Conversations">
-            {chatList.length === 0 ? (
+            {filteredChatList.length === 0 ? (
               <li
                 ref={emptyStateRef}
                 tabIndex={-1}
                 className="smtcmp-chat-list-dropdown-empty"
               >
-                No conversations
+                {emptyMessage}
               </li>
             ) : (
-              chatList.map((chat, index) => (
+              filteredChatList.map((chat, index) => (
                 <ChatListItem
                   key={chat.id}
                   title={chat.title}
+                  updatedAt={chat.updatedAt}
+                  pinned={chat.pinned}
+                  archived={chat.archived}
                   isCurrent={chat.id === currentConversationId}
                   isFocused={focusedIndex === index}
                   isEditing={editingId === chat.id}
@@ -369,7 +651,10 @@ export function ChatListDropdown({
                       setEditingId(null)
                     }
                     try {
-                      await onDelete(chat.id)
+                      const deleted = await onDelete(chat.id)
+                      if (deleted === false) {
+                        pendingDeleteRef.current = null
+                      }
                     } catch (error) {
                       pendingDeleteRef.current = null
                       throw error
@@ -379,12 +664,30 @@ export function ChatListDropdown({
                     setEditingId(chat.id)
                   }}
                   onFinishEdit={async (title) => {
-                    await onUpdateTitle(chat.id, title)
-                    setEditingId(null)
+                    await finishConversationRename({
+                      title,
+                      onUpdateTitle: (trimmedTitle) =>
+                        onUpdateTitle(chat.id, trimmedTitle),
+                      onCloseEdit: () => setEditingId(null),
+                    })
                   }}
                   onCancelEdit={() => {
                     setEditingId(null)
                   }}
+                  onTogglePin={
+                    onTogglePin
+                      ? async () => {
+                          await onTogglePin(chat.id)
+                        }
+                      : undefined
+                  }
+                  onToggleArchive={
+                    onToggleArchive
+                      ? async () => {
+                          await onToggleArchive(chat.id)
+                        }
+                      : undefined
+                  }
                 />
               ))
             )}

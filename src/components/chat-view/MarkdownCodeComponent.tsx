@@ -11,6 +11,7 @@ export default function MarkdownCodeComponent({
   onApply,
   onCancelApply,
   isApplying,
+  applyCharsReceived,
   language,
   filename,
   children,
@@ -18,6 +19,7 @@ export default function MarkdownCodeComponent({
   onApply: (blockToApply: string, filename?: string) => void
   onCancelApply?: () => void
   isApplying: boolean
+  applyCharsReceived?: number
   language?: string
   filename?: string
 }>) {
@@ -47,17 +49,22 @@ export default function MarkdownCodeComponent({
           className="clickable-icon smtcmp-code-block-header-button"
           disabled
           aria-disabled="true"
+          aria-label="Applying"
         >
-          <Loader2 className="spinner" size={14} />
-          <span>Applying...</span>
+          <Loader2 className="spinner" size={14} aria-hidden="true" />
+          <span className="smtcmp-code-block-header-button-label">
+            {applyCharsReceived && applyCharsReceived > 0
+              ? `Applying... (${applyCharsReceived.toLocaleString()} chars)`
+              : 'Applying...'}
+          </span>
         </button>
         <button
           className="clickable-icon smtcmp-code-block-header-button"
           onClick={onCancelApply}
           aria-label="Cancel apply"
         >
-          <X size={12} />
-          <span>Cancel</span>
+          <X size={12} aria-hidden="true" />
+          <span className="smtcmp-code-block-header-button-label">Cancel</span>
         </button>
       </>
     ) : (
@@ -66,9 +73,10 @@ export default function MarkdownCodeComponent({
         onClick={() => {
           onApply(String(children), filename)
         }}
+        aria-label="Apply"
       >
-        <Play size={10} />
-        <span>Apply</span>
+        <Play size={10} aria-hidden="true" />
+        <span className="smtcmp-code-block-header-button-label">Apply</span>
       </button>
     )
 
@@ -89,25 +97,33 @@ export default function MarkdownCodeComponent({
             onClick={() => {
               setIsPreviewMode(!isPreviewMode)
             }}
+            aria-label={isPreviewMode ? 'View Raw Text' : 'View Formatted'}
           >
-            <Eye size={12} />
-            {isPreviewMode ? 'View Raw Text' : 'View Formatted'}
+            <Eye size={12} aria-hidden="true" />
+            <span className="smtcmp-code-block-header-button-label">
+              {isPreviewMode ? 'View Raw Text' : 'View Formatted'}
+            </span>
           </button>
           <button
             className="clickable-icon smtcmp-code-block-header-button"
             onClick={() => {
               handleCopy()
             }}
+            aria-label={copied ? 'Copied' : 'Copy'}
           >
             {copied ? (
               <>
-                <Check size={10} />
-                <span>Copied</span>
+                <Check size={10} aria-hidden="true" />
+                <span className="smtcmp-code-block-header-button-label">
+                  Copied
+                </span>
               </>
             ) : (
               <>
-                <CopyIcon size={10} />
-                <span>Copy</span>
+                <CopyIcon size={10} aria-hidden="true" />
+                <span className="smtcmp-code-block-header-button-label">
+                  Copy
+                </span>
               </>
             )}
           </button>

@@ -28,6 +28,11 @@ npx jest -t '<테스트 이름>'                           # 단일 테스트
 npm run migrate:compile   # drizzle/ 마이그레이션을 src/database/migrations.json으로 컴파일
 ```
 
+`npm install` 실행 시 `prepare` 스크립트가 Husky Git 훅을 자동으로 활성화한다(CI 환경이나 Git이 없는 환경에서는 건너뜀).
+
+- `.husky/pre-commit`: 스테이징된 파일에 `lint-staged`(Prettier 검사 + ESLint)를 실행한다.
+- `.husky/pre-push`: `npm run type:check`를 실행한다.
+
 CI(`.github/workflows/ci.yml`)는 PR과 `main` 푸시에서 type:check → lint:check → test → build를 실행한다.
 
 수동 확인은 저장소를 vault의 `.obsidian/plugins/` 아래에 두고 `npm run dev` 실행 후 Obsidian을 리로드한다.
@@ -66,7 +71,7 @@ Obsidian 플러그인이다. esbuild가 `src/main.ts`를 CommonJS `main.js` 하�
 
 ### React 구조
 
-`src/ChatView.tsx`가 `Chat` 컴포넌트를 `src/contexts/`의 Provider 스택(chat view, plugin, app, settings, dark mode, database, RAG, react-query, dialog container)으로 감싼다. 채팅 쪽 컴포넌트는 `useSettings()`, `useApp()` 등의 훅으로 접근하고, 도구는 `useTools()`(= `plugin.toolManager`, `src/contexts/tools-context.tsx`)로 쓴다. 설정 탭(`src/settings/SettingTab.tsx`)은 `SettingsTabRoot`를 `SettingsProvider`로 감싸고, 각 섹션은 `useSettings()`로 설정을 읽으며 prop으로는 `app` · `plugin`만 받는다.
+`src/ChatView.tsx`가 `Chat` 컴포넌트를 `src/contexts/`의 Provider 스택(chat view, plugin, app, settings, dark mode, database, RAG, react-query)으로 감싼다. 채팅 쪽 컴포넌트는 `useSettings()`, `useApp()` 등의 훅으로 접근하고, 도구는 `useTools()`(= `plugin.toolManager`, `src/contexts/tools-context.tsx`)로 쓴다. 설정 탭(`src/settings/SettingTab.tsx`)은 `SettingsTabRoot`를 `SettingsProvider`로 감싸고, 각 섹션은 `useSettings()`로 설정을 읽으며 prop으로는 `app` · `plugin`만 받는다.
 
 채팅 입력은 Lexical 에디터이며 `src/components/chat-view/chat-input/plugins/`의 플러그인으로 `@` 멘션, `/` 템플릿, 이미지 붙여넣기를 처리한다. 멘션 대상(파일, 폴더, vault, 현재 파일, 블록, URL, 이미지)의 타입은 `src/types/mentionable.ts`에 있다.
 

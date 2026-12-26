@@ -95,6 +95,8 @@ function legacyReferences(data: unknown): string[] {
 export class CredentialSettingsStore {
   settings: SmartComposerSettings = smartComposerSettingsSchema.parse({})
   private knownRefs = new Set<string>()
+  private syncedSecrets = new Map<string, string>()
+  private lastDiskJson: string | undefined
   private warned = new Set<string>()
   private queue: Promise<void> = Promise.resolve()
 
@@ -110,6 +112,11 @@ export class CredentialSettingsStore {
   }
 
   async load(data: unknown) {
+    this.syncedSecrets.clear()
+    this.lastDiskJson =
+      data !== null && typeof data === 'object' && !Array.isArray(data)
+        ? JSON.stringify(data)
+        : undefined
     const parsed = parseSmartComposerSettings(data)
     // Migrations may drop references; keep them known so their secrets are
     // cleared after the migrated settings are saved.
@@ -133,6 +140,7 @@ export class CredentialSettingsStore {
             : { apiKey: value }
           const resolved = llmProviderSchema.parse({ ...provider, ...payload })
           if (!hasCredentials(resolved)) throw new Error()
+          this.syncedSecrets.set(id, value)
           return resolved
         } catch {
           // Preserve an unresolved reference through unrelated settings saves.
@@ -201,8 +209,15 @@ export class CredentialSettingsStore {
             ? JSON.stringify(credentials(provider))
             : (provider.apiKey ?? '')
           this.knownRefs.add(id)
-          this.storage.setSecret(id, payload)
-          if (this.storage.getSecret(id) !== payload) throw new Error()
+          if (
+            provider.credentialsSecretId !== id ||
+            this.syncedSecrets.get(id) !== payload
+          ) {
+            this.syncedSecrets.delete(id)
+            this.storage.setSecret(id, payload)
+            if (this.storage.getSecret(id) !== payload) throw new Error()
+            this.syncedSecrets.set(id, payload)
+          }
           const stored = { ...provider, credentialsSecretId: id }
           delete stored.apiKey
           if ('oauth' in stored) delete stored.oauth
@@ -236,32 +251,36 @@ export class CredentialSettingsStore {
       return fallback
     })
     const diskSettings = { ...next, providers }
-    // Do not publish success or clear any old secrets until this write succeeds.
-    try {
-      await this.saveData(diskSettings)
-    } catch {
-      // A refresh token may already have rotated remotely. Preserve the new
-      // in-memory credentials for retry, while retaining the old configuration.
-      this.settings = {
-        ...this.settings,
-        providers: this.settings.providers.map((previous) => {
-          const index = next.providers.findIndex(
-            (p) => p.id === previous.id && p.type === previous.type,
-          )
-          if (index < 0 || !hasCredentials(next.providers[index])) {
-            return previous
-          }
-          return {
-            ...previous,
-            ...credentials(next.providers[index]),
-            credentialsSecretId: providers[index].credentialsSecretId,
-          } as LLMProvider
-        }),
-      }
-      throw new Error('Smart Composer settings could not be saved.')
-    }
     const refs = this.references(diskSettings)
     const removed = [...this.knownRefs].filter((id) => !refs.has(id))
+    const diskJson = JSON.stringify(diskSettings)
+    // Do not publish success or clear any old secrets until this write succeeds.
+    if (diskJson !== this.lastDiskJson || removed.length > 0) {
+      try {
+        await this.saveData(diskSettings)
+        this.lastDiskJson = diskJson
+      } catch {
+        // A refresh token may already have rotated remotely. Preserve the new
+        // in-memory credentials for retry, while retaining the old configuration.
+        this.settings = {
+          ...this.settings,
+          providers: this.settings.providers.map((previous) => {
+            const index = next.providers.findIndex(
+              (p) => p.id === previous.id && p.type === previous.type,
+            )
+            if (index < 0 || !hasCredentials(next.providers[index])) {
+              return previous
+            }
+            return {
+              ...previous,
+              ...credentials(next.providers[index]),
+              credentialsSecretId: providers[index].credentialsSecretId,
+            } as LLMProvider
+          }),
+        }
+        throw new Error('Smart Composer settings could not be saved.')
+      }
+    }
     this.knownRefs = refs
     this.settings = {
       ...next,
@@ -274,8 +293,6 @@ export class CredentialSettingsStore {
             },
       ),
     }
-    this.onSaved(this.settings)
-
     for (const id of removed) {
       try {
         if (!this.storage) throw new Error()
@@ -287,7 +304,14 @@ export class CredentialSettingsStore {
           'cleanup-' + id,
           'Smart Composer disconnected the credentials, but could not clear an old Keychain entry.',
         )
+      } finally {
+        this.syncedSecrets.delete(id)
       }
+    }
+    try {
+      this.onSaved(this.settings)
+    } catch (error) {
+      console.error('Error in settings onSaved callback:', error)
     }
     if (migrated) {
       this.notify('Smart Composer moved credentials to Keychain.')

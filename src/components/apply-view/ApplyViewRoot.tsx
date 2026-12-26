@@ -19,7 +19,7 @@ import {
 
 import { ApplyViewState } from '../../ApplyView'
 import { useApp } from '../../contexts/app-context'
-import { DiffBlock, createDiffBlocks } from '../../utils/chat/diff'
+import { DiffBlock, DiffSegment, createDiffBlocks } from '../../utils/chat/diff'
 import { readTFileContent } from '../../utils/obsidian'
 import { confirmAsync } from '../modals/ConfirmModal'
 
@@ -555,6 +555,25 @@ export default function ApplyViewRoot({
   )
 }
 
+function renderDiffContent(
+  value: string,
+  segments: DiffSegment[] | undefined,
+  highlightClassName: string,
+) {
+  if (!segments || segments.length === 0) {
+    return value
+  }
+  return segments.map((segment, index) =>
+    segment.changed ? (
+      <span key={index} className={highlightClassName}>
+        {segment.value}
+      </span>
+    ) : (
+      <span key={index}>{segment.value}</span>
+    ),
+  )
+}
+
 const DiffBlockView = forwardRef<
   HTMLDivElement,
   {
@@ -575,12 +594,24 @@ const DiffBlockView = forwardRef<
       <div className="smtcmp-diff-block-container" ref={ref}>
         {part.originalValue && part.originalValue.length > 0 && (
           <div className="smtcmp-diff-block removed">
-            <div style={{ width: '100%' }}>{part.originalValue}</div>
+            <div style={{ width: '100%' }}>
+              {renderDiffContent(
+                part.originalValue,
+                part.originalSegments,
+                'smtcmp-diff-inline-removed',
+              )}
+            </div>
           </div>
         )}
         {part.modifiedValue && part.modifiedValue.length > 0 && (
           <div className="smtcmp-diff-block added">
-            <div style={{ width: '100%' }}>{part.modifiedValue}</div>
+            <div style={{ width: '100%' }}>
+              {renderDiffContent(
+                part.modifiedValue,
+                part.modifiedSegments,
+                'smtcmp-diff-inline-added',
+              )}
+            </div>
           </div>
         )}
         <div className="smtcmp-diff-block-actions">

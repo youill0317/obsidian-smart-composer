@@ -1,6 +1,6 @@
-import React, { useCallback, useMemo } from 'react'
+import { memo, useCallback, useMemo } from 'react'
 
-import { ChatAssistantMessage, ChatMessage } from '../../types/chat'
+import { ChatAssistantMessage } from '../../types/chat'
 import {
   ParsedTagContent,
   isReferenceBlock,
@@ -13,37 +13,37 @@ import MarkdownReferenceBlock from './MarkdownReferenceBlock'
 import { ObsidianMarkdown } from './ObsidianMarkdown'
 
 export type ApplyBlockRequest = {
+  messageId: string
   blockId: string
   blockToApply: string
   filename?: string
-  chatMessages: ChatMessage[]
 }
 
 export default function AssistantMessageContent({
   messageId,
   content,
-  contextMessages,
   handleApply,
   onCancelApply,
   applyingBlockId,
+  applyCharsReceived,
 }: {
   messageId: string
   content: ChatAssistantMessage['content']
-  contextMessages: ChatMessage[]
   handleApply: (request: ApplyBlockRequest) => void
   onCancelApply: () => void
   applyingBlockId: string | null
+  applyCharsReceived?: number
 }) {
   const onApply = useCallback(
     (blockId: string, blockToApply: string, filename?: string) => {
       handleApply({
+        messageId,
         blockId,
         blockToApply,
         filename,
-        chatMessages: contextMessages,
       })
     },
-    [handleApply, contextMessages],
+    [handleApply, messageId],
   )
 
   return (
@@ -52,17 +52,19 @@ export default function AssistantMessageContent({
       onApply={onApply}
       onCancelApply={onCancelApply}
       applyingBlockId={applyingBlockId}
+      applyCharsReceived={applyCharsReceived}
     >
       {content}
     </AssistantTextRenderer>
   )
 }
 
-const AssistantTextRenderer = React.memo(function AssistantTextRenderer({
+const AssistantTextRenderer = memo(function AssistantTextRenderer({
   messageId,
   onApply,
   onCancelApply,
   applyingBlockId,
+  applyCharsReceived,
   children,
 }: {
   messageId: string
@@ -70,6 +72,7 @@ const AssistantTextRenderer = React.memo(function AssistantTextRenderer({
   onCancelApply: () => void
   children: string
   applyingBlockId: string | null
+  applyCharsReceived?: number
 }) {
   const blocks: ParsedTagContent[] = useMemo(
     () => parseTagContents(children),
@@ -103,6 +106,9 @@ const AssistantTextRenderer = React.memo(function AssistantTextRenderer({
                 }
                 onCancelApply={onCancelApply}
                 isApplying={applyingBlockId === blockId}
+                applyCharsReceived={
+                  applyingBlockId === blockId ? applyCharsReceived : undefined
+                }
                 language={block.language}
                 filename={block.filename}
               >

@@ -1,3 +1,4 @@
+import { Notice } from 'obsidian'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
@@ -7,6 +8,9 @@ import {
   ChatListDropdown,
   ChatListItem,
   TitleInput,
+  filterChatList,
+  finishConversationRename,
+  formatChatTimestamp,
   getClampedIndexAfterDelete,
   getNextFocusedIndexAfterKey,
   handleTitleInputKeyDown,
@@ -253,5 +257,201 @@ describe('ChatListDropdown accessibility', () => {
     expect(enterEvent.preventDefault).toHaveBeenCalledTimes(1)
     expect(enterEvent.stopPropagation).toHaveBeenCalledTimes(1)
     expect(onSubmit).toHaveBeenCalledWith('Updated title')
+  })
+
+  it('renders search input, filter tabs, timestamps, and pin/archive controls', () => {
+    const html = renderToStaticMarkup(
+      <ChatListDropdown
+        chatList={[
+          {
+            id: 'chat-1',
+            title: 'Pinned research',
+            updatedAt: Date.UTC(2026, 5, 15, 10, 30),
+            schemaVersion: 1,
+            pinned: true,
+          },
+        ]}
+        currentConversationId="chat-1"
+        onSelect={jest.fn()}
+        onDelete={jest.fn()}
+        onUpdateTitle={jest.fn()}
+        onTogglePin={jest.fn()}
+        onToggleArchive={jest.fn()}
+      >
+        <span>History</span>
+      </ChatListDropdown>,
+    )
+
+    expect(html).toContain('aria-label="Search conversations"')
+    expect(html).toContain('role="tablist"')
+    expect(html).toContain('smtcmp-chat-list-dropdown-item-timestamp')
+    expect(html).toContain('aria-label="Unpin Pinned research"')
+    expect(html).toContain('aria-label="Archive Pinned research"')
+  })
+
+  it('selects the focused conversation when pressing Enter in the search input', () => {
+    const onSelect = jest.fn().mockResolvedValue(undefined)
+    renderToStaticMarkup(
+      <ChatListDropdown
+        chatList={sampleChats}
+        currentConversationId="chat-1"
+        onSelect={onSelect}
+        onDelete={jest.fn()}
+        onUpdateTitle={jest.fn()}
+      >
+        <span>History</span>
+      </ChatListDropdown>,
+    )
+
+    const preventDefault = jest.fn()
+    lastPopoverContentProps?.onKeyDown?.({
+      key: 'Enter',
+      preventDefault,
+      target: {
+        closest: (selector: string) =>
+          selector.includes('.smtcmp-chat-list-dropdown-search-input')
+            ? {}
+            : null,
+      },
+    } as unknown as React.KeyboardEvent)
+
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+    expect(onSelect).toHaveBeenCalledWith('chat-1')
+  })
+
+  it('filters chats by search query and active tab', () => {
+    const chats: ChatConversationMetadata[] = [
+      { id: '1', title: 'Alpha notes', updatedAt: 100, schemaVersion: 1 },
+      {
+        id: '2',
+        title: 'Beta roadmap',
+        updatedAt: 200,
+        schemaVersion: 1,
+        pinned: true,
+      },
+      {
+        id: '3',
+        title: 'Old beta draft',
+        updatedAt: 50,
+        schemaVersion: 1,
+        archived: true,
+      },
+    ]
+
+    expect(
+      filterChatList(chats, { query: '', tab: 'all' }).map((c) => c.id),
+    ).toEqual(['1', '2'])
+    expect(
+      filterChatList(chats, { query: 'BETA', tab: 'all' }).map((c) => c.id),
+    ).toEqual(['2'])
+    expect(
+      filterChatList(chats, { query: '', tab: 'pinned' }).map((c) => c.id),
+    ).toEqual(['2'])
+    expect(
+      filterChatList(chats, { query: 'beta', tab: 'archived' }).map(
+        (c) => c.id,
+      ),
+    ).toEqual(['3'])
+  })
+
+  it('formats timestamps for recent, same-day, same-year, and older dates', () => {
+    const now = new Date(2026, 11, 25, 14, 30, 0).getTime()
+    expect(formatChatTimestamp(now - 10_000, now)).toBe('Just now')
+    expect(
+      formatChatTimestamp(new Date(2026, 11, 25, 9, 5, 0).getTime(), now),
+    ).toBe('09:05')
+    expect(
+      formatChatTimestamp(new Date(2026, 5, 10, 12, 0, 0).getTime(), now),
+    ).toBe('Jun 10')
+    expect(
+      formatChatTimestamp(new Date(2025, 0, 3, 12, 0, 0).getTime(), now),
+    ).toBe('Jan 3, 2025')
+  })
+
+  it('trims whitespace on Enter and rejects blank titles with a Notice', () => {
+    const noticeMock = Notice as unknown as jest.Mock
+    noticeMock.mockClear()
+
+    const onSubmit = jest.fn().mockResolvedValue(undefined)
+    const onCancel = jest.fn()
+
+    const enterTrimEvent = {
+      key: 'Enter',
+      preventDefault: jest.fn(),
+      stopPropagation: jest.fn(),
+    }
+    expect(
+      handleTitleInputKeyDown(
+        enterTrimEvent,
+        '  Trimmed title  ',
+        onSubmit,
+        onCancel,
+      ),
+    ).toBe('submitted')
+    expect(onSubmit).toHaveBeenCalledWith('Trimmed title')
+
+    onSubmit.mockClear()
+    const enterBlankEvent = {
+      key: 'Enter',
+      preventDefault: jest.fn(),
+      stopPropagation: jest.fn(),
+    }
+    expect(
+      handleTitleInputKeyDown(enterBlankEvent, '   ', onSubmit, onCancel),
+    ).toBe('invalid')
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(noticeMock).toHaveBeenCalledWith(
+      'Conversation title cannot be empty',
+    )
+  })
+
+  it('handles finishConversationRename validation and error recovery cleanly', async () => {
+    const noticeMock = Notice as unknown as jest.Mock
+    noticeMock.mockClear()
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+
+    try {
+      const onUpdateTitle = jest.fn().mockResolvedValue(undefined)
+      const onCloseEdit = jest.fn()
+
+      const blankResult = await finishConversationRename({
+        title: '   ',
+        onUpdateTitle,
+        onCloseEdit,
+      })
+      expect(blankResult).toBe(false)
+      expect(onUpdateTitle).not.toHaveBeenCalled()
+      expect(onCloseEdit).not.toHaveBeenCalled()
+      expect(noticeMock).toHaveBeenCalledWith(
+        'Conversation title cannot be empty',
+      )
+
+      noticeMock.mockClear()
+      const successResult = await finishConversationRename({
+        title: '  Renamed chat  ',
+        onUpdateTitle,
+        onCloseEdit,
+      })
+      expect(successResult).toBe(true)
+      expect(onUpdateTitle).toHaveBeenCalledWith('Renamed chat')
+      expect(onCloseEdit).toHaveBeenCalledTimes(1)
+
+      onCloseEdit.mockClear()
+      const failingUpdate = jest
+        .fn()
+        .mockRejectedValue(new Error('Disk write failed'))
+      const errorResult = await finishConversationRename({
+        title: 'Another title',
+        onUpdateTitle: failingUpdate,
+        onCloseEdit,
+      })
+      expect(errorResult).toBe(false)
+      expect(onCloseEdit).toHaveBeenCalledTimes(1)
+      expect(noticeMock).toHaveBeenCalledWith('Failed to rename conversation')
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
   })
 })

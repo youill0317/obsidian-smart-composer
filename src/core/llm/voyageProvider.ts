@@ -105,11 +105,11 @@ export class VoyageProvider extends BaseLLMProvider<
     })
   }
 
-  async getEmbedding(
+  private async requestEmbeddings(
     model: string,
-    text: string,
+    input: string | string[],
     options?: ProviderEmbeddingOptions,
-  ): Promise<number[]> {
+  ): Promise<number[][]> {
     if (!this.apiKey) {
       throw new LLMAPIKeyNotSetException(
         `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
@@ -123,7 +123,7 @@ export class VoyageProvider extends BaseLLMProvider<
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        input: text,
+        input,
         model,
         ...(options?.purpose && { input_type: options.purpose }),
         ...(options?.dimensions && {
@@ -152,81 +152,30 @@ export class VoyageProvider extends BaseLLMProvider<
     }
 
     const parsed = voyageEmbeddingResponseSchema.parse(await response.json())
-    const firstEmbedding = parsed.data[0]?.embedding
-    if (!firstEmbedding || firstEmbedding.length === 0) {
-      throw new Error('Voyage AI embedding response did not include a vector.')
-    }
-    if (
-      options?.dimensions !== undefined &&
-      firstEmbedding.length !== options.dimensions
-    ) {
-      throw new Error(
-        `Embedding dimension mismatch: expected ${options.dimensions}, got ${firstEmbedding.length}`,
-      )
+
+    let embeddings: number[][]
+    if (Array.isArray(input)) {
+      const items = parsed.data.every((item) => item.index !== undefined)
+        ? [...parsed.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
+        : parsed.data
+
+      if (items.length !== input.length) {
+        throw new Error(
+          `Voyage AI embedding count mismatch: expected ${input.length}, got ${items.length}`,
+        )
+      }
+
+      embeddings = items.map((item) => item.embedding)
+    } else {
+      const firstEmbedding = parsed.data[0]?.embedding
+      if (!firstEmbedding) {
+        throw new Error(
+          'Voyage AI embedding response did not include a vector.',
+        )
+      }
+      embeddings = [firstEmbedding]
     }
 
-    return firstEmbedding
-  }
-
-  override async getEmbeddings(
-    model: string,
-    texts: string[],
-    options?: ProviderEmbeddingOptions,
-  ): Promise<number[][]> {
-    if (texts.length === 0) {
-      return []
-    }
-    if (!this.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
-
-    const response = await fetch(`${this.baseUrl}/embeddings`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        input: texts,
-        model,
-        ...(options?.purpose && { input_type: options.purpose }),
-        ...(options?.dimensions && {
-          output_dimension: options.dimensions,
-        }),
-      }),
-      signal: AbortSignal.timeout(60_000),
-    })
-
-    if (response.status === 401) {
-      throw new LLMAPIKeyInvalidException(
-        `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
-      )
-    }
-    if (response.status === 429) {
-      throw new LLMRateLimitExceededException(
-        'Voyage AI API rate limit exceeded. Please try again later.',
-      )
-    }
-    if (!response.ok) {
-      throw new Error(
-        `Voyage AI embedding request failed with status ${response.status}.`,
-      )
-    }
-
-    const parsed = voyageEmbeddingResponseSchema.parse(await response.json())
-    const items = parsed.data.every((item) => item.index !== undefined)
-      ? [...parsed.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
-      : parsed.data
-
-    if (items.length !== texts.length) {
-      throw new Error(
-        `Voyage AI embedding count mismatch: expected ${texts.length}, got ${items.length}`,
-      )
-    }
-
-    const embeddings = items.map((item) => item.embedding)
     for (const embedding of embeddings) {
       if (embedding.length === 0) {
         throw new Error(
@@ -244,5 +193,25 @@ export class VoyageProvider extends BaseLLMProvider<
     }
 
     return embeddings
+  }
+
+  async getEmbedding(
+    model: string,
+    text: string,
+    options?: ProviderEmbeddingOptions,
+  ): Promise<number[]> {
+    const [embedding] = await this.requestEmbeddings(model, text, options)
+    return embedding
+  }
+
+  override async getEmbeddings(
+    model: string,
+    texts: string[],
+    options?: ProviderEmbeddingOptions,
+  ): Promise<number[][]> {
+    if (texts.length === 0) {
+      return []
+    }
+    return this.requestEmbeddings(model, texts, options)
   }
 }
