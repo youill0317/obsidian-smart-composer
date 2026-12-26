@@ -223,6 +223,45 @@ export class CodexMessageAdapter {
 
     const getChunkId = (itemId?: string) =>
       responseId.length > 0 ? responseId : (itemId ?? 'codex-response')
+    const buildChunk = (
+      delta: LLMResponseStreaming['choices'][number]['delta'],
+      options?: {
+        itemId?: string
+        finishReason?: string | null
+        usage?: ResponseUsage
+      },
+    ): LLMResponseStreaming => ({
+      id: getChunkId(options?.itemId),
+      created,
+      model: resolvedModel,
+      object: 'chat.completion.chunk',
+      choices: [
+        {
+          finish_reason: options?.finishReason ?? null,
+          delta,
+        },
+      ],
+      ...(options?.usage !== undefined ? { usage: options.usage } : {}),
+    })
+    const buildToolCallArgumentsDelta = (
+      outputIndex: number,
+      argumentsText: string,
+    ): LLMResponseStreaming['choices'][number]['delta'] => {
+      const toolCallInfo = toolCallInfoByIndex.get(outputIndex)
+      return {
+        tool_calls: [
+          {
+            index: outputIndex,
+            id: toolCallInfo?.id,
+            type: 'function',
+            function: {
+              ...(toolCallInfo?.name ? { name: toolCallInfo.name } : {}),
+              arguments: argumentsText,
+            },
+          },
+        ],
+      }
+    }
     for await (const chunk of parseJsonSseStream<ResponseStreamEvent>(body)) {
       if (chunk.type === 'response.created') {
         responseId = chunk.response.id
@@ -234,20 +273,7 @@ export class CodexMessageAdapter {
       if (chunk.type === 'response.output_item.added') {
         if (chunk.item.type === 'message' && !sentRole) {
           sentRole = true
-          yield {
-            id: getChunkId(),
-            created,
-            model: resolvedModel,
-            object: 'chat.completion.chunk',
-            choices: [
-              {
-                finish_reason: null,
-                delta: {
-                  role: chunk.item.role,
-                },
-              },
-            ],
-          }
+          yield buildChunk({ role: chunk.item.role })
         }
         if (chunk.item.type === 'function_call') {
           const toolCallIndex = chunk.output_index
@@ -266,20 +292,7 @@ export class CodexMessageAdapter {
             id: chunk.item.call_id,
             name: chunk.item.name,
           })
-          yield {
-            id: getChunkId(),
-            created,
-            model: resolvedModel,
-            object: 'chat.completion.chunk',
-            choices: [
-              {
-                finish_reason: null,
-                delta: {
-                  tool_calls: [toolCallDelta],
-                },
-              },
-            ],
-          }
+          yield buildChunk({ tool_calls: [toolCallDelta] })
         }
         continue
       }
@@ -290,65 +303,33 @@ export class CodexMessageAdapter {
         chunk.item.type === 'compaction'
       ) {
         sawCompaction = true
-        yield {
-          id: getChunkId(),
-          created,
-          model: resolvedModel,
-          object: 'chat.completion.chunk',
-          choices: [
-            {
-              finish_reason: null,
-              delta: {
-                providerMetadata: {
-                  openai: {
-                    compaction: toCompactionItem(chunk.item),
-                    endpoint: this.endpoint,
-                  },
-                },
-              },
+        yield buildChunk({
+          providerMetadata: {
+            openai: {
+              compaction: toCompactionItem(chunk.item),
+              endpoint: this.endpoint,
             },
-          ],
-        }
+          },
+        })
         continue
       }
 
       if (chunk.type === 'response.output_text.delta') {
         const deltaRole = sentRole ? undefined : 'assistant'
         sentRole = true
-        yield {
-          id: getChunkId(chunk.item_id),
-          created,
-          model: resolvedModel,
-          object: 'chat.completion.chunk',
-          choices: [
-            {
-              finish_reason: null,
-              delta: {
-                content: chunk.delta,
-                ...(deltaRole ? { role: deltaRole } : {}),
-              },
-            },
-          ],
-        }
+        yield buildChunk(
+          {
+            content: chunk.delta,
+            ...(deltaRole ? { role: deltaRole } : {}),
+          },
+          { itemId: chunk.item_id },
+        )
         continue
       }
 
       if (chunk.type === 'response.reasoning_summary_text.delta') {
         summaryHasDelta.add(`${chunk.item_id}/${chunk.summary_index}`)
-        yield {
-          id: getChunkId(chunk.item_id),
-          created,
-          model: resolvedModel,
-          object: 'chat.completion.chunk',
-          choices: [
-            {
-              finish_reason: null,
-              delta: {
-                reasoning: chunk.delta,
-              },
-            },
-          ],
-        }
+        yield buildChunk({ reasoning: chunk.delta }, { itemId: chunk.item_id })
         continue
       }
 
@@ -357,86 +338,25 @@ export class CodexMessageAdapter {
         if (summaryHasDelta.has(`${chunk.item_id}/${chunk.summary_index}`)) {
           continue
         }
-        yield {
-          id: getChunkId(chunk.item_id),
-          created,
-          model: resolvedModel,
-          object: 'chat.completion.chunk',
-          choices: [
-            {
-              finish_reason: null,
-              delta: {
-                reasoning: chunk.text,
-              },
-            },
-          ],
-        }
+        yield buildChunk({ reasoning: chunk.text }, { itemId: chunk.item_id })
         continue
       }
 
       if (chunk.type === 'response.function_call_arguments.delta') {
-        const toolCallIndex = chunk.output_index
-        const toolCallInfo = toolCallInfoByIndex.get(toolCallIndex)
         toolCallHasDelta.add(chunk.output_index)
-        yield {
-          id: getChunkId(chunk.item_id),
-          created,
-          model: resolvedModel,
-          object: 'chat.completion.chunk',
-          choices: [
-            {
-              finish_reason: null,
-              delta: {
-                tool_calls: [
-                  {
-                    index: toolCallIndex,
-                    id: toolCallInfo?.id,
-                    type: 'function',
-                    function: {
-                      ...(toolCallInfo?.name
-                        ? { name: toolCallInfo.name }
-                        : {}),
-                      arguments: chunk.delta,
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-        }
+        yield buildChunk(
+          buildToolCallArgumentsDelta(chunk.output_index, chunk.delta),
+          { itemId: chunk.item_id },
+        )
         continue
       }
 
       if (chunk.type === 'response.function_call_arguments.done') {
         if (!toolCallHasDelta.has(chunk.output_index)) {
-          const toolCallIndex = chunk.output_index
-          const toolCallInfo = toolCallInfoByIndex.get(toolCallIndex)
-          yield {
-            id: getChunkId(chunk.item_id),
-            created,
-            model: resolvedModel,
-            object: 'chat.completion.chunk',
-            choices: [
-              {
-                finish_reason: null,
-                delta: {
-                  tool_calls: [
-                    {
-                      index: toolCallIndex,
-                      id: toolCallInfo?.id,
-                      type: 'function',
-                      function: {
-                        ...(toolCallInfo?.name
-                          ? { name: toolCallInfo.name }
-                          : {}),
-                        arguments: chunk.arguments,
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-          }
+          yield buildChunk(
+            buildToolCallArgumentsDelta(chunk.output_index, chunk.arguments),
+            { itemId: chunk.item_id },
+          )
         }
         continue
       }
@@ -447,43 +367,31 @@ export class CodexMessageAdapter {
           sawCompaction || this.clientCompaction
             ? undefined
             : extractCompaction(chunk.response)
-        yield {
-          id: getChunkId(),
-          created,
-          model: resolvedModel,
-          object: 'chat.completion.chunk',
-          choices: [
-            {
-              finish_reason: 'stop',
-              delta: compaction
-                ? {
-                    providerMetadata: {
-                      openai: { compaction, endpoint: this.endpoint },
-                    },
-                  }
-                : {},
-            },
-          ],
-          usage: mapUsage(chunk.response.usage),
-        }
+        yield buildChunk(
+          compaction
+            ? {
+                providerMetadata: {
+                  openai: { compaction, endpoint: this.endpoint },
+                },
+              }
+            : {},
+          {
+            finishReason: 'stop',
+            usage: mapUsage(chunk.response.usage),
+          },
+        )
         continue
       }
 
       if (chunk.type === 'response.incomplete') {
         sawTerminal = true
-        yield {
-          id: getChunkId(),
-          created,
-          model: resolvedModel,
-          object: 'chat.completion.chunk',
-          choices: [
-            {
-              finish_reason: 'length',
-              delta: {},
-            },
-          ],
-          usage: mapUsage(chunk.response.usage),
-        }
+        yield buildChunk(
+          {},
+          {
+            finishReason: 'length',
+            usage: mapUsage(chunk.response.usage),
+          },
+        )
         continue
       }
 

@@ -10,7 +10,6 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import { $createTextNode, COMMAND_PRIORITY_NORMAL, TextNode } from 'lexical'
 import React, { useCallback, useMemo, useState } from 'react'
-import { createPortal } from 'react-dom'
 
 import { Mentionable } from '../../../../../types/mentionable'
 import {
@@ -20,6 +19,7 @@ import {
 import { SearchableMentionable } from '../../../../../utils/fuzzy-search'
 import { getMentionableIcon } from '../../utils/get-metionable-icon'
 import { MenuOption, MenuTextMatch } from '../shared/LexicalMenu'
+import { TypeaheadPopoverMenu } from '../shared/TypeaheadPopoverMenu'
 import {
   LexicalTypeaheadMenuPlugin,
   useBasicTypeaheadTriggerMatch,
@@ -127,48 +127,6 @@ class MentionTypeaheadOption extends MenuOption {
   }
 }
 
-function MentionsTypeaheadMenuItem({
-  index,
-  isSelected,
-  onClick,
-  onMouseEnter,
-  option,
-}: {
-  index: number
-  isSelected: boolean
-  onClick: () => void
-  onMouseEnter: () => void
-  option: MentionTypeaheadOption
-}) {
-  let className = 'item'
-  if (isSelected) {
-    className += ' selected'
-  }
-
-  const Icon = getMentionableIcon(option.mentionable)
-  return (
-    <li
-      key={option.key}
-      tabIndex={-1}
-      className={className}
-      ref={(el) => option.setRefElement(el)}
-      role="option"
-      aria-selected={isSelected}
-      id={`typeahead-item-${index}`}
-      onMouseEnter={onMouseEnter}
-      onClick={onClick}
-    >
-      {Icon && <Icon size={14} className="smtcmp-popover-item-icon" />}
-      <span className="text">{option.name}</span>
-      {option.mentionable.type === 'folder' && (
-        <span className="text smtcmp-mention-popover-folder-path">
-          {option.mentionable.folder.path}
-        </span>
-      )}
-    </li>
-  )
-}
-
 export default function NewMentionsPlugin({
   searchResultByQuery,
 }: {
@@ -242,37 +200,32 @@ export default function NewMentionsPlugin({
       menuRenderFn={(
         anchorElementRef,
         { selectedIndex, selectOptionAndCleanUp, setHighlightedIndex },
-      ) =>
-        anchorElementRef.current && results.length
-          ? createPortal(
-              <div
-                className="smtcmp-popover smtcmp-mention-popover"
-                style={{
-                  position: 'fixed',
-                }}
-              >
-                <ul>
-                  {options.map((option, i: number) => (
-                    <MentionsTypeaheadMenuItem
-                      index={i}
-                      isSelected={selectedIndex === i}
-                      onClick={() => {
-                        setHighlightedIndex(i)
-                        selectOptionAndCleanUp(option)
-                      }}
-                      onMouseEnter={() => {
-                        setHighlightedIndex(i)
-                      }}
-                      key={option.key}
-                      option={option}
-                    />
-                  ))}
-                </ul>
-              </div>,
-              anchorElementRef.current,
+      ) => (
+        <TypeaheadPopoverMenu
+          anchorElement={anchorElementRef.current}
+          options={options}
+          selectedIndex={selectedIndex}
+          selectOptionAndCleanUp={selectOptionAndCleanUp}
+          setHighlightedIndex={setHighlightedIndex}
+          popoverClassName="smtcmp-mention-popover"
+          renderOptionContent={(option) => {
+            const Icon = getMentionableIcon(option.mentionable)
+            return (
+              <>
+                {Icon && (
+                  <Icon size={14} className="smtcmp-popover-item-icon" />
+                )}
+                <span className="text">{option.name}</span>
+                {option.mentionable.type === 'folder' && (
+                  <span className="text smtcmp-mention-popover-folder-path">
+                    {option.mentionable.folder.path}
+                  </span>
+                )}
+              </>
             )
-          : null
-      }
+          }}
+        />
+      )}
     />
   )
 }
