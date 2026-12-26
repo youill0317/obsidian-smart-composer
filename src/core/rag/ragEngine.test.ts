@@ -1,5 +1,3 @@
-import { App } from 'obsidian'
-
 import { VectorManager } from '../../database/modules/vector/VectorManager'
 import {
   SmartComposerSettings,
@@ -29,7 +27,7 @@ describe('RAGEngine preflight validation and error propagation', () => {
       performSimilaritySearch,
     } as unknown as VectorManager
 
-    const engine = new RAGEngine({} as App, settings, vectorManager)
+    const engine = new RAGEngine(settings, vectorManager)
 
     await expect(engine.processQuery({ query: 'test' })).rejects.toThrow(
       RAGSetupException,
@@ -59,7 +57,7 @@ describe('RAGEngine preflight validation and error propagation', () => {
       performSimilaritySearch,
     } as unknown as VectorManager
 
-    const engine = new RAGEngine({} as App, settings, vectorManager)
+    const engine = new RAGEngine(settings, vectorManager)
 
     await expect(engine.processQuery({ query: 'find notes' })).rejects.toThrow(
       LLMAPIKeyInvalidException,
@@ -77,7 +75,7 @@ describe('RAGEngine preflight validation and error propagation', () => {
       performSimilaritySearch,
     } as unknown as VectorManager
 
-    const engine = new RAGEngine({} as App, settings, vectorManager)
+    const engine = new RAGEngine(settings, vectorManager)
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
 
     try {

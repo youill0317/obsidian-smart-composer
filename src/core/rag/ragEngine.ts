@@ -1,5 +1,3 @@
-import { App } from 'obsidian'
-
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
 import { VectorManager } from '../../database/modules/vector/VectorManager'
 import { SelectEmbedding } from '../../database/schema'
@@ -14,17 +12,11 @@ import { validateEmbeddingProviderSetup } from './embeddingProvider'
 
 // TODO: do we really need this class? It seems like unnecessary abstraction.
 export class RAGEngine {
-  private app: App
   private settings: SmartComposerSettings
   private vectorManager: VectorManager | null = null
   private embeddingModel: EmbeddingModelClient | null = null
 
-  constructor(
-    app: App,
-    settings: SmartComposerSettings,
-    vectorManager: VectorManager,
-  ) {
-    this.app = app
+  constructor(settings: SmartComposerSettings, vectorManager: VectorManager) {
     this.settings = settings
     this.vectorManager = vectorManager
     this.embeddingModel = this.createEmbeddingModelClient(settings)

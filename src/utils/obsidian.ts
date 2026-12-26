@@ -113,13 +113,6 @@ export function calculatePathDistanceFromSegments(
   return basePathSegments.length - i + (path2.length - i)
 }
 
-export function calculateFileDistance(
-  file1: TFile | TFolder,
-  file2: TFile | TFolder,
-): number | null {
-  return calculatePathDistanceFromSegments(file1.path.split('/'), file2.path)
-}
-
 export function openMarkdownFile(
   app: App,
   filePath: string,
