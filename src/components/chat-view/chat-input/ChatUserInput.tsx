@@ -5,6 +5,7 @@ import {
   DragEvent,
   SetStateAction,
   forwardRef,
+  useCallback,
   useImperativeHandle,
   useRef,
   useState,
@@ -113,6 +114,16 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
       const content = editorRef.current?.getEditorState()?.toJSON()
       content && onSubmit(content, options.useVaultSearch)
     }
+    const handleSubmitRef = useRef(handleSubmit)
+    handleSubmitRef.current = handleSubmit
+
+    const handleEnter = useCallback(() => {
+      handleSubmitRef.current({ useVaultSearch: false })
+    }, [])
+
+    const handleVaultChat = useCallback(() => {
+      handleSubmitRef.current({ useVaultSearch: true })
+    }, [])
 
     const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
       if (!isPotentialVaultDrag(app, event.dataTransfer)) return
@@ -209,7 +220,7 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
           editorRef={editorRef}
           contentEditableRef={contentEditableRef}
           onChange={onChange}
-          onEnter={() => handleSubmit({ useVaultSearch: false })}
+          onEnter={handleEnter}
           onFocus={onFocus}
           onMentionNodeMutation={handleMentionNodeMutation}
           onCreateImageMentionables={handleCreateImageMentionables}
@@ -217,9 +228,7 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
           ariaLabel="Chat message"
           plugins={{
             onEnter: {
-              onVaultChat: () => {
-                handleSubmit({ useVaultSearch: true })
-              },
+              onVaultChat: handleVaultChat,
             },
             templatePopover: {
               anchorElement: containerRef.current,
