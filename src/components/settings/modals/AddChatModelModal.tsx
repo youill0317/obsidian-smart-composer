@@ -54,7 +54,9 @@ export function AddChatModelModalComponent({
     [],
   )
   const [selectedDiscoveredModel, setSelectedDiscoveredModel] = useState('')
+  const [modelFilter, setModelFilter] = useState('')
   const [isFetchingModels, setIsFetchingModels] = useState(false)
+  const [isLoadingContextWindow, setIsLoadingContextWindow] = useState(false)
 
   const isMountedRef = useRef(true)
   const fetchRequestIdRef = useRef(0)
@@ -72,7 +74,8 @@ export function AddChatModelModalComponent({
   const entersContextWindow = MANUAL_CONTEXT_WINDOW_PROVIDERS.includes(
     formData.providerType,
   )
-  const showContextWindow = entersContextWindow || hasDiscoveredContextWindow
+  const showContextWindow =
+    entersContextWindow || hasDiscoveredContextWindow || isLoadingContextWindow
 
   const providerClient = useMemo(() => {
     try {
@@ -88,17 +91,32 @@ export function AddChatModelModalComponent({
   const supportsModelDiscovery = supportsListModels(providerClient)
 
   const discoveredModelOptions = useMemo(() => {
+    const sortedModels = [...discoveredModels].sort(
+      (a, b) =>
+        a.id.localeCompare(b.id, undefined, { sensitivity: 'base' }) ||
+        a.id.localeCompare(b.id),
+    )
+    const normalizedFilter = modelFilter.trim().toLowerCase()
+    const filteredModels = normalizedFilter
+      ? sortedModels.filter((model) =>
+          model.id.toLowerCase().includes(normalizedFilter),
+        )
+      : sortedModels
+
     const options: Record<string, string> = {
-      '': 'Select a discovered model...',
+      '':
+        filteredModels.length === 0
+          ? 'No matching models'
+          : 'Select a discovered model...',
     }
-    for (const model of discoveredModels) {
+    for (const model of filteredModels) {
       options[model.id] =
         model.contextWindow !== undefined
           ? `${model.id} (${model.contextWindow.toLocaleString()} ctx)`
           : model.id
     }
     return options
-  }, [discoveredModels])
+  }, [discoveredModels, modelFilter])
 
   const handleFetchModels = async () => {
     if (!supportsListModels(providerClient) || isFetchingModels) {
@@ -107,6 +125,7 @@ export function AddChatModelModalComponent({
 
     const requestId = ++fetchRequestIdRef.current
     setIsFetchingModels(true)
+    setModelFilter('')
 
     try {
       const models = await providerClient.listModels()
@@ -116,6 +135,7 @@ export function AddChatModelModalComponent({
 
       setDiscoveredModels(models)
       setSelectedDiscoveredModel('')
+      setModelFilter('')
 
       if (models.length === 0) {
         new Notice(
@@ -133,6 +153,7 @@ export function AddChatModelModalComponent({
 
       setDiscoveredModels([])
       setSelectedDiscoveredModel('')
+      setModelFilter('')
       new Notice(
         error instanceof Error ? error.message : 'Failed to fetch models.',
       )
@@ -146,6 +167,11 @@ export function AddChatModelModalComponent({
   const handleSelectDiscoveredModel = (modelId: string) => {
     setSelectedDiscoveredModel(modelId)
     if (!modelId) {
+      contextLookupRequestIdRef.current += 1
+      contextWindowDirtyRef.current = false
+      setIsLoadingContextWindow(false)
+      setContextWindow('')
+      setHasDiscoveredContextWindow(false)
       return
     }
 
@@ -168,33 +194,55 @@ export function AddChatModelModalComponent({
     contextWindowDirtyRef.current = false
 
     if (selectedModel?.contextWindow !== undefined) {
+      setIsLoadingContextWindow(false)
       setContextWindow(String(selectedModel.contextWindow))
       setHasDiscoveredContextWindow(true)
       return
     }
 
+    setContextWindow('')
+    setHasDiscoveredContextWindow(false)
+
     if (!providerClient) {
+      setIsLoadingContextWindow(false)
       return
     }
 
-    void providerClient.getContextWindow(modelId).then((lookedUpWindow) => {
-      if (
-        lookupId !== contextLookupRequestIdRef.current ||
-        !isMountedRef.current ||
-        contextWindowDirtyRef.current
-      ) {
-        return
-      }
-      if (typeof lookedUpWindow === 'number' && lookedUpWindow > 0) {
-        setContextWindow(String(lookedUpWindow))
-        if (!entersContextWindow) {
-          setHasDiscoveredContextWindow(true)
+    setIsLoadingContextWindow(true)
+    void providerClient
+      .getContextWindow(modelId)
+      .then((lookedUpWindow) => {
+        if (
+          lookupId !== contextLookupRequestIdRef.current ||
+          !isMountedRef.current ||
+          contextWindowDirtyRef.current
+        ) {
+          return
         }
-      }
-    })
+        if (typeof lookedUpWindow === 'number' && lookedUpWindow > 0) {
+          setContextWindow(String(lookedUpWindow))
+          if (!entersContextWindow) {
+            setHasDiscoveredContextWindow(true)
+          }
+        }
+      })
+      .catch(() => {
+        // Ignore lookup errors so the user can still enter context window manually
+      })
+      .finally(() => {
+        if (
+          lookupId === contextLookupRequestIdRef.current &&
+          isMountedRef.current
+        ) {
+          setIsLoadingContextWindow(false)
+        }
+      })
   }
 
   const handleSubmit = async () => {
+    if (isLoadingContextWindow) {
+      return
+    }
     if (plugin.settings.chatModels.some((p) => p.id === formData.id)) {
       new Notice('Model with this ID already exists. Try a different ID.')
       return
@@ -276,10 +324,15 @@ export function AddChatModelModalComponent({
             contextLookupRequestIdRef.current += 1
             contextWindowDirtyRef.current = false
             setIsFetchingModels(false)
+            setIsLoadingContextWindow(false)
             setDiscoveredModels([])
             setSelectedDiscoveredModel('')
+            setModelFilter('')
             setHasDiscoveredContextWindow(false)
-            if (!MANUAL_CONTEXT_WINDOW_PROVIDERS.includes(provider.type)) {
+            if (
+              !MANUAL_CONTEXT_WINDOW_PROVIDERS.includes(provider.type) ||
+              hasDiscoveredContextWindow
+            ) {
               setContextWindow('')
             }
             // Cast required because we're changing the discriminant field
@@ -304,8 +357,18 @@ export function AddChatModelModalComponent({
           name="Discovered Models"
           desc="Select a model to fill the fields below, or edit them manually."
         >
+          <ObsidianTextInput
+            value={modelFilter}
+            placeholder="Filter models..."
+            onChange={setModelFilter}
+          />
           <ObsidianDropdown
-            value={selectedDiscoveredModel}
+            value={
+              selectedDiscoveredModel &&
+              selectedDiscoveredModel in discoveredModelOptions
+                ? selectedDiscoveredModel
+                : ''
+            }
             options={discoveredModelOptions}
             onChange={handleSelectDiscoveredModel}
           />
@@ -316,9 +379,17 @@ export function AddChatModelModalComponent({
         <ObsidianTextInput
           value={formData.model}
           placeholder="Enter the model name"
-          onChange={(value: string) =>
+          onChange={(value: string) => {
+            contextLookupRequestIdRef.current += 1
+            setIsLoadingContextWindow(false)
+            setSelectedDiscoveredModel('')
+            if (!contextWindowDirtyRef.current || !entersContextWindow) {
+              setContextWindow('')
+              setHasDiscoveredContextWindow(false)
+              contextWindowDirtyRef.current = false
+            }
             setFormData((prev) => ({ ...prev, model: value }))
-          }
+          }}
         />
       </ObsidianSetting>
 
@@ -330,6 +401,7 @@ export function AddChatModelModalComponent({
             setContextWindow(value)
           }}
           required={entersContextWindow}
+          isLoading={isLoadingContextWindow}
         />
       )}
 
@@ -354,7 +426,12 @@ export function AddChatModelModalComponent({
       </ObsidianSetting>
 
       <ObsidianSetting>
-        <ObsidianButton text="Add" onClick={handleSubmit} cta />
+        <ObsidianButton
+          text="Add"
+          onClick={handleSubmit}
+          disabled={isLoadingContextWindow}
+          cta
+        />
         <ObsidianButton text="Cancel" onClick={onClose} />
       </ObsidianSetting>
     </>

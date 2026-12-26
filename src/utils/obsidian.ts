@@ -1,4 +1,12 @@
-import { App, Editor, MarkdownView, TFile, TFolder, Vault } from 'obsidian'
+import {
+  App,
+  Editor,
+  MarkdownFileInfo,
+  MarkdownView,
+  TFile,
+  TFolder,
+  Vault,
+} from 'obsidian'
 
 import { PLUGIN_ID } from '../constants'
 import { MentionableBlockData } from '../types/mentionable'
@@ -36,7 +44,7 @@ export function getNestedFiles(folder: TFolder, vault: Vault): TFile[] {
 
 export async function getMentionableBlockData(
   editor: Editor,
-  view: MarkdownView,
+  view: MarkdownView | MarkdownFileInfo,
 ): Promise<MentionableBlockData | null> {
   const file = view.file
   if (!file) return null

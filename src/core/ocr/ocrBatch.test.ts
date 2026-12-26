@@ -4,6 +4,7 @@ import { openMarkdownFile } from '../../utils/obsidian'
 
 import { MAX_OCR_SUMMARY_LINKS, OcrBatchController } from './ocrBatch'
 import { OcrConvertFileOptions } from './ocrConverter'
+import { OcrConfigurationError } from './ocrErrors'
 
 type MockNode = {
   tagName?: string
@@ -116,6 +117,18 @@ jest.mock('obsidian', () => ({
 
 jest.mock('../../utils/obsidian', () => ({
   openMarkdownFile: jest.fn(),
+}))
+
+const mockErrorModalOpen = jest.fn()
+const mockErrorModalCtor = jest.fn()
+
+jest.mock('../../components/modals/ErrorModal', () => ({
+  ErrorModal: jest.fn((...args: unknown[]) => {
+    mockErrorModalCtor(...args)
+    return {
+      open: mockErrorModalOpen,
+    }
+  }),
 }))
 
 function createFile(path: string): TFile {
@@ -278,5 +291,125 @@ describe('OcrBatchController', () => {
 
     links[1].click()
     expect(openMarkdownFile).toHaveBeenCalledWith(mockApp, '2.md')
+  })
+
+  it('aborts batch in preflight when Mistral provider or API key is missing without starting requests or notices', async () => {
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    const pdfs = [createFile('1.pdf'), createFile('2.pdf'), createFile('3.pdf')]
+    const convertFile = jest.fn()
+    const validateConfiguration = jest.fn(() => {
+      throw new OcrConfigurationError(
+        'No API key is set for the "mistral" provider. Add it in Settings > Providers.',
+        { reason: 'missing-api-key' },
+      )
+    })
+
+    const controller = new OcrBatchController(mockApp, {
+      convertFile,
+      validateConfiguration,
+    })
+    await controller.convertPdfs(pdfs)
+
+    expect(validateConfiguration).toHaveBeenCalledTimes(1)
+    expect(convertFile).not.toHaveBeenCalled()
+    expect(noticeInstances).toHaveLength(0)
+    expect(mockErrorModalCtor).toHaveBeenCalledTimes(1)
+    expect(mockErrorModalCtor).toHaveBeenCalledWith(
+      mockApp,
+      'Error',
+      'No API key is set for the "mistral" provider. Add it in Settings > Providers.',
+      undefined,
+      { showSettingsButton: true },
+    )
+    expect(mockErrorModalOpen).toHaveBeenCalledTimes(1)
+    consoleErrorSpy.mockRestore()
+  })
+
+  it.each([401, 403])(
+    'fails fast on HTTP %i authentication error during a batch, hides progress notice, and opens one ErrorModal',
+    async (status) => {
+      const consoleErrorSpy = jest
+        .spyOn(console, 'error')
+        .mockImplementation(() => {})
+      const pdfs = [
+        createFile('1.pdf'),
+        createFile('2.pdf'),
+        createFile('3.pdf'),
+      ]
+      const authError = new OcrConfigurationError(
+        'Mistral rejected your API key for OCR. Check your Mistral provider credentials in Settings > Providers.',
+        {
+          reason: 'authentication-failed',
+          status,
+          rawError: new Error(`Mistral OCR request failed (HTTP ${status})`),
+        },
+      )
+      const convertFile = jest.fn().mockRejectedValueOnce(authError)
+      const validateConfiguration = jest.fn()
+
+      const controller = new OcrBatchController(mockApp, {
+        convertFile,
+        validateConfiguration,
+      })
+      await controller.convertPdfs(pdfs)
+
+      expect(validateConfiguration).toHaveBeenCalledTimes(1)
+      expect(convertFile).toHaveBeenCalledTimes(1)
+      expect(convertFile).toHaveBeenCalledWith(
+        pdfs[0],
+        expect.objectContaining({
+          suppressCompletionNotice: true,
+          suppressConfigurationErrorModal: true,
+        }),
+      )
+
+      // Only the progress notice was created and then hidden; no summary notice.
+      expect(noticeInstances).toHaveLength(1)
+      expect(noticeInstances[0].hide).toHaveBeenCalledTimes(1)
+
+      expect(mockErrorModalCtor).toHaveBeenCalledTimes(1)
+      expect(mockErrorModalCtor).toHaveBeenCalledWith(
+        mockApp,
+        'Error',
+        authError.message,
+        `Mistral OCR request failed (HTTP ${status})`,
+        { showSettingsButton: true },
+      )
+      expect(mockErrorModalOpen).toHaveBeenCalledTimes(1)
+      consoleErrorSpy.mockRestore()
+    },
+  )
+
+  it('continues remaining PDFs when a non-authentication per-file error occurs and reports accurate summary', async () => {
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    const pdfs = [createFile('1.pdf'), createFile('2.pdf'), createFile('3.pdf')]
+    const convertFile = jest.fn((pdf: TFile) => {
+      if (pdf.path === '2.pdf') {
+        return Promise.reject(new Error('Corrupt PDF'))
+      }
+      return Promise.resolve(createFile(pdf.path.replace('.pdf', '.md')))
+    })
+
+    const controller = new OcrBatchController(mockApp, {
+      convertFile,
+      validateConfiguration: jest.fn(),
+    })
+    await controller.convertPdfs(pdfs)
+
+    expect(convertFile).toHaveBeenCalledTimes(3)
+    expect(mockErrorModalCtor).not.toHaveBeenCalled()
+    expect(noticeInstances).toHaveLength(2)
+
+    const summaryFragment = noticeInstances[1].initialMessage as MockNode
+    expect(collectText(summaryFragment)).toContain(
+      'OCR finished: 2 of 3 PDFs converted.',
+    )
+    const links = findNodes(summaryFragment, (n) => n.tagName === 'A')
+    expect(links.map((l) => l.textContent)).toEqual(['1.md', '3.md'])
+    consoleErrorSpy.mockRestore()
   })
 })

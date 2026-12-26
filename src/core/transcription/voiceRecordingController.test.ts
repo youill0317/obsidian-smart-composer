@@ -262,6 +262,9 @@ describe('VoiceRecordingController discard confirmation, restore errors, insertT
     }[]
     withDocumentNotice?: boolean
     openInEditor?: boolean
+    statusBarEl?: HTMLElement | null
+    transcribe?: jest.Mock
+    generate?: jest.Mock
   }) {
     let fileContent = '# Note\n'
     const file = new TFile()
@@ -289,9 +292,12 @@ describe('VoiceRecordingController discard confirmation, restore errors, insertT
       : null
 
     const noticeInstances: {
+      message: unknown
+      duration?: number
       setMessage: jest.Mock
       hide: jest.Mock
-      messageEl?: { ownerDocument: Document }
+      containerEl?: { isConnected: boolean }
+      messageEl?: { ownerDocument: Document; isConnected: boolean }
     }[] = []
 
     const fakeFragment = {
@@ -311,12 +317,17 @@ describe('VoiceRecordingController discard confirmation, restore errors, insertT
       })),
     } as unknown as Document
 
-    mockedNotice.mockImplementation(() => {
+    mockedNotice.mockImplementation((message?: unknown, duration?: number) => {
       const instance = {
+        message,
+        duration,
         setMessage: jest.fn(),
         hide: jest.fn(),
         ...(options?.withDocumentNotice
-          ? { messageEl: { ownerDocument: fakeDoc } }
+          ? {
+              containerEl: { isConnected: true },
+              messageEl: { ownerDocument: fakeDoc, isConnected: true },
+            }
           : {}),
       }
       noticeInstances.push(instance)
@@ -371,12 +382,17 @@ describe('VoiceRecordingController discard confirmation, restore errors, insertT
 
     const controller = new VoiceRecordingController({
       app,
-      statusBarEl: null,
+      statusBarEl: options?.statusBarEl ?? null,
       transcriptionService: {
-        getTarget: jest.fn(),
+        getTarget: jest.fn(() => ({
+          providerId: 'openai',
+          model: 'whisper-1',
+        })),
+        transcribe:
+          options?.transcribe ?? jest.fn().mockResolvedValue('transcript'),
       } as unknown as TranscriptionService,
       voiceNoteGenerator: {
-        generate: jest.fn().mockResolvedValue('formatted'),
+        generate: options?.generate ?? jest.fn().mockResolvedValue('formatted'),
       } as unknown as VoiceNoteGenerator,
     })
 
@@ -677,6 +693,357 @@ describe('VoiceRecordingController discard confirmation, restore errors, insertT
       harness.restoreMocks()
       jest.useRealTimers()
     }
+  })
+
+  it('recreates a detached mobile notice on phase transitions and failures without recreating on timer ticks', async () => {
+    jest.useFakeTimers()
+    const startSpy = jest
+      .spyOn(AudioRecorder.prototype, 'start')
+      .mockResolvedValue(undefined)
+    const stopSpy = jest
+      .spyOn(AudioRecorder.prototype, 'stop')
+      .mockResolvedValue([new Blob(['audio'], { type: 'audio/webm' })])
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+
+    let rejectTranscribe!: (error: Error) => void
+    const transcribe = jest.fn(
+      () =>
+        new Promise<string>((_resolve, reject) => {
+          rejectTranscribe = reject
+        }),
+    )
+
+    const harness = createControllerHarness({
+      withDocumentNotice: true,
+      openInEditor: true,
+      transcribe,
+    })
+    const getPersistentNotices = () =>
+      harness.noticeInstances.filter((n) => n.duration === 0)
+
+    try {
+      await harness.controller.startRecording()
+      expect(getPersistentNotices()).toHaveLength(1)
+      const recordingNotice = getPersistentNotices()[0]
+      expect(recordingNotice.setMessage).toHaveBeenCalled()
+
+      // Simulate user dismissing the notice while recording continues
+      if (!recordingNotice.messageEl) throw new Error('Expected messageEl')
+      recordingNotice.messageEl.isConnected = false
+      jest.advanceTimersByTime(3000)
+      expect(getPersistentNotices()).toHaveLength(1)
+
+      // Transitioning to processing via stopAndInsert() must recreate a connected notice
+      const stopPromise = harness.controller.stopAndInsert()
+      await Promise.resolve()
+      expect(getPersistentNotices()).toHaveLength(2)
+      const processingNotice = getPersistentNotices()[1]
+      expect(processingNotice).not.toBe(recordingNotice)
+      expect(processingNotice.setMessage).toHaveBeenCalled()
+
+      // Simulate detaching via containerEl before transcription fails
+      if (!processingNotice.containerEl) throw new Error('Expected containerEl')
+      processingNotice.containerEl.isConnected = false
+      rejectTranscribe(new Error('Network timeout'))
+      await stopPromise
+
+      expect(getPersistentNotices()).toHaveLength(3)
+      const failedNotice = getPersistentNotices()[2]
+      expect(failedNotice).not.toBe(processingNotice)
+      expect(failedNotice.setMessage).toHaveBeenCalled()
+    } finally {
+      harness.controller.cleanup()
+      startSpy.mockRestore()
+      stopSpy.mockRestore()
+      consoleErrorSpy.mockRestore()
+      harness.restoreMocks()
+      jest.useRealTimers()
+    }
+  })
+
+  it('recreates a detached mobile notice on retry() and restore(), and clears without recreating when no runs remain', async () => {
+    const readSegmentsSpy = jest
+      .spyOn(VoiceNoteStore.prototype, 'readSegments')
+      .mockResolvedValue([new Blob(['audio'], { type: 'audio/webm' })])
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+
+    let resolveTranscribe!: (value: string) => void
+    const transcribe = jest.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveTranscribe = resolve
+        }),
+    )
+    let resolveGenerate!: (value: string) => void
+    const generate = jest.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveGenerate = resolve
+        }),
+    )
+
+    const harness = createControllerHarness({
+      withDocumentNotice: true,
+      openInEditor: true,
+      transcribe,
+      generate,
+      storedNotes: [
+        {
+          id: 'restored-detached',
+          path: 'note.md',
+          offset: 0,
+          startedAt: 1000,
+          mimeType: 'audio/webm',
+          durationMs: 2000,
+          transcripts: [],
+          transcript: null,
+          note: null,
+        },
+      ],
+    })
+    const getPersistentNotices = () =>
+      harness.noticeInstances.filter((n) => n.duration === 0)
+
+    try {
+      await harness.controller.restore()
+      expect(getPersistentNotices()).toHaveLength(1)
+      const restoredNotice = getPersistentNotices()[0]
+
+      // Detach notice and call restore() again: must recreate a connected notice
+      if (!restoredNotice.containerEl) throw new Error('Expected containerEl')
+      restoredNotice.containerEl.isConnected = false
+      await harness.controller.restore()
+      expect(getPersistentNotices()).toHaveLength(2)
+      const recreatedAfterRestore = getPersistentNotices()[1]
+      expect(recreatedAfterRestore.setMessage).toHaveBeenCalled()
+
+      // Detach notice and call retry(): must recreate a connected notice
+      if (!recreatedAfterRestore.messageEl) {
+        throw new Error('Expected messageEl')
+      }
+      recreatedAfterRestore.messageEl.isConnected = false
+      const run = harness.controller.getRunToRetry()
+      if (!run) throw new Error('Expected run to retry')
+      const retryPromise = harness.controller.retry(run)
+      expect(getPersistentNotices()).toHaveLength(3)
+      const retryNotice = getPersistentNotices()[2]
+      expect(retryNotice.setMessage).toHaveBeenCalled()
+
+      // Wait for readSegments() to resolve and transcribe() to start, then finish transcription
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      resolveTranscribe('hello world')
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      // Still on the same connected notice while formatting
+      expect(getPersistentNotices()).toHaveLength(3)
+
+      // Detach notice right before formatting completes and the last run finishes:
+      // once no runs remain, notice is hidden and NOT recreated
+      if (!retryNotice.messageEl) throw new Error('Expected messageEl')
+      retryNotice.messageEl.isConnected = false
+      resolveGenerate('formatted note')
+      await retryPromise
+
+      expect(harness.controller.hasActiveRuns()).toBe(false)
+      expect(getPersistentNotices()).toHaveLength(3)
+      expect(retryNotice.hide).toHaveBeenCalled()
+    } finally {
+      harness.controller.cleanup()
+      readSegmentsSpy.mockRestore()
+      consoleErrorSpy.mockRestore()
+      harness.restoreMocks()
+    }
+  })
+
+  it('resurfaces a detached mobile notice via showNotice() only when active runs exist on mobile', async () => {
+    const harness = createControllerHarness({
+      withDocumentNotice: true,
+      storedNotes: [
+        {
+          id: 'resurface-run',
+          path: 'note.md',
+          offset: 0,
+          startedAt: 1000,
+          mimeType: 'audio/webm',
+          durationMs: 2000,
+          transcripts: ['hello'],
+          transcript: 'hello',
+          note: null,
+        },
+      ],
+    })
+    const getPersistentNotices = () =>
+      harness.noticeInstances.filter((n) => n.duration === 0)
+
+    try {
+      // No active runs yet: showNotice() is a no-op
+      expect(harness.controller.hasActiveRuns()).toBe(false)
+      harness.controller.showNotice()
+      expect(getPersistentNotices()).toHaveLength(0)
+
+      await harness.controller.restore()
+      expect(harness.controller.hasActiveRuns()).toBe(true)
+      expect(getPersistentNotices()).toHaveLength(1)
+      const initialNotice = getPersistentNotices()[0]
+
+      // Detach and explicitly resurface via showNotice()
+      if (!initialNotice.containerEl) throw new Error('Expected containerEl')
+      initialNotice.containerEl.isConnected = false
+      harness.controller.showNotice()
+      expect(getPersistentNotices()).toHaveLength(2)
+      expect(getPersistentNotices()[1].setMessage).toHaveBeenCalled()
+
+      // Desktop controller with statusBarEl must not create a notice on showNotice()
+      const desktopStatusBar = {
+        ownerDocument: harness.fakeDoc,
+        empty: jest.fn(),
+        toggle: jest.fn(),
+        appendChild: jest.fn(),
+      } as unknown as HTMLElement
+      const desktopHarness = createControllerHarness({
+        withDocumentNotice: true,
+        statusBarEl: desktopStatusBar,
+        storedNotes: [
+          {
+            id: 'desktop-run',
+            path: 'note.md',
+            offset: 0,
+            startedAt: 1000,
+            mimeType: 'audio/webm',
+            durationMs: 2000,
+            transcripts: [],
+            transcript: null,
+            note: null,
+          },
+        ],
+      })
+      try {
+        await desktopHarness.controller.restore()
+        expect(desktopHarness.controller.hasActiveRuns()).toBe(true)
+        desktopHarness.controller.showNotice()
+        expect(
+          desktopHarness.noticeInstances.filter((n) => n.duration === 0),
+        ).toHaveLength(0)
+      } finally {
+        desktopHarness.controller.cleanup()
+        desktopHarness.restoreMocks()
+      }
+    } finally {
+      harness.controller.cleanup()
+      harness.restoreMocks()
+    }
+  })
+
+  it('stops click propagation on .smtcmp-voice-note--notice containers to prevent accidental dismissal', () => {
+    const actualExtension = jest.requireActual<
+      typeof import('./voiceRecordingEditorExtension')
+    >('./voiceRecordingEditorExtension')
+
+    type Listener = (event: {
+      preventDefault: () => void
+      stopPropagation: () => void
+    }) => void
+    type FakeEl = {
+      className: string
+      title: string
+      isConnected: boolean
+      listeners: Record<string, Listener[]>
+      classList: {
+        add: (cls: string) => void
+        contains: (cls: string) => boolean
+      }
+      createSpan: (opts?: { cls?: string; text?: string }) => FakeEl
+      createEl: (
+        tag: string,
+        opts?: { cls?: string; text?: string; type?: string },
+      ) => FakeEl
+      addEventListener: (event: string, listener: Listener) => void
+      dispatchClick: () => boolean
+    }
+
+    const createFakeEl = (cls = ''): FakeEl => {
+      const el: FakeEl = {
+        className: cls,
+        title: '',
+        isConnected: true,
+        listeners: {},
+        classList: {
+          add(name: string) {
+            const parts = el.className.split(/\s+/).filter(Boolean)
+            if (!parts.includes(name)) {
+              parts.push(name)
+              el.className = parts.join(' ')
+            }
+          },
+          contains(name: string) {
+            return el.className.split(/\s+/).includes(name)
+          },
+        },
+        createSpan: (opts) => createFakeEl(opts?.cls ?? ''),
+        createEl: (_tag, opts) => createFakeEl(opts?.cls ?? ''),
+        addEventListener(event, listener) {
+          el.listeners[event] ??= []
+          el.listeners[event].push(listener)
+        },
+        dispatchClick() {
+          let stopped = false
+          for (const listener of el.listeners.click ?? []) {
+            listener({
+              preventDefault: () => {},
+              stopPropagation: () => {
+                stopped = true
+              },
+            })
+          }
+          return stopped
+        },
+      }
+      return el
+    }
+
+    const fakeDoc = {
+      createElement: () => createFakeEl(),
+    } as unknown as Document
+
+    const actions = {
+      onStop: jest.fn(),
+      onCancel: jest.fn(),
+      onRetry: jest.fn(),
+      onInsertTranscript: jest.fn(),
+    }
+
+    const recordingNoticeEl = actualExtension.createVoiceNoteElement(
+      fakeDoc,
+      'smtcmp-voice-note--notice',
+      { phase: 'processing', label: 'Transcribing...', startedAt: 1000 },
+      actions,
+    ) as unknown as FakeEl
+    expect(recordingNoticeEl.dispatchClick()).toBe(true)
+
+    const failedNoticeEl = actualExtension.createVoiceNoteElement(
+      fakeDoc,
+      'smtcmp-voice-note--notice',
+      {
+        phase: 'failed',
+        label: 'Transcription failed',
+        startedAt: 1000,
+        error: 'Network error',
+      },
+      actions,
+      { showError: true },
+    ) as unknown as FakeEl
+    expect(failedNoticeEl.dispatchClick()).toBe(true)
+
+    const statusBarEl = actualExtension.createVoiceNoteElement(
+      fakeDoc,
+      'smtcmp-voice-note--statusbar',
+      { phase: 'processing', label: 'Transcribing...', startedAt: 1000 },
+      actions,
+    ) as unknown as FakeEl
+    expect(statusBarEl.dispatchClick()).toBe(false)
   })
 })
 

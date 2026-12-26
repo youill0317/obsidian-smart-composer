@@ -54,6 +54,11 @@ export function createVoiceNoteElement(
 ): HTMLElement {
   const container = doc.createElement('span')
   container.className = `smtcmp-voice-note ${className}`
+  if (container.classList.contains('smtcmp-voice-note--notice')) {
+    // Prevent taps on non-button notice content from bubbling to Obsidian and
+    // dismissing the persistent mobile controls notice.
+    container.addEventListener('click', (event) => event.stopPropagation())
+  }
 
   const addSpan = (name: string, text = '') =>
     container.createSpan({ cls: `smtcmp-voice-note__${name}`, text })
