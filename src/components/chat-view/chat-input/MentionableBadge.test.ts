@@ -202,4 +202,87 @@ describe('MentionableBadge static variants', () => {
     expect(html).not.toContain('smtcmp-excluded-content')
     expect(html).not.toContain('Desktop only')
   })
+
+  it('renders full vault path title tooltips and optional inline disambiguators', () => {
+    const nestedFile = {
+      name: 'README.md',
+      path: 'projects/alpha/README.md',
+    } as TFile
+    const nestedFolder = {
+      name: 'docs',
+      path: 'projects/alpha/docs',
+    } as TFolder
+
+    const fileHtml = renderToStaticMarkup(
+      createElement(MentionableBadge, {
+        mentionable: { type: 'file', file: nestedFile },
+        disambiguator: 'alpha/',
+        onClick: () => {},
+        onDelete: () => {},
+      }),
+    )
+    expect(fileHtml).toContain('title="projects/alpha/README.md"')
+    expect(fileHtml).toContain(
+      '<span class="smtcmp-chat-user-input-file-badge-name-prefix">alpha/</span>',
+    )
+    expect(fileHtml).toContain('<span>README.md</span>')
+
+    const folderHtml = renderToStaticMarkup(
+      createElement(MentionableBadge, {
+        mentionable: { type: 'folder', folder: nestedFolder },
+        onClick: () => {},
+      }),
+    )
+    expect(folderHtml).toContain('title="projects/alpha/docs"')
+    expect(folderHtml).not.toContain(
+      'smtcmp-chat-user-input-file-badge-name-prefix',
+    )
+
+    const blockHtml = renderToStaticMarkup(
+      createElement(MentionableBadge, {
+        mentionable: {
+          type: 'block',
+          file: nestedFile,
+          content: 'excerpt',
+          startLine: 1,
+          endLine: 5,
+        },
+        disambiguator: 'alpha/',
+        onClick: () => {},
+      }),
+    )
+    expect(blockHtml).toContain('title="projects/alpha/README.md"')
+    expect(blockHtml).toContain(
+      '<span class="smtcmp-chat-user-input-file-badge-name-prefix">alpha/</span>',
+    )
+
+    mockUseSettings.mockReturnValue({
+      settings: {
+        chatOptions: {
+          includeCurrentFileContent: true,
+        },
+      },
+      setSettings: jest.fn(),
+    })
+
+    const currentFileHtml = renderToStaticMarkup(
+      createElement(MentionableBadge, {
+        mentionable: { type: 'current-file', file: nestedFile },
+        disambiguator: 'alpha/',
+        onClick: () => {},
+      }),
+    )
+    expect(currentFileHtml).toContain('title="projects/alpha/README.md"')
+    expect(currentFileHtml).toContain(
+      '<span class="smtcmp-chat-user-input-file-badge-name-prefix">alpha/</span>',
+    )
+
+    const vaultHtml = renderToStaticMarkup(
+      createElement(MentionableBadge, {
+        mentionable: { type: 'vault' },
+        onClick: () => {},
+      }),
+    )
+    expect(vaultHtml).not.toContain(' title="')
+  })
 })

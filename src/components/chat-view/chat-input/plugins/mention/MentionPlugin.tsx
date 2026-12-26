@@ -17,6 +17,7 @@ import {
   getMentionableName,
   serializeMentionable,
 } from '../../../../../utils/chat/mentionable'
+import { getParentFolderPath } from '../../../../../utils/chat/mentionable-path'
 import { SearchableMentionable } from '../../../../../utils/fuzzy-search'
 import { getMentionableIcon } from '../../utils/get-metionable-icon'
 import { MenuOption, MenuTextMatch } from '../shared/LexicalMenu'
@@ -101,7 +102,7 @@ function getPossibleQueryMatch(text: string): MenuTextMatch | null {
   return checkForAtSignMentions(text, 0)
 }
 
-class MentionTypeaheadOption extends MenuOption {
+export class MentionTypeaheadOption extends MenuOption {
   name: string
   mentionable: Mentionable
   icon: React.ReactNode
@@ -127,7 +128,7 @@ class MentionTypeaheadOption extends MenuOption {
   }
 }
 
-function MentionsTypeaheadMenuItem({
+export function MentionsTypeaheadMenuItem({
   index,
   isSelected,
   onClick,
@@ -146,6 +147,19 @@ function MentionsTypeaheadMenuItem({
   }
 
   const Icon = getMentionableIcon(option.mentionable)
+  const secondaryPath =
+    option.mentionable.type === 'folder'
+      ? option.mentionable.folder.path
+      : option.mentionable.type === 'file'
+        ? getParentFolderPath(option.mentionable.file.path)
+        : ''
+  const title =
+    option.mentionable.type === 'file'
+      ? option.mentionable.file.path
+      : option.mentionable.type === 'folder'
+        ? option.mentionable.folder.path
+        : undefined
+
   return (
     <li
       key={option.key}
@@ -155,14 +169,17 @@ function MentionsTypeaheadMenuItem({
       role="option"
       aria-selected={isSelected}
       id={`typeahead-item-${index}`}
+      title={title}
       onMouseEnter={onMouseEnter}
       onClick={onClick}
     >
       {Icon && <Icon size={14} className="smtcmp-popover-item-icon" />}
-      <span className="text">{option.name}</span>
-      {option.mentionable.type === 'folder' && (
+      <span className="text smtcmp-mention-popover-item-name">
+        {option.name}
+      </span>
+      {secondaryPath && (
         <span className="text smtcmp-mention-popover-folder-path">
-          {option.mentionable.folder.path}
+          {secondaryPath}
         </span>
       )}
     </li>

@@ -644,6 +644,12 @@ button.smtcmp-chat-user-input-file-badge-eye {
   white-space: nowrap;
 }
 
+.smtcmp-chat-user-input-file-badge-name-prefix {
+  color: var(--text-muted);
+  flex-shrink: 1;
+  min-width: 0;
+}
+
 .smtcmp-chat-user-input-file-badge-name-suffix {
   color: var(--text-faint);
   flex-grow: 0;
@@ -1643,16 +1649,37 @@ button.smtcmp-chat-input-model-select {
     }
 
     .smtcmp-similarity-search-item__path {
-      flex-shrink: 1;
+      display: flex;
+      align-items: baseline;
+      gap: var(--size-4-1);
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      font-size: var(--font-smallest);
+    }
+
+    .smtcmp-similarity-search-item__filename {
+      flex: 0 1 auto;
+      min-width: 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      font-size: var(--font-smallest);
+    }
+
+    .smtcmp-similarity-search-item__folder {
+      flex: 0 1000 auto;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      direction: rtl;
+      color: var(--text-muted);
     }
 
     .smtcmp-similarity-search-item__line-numbers {
       flex-shrink: 0;
       margin-left: auto;
+      white-space: nowrap;
       font-size: var(--font-smallest);
     }
   }
@@ -2110,10 +2137,19 @@ button.smtcmp-chat-input-model-select {
   max-width: calc(100vw - 24px);
 }
 
+.smtcmp-mention-popover-item-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .smtcmp-mention-popover-folder-path {
   margin-left: auto;
   padding-left: var(--size-4-2);
-  flex-shrink: 1;
+  flex: 0 1000 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   direction: rtl;

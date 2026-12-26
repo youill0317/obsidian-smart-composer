@@ -11,6 +11,7 @@ import {
   getMentionableKey,
   serializeMentionable,
 } from '../../utils/chat/mentionable'
+import { getMentionableDisambiguators } from '../../utils/chat/mentionable-path'
 
 import LexicalContentEditable from './chat-input/LexicalContentEditable'
 import MentionableBadge from './chat-input/MentionableBadge'
@@ -68,6 +69,10 @@ function UserMessageReadOnlyBubble({
   const visibleMentionables = useMemo(
     () => getVisibleMentionables(message.mentionables),
     [message.mentionables],
+  )
+  const mentionableDisambiguators = useMemo(
+    () => getMentionableDisambiguators(visibleMentionables),
+    [visibleMentionables],
   )
   const paragraphs = useMemo(
     () => extractUserMessageParagraphs(message.content),
@@ -146,6 +151,7 @@ function UserMessageReadOnlyBubble({
                 <MentionableBadge
                   key={key}
                   mentionable={m}
+                  disambiguator={mentionableDisambiguators.get(key)}
                   readOnly
                   onClick={() => handleMentionableClick(m)}
                   isFocused={key === displayedMentionableKey}
@@ -237,6 +243,10 @@ function UserMessageInlineEditor({
     () => getVisibleMentionables(draftMentionables),
     [draftMentionables],
   )
+  const mentionableDisambiguators = useMemo(
+    () => getMentionableDisambiguators(visibleMentionables),
+    [visibleMentionables],
+  )
   const isSaveDisabled = useMemo(
     () => userMessageToPlainText(draftContent).trim() === '',
     [draftContent],
@@ -271,6 +281,7 @@ function UserMessageInlineEditor({
               <MentionableBadge
                 key={mentionableKey}
                 mentionable={m}
+                disambiguator={mentionableDisambiguators.get(mentionableKey)}
                 hideCurrentFileToggle
                 onDelete={() => handleMentionableDelete(m)}
                 onClick={() => handleMentionableClick(m)}

@@ -16,6 +16,7 @@ export function FileLinkButton({
   children,
   className,
   onClick,
+  title,
   ...props
 }: FileLinkButtonProps) {
   const app = useApp()
@@ -31,6 +32,7 @@ export function FileLinkButton({
     <button
       type="button"
       className={clsx('smtcmp-file-link-button', className)}
+      title={title ?? path}
       onClick={handleClick}
       {...props}
     >
