@@ -4,7 +4,7 @@ import { z } from 'zod'
 
 export type McpTool = Tool
 export type McpToolCallResult = CallToolResult
-export type McpClient = Client
+type McpClient = Client
 
 export const mcpServerParametersSchema = z.object({
   command: z.string(),
@@ -13,7 +13,7 @@ export const mcpServerParametersSchema = z.object({
 })
 export type McpServerParameters = z.infer<typeof mcpServerParametersSchema>
 
-export const mcpServerToolOptionsSchema = z.record(
+const mcpServerToolOptionsSchema = z.record(
   z.string(),
   z.object({
     disabled: z.boolean().optional(),
