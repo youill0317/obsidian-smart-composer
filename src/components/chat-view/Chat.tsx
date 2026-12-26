@@ -561,6 +561,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             const { promptContent, similaritySearchResults } =
               await promptGenerator.compileUserMessagePrompt({
                 message: chatMessage,
+                includePdfs: false,
               })
             return { ...chatMessage, promptContent, similaritySearchResults }
           }

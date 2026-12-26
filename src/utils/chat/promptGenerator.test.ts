@@ -464,4 +464,305 @@ describe('PromptGenerator tag and PDF mentionables', () => {
       )
     }
   })
+
+  it('reevaluates PDF attachments against the active model when switching between native and non-native providers', async () => {
+    const pdf = createTFile('Papers/paper.pdf', {
+      extension: 'pdf',
+      size: 1024,
+      mtime: 400,
+    })
+
+    mockLoadPdfJs.mockResolvedValue({
+      getDocument: jest.fn(() => ({
+        promise: Promise.resolve({
+          numPages: 1,
+          getPage: async () => ({
+            getTextContent: async () => ({
+              items: [{ str: 'Extracted paper body', hasEOL: true }],
+            }),
+          }),
+          destroy: jest.fn(),
+        }),
+      })),
+    })
+
+    const readBinary = jest
+      .fn()
+      .mockResolvedValue(new Uint8Array([37, 80, 68, 70]).buffer)
+    const app = {
+      vault: {
+        cachedRead: jest.fn(),
+        readBinary,
+        getMarkdownFiles: () => [],
+      },
+      metadataCache: { getFileCache: () => null },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const baseMessage: ChatUserMessage = {
+      role: 'user',
+      id: 'switch-pdf-msg',
+      content: plainTextToEditorState('Summarize this PDF'),
+      promptContent: null,
+      mentionables: [{ type: 'pdf', file: pdf }],
+    }
+
+    const compiled = await generator.compileUserMessage({
+      message: baseMessage,
+      previousMessages: [],
+    })
+    const storedMessage: ChatUserMessage = { ...baseMessage, ...compiled }
+
+    // Stored message should not bake model-specific native PDF payloads
+    expect(
+      Array.isArray(storedMessage.promptContent) &&
+        storedMessage.promptContent.some((part) => part.type === 'file'),
+    ).toBe(false)
+
+    // 1. Send with Anthropic (native PDF)
+    const anthropicReq = await generator.generateRequestMessages({
+      messages: [storedMessage],
+      model: { providerType: 'anthropic', model: 'claude-sonnet-4' },
+    })
+    const anthropicUserMsg = anthropicReq.requestMessages.find(
+      (m) => m.role === 'user',
+    )
+    expect(Array.isArray(anthropicUserMsg?.content)).toBe(true)
+    if (Array.isArray(anthropicUserMsg?.content)) {
+      expect(
+        anthropicUserMsg.content.some((part) => part.type === 'file'),
+      ).toBe(true)
+      const text = anthropicUserMsg.content
+        .filter((part) => part.type === 'text')
+        .map((part) => part.text)
+        .join('')
+      expect(text).not.toContain('Extracted paper body')
+    }
+
+    // 2. Switch to Ollama (non-native) and send follow-up / retry
+    const ollamaReq = await generator.generateRequestMessages({
+      messages: [storedMessage],
+      model: { providerType: 'ollama', model: 'llama3.2' },
+    })
+    const ollamaUserMsg = ollamaReq.requestMessages.find(
+      (m) => m.role === 'user',
+    )
+    expect(Array.isArray(ollamaUserMsg?.content)).toBe(true)
+    if (Array.isArray(ollamaUserMsg?.content)) {
+      expect(ollamaUserMsg.content.some((part) => part.type === 'file')).toBe(
+        false,
+      )
+      const text = ollamaUserMsg.content
+        .filter((part) => part.type === 'text')
+        .map((part) => part.text)
+        .join('')
+      expect(text).toContain('--- Page 1 ---\nExtracted paper body')
+    }
+
+    // 3. Switch back to Anthropic (native PDF) — no stale fallback text
+    const anthropicAgainReq = await generator.generateRequestMessages({
+      messages: [storedMessage],
+      model: { providerType: 'anthropic', model: 'claude-sonnet-4' },
+    })
+    const anthropicAgainUserMsg = anthropicAgainReq.requestMessages.find(
+      (m) => m.role === 'user',
+    )
+    expect(Array.isArray(anthropicAgainUserMsg?.content)).toBe(true)
+    if (Array.isArray(anthropicAgainUserMsg?.content)) {
+      expect(
+        anthropicAgainUserMsg.content.some((part) => part.type === 'file'),
+      ).toBe(true)
+      const text = anthropicAgainUserMsg.content
+        .filter((part) => part.type === 'text')
+        .map((part) => part.text)
+        .join('')
+      expect(text).not.toContain('Extracted paper body')
+    }
+  })
+
+  it('reevaluates pre-compiled PDF promptContent when switching models, including provider size limits and notice deduplication', async () => {
+    const largePdf = createTFile('Papers/large.pdf', {
+      extension: 'pdf',
+      size: 25 * 1024 * 1024, // 25 MB: native on Anthropic (32 MB), fallback on Gemini (20 MB)
+      mtime: 500,
+    })
+
+    mockLoadPdfJs.mockResolvedValue({
+      getDocument: jest.fn(() => ({
+        promise: Promise.resolve({
+          numPages: 1,
+          getPage: async () => ({
+            getTextContent: async () => ({
+              items: [{ str: 'Large PDF fallback text', hasEOL: true }],
+            }),
+          }),
+          destroy: jest.fn(),
+        }),
+      })),
+    })
+
+    const app = {
+      vault: {
+        cachedRead: jest.fn(),
+        readBinary: jest
+          .fn()
+          .mockResolvedValue(new Uint8Array([37, 80, 68, 70]).buffer),
+        getMarkdownFiles: () => [],
+      },
+      metadataCache: { getFileCache: () => null },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const baseMessage: ChatUserMessage = {
+      role: 'user',
+      id: 'precompiled-switch-msg',
+      content: plainTextToEditorState('Analyze large PDF'),
+      promptContent: null,
+      mentionables: [{ type: 'pdf', file: largePdf }],
+    }
+
+    // Pre-compiled under Anthropic (32 MB native)
+    const compiledForAnthropic = await generator.compileUserMessagePrompt({
+      message: baseMessage,
+      model: { providerType: 'anthropic', model: 'claude-sonnet-4' },
+    })
+    const anthropicMessage: ChatUserMessage = {
+      ...baseMessage,
+      promptContent: compiledForAnthropic.promptContent,
+    }
+
+    // Switch to Gemini (20 MB limit) -> must strip native file part and fall back to text
+    const geminiReq1 = await generator.generateRequestMessages({
+      messages: [anthropicMessage],
+      model: { providerType: 'gemini', model: 'gemini-2.5-pro' },
+    })
+    const geminiUserMsg = geminiReq1.requestMessages.find(
+      (m) => m.role === 'user',
+    )
+    expect(Array.isArray(geminiUserMsg?.content)).toBe(true)
+    if (Array.isArray(geminiUserMsg?.content)) {
+      expect(geminiUserMsg.content.some((part) => part.type === 'file')).toBe(
+        false,
+      )
+      const text = geminiUserMsg.content
+        .filter((part) => part.type === 'text')
+        .map((part) => part.text)
+        .join('')
+      expect(text).toContain('Large PDF fallback text')
+    }
+    expect(mockNotice).toHaveBeenCalledTimes(1)
+
+    // Repeat request on Gemini (e.g. tool-call iteration) -> should not duplicate notice
+    await generator.generateRequestMessages({
+      messages: [anthropicMessage],
+      model: { providerType: 'gemini', model: 'gemini-2.5-pro' },
+    })
+    expect(mockNotice).toHaveBeenCalledTimes(1)
+
+    // Pre-compiled under Ollama (fallback text) -> switch to Anthropic -> native file part, no duplicate fallback text
+    const compiledForOllama = await generator.compileUserMessagePrompt({
+      message: baseMessage,
+      model: { providerType: 'ollama', model: 'llama3.2' },
+    })
+    const ollamaMessage: ChatUserMessage = {
+      ...baseMessage,
+      promptContent: compiledForOllama.promptContent,
+    }
+
+    const anthropicReq = await generator.generateRequestMessages({
+      messages: [ollamaMessage],
+      model: { providerType: 'anthropic', model: 'claude-sonnet-4' },
+    })
+    const anthropicUserMsg = anthropicReq.requestMessages.find(
+      (m) => m.role === 'user',
+    )
+    expect(Array.isArray(anthropicUserMsg?.content)).toBe(true)
+    if (Array.isArray(anthropicUserMsg?.content)) {
+      expect(
+        anthropicUserMsg.content.some((part) => part.type === 'file'),
+      ).toBe(true)
+      const text = anthropicUserMsg.content
+        .filter((part) => part.type === 'text')
+        .map((part) => part.text)
+        .join('')
+      expect(text).not.toContain('Large PDF fallback text')
+      expect(text).toContain('Analyze large PDF')
+    }
+  })
+
+  it('strips incompatible PDF FileContentParts when the original PDF mentionable is missing', async () => {
+    const app = {
+      vault: {
+        cachedRead: jest.fn(),
+        readBinary: jest.fn(),
+        getMarkdownFiles: () => [],
+      },
+      metadataCache: { getFileCache: () => null },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const messageWithOrphanPdfPart: ChatUserMessage = {
+      role: 'user',
+      id: 'orphan-pdf-part',
+      content: plainTextToEditorState('Follow up'),
+      promptContent: [
+        {
+          type: 'file',
+          file: {
+            filename: 'deleted.pdf',
+            mimeType: 'application/pdf',
+            data: Buffer.from('%PDF-1.4').toString('base64'),
+          },
+        },
+        { type: 'text', text: '\n\nFollow up\n\n' },
+      ],
+      mentionables: [],
+    }
+
+    const ollamaReq = await generator.generateRequestMessages({
+      messages: [messageWithOrphanPdfPart],
+      model: { providerType: 'ollama', model: 'llama3.2' },
+    })
+    const ollamaUserMsg = ollamaReq.requestMessages.find(
+      (m) => m.role === 'user',
+    )
+    expect(Array.isArray(ollamaUserMsg?.content)).toBe(true)
+    if (Array.isArray(ollamaUserMsg?.content)) {
+      expect(ollamaUserMsg.content.some((part) => part.type === 'file')).toBe(
+        false,
+      )
+    }
+
+    const anthropicReq = await generator.generateRequestMessages({
+      messages: [messageWithOrphanPdfPart],
+      model: { providerType: 'anthropic', model: 'claude-sonnet-4' },
+    })
+    const anthropicUserMsg = anthropicReq.requestMessages.find(
+      (m) => m.role === 'user',
+    )
+    expect(Array.isArray(anthropicUserMsg?.content)).toBe(true)
+    if (Array.isArray(anthropicUserMsg?.content)) {
+      expect(
+        anthropicUserMsg.content.some((part) => part.type === 'file'),
+      ).toBe(true)
+    }
+  })
 })

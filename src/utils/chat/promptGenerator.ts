@@ -56,6 +56,7 @@ export class PromptGenerator {
   private getRagEngine: () => Promise<RAGEngine>
   private app: App
   private settings: SmartComposerSettings
+  private notifiedPdfWarnings = new Set<string>()
 
   constructor(
     getRagEngine: () => Promise<RAGEngine>,
@@ -87,11 +88,14 @@ export class PromptGenerator {
       throw new Error('No messages provided')
     }
 
-    // Ensure all user messages have prompt content
-    // This is a fallback for cases where compilation was missed earlier in the process
+    // Ensure all user messages have prompt content and evaluate PDF attachments
+    // against the active model before sending the request
     const compiledMessages = await Promise.all(
       messages.map(async (message) => {
-        if (message.role === 'user' && !message.promptContent) {
+        if (message.role !== 'user') {
+          return message
+        }
+        if (!message.promptContent) {
           const { promptContent, similaritySearchResults } =
             await this.compileUserMessagePrompt({
               message,
@@ -103,7 +107,7 @@ export class PromptGenerator {
             similaritySearchResults,
           }
         }
-        return message
+        return this.resolvePdfAttachmentsForModel(message, model)
       }),
     )
 
@@ -439,6 +443,7 @@ ${message.annotations
         message,
         useVaultSearch,
         onQueryProgressChange,
+        includePdfs: false,
       })
     const currentFile = await this.captureCurrentFile({
       message,
@@ -452,11 +457,13 @@ ${message.annotations
     useVaultSearch,
     onQueryProgressChange,
     model,
+    includePdfs = true,
   }: {
     message: ChatUserMessage
     useVaultSearch?: boolean
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
     model?: Pick<ChatModel, 'providerType' | 'model'>
+    includePdfs?: boolean
   }): Promise<{
     promptContent: ChatUserMessage['promptContent']
     shouldUseRAG: boolean
@@ -561,15 +568,11 @@ ${similaritySearchResults
           .join('')
       }
 
-      const pdfFiles = deduplicateFiles([
-        ...message.mentionables
-          .filter((m): m is MentionablePdf => m.type === 'pdf')
-          .map((m) => m.file),
-        ...rawMentionedFiles.filter((file) => isPdf(file)),
-      ])
+      const pdfFiles = includePdfs ? getMessagePdfFiles(message) : []
       const { pdfContentParts, pdfTextPrompt } = await this.compilePdfFiles(
         pdfFiles,
         model,
+        { messageId: message.id },
       )
 
       const blocks = message.mentionables.filter(
@@ -641,9 +644,79 @@ ${await this.getWebsiteContent(url)}
     }
   }
 
+  private async resolvePdfAttachmentsForModel(
+    message: ChatUserMessage,
+    model: Pick<ChatModel, 'providerType' | 'model'>,
+  ): Promise<ChatUserMessage> {
+    const pdfFiles = getMessagePdfFiles(message)
+    const promptContent = message.promptContent
+    if (promptContent === null) {
+      return message
+    }
+
+    const hasExistingPdfFilePart =
+      Array.isArray(promptContent) && promptContent.some(isPdfFileContentPart)
+
+    if (pdfFiles.length === 0) {
+      if (!hasExistingPdfFilePart) {
+        return message
+      }
+      const canSendNative = supportsNativePdf(model.providerType)
+      const maxBytes = getNativePdfMaxBytes(model.providerType)
+      const filteredParts = promptContent.filter((part) => {
+        if (!isPdfFileContentPart(part)) return true
+        if (!canSendNative) return false
+        if (maxBytes > 0) {
+          return estimateBase64ByteLength(part.file.data) <= maxBytes
+        }
+        return true
+      })
+      if (filteredParts.length === promptContent.length) {
+        return message
+      }
+      return {
+        ...message,
+        promptContent: filteredParts,
+      }
+    }
+
+    const { pdfContentParts, pdfTextPrompt } = await this.compilePdfFiles(
+      pdfFiles,
+      model,
+      { messageId: message.id },
+    )
+
+    const updatedPromptContent = injectPdfPartsIntoPromptContent({
+      promptContent,
+      pdfFiles,
+      pdfContentParts,
+      pdfTextPrompt,
+    })
+
+    return {
+      ...message,
+      promptContent: updatedPromptContent,
+    }
+  }
+
+  private notifyPdfWarningOnce(
+    key: string | null,
+    message: string,
+    timeoutMs: number,
+  ): void {
+    if (key) {
+      if (this.notifiedPdfWarnings.has(key)) {
+        return
+      }
+      this.notifiedPdfWarnings.add(key)
+    }
+    new Notice(message, timeoutMs)
+  }
+
   private async compilePdfFiles(
     pdfFiles: TFile[],
     explicitModel?: Pick<ChatModel, 'providerType' | 'model'>,
+    options?: { messageId?: string },
   ): Promise<{
     pdfContentParts: FileContentPart[]
     pdfTextPrompt: string
@@ -681,7 +754,10 @@ ${await this.getWebsiteContent(url)}
 
       if (canSendNative && maxBytes > 0 && fileSize > maxBytes) {
         const maxMb = Math.round(maxBytes / (1024 * 1024))
-        new Notice(
+        this.notifyPdfWarningOnce(
+          options?.messageId
+            ? `${options.messageId}:${file.path}:${providerType ?? 'unknown'}:size-limit`
+            : null,
           `${file.name} exceeds the ${maxMb} MB native PDF limit for this provider. Falling back to local text extraction.`,
           8000,
         )
@@ -689,7 +765,10 @@ ${await this.getWebsiteContent(url)}
 
       const extracted = await extractPdfText(file, this.app)
       if (!extracted.hasText) {
-        new Notice(
+        this.notifyPdfWarningOnce(
+          options?.messageId
+            ? `${options.messageId}:${file.path}:${providerType ?? 'unknown'}:no-text`
+            : null,
           `No extractable text found in ${file.name}. Run "Convert PDF to Markdown (OCR)" for scanned PDFs.`,
           8000,
         )
@@ -866,6 +945,99 @@ ${transcript
     )
     return chatModel?.promptLevel ?? PromptLevel.Default
   }
+}
+
+function getMessagePdfFiles(message: ChatUserMessage): TFile[] {
+  return deduplicateFiles([
+    ...message.mentionables
+      .filter((m): m is MentionablePdf => m.type === 'pdf')
+      .map((m) => m.file),
+    ...message.mentionables
+      .filter((m): m is MentionableFile => m.type === 'file')
+      .map((m) => m.file)
+      .filter((file) => isPdf(file)),
+  ])
+}
+
+function isPdfFileContentPart(part: ContentPart): part is FileContentPart {
+  return part.type === 'file' && part.file.mimeType === 'application/pdf'
+}
+
+function estimateBase64ByteLength(base64: string): number {
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
+  return Math.max(0, Math.floor((base64.length * 3) / 4) - padding)
+}
+
+function stripPdfTextBlocks(text: string, pdfFiles: TFile[]): string {
+  let result = text
+  const closingMarker = '\n```\n'
+  for (const file of pdfFiles) {
+    const header = `\`\`\`${file.path}\n`
+    let startIndex = result.indexOf(header)
+    while (startIndex !== -1) {
+      const endIndex = result.indexOf(closingMarker, startIndex + header.length)
+      if (endIndex === -1) break
+      result =
+        result.slice(0, startIndex) +
+        result.slice(endIndex + closingMarker.length)
+      startIndex = result.indexOf(header, startIndex)
+    }
+  }
+  return result
+}
+
+function injectPdfPartsIntoPromptContent({
+  promptContent,
+  pdfFiles,
+  pdfContentParts,
+  pdfTextPrompt,
+}: {
+  promptContent: string | ContentPart[]
+  pdfFiles: TFile[]
+  pdfContentParts: FileContentPart[]
+  pdfTextPrompt: string
+}): string | ContentPart[] {
+  if (typeof promptContent === 'string') {
+    const cleanedText = stripPdfTextBlocks(promptContent, pdfFiles)
+    const nextText = `${pdfTextPrompt}${cleanedText}`
+    if (pdfContentParts.length === 0) {
+      return nextText
+    }
+    return [...pdfContentParts, { type: 'text', text: nextText }]
+  }
+
+  const baseParts = promptContent.filter((part) => !isPdfFileContentPart(part))
+  const firstTextIndex = baseParts.findIndex((part) => part.type === 'text')
+
+  let updatedParts: ContentPart[]
+  if (firstTextIndex !== -1) {
+    updatedParts = baseParts.map((part, index) => {
+      if (index === firstTextIndex && part.type === 'text') {
+        const cleanedText = stripPdfTextBlocks(part.text, pdfFiles)
+        return { ...part, text: `${pdfTextPrompt}${cleanedText}` }
+      }
+      return part
+    })
+  } else if (pdfTextPrompt) {
+    updatedParts = [...baseParts, { type: 'text', text: pdfTextPrompt }]
+  } else {
+    updatedParts = [...baseParts]
+  }
+
+  if (pdfContentParts.length === 0) {
+    return updatedParts
+  }
+
+  // Insert native PDF parts after image parts and before the first text part
+  const insertIndex = updatedParts.findIndex((part) => part.type === 'text')
+  if (insertIndex === -1) {
+    return [...updatedParts, ...pdfContentParts]
+  }
+  return [
+    ...updatedParts.slice(0, insertIndex),
+    ...pdfContentParts,
+    ...updatedParts.slice(insertIndex),
+  ]
 }
 
 function deduplicateFiles(files: TFile[]): TFile[] {
