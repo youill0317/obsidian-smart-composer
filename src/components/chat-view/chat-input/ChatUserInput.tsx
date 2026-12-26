@@ -235,6 +235,7 @@ const ChatUserInput = memo(
             onCreateImageMentionables={handleCreateImageMentionables}
             autoFocus={autoFocus}
             ariaLabel="Chat message"
+            enableCompactCommand
             plugins={{
               onEnter: {
                 onVaultChat: handleVaultChat,

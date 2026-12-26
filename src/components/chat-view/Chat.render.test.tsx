@@ -214,6 +214,15 @@ let composerOnSubmit:
 let composerSetMentionables: Dispatch<SetStateAction<Mentionable[]>> | null =
   null
 let isStreamPending = false
+type CapturedErrorCardProps = {
+  kind: 'chat' | 'apply'
+  classified: { retryable: boolean; message: string }
+  onRetry?: () => void
+  isRetrying?: boolean
+}
+let lastErrorCardProps: CapturedErrorCardProps | null = null
+const getLastErrorCardProps = (): CapturedErrorCardProps | null =>
+  lastErrorCardProps
 let chatDropdownOnSelect: ((conversationId: string) => Promise<void>) | null =
   null
 const regenerateHandlersByFirstMessageId = new Map<string, () => void>()
@@ -426,7 +435,15 @@ jest.mock('./QueryProgress', () => ({
 
 jest.mock('./ChatErrorCard', () => ({
   __esModule: true,
-  default: () => null,
+  default: (props: {
+    kind: 'chat' | 'apply'
+    classified: { retryable: boolean; message: string }
+    onRetry?: () => void
+    isRetrying?: boolean
+  }) => {
+    lastErrorCardProps = props
+    return null
+  },
 }))
 
 jest.mock('./LiveVoicePanel', () => ({
@@ -1155,7 +1172,7 @@ describe('Chat memoization and callback stability', () => {
     })
   })
 
-  it('intercepts /compact submissions, persists anchor on success, and preserves draft on error', async () => {
+  it('clears composer immediately on /compact, shows Stop Compacting, prevents duplicates, supports retry with customInstructions, and discloses saved summaries', async () => {
     const doc = installDomShim()
     const container = doc.createElement('div')
     const root = createRoot(container as unknown as Element)
@@ -1176,6 +1193,7 @@ describe('Chat memoization and callback stability', () => {
     ]
 
     isStreamPending = false
+    lastErrorCardProps = null
     mockMutate.mockClear()
     mockGenerateResponse.mockReset()
 
@@ -1186,31 +1204,66 @@ describe('Chat memoization and callback stability', () => {
       streamSetChatMessages?.(() => history)
     })
 
-    // First test error: draft should remain intact and chat history unchanged
+    // 1. Submit /compact while pending: clears composer immediately, shows Stop Compacting,
+    // renders non-interactive progress divider, and ignores duplicate /compact submissions.
+    let rejectFirstCompaction: ((err: Error) => void) | null = null
+    mockGenerateResponse.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFirstCompaction = reject
+        }),
+    )
+
     const draftState = plainTextToEditorState('/compact focus on citations')
     act(() => {
       composerOnChange?.(draftState)
     })
-    mockGenerateResponse.mockRejectedValueOnce(new Error('Provider error'))
+
+    await act(async () => {
+      composerOnSubmit?.(draftState, false)
+      await Promise.resolve()
+    })
+
+    expect(mockMutate).not.toHaveBeenCalled()
+    expect(composerInitialState).toBeNull()
+    expect(container.textContent).toContain('Compacting conversation…')
+    expect(container.textContent).toContain('Stop Compacting')
+    expect(container.textContent).not.toContain('Stop Generation')
+    expect(
+      findNode(
+        container,
+        (n) =>
+          n.attributes.get('role') === 'separator' &&
+          n.attributes.get('aria-label') === 'Compacting conversation…',
+      ),
+    ).not.toBeNull()
+
+    // Duplicate /compact while running is ignored
+    await act(async () => {
+      composerOnSubmit?.(draftState, false)
+      await Promise.resolve()
+    })
+    expect(mockGenerateResponse).toHaveBeenCalledTimes(1)
+
+    // 2. Retryable failure sets retryCompaction metadata so ChatErrorCard renders Retry
     const consoleErrorSpy = jest
       .spyOn(console, 'error')
       .mockImplementation(() => {})
 
     await act(async () => {
-      composerOnSubmit?.(draftState, false)
+      rejectFirstCompaction?.(new Error('503 Service Unavailable'))
       await Promise.resolve()
       await Promise.resolve()
     })
 
     consoleErrorSpy.mockRestore()
-    expect(mockMutate).not.toHaveBeenCalled()
-    act(() => {
-      composerSetMentionables?.((prev) => [...prev])
-    })
-    expect(composerInitialState).toBe(draftState)
     expect(container.textContent).not.toContain('Conversation compacted')
+    const errorCardProps = getLastErrorCardProps()
+    expect(errorCardProps).not.toBeNull()
+    expect(errorCardProps?.onRetry).toBeDefined()
+    expect(errorCardProps?.isRetrying).toBe(false)
 
-    // Now test success: anchor is persisted and composer clears
+    // 3. Clicking Retry re-runs compaction with original customInstructions and persists summary
     mockGenerateResponse.mockResolvedValueOnce({
       id: 'compact-1',
       model: 'gpt-4o',
@@ -1224,14 +1277,44 @@ describe('Chat memoization and callback stability', () => {
     })
 
     await act(async () => {
-      composerOnSubmit?.(draftState, false)
+      errorCardProps?.onRetry?.()
       await Promise.resolve()
       await Promise.resolve()
     })
 
-    expect(mockMutate).not.toHaveBeenCalled()
-    expect(composerInitialState).toBeNull()
+    expect(mockGenerateResponse).toHaveBeenCalledTimes(2)
+    const secondRequest = mockGenerateResponse.mock.calls[1]?.[1] as {
+      messages: { content: string }[]
+    }
+    expect(
+      secondRequest.messages[secondRequest.messages.length - 1]?.content,
+    ).toContain('focus on citations')
     expect(container.textContent).toContain('Conversation compacted')
+    expect(container.textContent).not.toContain('Compacted citation summary')
+
+    // 4. Clicking the completed CompactionDivider expands customInstructions and summary
+    const dividerToggle = findNode(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        getClassName(n).includes('smtcmp-compaction-divider-toggle'),
+    )
+    expect(dividerToggle).not.toBeNull()
+    expect(dividerToggle?.attributes.get('aria-expanded')).toBe('false')
+
+    act(() => {
+      if (dividerToggle) triggerReactClick(dividerToggle)
+    })
+
+    expect(dividerToggle?.attributes.get('aria-expanded')).toBe('true')
+    expect(container.textContent).toContain('focus on citations')
+    expect(container.textContent).toContain('Compacted citation summary')
+
+    act(() => {
+      if (dividerToggle) triggerReactClick(dividerToggle)
+    })
+    expect(dividerToggle?.attributes.get('aria-expanded')).toBe('false')
+    expect(container.textContent).not.toContain('Compacted citation summary')
 
     act(() => {
       root.unmount()

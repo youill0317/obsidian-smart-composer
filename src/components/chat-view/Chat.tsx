@@ -121,6 +121,9 @@ type InlineChatError =
         message: ChatUserMessage
         useVaultSearch?: boolean
       }
+      retryCompaction?: {
+        customInstructions?: string
+      }
     }
   | {
       kind: 'apply'
@@ -730,20 +733,30 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   }
 
   const handleManualCompaction = useCallback(
-    async (customInstructions?: string) => {
+    async (
+      customInstructions?: string,
+      options?: { clearComposer?: boolean },
+    ) => {
       if (conversationLoadRef.current) return
+      if (activeManualCompactionRef.current) return
       if (latestChatMessagesRef.current.length === 0) {
         new Notice('No conversation history to compact')
         return
       }
       endLiveVoice()
-      cancelActiveManualCompaction()
       setAutoCompactionProgress(null)
       abortActiveStreams({ withdrawApprovals: true })
       setEditingMessageId(null)
       setQueryProgress({ type: 'idle' })
       setFailedSubmission(null)
       setInlineError(null)
+      if (options?.clearComposer !== false) {
+        clearConversationDraft(
+          draftsByConversationIdRef.current,
+          currentConversationIdRef.current,
+        )
+        updateInputMessage(getNewInputMessage(app))
+      }
 
       const controller = new AbortController()
       const requestId = ++nextManualCompactionIdRef.current
@@ -784,11 +797,6 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             model,
           ),
         )
-        clearConversationDraft(
-          draftsByConversationIdRef.current,
-          currentConversationIdRef.current,
-        )
-        updateInputMessage(getNewInputMessage(app))
         requestAnimationFrame(() => {
           autoScrollToBottom()
         })
@@ -807,6 +815,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             setInlineError({
               kind: 'chat',
               classified: sanitizeClassifiedError(classified),
+              retryCompaction: { customInstructions },
             })
             requestAnimationFrame(() => {
               autoScrollToBottom()
@@ -824,7 +833,6 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       abortActiveStreams,
       app,
       autoScrollToBottom,
-      cancelActiveManualCompaction,
       endLiveVoice,
       promptGenerator,
       sanitizeClassifiedError,
@@ -975,6 +983,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       void handleUserMessageSubmit(
         currentError.retryUserMessage.message,
         currentError.retryUserMessage.useVaultSearch,
+      )
+      return
+    }
+    if (currentError.retryCompaction) {
+      void handleManualCompaction(
+        currentError.retryCompaction.customInstructions,
+        { clearComposer: false },
       )
     }
   }
@@ -1491,6 +1506,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                   <CompactionDivider
                     key={`compaction-${messageOrGroup[0]?.id ?? index}`}
                     label={compactionDividerLabel}
+                    summary={groupCompaction?.summary}
+                    customInstructions={groupCompaction?.customInstructions}
                   />
                 )
                 return isDimmed ? (
@@ -1550,7 +1567,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                   key={`group-boundary-${messageOrGroup[0]?.id ?? index}`}
                 >
                   {groupContent}
-                  <CompactionDivider label={compactionDividerLabel} />
+                  <CompactionDivider
+                    label={compactionDividerLabel}
+                    summary={groupCompaction?.summary}
+                    customInstructions={groupCompaction?.customInstructions}
+                  />
                 </Fragment>
               ) : (
                 groupContent
@@ -1593,14 +1614,15 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
               onRetry={
                 inlineError.kind === 'apply' ||
                 inlineError.retryPayload ||
-                inlineError.retryUserMessage
+                inlineError.retryUserMessage ||
+                inlineError.retryCompaction
                   ? handleRetryError
                   : undefined
               }
               isRetrying={
                 inlineError.kind === 'apply'
                   ? applyingBlockId !== null
-                  : submitChatMutation.isPending
+                  : submitChatMutation.isPending || isManualCompacting
               }
               onOpenSettings={handleOpenSettings}
               onCopyDiagnostics={handleCopyDiagnostics}
@@ -1631,7 +1653,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                 className="smtcmp-stop-gen-btn"
               >
                 <CircleStop size={16} />
-                <div>Stop Generation</div>
+                <div>
+                  {isManualCompacting ? 'Stop Compacting' : 'Stop Generation'}
+                </div>
               </button>
             )}
             {isScrolledAway && (
