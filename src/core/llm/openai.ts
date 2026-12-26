@@ -13,7 +13,7 @@ import {
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 
-import { BaseLLMProvider } from './base'
+import { BaseLLMProvider, TestConnectionOptions } from './base'
 import { CodexMessageAdapter } from './codexMessageAdapter'
 import {
   LLMAPIKeyInvalidException,
@@ -45,25 +45,28 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
     })
   }
 
-  override async testConnection(options?: {
-    signal?: AbortSignal
-  }): Promise<void> {
+  override async testConnection(
+    options?: TestConnectionOptions,
+  ): Promise<void> {
     this.assertApiKey()
-    try {
-      await this.client.models.list({
-        signal: options?.signal,
-        timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
-        maxRetries: 0,
-      })
-    } catch (error) {
-      if (error instanceof OpenAI.AuthenticationError) {
-        throw new LLMAPIKeyInvalidException(
-          'OpenAI API key is invalid. Please update it in settings menu.',
-          error,
-        )
-      }
-      throw error
-    }
+    await this.testConnectionWithModelListFallback({
+      listModels: () =>
+        this.client.models.list({
+          signal: options?.signal,
+          timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+          maxRetries: 0,
+        }),
+      options,
+      mapError: (error) => {
+        if (error instanceof OpenAI.AuthenticationError) {
+          throw new LLMAPIKeyInvalidException(
+            'OpenAI API key is invalid. Please update it in settings menu.',
+            error,
+          )
+        }
+        throw error
+      },
+    })
   }
 
   async generateResponse(

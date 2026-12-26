@@ -12,8 +12,15 @@ import {
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 
-import { BaseLLMProvider, ProviderEmbeddingOptions } from './base'
-import { LLMAPIKeyNotSetException } from './exception'
+import {
+  BaseLLMProvider,
+  ProviderEmbeddingOptions,
+  TestConnectionOptions,
+} from './base'
+import {
+  LLMAPIKeyInvalidException,
+  LLMAPIKeyNotSetException,
+} from './exception'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 
 export type OpenAISdkMessageAdapter<TClient extends OpenAI = OpenAI> = {
@@ -61,6 +68,70 @@ export abstract class OpenAISdkProvider<
         `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
       )
     }
+  }
+
+  protected mapOpenAIAuthError(error: unknown): never {
+    if (error instanceof OpenAI.AuthenticationError) {
+      throw new LLMAPIKeyInvalidException(
+        `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+        error,
+      )
+    }
+    throw error
+  }
+
+  protected async probeChatCompletionsEndpoint(
+    signal?: AbortSignal,
+  ): Promise<void> {
+    try {
+      await this.client.chat.completions.create(
+        {
+          model: '',
+          messages: [{ role: 'user', content: 'ping' }],
+          max_tokens: 16,
+        },
+        {
+          signal,
+          timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+          maxRetries: 0,
+        },
+      )
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error
+      }
+      if (
+        error instanceof OpenAI.AuthenticationError ||
+        error instanceof OpenAI.PermissionDeniedError
+      ) {
+        throw new LLMAPIKeyInvalidException(
+          `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
+          error,
+        )
+      }
+      const status = BaseLLMProvider.getErrorStatus(error)
+      if (status === 400 || status === 422) {
+        return
+      }
+      throw error
+    }
+  }
+
+  protected async testOpenAIConnection(
+    options?: TestConnectionOptions,
+  ): Promise<void> {
+    await this.testConnectionWithModelListFallback({
+      listModels: () =>
+        this.client.models.list({
+          signal: options?.signal,
+          timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+          maxRetries: 0,
+        }),
+      options,
+      mapError: (error) => this.mapOpenAIAuthError(error),
+      fallbackWithoutModel: () =>
+        this.probeChatCompletionsEndpoint(options?.signal),
+    })
   }
 
   protected prepareRequest<

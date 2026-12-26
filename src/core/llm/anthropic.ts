@@ -31,7 +31,7 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 import { parseImageDataUrl } from '../../utils/llm/image'
 
-import { BaseLLMProvider } from './base'
+import { BaseLLMProvider, TestConnectionOptions } from './base'
 import {
   LLMAPIKeyInvalidException,
   LLMAPIKeyNotSetException,
@@ -76,26 +76,27 @@ export class AnthropicProvider extends BaseLLMProvider<
     })
   }
 
-  override async testConnection(options?: {
-    signal?: AbortSignal
-  }): Promise<void> {
+  override async testConnection(
+    options?: TestConnectionOptions,
+  ): Promise<void> {
     if (!this.client.apiKey) {
       throw new LLMAPIKeyNotSetException(
         `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
       )
     }
-    try {
-      await this.client.models.list(
-        { limit: 1 },
-        {
-          signal: options?.signal,
-          timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
-          maxRetries: 0,
-        },
-      )
-    } catch (error) {
-      this.handleRequestError(error)
-    }
+    await this.testConnectionWithModelListFallback({
+      listModels: () =>
+        this.client.models.list(
+          { limit: 1 },
+          {
+            signal: options?.signal,
+            timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+            maxRetries: 0,
+          },
+        ),
+      options,
+      mapError: (error) => this.handleRequestError(error),
+    })
   }
 
   async generateResponse(

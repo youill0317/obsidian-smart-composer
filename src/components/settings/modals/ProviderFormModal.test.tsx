@@ -140,7 +140,13 @@ describe('ProviderFormModal', () => {
       expect(
         settings.providers.find((p) => p.id === 'openai')?.apiKey,
       ).toBeUndefined()
-      expect(testConnection).toHaveBeenCalledWith({ signal: controller.signal })
+      expect(testConnection).toHaveBeenCalledWith({
+        signal: controller.signal,
+        chatModel: expect.objectContaining({
+          providerId: 'openai',
+          providerType: 'openai',
+        }),
+      })
     })
 
     it('supports testing an unsaved custom provider before an ID is entered', async () => {
@@ -218,7 +224,7 @@ describe('ProviderFormModal', () => {
         addSettingsChangeListener: jest.fn(() => () => undefined),
       }) as unknown as SmartComposerPlugin
 
-    it('renders required API key description, Test connection before Save, and OpenAIPlanSetting for openai', () => {
+    it('renders required API key description, Test connection before Save, and no duplicate OpenAIPlanSetting for openai', () => {
       const html = renderToStaticMarkup(
         <ProviderFormComponent
           plugin={createMockPlugin()}
@@ -230,7 +236,7 @@ describe('ProviderFormModal', () => {
       expect(html).toContain(
         'data-setting-name="API Key" data-setting-desc="API key is required" data-setting-required="true"',
       )
-      expect(html).toContain('data-testid="openai-plan-setting"')
+      expect(html).not.toContain('data-testid="openai-plan-setting"')
       const testIdx = html.indexOf('>Test connection</button>')
       const saveIdx = html.indexOf('>Save</button>')
       expect(testIdx).toBeGreaterThan(-1)

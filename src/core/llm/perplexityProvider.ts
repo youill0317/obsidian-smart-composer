@@ -7,7 +7,7 @@ import {
 } from '../../types/llm/request'
 import { LLMProvider } from '../../types/provider.types'
 
-import { BaseLLMProvider } from './base'
+import { BaseLLMProvider, TestConnectionOptions } from './base'
 import { LLMAPIKeyInvalidException } from './exception'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
 import { OpenAISdkProvider } from './openaiSdkProvider'
@@ -37,14 +37,14 @@ export class PerplexityProvider extends OpenAISdkProvider<
     )
   }
 
-  override async testConnection(options?: {
-    signal?: AbortSignal
-  }): Promise<void> {
+  override async testConnection(
+    options?: TestConnectionOptions,
+  ): Promise<void> {
     this.assertApiKey()
     try {
       await this.client.chat.completions.create(
         {
-          model: 'sonar',
+          model: options?.chatModel?.model ?? 'sonar',
           messages: [{ role: 'user', content: 'ping' }],
           max_tokens: 1,
         },

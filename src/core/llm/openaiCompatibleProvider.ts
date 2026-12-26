@@ -8,11 +8,8 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 import { formatMessages } from '../../utils/llm/request'
 
-import { BaseLLMProvider } from './base'
-import {
-  LLMAPIKeyInvalidException,
-  LLMBaseUrlNotSetException,
-} from './exception'
+import { TestConnectionOptions } from './base'
+import { LLMBaseUrlNotSetException } from './exception'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 import { OpenAISdkEmbeddingProvider } from './openaiSdkProvider'
@@ -38,29 +35,15 @@ export class OpenAICompatibleProvider extends OpenAISdkEmbeddingProvider<
     )
   }
 
-  override async testConnection(options?: {
-    signal?: AbortSignal
-  }): Promise<void> {
+  override async testConnection(
+    options?: TestConnectionOptions,
+  ): Promise<void> {
     if (!this.provider.baseUrl) {
       throw new LLMBaseUrlNotSetException(
         `Provider ${this.provider.id} base URL is missing. Please set it in settings menu.`,
       )
     }
-    try {
-      await this.client.models.list({
-        signal: options?.signal,
-        timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
-        maxRetries: 0,
-      })
-    } catch (error) {
-      if (error instanceof OpenAI.AuthenticationError) {
-        throw new LLMAPIKeyInvalidException(
-          `Provider ${this.provider.id} API key is invalid. Please update it in settings menu.`,
-          error,
-        )
-      }
-      throw error
-    }
+    await this.testOpenAIConnection(options)
   }
 
   protected override prepareRequest<

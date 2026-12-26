@@ -18,7 +18,7 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 import { postJson } from '../../utils/llm/httpTransport'
 
-import { BaseLLMProvider } from './base'
+import { BaseLLMProvider, TestConnectionOptions } from './base'
 import { CodexMessageAdapter, buildCompactInput } from './codexMessageAdapter'
 import {
   LLMAPIKeyInvalidException,
@@ -72,21 +72,29 @@ export class XaiProvider extends BaseLLMProvider<
     })
   }
 
-  override async testConnection(options?: {
-    signal?: AbortSignal
-  }): Promise<void> {
+  override async testConnection(
+    options?: TestConnectionOptions,
+  ): Promise<void> {
     const headers = this.getAuthHeaders()
-    const { signal, cleanup } = this.withConnectionTestTimeout(options?.signal)
-    try {
-      await this.fetchFn(`${this.baseUrl}/models`, {
-        headers,
-        signal,
-      })
-    } catch (error) {
-      throw mapAuthError(error)
-    } finally {
-      cleanup()
-    }
+    await this.testConnectionWithModelListFallback({
+      listModels: async () => {
+        const { signal, cleanup } = this.withConnectionTestTimeout(
+          options?.signal,
+        )
+        try {
+          await this.fetchFn(`${this.baseUrl}/models`, {
+            headers,
+            signal,
+          })
+        } finally {
+          cleanup()
+        }
+      },
+      options,
+      mapError: (error) => {
+        throw mapAuthError(error)
+      },
+    })
   }
 
   async generateResponse(

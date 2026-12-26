@@ -15,6 +15,11 @@ export type ProviderEmbeddingOptions = {
   purpose?: 'query' | 'document'
 }
 
+export type TestConnectionOptions = {
+  signal?: AbortSignal
+  chatModel?: ChatModel
+}
+
 const modelLimits = new Map<string, Promise<number | undefined>>()
 
 // TODO: do these really have to be class? why not just function?
@@ -28,10 +33,99 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
     this.provider = provider
   }
 
-  async testConnection(_options?: { signal?: AbortSignal }): Promise<void> {
+  async testConnection(_options?: TestConnectionOptions): Promise<void> {
     throw new Error(
       `Provider ${this.provider.id} does not support connection testing.`,
     )
+  }
+
+  protected static getErrorStatus(error: unknown): number | undefined {
+    if (typeof error !== 'object' || error === null) {
+      return undefined
+    }
+    const candidate = error as { status?: unknown; statusCode?: unknown }
+    if (typeof candidate.status === 'number') {
+      return candidate.status
+    }
+    if (typeof candidate.statusCode === 'number') {
+      return candidate.statusCode
+    }
+    return undefined
+  }
+
+  protected static shouldFallbackToChatTest(
+    error: unknown,
+    hasChatModel: boolean,
+  ): boolean {
+    const status = BaseLLMProvider.getErrorStatus(error)
+    if (status === 404 || status === 405 || status === 501) {
+      return true
+    }
+    return hasChatModel && status === 403
+  }
+
+  protected async testChatConnection(
+    chatModel: ChatModel,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const { signal: timeoutSignal, cleanup } =
+      this.withConnectionTestTimeout(signal)
+    try {
+      await this.generateResponse(
+        chatModel,
+        {
+          model: chatModel.model,
+          messages: [{ role: 'user', content: 'ping' }],
+          max_tokens: 16,
+          stream: false,
+        },
+        { signal: timeoutSignal },
+      )
+    } finally {
+      cleanup()
+    }
+  }
+
+  protected async testConnectionWithModelListFallback({
+    listModels,
+    options,
+    mapError,
+    fallbackWithoutModel,
+  }: {
+    listModels: () => Promise<unknown>
+    options?: TestConnectionOptions
+    mapError?: (error: unknown) => never
+    fallbackWithoutModel?: () => Promise<void>
+  }): Promise<void> {
+    try {
+      await listModels()
+    } catch (error) {
+      if (options?.signal?.aborted) {
+        throw error
+      }
+      const chatModel = options?.chatModel
+      if (BaseLLMProvider.shouldFallbackToChatTest(error, !!chatModel)) {
+        if (chatModel) {
+          try {
+            await this.testChatConnection(chatModel, options?.signal)
+            return
+          } catch (fallbackError) {
+            if (mapError) {
+              mapError(fallbackError)
+            }
+            throw fallbackError
+          }
+        }
+        if (fallbackWithoutModel) {
+          await fallbackWithoutModel()
+          return
+        }
+      }
+      if (mapError) {
+        mapError(error)
+      }
+      throw error
+    }
   }
 
   protected withConnectionTestTimeout(signal?: AbortSignal): {

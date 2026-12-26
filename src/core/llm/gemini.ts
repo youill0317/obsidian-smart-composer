@@ -30,7 +30,7 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 import { parseImageDataUrl } from '../../utils/llm/image'
 
-import { BaseLLMProvider } from './base'
+import { BaseLLMProvider, TestConnectionOptions } from './base'
 import {
   LLMAPIKeyInvalidException,
   LLMAPIKeyNotSetException,
@@ -63,23 +63,24 @@ export class GeminiProvider extends BaseLLMProvider<
     this.apiKey = provider.apiKey ?? ''
   }
 
-  override async testConnection(options?: {
-    signal?: AbortSignal
-  }): Promise<void> {
+  override async testConnection(
+    options?: TestConnectionOptions,
+  ): Promise<void> {
     this.assertApiKey()
-    try {
-      await this.client.models.list({
-        config: {
-          pageSize: 1,
-          abortSignal: options?.signal,
-          httpOptions: {
-            timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+    await this.testConnectionWithModelListFallback({
+      listModels: () =>
+        this.client.models.list({
+          config: {
+            pageSize: 1,
+            abortSignal: options?.signal,
+            httpOptions: {
+              timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
+            },
           },
-        },
-      })
-    } catch (error) {
-      this.handleRequestError(error)
-    }
+        }),
+      options,
+      mapError: (error) => this.handleRequestError(error),
+    })
   }
 
   async generateResponse(

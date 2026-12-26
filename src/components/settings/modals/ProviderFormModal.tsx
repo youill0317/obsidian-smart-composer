@@ -6,6 +6,7 @@ import { getProviderClient } from '../../../core/llm/manager'
 import { resolveAutoMatchedEmbeddingModel } from '../../../core/rag/embeddingProvider'
 import SmartComposerPlugin from '../../../main'
 import { SmartComposerSettings } from '../../../settings/schema/setting.types'
+import { ChatModel } from '../../../types/chat-model.types'
 import {
   LLMProvider,
   LLMProviderType,
@@ -62,6 +63,26 @@ export function getApiKeyDescription(requireApiKey: boolean): string {
   return requireApiKey ? 'API key is required' : '(leave blank if not required)'
 }
 
+function selectConnectionTestChatModel(
+  settings: SmartComposerSettings,
+  provider: LLMProvider,
+): ChatModel | undefined {
+  const matchingModels = settings.chatModels.filter(
+    (model) =>
+      model.providerId === provider.id && model.providerType === provider.type,
+  )
+  if (matchingModels.length === 0) {
+    return undefined
+  }
+  return (
+    matchingModels.find(
+      (model) => model.id === settings.chatModelId && (model.enable ?? true),
+    ) ??
+    matchingModels.find((model) => model.enable ?? true) ??
+    matchingModels[0]
+  )
+}
+
 export async function testProviderConnection({
   provider,
   settings,
@@ -91,11 +112,15 @@ export async function testProviderConnection({
     ],
   }
 
+  const chatModel = selectConnectionTestChatModel(
+    draftSettings,
+    validatedProvider,
+  )
   const client = getProviderClient({
     providerId: validatedProvider.id,
     settings: draftSettings,
   })
-  await client.testConnection({ signal })
+  await client.testConnection({ signal, chatModel })
 }
 
 export function ProviderFormComponent({
@@ -415,8 +440,7 @@ export function ProviderFormComponent({
         </ObsidianSetting>
       ))}
 
-      {(provider?.type === 'openai-plan' ||
-        provider?.id === PROVIDER_TYPES_INFO.openai.defaultProviderId) && (
+      {provider?.type === 'openai-plan' && (
         <OpenAIPlanSetting plugin={plugin} />
       )}
 

@@ -5,7 +5,7 @@
 
 import { LLMProvider } from '../../types/provider.types'
 
-import { BaseLLMProvider } from './base'
+import { TestConnectionOptions } from './base'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 import { OpenAISdkEmbeddingProvider } from './openaiSdkProvider'
@@ -30,13 +30,9 @@ export class OllamaProvider extends OpenAISdkEmbeddingProvider<
     )
   }
 
-  override async testConnection(options?: {
-    signal?: AbortSignal
-  }): Promise<void> {
-    await this.client.models.list({
-      signal: options?.signal,
-      timeout: BaseLLMProvider.CONNECTION_TEST_TIMEOUT_MS,
-      maxRetries: 0,
-    })
+  override async testConnection(
+    options?: TestConnectionOptions,
+  ): Promise<void> {
+    await this.testOpenAIConnection(options)
   }
 }
