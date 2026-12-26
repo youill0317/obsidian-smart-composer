@@ -1,4 +1,4 @@
-import { App, normalizePath } from 'obsidian'
+import { App, MarkdownView, TFile, normalizePath } from 'obsidian'
 
 import { editorStateToPlainText } from '../../components/chat-view/chat-input/utils/editor-state-to-plain-text'
 import { InvalidToolNameException } from '../../core/mcp/exception'
@@ -6,16 +6,21 @@ import { parseToolName } from '../../core/mcp/tool-name-utils'
 import { ChatConversation } from '../../database/json/chat/types'
 import { SerializedChatToolMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
+import { mapWithConcurrency } from '../common/bounded-concurrency'
 import {
   neutralizeExecutableCodeBlocks,
   sanitizeExecutableFenceLanguage,
 } from '../markdown/neutralize-executable-blocks'
-import { readTFileContent } from '../obsidian'
 
-import { isReferenceBlock, parseTagContents } from './parse-tag-content'
+import {
+  ParsedTagContent,
+  isReferenceBlock,
+  parseTagContents,
+} from './parse-tag-content'
 
 const MAX_EXPORT_FILENAME_LENGTH = 100
 const INVALID_FILENAME_CHARS_REGEX = /[\\/:*?"<>|]+/g
+export const MAX_REFERENCE_READ_CONCURRENCY = 6
 
 const TOOL_STATUS_LABELS: Record<ToolCallResponseStatus, string> = {
   [ToolCallResponseStatus.PendingApproval]: 'Call',
@@ -54,11 +59,13 @@ export async function ensureVaultFolderExists(
   let current = ''
   for (const segment of segments) {
     current = normalizePath(current ? `${current}/${segment}` : segment)
-    const existsInVault = Boolean(app.vault.getAbstractFileByPath?.(current))
+    if (app.vault.getAbstractFileByPath?.(current)) {
+      continue
+    }
     const existsInAdapter = app.vault.adapter?.exists
       ? await app.vault.adapter.exists(current)
       : false
-    if (!existsInVault && !existsInAdapter) {
+    if (!existsInAdapter) {
       if (typeof app.vault.createFolder === 'function') {
         await app.vault.createFolder(current)
       } else if (typeof app.vault.adapter?.mkdir === 'function') {
@@ -126,7 +133,90 @@ function formatCallout(
   return `> [!${type}]${collapseSuffix} ${title}\n${quotedLines}`
 }
 
-async function resolveReferenceBlock(
+type ReferenceLineCache = ReadonlyMap<string, string[]>
+
+async function prefetchReferenceFileLines(
+  app: App,
+  parsedBlockGroups: Iterable<ParsedTagContent[]>,
+): Promise<ReferenceLineCache> {
+  const uniqueFilenames = new Set<string>()
+  for (const parsedBlocks of parsedBlockGroups) {
+    for (const block of parsedBlocks) {
+      if (isReferenceBlock(block)) {
+        uniqueFilenames.add(block.filename)
+      }
+    }
+  }
+
+  if (uniqueFilenames.size === 0) {
+    return new Map()
+  }
+
+  const resolvedFiles: { filename: string; file: TFile }[] = []
+  const neededFilePaths = new Set<string>()
+  for (const filename of uniqueFilenames) {
+    const file = app.vault.getFileByPath?.(filename)
+    if (file) {
+      resolvedFiles.push({ filename, file })
+      neededFilePaths.add(file.path)
+    }
+  }
+
+  if (resolvedFiles.length === 0) {
+    return new Map()
+  }
+
+  const linesByFilePath = new Map<string, string[]>()
+  const leaves = app.workspace?.getLeavesOfType?.('markdown') ?? []
+  for (const { view } of leaves) {
+    if (
+      view instanceof MarkdownView &&
+      view.file?.path &&
+      neededFilePaths.has(view.file.path) &&
+      !linesByFilePath.has(view.file.path)
+    ) {
+      linesByFilePath.set(view.file.path, view.getViewData().split('\n'))
+    }
+  }
+
+  const filesToRead: TFile[] = []
+  const queuedFilePaths = new Set<string>()
+  for (const { file } of resolvedFiles) {
+    if (!linesByFilePath.has(file.path) && !queuedFilePaths.has(file.path)) {
+      queuedFilePaths.add(file.path)
+      filesToRead.push(file)
+    }
+  }
+
+  if (filesToRead.length > 0) {
+    const loadedEntries = await mapWithConcurrency(
+      filesToRead,
+      MAX_REFERENCE_READ_CONCURRENCY,
+      async (file) => {
+        const fileContent = await app.vault.cachedRead(file)
+        return {
+          path: file.path,
+          lines: fileContent.split('\n'),
+        }
+      },
+    )
+    for (const entry of loadedEntries) {
+      linesByFilePath.set(entry.path, entry.lines)
+    }
+  }
+
+  const lineCache = new Map<string, string[]>()
+  for (const { filename, file } of resolvedFiles) {
+    const lines = linesByFilePath.get(file.path)
+    if (lines !== undefined) {
+      lineCache.set(filename, lines)
+    }
+  }
+
+  return lineCache
+}
+
+function resolveReferenceBlock(
   block: {
     filename: string
     startLine: number
@@ -134,12 +224,10 @@ async function resolveReferenceBlock(
     language?: string
     content: string
   },
-  app: App,
-): Promise<string> {
-  const file = app.vault.getFileByPath?.(block.filename)
-  if (file) {
-    const fileContent = await readTFileContent(file, app)
-    const lines = fileContent.split('\n')
+  referenceLineCache: ReferenceLineCache,
+): string {
+  const lines = referenceLineCache.get(block.filename)
+  if (lines) {
     const start = Math.max(1, block.startLine)
     const end = Math.min(lines.length, block.endLine)
     if (start <= end) {
@@ -164,14 +252,14 @@ async function resolveReferenceBlock(
   return `[[${block.filename}]] (lines ${block.startLine}-${block.endLine})`
 }
 
-export async function formatAssistantContentToMarkdown(
-  content: string,
+function formatParsedAssistantContentToMarkdown(
+  parsedBlocks: ParsedTagContent[],
   options: {
-    app: App
     includeThinking?: boolean
     reasoning?: string
   },
-): Promise<string> {
+  referenceLineCache: ReferenceLineCache,
+): string {
   const parts: string[] = []
   const includeThinking = Boolean(options.includeThinking)
 
@@ -187,7 +275,6 @@ export async function formatAssistantContentToMarkdown(
     }
   }
 
-  const parsedBlocks = parseTagContents(content)
   for (const block of parsedBlocks) {
     if (block.type === 'string') {
       const trimmed = block.content.trim()
@@ -202,7 +289,7 @@ export async function formatAssistantContentToMarkdown(
         }
       }
     } else if (isReferenceBlock(block)) {
-      const resolved = await resolveReferenceBlock(block, options.app)
+      const resolved = resolveReferenceBlock(block, referenceLineCache)
       if (resolved) {
         parts.push(resolved)
       }
@@ -212,6 +299,50 @@ export async function formatAssistantContentToMarkdown(
   }
 
   return neutralizeExecutableCodeBlocks(parts.join('\n\n'))
+}
+
+export async function formatAssistantContentToMarkdown(
+  content: string,
+  options: {
+    app: App
+    includeThinking?: boolean
+    reasoning?: string
+  },
+): Promise<string> {
+  const parsedBlocks = parseTagContents(content)
+  const referenceLineCache = await prefetchReferenceFileLines(options.app, [
+    parsedBlocks,
+  ])
+  return formatParsedAssistantContentToMarkdown(
+    parsedBlocks,
+    options,
+    referenceLineCache,
+  )
+}
+
+export async function formatAssistantContentsToMarkdown(
+  contents: readonly string[],
+  options: {
+    app: App
+    includeThinking?: boolean
+  },
+): Promise<string[]> {
+  if (contents.length === 0) {
+    return []
+  }
+
+  const parsedGroups = contents.map((content) => parseTagContents(content))
+  const referenceLineCache = await prefetchReferenceFileLines(
+    options.app,
+    parsedGroups,
+  )
+  return parsedGroups.map((parsedBlocks) =>
+    formatParsedAssistantContentToMarkdown(
+      parsedBlocks,
+      options,
+      referenceLineCache,
+    ),
+  )
 }
 
 function formatToolMessageForExport(
@@ -256,9 +387,21 @@ export async function formatConversationToMarkdown(
     '---',
   ].join('\n')
 
+  const parsedAssistantBlocksByIndex = new Map<number, ParsedTagContent[]>()
+  conversation.messages.forEach((message, index) => {
+    if (message.role === 'assistant') {
+      parsedAssistantBlocksByIndex.set(index, parseTagContents(message.content))
+    }
+  })
+
+  const referenceLineCache = await prefetchReferenceFileLines(
+    options.app,
+    parsedAssistantBlocksByIndex.values(),
+  )
+
   const bodySections: string[] = [`# ${safeTitle}`]
 
-  for (const message of conversation.messages) {
+  conversation.messages.forEach((message, index) => {
     if (message.role === 'user') {
       const plainText = message.content
         ? editorStateToPlainText(message.content).trim()
@@ -267,13 +410,13 @@ export async function formatConversationToMarkdown(
         bodySections.push(`## User\n\n${plainText}`)
       }
     } else if (message.role === 'assistant') {
-      const formatted = await formatAssistantContentToMarkdown(
-        message.content,
+      const formatted = formatParsedAssistantContentToMarkdown(
+        parsedAssistantBlocksByIndex.get(index) ?? [],
         {
-          app: options.app,
           includeThinking: options.includeThinking,
           reasoning: message.reasoning,
         },
+        referenceLineCache,
       )
       if (formatted) {
         bodySections.push(`## Assistant\n\n${formatted}`)
@@ -284,7 +427,7 @@ export async function formatConversationToMarkdown(
         bodySections.push(formattedTool)
       }
     }
-  }
+  })
 
   const body = neutralizeExecutableCodeBlocks(bodySections.join('\n\n'))
   return `${frontmatter}\n\n${body}\n`

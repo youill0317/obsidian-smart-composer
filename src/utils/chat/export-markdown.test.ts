@@ -1,11 +1,14 @@
 import { SerializedEditorState } from 'lexical'
-import { App, TFile } from 'obsidian'
+import { App, MarkdownView, TFile } from 'obsidian'
 
 import { ChatConversation } from '../../database/json/chat/types'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
 
 import {
+  MAX_REFERENCE_READ_CONCURRENCY,
+  ensureVaultFolderExists,
   formatAssistantContentToMarkdown,
+  formatAssistantContentsToMarkdown,
   formatConversationToMarkdown,
   resolveUniqueMarkdownPath,
   sanitizeExportFileName,
@@ -63,6 +66,63 @@ describe('export-markdown', () => {
         'Plan A B C Test 1 2',
       )
       expect(sanitizeExportFileName('...  ///  ...')).toBe('Untitled chat')
+    })
+  })
+
+  describe('ensureVaultFolderExists', () => {
+    it('skips adapter.exists when vault.getAbstractFileByPath already finds each folder segment', async () => {
+      const existingFolders = new Set([
+        'Exports',
+        'Exports/2026',
+        'Exports/2026/Chats',
+      ])
+      const getAbstractFileByPath = jest.fn((filePath: string) =>
+        existingFolders.has(filePath) ? { path: filePath } : null,
+      )
+      const adapterExists = jest.fn(async () => true)
+      const createFolder = jest.fn(async () => undefined)
+      const app = {
+        vault: {
+          getAbstractFileByPath,
+          createFolder,
+          adapter: {
+            exists: adapterExists,
+          },
+        },
+      } as unknown as App
+
+      await ensureVaultFolderExists(app, '/Exports/2026/Chats/')
+
+      expect(getAbstractFileByPath).toHaveBeenCalledTimes(3)
+      expect(adapterExists).not.toHaveBeenCalled()
+      expect(createFolder).not.toHaveBeenCalled()
+    })
+
+    it('falls back to adapter.exists and creates only missing folder segments', async () => {
+      const vaultFolders = new Set(['Exports'])
+      const adapterFolders = new Set(['Exports/2026'])
+      const adapterExists = jest.fn(async (filePath: string) =>
+        adapterFolders.has(filePath),
+      )
+      const createFolder = jest.fn(async () => undefined)
+      const app = {
+        vault: {
+          getAbstractFileByPath: (filePath: string) =>
+            vaultFolders.has(filePath) ? { path: filePath } : null,
+          createFolder,
+          adapter: {
+            exists: adapterExists,
+          },
+        },
+      } as unknown as App
+
+      await ensureVaultFolderExists(app, 'Exports/2026/Chats')
+
+      expect(adapterExists).toHaveBeenCalledTimes(2)
+      expect(adapterExists).toHaveBeenNthCalledWith(1, 'Exports/2026')
+      expect(adapterExists).toHaveBeenNthCalledWith(2, 'Exports/2026/Chats')
+      expect(createFolder).toHaveBeenCalledTimes(1)
+      expect(createFolder).toHaveBeenCalledWith('Exports/2026/Chats')
     })
   })
 
@@ -355,6 +415,300 @@ describe('export-markdown', () => {
       expect(markdown).toContain('> ~~~js\n> 1\n> ~~~')
       expect(markdown).toContain('> ```js\n> dv.paragraph("tool")\n> ```')
       expect(markdown).toContain('```js\nreturn "block"\n```')
+    })
+
+    it('reads each unique referenced note only once across multiple messages and blocks', async () => {
+      const vaultFiles: Record<string, string> = {
+        'Notes/A.md': 'A1\nA2\nA3\nA4',
+        'Notes/B.md': 'B1\nB2\nB3\nB4',
+      }
+      const fileObjects = new Map<string, TFile>(
+        Object.keys(vaultFiles).map((filePath) => [
+          filePath,
+          { path: filePath } as TFile,
+        ]),
+      )
+      const cachedRead = jest.fn(
+        async (file: TFile) => vaultFiles[file.path] ?? '',
+      )
+      const getLeavesOfType = jest.fn(() => [])
+      const app = {
+        vault: {
+          getFileByPath: (filePath: string) =>
+            fileObjects.get(filePath) ?? null,
+          cachedRead,
+        },
+        workspace: {
+          getLeavesOfType,
+        },
+      } as unknown as App
+
+      const conversation: ChatConversation = {
+        id: 'conv-dedup',
+        title: 'Deduplicated Reads',
+        createdAt: Date.UTC(2026, 0, 10, 12, 0, 0),
+        updatedAt: Date.UTC(2026, 0, 10, 12, 30, 0),
+        schemaVersion: 1,
+        messages: [
+          {
+            role: 'assistant',
+            id: 'a1',
+            content: [
+              '<smtcmp_block filename="Notes/A.md" startLine="1" endLine="2"></smtcmp_block>',
+              '<smtcmp_block filename="Notes/A.md" startLine="3" endLine="4"></smtcmp_block>',
+              '<smtcmp_block filename="Notes/B.md" startLine="1" endLine="1"></smtcmp_block>',
+            ].join('\n'),
+          },
+          {
+            role: 'assistant',
+            id: 'a2',
+            content: [
+              '<smtcmp_block filename="Notes/B.md" startLine="2" endLine="4"></smtcmp_block>',
+              '<smtcmp_block filename="Notes/A.md" startLine="2" endLine="3"></smtcmp_block>',
+            ].join('\n'),
+          },
+        ],
+      }
+
+      const markdown = await formatConversationToMarkdown(conversation, { app })
+
+      expect(cachedRead).toHaveBeenCalledTimes(2)
+      expect(getLeavesOfType).toHaveBeenCalledTimes(1)
+      expect(markdown).toContain(
+        '> [!quote] [[Notes/A.md]] (lines 1-2)\n> A1\n> A2',
+      )
+      expect(markdown).toContain(
+        '> [!quote] [[Notes/A.md]] (lines 3-4)\n> A3\n> A4',
+      )
+      expect(markdown).toContain('> [!quote] [[Notes/B.md]] (lines 1-1)\n> B1')
+      expect(markdown).toContain(
+        '> [!quote] [[Notes/B.md]] (lines 2-4)\n> B2\n> B3\n> B4',
+      )
+      expect(markdown).toContain(
+        '> [!quote] [[Notes/A.md]] (lines 2-3)\n> A2\n> A3',
+      )
+    })
+
+    it('bounds in-flight vault.cachedRead concurrency and preserves message and block order', async () => {
+      const noteCount = 12
+      const vaultFiles: Record<string, string> = {}
+      const fileObjects = new Map<string, TFile>()
+      for (let i = 0; i < noteCount; i++) {
+        const path = `Notes/Note-${i}.md`
+        vaultFiles[path] = `Note ${i} line 1\nNote ${i} line 2`
+        fileObjects.set(path, { path } as TFile)
+      }
+
+      let inFlight = 0
+      let maxInFlight = 0
+      const cachedRead = jest.fn(async (file: TFile) => {
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        // Reverse delay so later notes finish earlier if unordered
+        const index = Number(file.path.match(/Note-(\d+)/)?.[1] ?? 0)
+        await new Promise((resolve) =>
+          setTimeout(resolve, (noteCount - index) * 2),
+        )
+        inFlight -= 1
+        return vaultFiles[file.path]
+      })
+
+      const app = {
+        vault: {
+          getFileByPath: (filePath: string) =>
+            fileObjects.get(filePath) ?? null,
+          cachedRead,
+        },
+        workspace: {
+          getLeavesOfType: () => [],
+        },
+      } as unknown as App
+
+      const conversation: ChatConversation = {
+        id: 'conv-concurrency',
+        title: 'Concurrency Cap',
+        createdAt: Date.UTC(2026, 0, 10, 12, 0, 0),
+        updatedAt: Date.UTC(2026, 0, 10, 12, 30, 0),
+        schemaVersion: 1,
+        messages: Array.from({ length: noteCount }, (_, i) => ({
+          role: 'assistant' as const,
+          id: `a-${i}`,
+          content: `Turn ${i}:\n<smtcmp_block filename="Notes/Note-${i}.md" startLine="1" endLine="2"></smtcmp_block>`,
+        })),
+      }
+
+      const markdown = await formatConversationToMarkdown(conversation, { app })
+
+      expect(cachedRead).toHaveBeenCalledTimes(noteCount)
+      expect(maxInFlight).toBeGreaterThan(1)
+      expect(maxInFlight).toBeLessThanOrEqual(MAX_REFERENCE_READ_CONCURRENCY)
+
+      let prevPos = -1
+      for (let i = 0; i < noteCount; i++) {
+        const marker = `Turn ${i}:\n\n> [!quote] [[Notes/Note-${i}.md]] (lines 1-2)\n> Note ${i} line 1\n> Note ${i} line 2`
+        const pos = markdown.indexOf(marker)
+        expect(pos).toBeGreaterThan(prevPos)
+        prevPos = pos
+      }
+    })
+
+    it('prefers open markdown editor buffers over vault.cachedRead and scans workspace leaves at most once', async () => {
+      const vaultFiles: Record<string, string> = {
+        'Notes/Open.md': 'Disk line 1\nDisk line 2',
+        'Notes/Closed.md': 'Closed line 1\nClosed line 2',
+      }
+      const fileObjects = new Map<string, TFile>(
+        Object.keys(vaultFiles).map((filePath) => [
+          filePath,
+          { path: filePath } as TFile,
+        ]),
+      )
+
+      const firstOpenView = Object.assign(
+        Object.create(MarkdownView.prototype),
+        {
+          file: fileObjects.get('Notes/Open.md'),
+          getViewData: jest.fn(() => 'Unsaved line 1\nUnsaved line 2'),
+        },
+      )
+      const secondOpenView = Object.assign(
+        Object.create(MarkdownView.prototype),
+        {
+          file: fileObjects.get('Notes/Open.md'),
+          getViewData: jest.fn(() => 'Second pane should not override'),
+        },
+      )
+      const unrelatedOpenView = Object.assign(
+        Object.create(MarkdownView.prototype),
+        {
+          file: { path: 'Notes/Unrelated.md' } as TFile,
+          getViewData: jest.fn(() => 'Unrelated'),
+        },
+      )
+
+      const getLeavesOfType = jest.fn(() => [
+        { view: unrelatedOpenView },
+        { view: firstOpenView },
+        { view: secondOpenView },
+      ])
+      const cachedRead = jest.fn(
+        async (file: TFile) => vaultFiles[file.path] ?? '',
+      )
+
+      const app = {
+        vault: {
+          getFileByPath: (filePath: string) =>
+            fileObjects.get(filePath) ?? null,
+          cachedRead,
+        },
+        workspace: {
+          getLeavesOfType,
+        },
+      } as unknown as App
+
+      const conversation: ChatConversation = {
+        id: 'conv-open-editor',
+        title: 'Open Editor Precedence',
+        createdAt: Date.UTC(2026, 0, 10, 12, 0, 0),
+        updatedAt: Date.UTC(2026, 0, 10, 12, 30, 0),
+        schemaVersion: 1,
+        messages: [
+          {
+            role: 'assistant',
+            id: 'a1',
+            content: [
+              '<smtcmp_block filename="Notes/Open.md" startLine="1" endLine="2"></smtcmp_block>',
+              '<smtcmp_block filename="Notes/Closed.md" startLine="1" endLine="2"></smtcmp_block>',
+              '<smtcmp_block filename="Notes/Missing.md" startLine="1" endLine="2"></smtcmp_block>',
+            ].join('\n'),
+          },
+          {
+            role: 'assistant',
+            id: 'a2',
+            content:
+              '<smtcmp_block filename="Notes/Open.md" startLine="2" endLine="2"></smtcmp_block>',
+          },
+        ],
+      }
+
+      const markdown = await formatConversationToMarkdown(conversation, { app })
+
+      expect(getLeavesOfType).toHaveBeenCalledTimes(1)
+      expect(getLeavesOfType).toHaveBeenCalledWith('markdown')
+      expect(firstOpenView.getViewData).toHaveBeenCalledTimes(1)
+      expect(secondOpenView.getViewData).not.toHaveBeenCalled()
+      expect(unrelatedOpenView.getViewData).not.toHaveBeenCalled()
+      expect(cachedRead).toHaveBeenCalledTimes(1)
+      expect(cachedRead).toHaveBeenCalledWith(
+        fileObjects.get('Notes/Closed.md'),
+      )
+      expect(markdown).toContain('> Unsaved line 1\n> Unsaved line 2')
+      expect(markdown).toContain('> Closed line 1\n> Closed line 2')
+      expect(markdown).toContain('[[Notes/Missing.md]] (lines 1-2)')
+      expect(markdown).not.toContain('Disk line 1')
+    })
+
+    it('shares a single reference cache across formatAssistantContentsToMarkdown and propagates read errors', async () => {
+      const vaultFiles: Record<string, string> = {
+        'Notes/Shared.md': 'Line 1\nLine 2\nLine 3',
+        'Notes/Empty.md': '',
+      }
+      const fileObjects = new Map<string, TFile>(
+        Object.keys(vaultFiles).map((filePath) => [
+          filePath,
+          { path: filePath } as TFile,
+        ]),
+      )
+      const cachedRead = jest.fn(
+        async (file: TFile) => vaultFiles[file.path] ?? '',
+      )
+      const getLeavesOfType = jest.fn(() => [])
+      const app = {
+        vault: {
+          getFileByPath: (filePath: string) =>
+            fileObjects.get(filePath) ?? null,
+          cachedRead,
+        },
+        workspace: {
+          getLeavesOfType,
+        },
+      } as unknown as App
+
+      const results = await formatAssistantContentsToMarkdown(
+        [
+          '<smtcmp_block filename="Notes/Shared.md" startLine="1" endLine="2"></smtcmp_block>',
+          '<smtcmp_block filename="Notes/Shared.md" startLine="10" endLine="12"></smtcmp_block>',
+          '<smtcmp_block filename="Notes/Empty.md" startLine="1" endLine="1"></smtcmp_block>',
+        ],
+        { app },
+      )
+
+      expect(cachedRead).toHaveBeenCalledTimes(2)
+      expect(getLeavesOfType).toHaveBeenCalledTimes(1)
+      expect(results[0]).toBe(
+        '> [!quote] [[Notes/Shared.md]] (lines 1-2)\n> Line 1\n> Line 2',
+      )
+      expect(results[1]).toBe('[[Notes/Shared.md]] (lines 10-12)')
+      expect(results[2]).toBe('[[Notes/Empty.md]] (lines 1-1)')
+
+      const failingApp = {
+        vault: {
+          getFileByPath: () => ({ path: 'Notes/Broken.md' }) as TFile,
+          cachedRead: jest.fn(async () => {
+            throw new Error('disk read failure')
+          }),
+        },
+        workspace: {
+          getLeavesOfType: () => [],
+        },
+      } as unknown as App
+
+      await expect(
+        formatAssistantContentToMarkdown(
+          '<smtcmp_block filename="Notes/Broken.md" startLine="1" endLine="2"></smtcmp_block>',
+          { app: failingApp },
+        ),
+      ).rejects.toThrow('disk read failure')
     })
   })
 })
