@@ -241,7 +241,10 @@ export class ResponseGenerator {
     )
 
     // Create a new assistant message for the response if it doesn't exist
-    if (this.responseMessages.at(-1)?.role !== 'assistant') {
+    if (
+      this.responseMessages[this.responseMessages.length - 1]?.role !==
+      'assistant'
+    ) {
       this.responseMessages.push({
         role: 'assistant',
         content: '',
@@ -254,7 +257,7 @@ export class ResponseGenerator {
         requestChars,
       })
     }
-    const lastMessage = this.responseMessages.at(-1)
+    const lastMessage = this.responseMessages[this.responseMessages.length - 1]
     if (lastMessage?.role !== 'assistant') {
       throw new Error('Last message is not an assistant message')
     }

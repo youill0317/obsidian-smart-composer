@@ -80,7 +80,7 @@ const AssistantToolMessageGroupItem = memo(
             ? { type: 'reasoning', message }
             : null
       if (entry) {
-        const last = items.at(-1)
+        const last = items[items.length - 1]
         if (last?.type === 'work') {
           last.entries.push(entry)
         } else {
