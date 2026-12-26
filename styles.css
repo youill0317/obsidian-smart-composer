@@ -1319,6 +1319,12 @@ input[type='text'].smtcmp-chat-list-dropdown-item-title-input {
     scroll-margin-top: var(--size-4-8);
   }
 
+  .smtcmp-diff-block-container.is-active {
+    outline: 1px solid var(--interactive-accent);
+    outline-offset: 1px;
+    border-radius: var(--radius-s);
+  }
+
   .smtcmp-diff-block-actions {
     position: absolute;
     right: 0;
