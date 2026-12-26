@@ -547,9 +547,11 @@ ${similaritySearchResults
         })
         .join('')
 
-      const urls = message.mentionables.filter(
-        (m): m is MentionableUrl => m.type === 'url',
-      )
+      const urls = Platform.isDesktop
+        ? message.mentionables.filter(
+            (m): m is MentionableUrl => m.type === 'url',
+          )
+        : []
 
       const urlPrompt =
         urls.length > 0

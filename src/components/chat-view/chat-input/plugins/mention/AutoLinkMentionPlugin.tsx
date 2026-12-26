@@ -8,6 +8,7 @@ import {
   PasteCommandType,
   TextNode,
 } from 'lexical'
+import { Platform } from 'obsidian'
 import { useEffect } from 'react'
 
 import { Mentionable, MentionableUrl } from '../../../../../types/mentionable'
@@ -169,9 +170,25 @@ export default function AutoLinkMentionPlugin() {
   const [editor] = useLexicalComposerContext()
 
   useEffect(() => {
-    editor.registerCommand(PASTE_COMMAND, $handlePaste, COMMAND_PRIORITY_LOW)
+    if (!Platform.isDesktop) {
+      return
+    }
 
-    editor.registerNodeTransform(TextNode, $textNodeTransform)
+    const unregisterPaste = editor.registerCommand(
+      PASTE_COMMAND,
+      $handlePaste,
+      COMMAND_PRIORITY_LOW,
+    )
+
+    const unregisterTransform = editor.registerNodeTransform(
+      TextNode,
+      $textNodeTransform,
+    )
+
+    return () => {
+      unregisterPaste()
+      unregisterTransform()
+    }
   }, [editor])
 
   return null
