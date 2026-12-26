@@ -7,8 +7,11 @@ import { Platform, RequestUrlParam, RequestUrlResponse } from 'obsidian'
 
 export const MAX_FETCHED_TEXT_LENGTH = 500_000
 export const MAX_RESPONSE_BYTES = MAX_FETCHED_TEXT_LENGTH + 64 * 1024
+export const MAX_TITLE_SCAN_BYTES = 64 * 1024
 export const MAX_REDIRECTS = 5
 const REQUEST_TIMEOUT_MS = 30_000
+const TITLE_REGEX = /<title[^>]*>([^<]+)<\/title>/i
+const HEAD_CLOSE_REGEX = /<\/head>/i
 
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308])
 const CROSS_ORIGIN_SENSITIVE_HEADERS = new Set([
@@ -315,30 +318,37 @@ const createPinnedLookup = (addresses: LookupAddress[]) => {
   }
 }
 
+function createDecompressedStream(response: IncomingMessage): {
+  stream: Readable
+  decompressor: Transform | null
+} {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const zlib = require('zlib') as typeof import('zlib')
+  const encoding = response.headers['content-encoding']?.toLowerCase().trim()
+
+  if (encoding === 'gzip' || encoding === 'x-gzip') {
+    const decompressor = zlib.createGunzip()
+    return { stream: response.pipe(decompressor), decompressor }
+  }
+  if (encoding === 'deflate') {
+    const decompressor = zlib.createInflate()
+    return { stream: response.pipe(decompressor), decompressor }
+  }
+  if (encoding === 'br') {
+    const decompressor = zlib.createBrotliDecompress()
+    return { stream: response.pipe(decompressor), decompressor }
+  }
+  return { stream: response, decompressor: null }
+}
+
 function readBoundedResponseBody(
   response: IncomingMessage,
   req: ClientRequest,
   remainingMs: number,
   originalUrl: string,
 ): Promise<Buffer> {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const zlib = require('zlib') as typeof import('zlib')
-
   return new Promise((resolve, reject) => {
-    const encoding = response.headers['content-encoding']?.toLowerCase().trim()
-    let stream: Readable = response
-    let decompressor: Transform | null = null
-
-    if (encoding === 'gzip' || encoding === 'x-gzip') {
-      decompressor = zlib.createGunzip()
-      stream = response.pipe(decompressor)
-    } else if (encoding === 'deflate') {
-      decompressor = zlib.createInflate()
-      stream = response.pipe(decompressor)
-    } else if (encoding === 'br') {
-      decompressor = zlib.createBrotliDecompress()
-      stream = response.pipe(decompressor)
-    }
+    const { stream, decompressor } = createDecompressedStream(response)
 
     const chunks: Buffer[] = []
     let totalBytes = 0
@@ -359,7 +369,10 @@ function readBoundedResponseBody(
       () => {
         const timeoutError = new Error(`Request timed out: ${originalUrl}`)
         finish(timeoutError)
-        decompressor?.destroy()
+        if (decompressor) {
+          response.unpipe(decompressor)
+          decompressor.destroy()
+        }
         response.destroy()
         req.destroy(timeoutError)
       },
@@ -377,7 +390,10 @@ function readBoundedResponseBody(
         }
         const bounded = Buffer.concat(chunks, totalBytes)
         finish(null, bounded)
-        decompressor?.destroy()
+        if (decompressor) {
+          response.unpipe(decompressor)
+          decompressor.destroy()
+        }
         response.destroy()
         req.destroy()
         return
@@ -397,7 +413,136 @@ function readBoundedResponseBody(
     if (decompressor) {
       response.on('error', (error: Error) => {
         finish(error)
-        decompressor?.destroy()
+        decompressor.destroy()
+      })
+    }
+  })
+}
+
+function readBoundedTitleFromResponse(
+  response: IncomingMessage,
+  req: ClientRequest,
+  remainingMs: number,
+  originalUrl: string,
+): Promise<string | null> {
+  const { StringDecoder } =
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    require('string_decoder') as typeof import('string_decoder')
+
+  return new Promise((resolve, reject) => {
+    const { stream, decompressor } = createDecompressedStream(response)
+    const decoder = new StringDecoder('utf8')
+
+    let accumulatedText = ''
+    let totalBytes = 0
+    let settled = false
+
+    const abortStreams = (destroyError?: Error) => {
+      if (decompressor) {
+        response.unpipe(decompressor)
+        decompressor.destroy()
+      }
+      response.destroy()
+      if (destroyError) {
+        req.destroy(destroyError)
+      } else {
+        req.destroy()
+      }
+    }
+
+    const finish = (error: Error | null, title: string | null = null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (error) {
+        reject(error)
+      } else {
+        resolve(title)
+      }
+    }
+
+    const timer = setTimeout(
+      () => {
+        const timeoutError = new Error(`Request timed out: ${originalUrl}`)
+        finish(timeoutError)
+        abortStreams(timeoutError)
+      },
+      Math.max(1, remainingMs),
+    )
+
+    const checkTextAndMaybeFinish = (shouldAbortOnMatch: boolean): boolean => {
+      const titleMatch = accumulatedText.match(TITLE_REGEX)
+      if (titleMatch) {
+        finish(null, titleMatch[1].trim())
+        if (shouldAbortOnMatch) {
+          abortStreams()
+        }
+        return true
+      }
+      if (HEAD_CLOSE_REGEX.test(accumulatedText)) {
+        finish(null, null)
+        if (shouldAbortOnMatch) {
+          abortStreams()
+        }
+        return true
+      }
+      return false
+    }
+
+    stream.on('data', (chunk: Buffer | string) => {
+      if (settled) return
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+      const remaining = MAX_TITLE_SCAN_BYTES - totalBytes
+      const reachedCap = buf.length >= remaining
+      const slice = reachedCap
+        ? remaining > 0
+          ? buf.subarray(0, remaining)
+          : Buffer.alloc(0)
+        : buf
+
+      totalBytes += slice.length
+      if (slice.length > 0) {
+        accumulatedText += decoder.write(slice)
+      }
+
+      if (reachedCap) {
+        accumulatedText += decoder.end()
+        if (!checkTextAndMaybeFinish(true)) {
+          finish(null, null)
+          abortStreams()
+        }
+        return
+      }
+
+      checkTextAndMaybeFinish(true)
+    })
+
+    stream.on('end', () => {
+      if (settled) return
+      accumulatedText += decoder.end()
+      if (!checkTextAndMaybeFinish(false)) {
+        finish(null, null)
+      }
+    })
+
+    stream.on('close', () => {
+      if (settled) return
+      accumulatedText += decoder.end()
+      if (!checkTextAndMaybeFinish(false)) {
+        finish(null, null)
+      }
+    })
+
+    stream.on('error', (error: Error) => {
+      if (settled) return
+      finish(error)
+    })
+
+    if (decompressor) {
+      response.on('error', (error: Error) => {
+        if (settled) return
+        finish(error)
+        decompressor.destroy()
       })
     }
   })
@@ -481,9 +626,17 @@ async function sendPinnedDesktopRequest(
   })
 }
 
-async function requestPublicUrlDesktop(
+type OpenedDesktopResponse = {
+  response: IncomingMessage
+  req: ClientRequest
+  status: number
+  headers: Record<string, string>
+  remainingMs: number
+}
+
+async function openPublicUrlDesktopResponse(
   request: RequestUrlParam,
-): Promise<RequestUrlResponse> {
+): Promise<OpenedDesktopResponse> {
   const deadline = Date.now() + REQUEST_TIMEOUT_MS
   let currentUrl = new URL(request.url)
   let currentMethod = (request.method ?? 'GET').toUpperCase()
@@ -575,28 +728,43 @@ async function requestPublicUrlDesktop(
       continue
     }
 
-    const remainingBeforeBody = deadline - Date.now()
-    if (remainingBeforeBody <= 0) {
+    const remainingMs = deadline - Date.now()
+    if (remainingMs <= 0) {
+      response.on('error', () => {})
       response.destroy()
       req.destroy()
       throw new Error(`Request timed out: ${request.url}`)
     }
 
-    const buffer = await readBoundedResponseBody(
+    return {
       response,
       req,
-      remainingBeforeBody,
-      request.url,
-    )
-    const normalizedHeaders = normalizeHeaders(response.headers)
-    const result = buildRequestUrlResponse(status, normalizedHeaders, buffer)
-
-    if (request.throw !== false && status >= 400) {
-      throw new Error(`Request failed, status ${status}`)
+      status,
+      headers: normalizeHeaders(response.headers),
+      remainingMs,
     }
-
-    return result
   }
+}
+
+async function requestPublicUrlDesktop(
+  request: RequestUrlParam,
+): Promise<RequestUrlResponse> {
+  const { response, req, status, headers, remainingMs } =
+    await openPublicUrlDesktopResponse(request)
+
+  const buffer = await readBoundedResponseBody(
+    response,
+    req,
+    remainingMs,
+    request.url,
+  )
+  const result = buildRequestUrlResponse(status, headers, buffer)
+
+  if (request.throw !== false && status >= 400) {
+    throw new Error(`Request failed, status ${status}`)
+  }
+
+  return result
 }
 
 export async function requestPublicUrl(
@@ -617,40 +785,31 @@ export async function requestPublicUrl(
 
 export async function fetchUrlTitle(url: string): Promise<string | null> {
   try {
-    const headResponse = await requestPublicUrl({
-      url,
-      method: 'HEAD',
-    })
+    if (!isPublicHttpUrl(url)) {
+      throw new Error(`Refusing to fetch non-public URL: ${url}`)
+    }
 
-    const contentType = headResponse.headers['content-type']
-    if (!contentType?.includes('text/html')) {
+    if (!Platform.isDesktop) {
+      throw new Error(
+        'Fetching external URLs is only supported on desktop for security reasons.',
+      )
+    }
+
+    const { response, req, status, headers, remainingMs } =
+      await openPublicUrlDesktopResponse({
+        url,
+        method: 'GET',
+      })
+
+    const contentType = headers['content-type']?.toLowerCase()
+    if (status >= 400 || !contentType?.includes('text/html')) {
+      response.on('error', () => {})
+      response.destroy()
+      req.destroy()
       return null
     }
 
-    const rangeSizes: (number | null)[] = [8192, 16384, 32768, null] // null is the full page
-    let title: string | null = null
-
-    for (const range of rangeSizes) {
-      const response = await requestPublicUrl({
-        url,
-        method: 'GET',
-        headers: range
-          ? {
-              Range: `bytes=0-${range}`,
-            }
-          : undefined,
-      })
-
-      const titleMatch = response.text
-        .slice(0, MAX_FETCHED_TEXT_LENGTH)
-        .match(/<title[^>]*>([^<]+)<\/title>/i)
-      if (titleMatch) {
-        title = titleMatch[1].trim()
-        break
-      }
-    }
-
-    return title
+    return await readBoundedTitleFromResponse(response, req, remainingMs, url)
   } catch (error) {
     console.warn(`Failed to fetch title for ${url}:`, error)
     return null

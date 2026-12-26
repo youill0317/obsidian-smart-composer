@@ -3,11 +3,13 @@ import { EventEmitter } from 'events'
 import * as http from 'http'
 import * as https from 'https'
 import type { AddressInfo } from 'net'
+import * as zlib from 'zlib'
 
 import { Platform, requestUrl } from 'obsidian'
 
 import {
   MAX_RESPONSE_BYTES,
+  MAX_TITLE_SCAN_BYTES,
   fetchUrlTitle,
   isHttpUrl,
   isPublicHttpUrl,
@@ -553,6 +555,343 @@ describe('mobile requestPublicUrl fail-closed protection', () => {
     ).resolves.toBeNull()
     expect(requestUrlMock).not.toHaveBeenCalled()
 
+    warnSpy.mockRestore()
+  })
+})
+
+describe('fetchUrlTitle bounded streaming GET', () => {
+  const originalIsDesktop = Platform.isDesktop
+  let server: http.Server
+  let serverPort: number
+  let recordedRequests: {
+    method?: string
+    url?: string
+    headers: http.IncomingHttpHeaders
+  }[]
+  let activeIntervals: ReturnType<typeof setInterval>[]
+
+  beforeAll(async () => {
+    server = http.createServer((req, res) => {
+      recordedRequests.push({
+        method: req.method,
+        url: req.url,
+        headers: req.headers,
+      })
+
+      if (req.url === '/chunked-utf8') {
+        res.writeHead(200, { 'Content-Type': 'Text/HTML; charset=UTF-8' })
+        const utf8Title = Buffer.from('Café 日本語 🚀', 'utf8')
+        const splitAt = utf8Title.indexOf(Buffer.from('日', 'utf8')) + 1
+        const chunks = [
+          Buffer.from('<!doctype html><html><he'),
+          Buffer.from('ad><ti'),
+          Buffer.from('tle>  '),
+          utf8Title.subarray(0, splitAt),
+          utf8Title.subarray(splitAt),
+          Buffer.from('  </ti'),
+          Buffer.from('tle></head><body>done</body></html>'),
+        ]
+        let idx = 0
+        const writeNext = () => {
+          if (res.destroyed || idx >= chunks.length) {
+            if (!res.destroyed) res.end()
+            return
+          }
+          res.write(chunks[idx++])
+          setImmediate(writeNext)
+        }
+        writeNext()
+        return
+      }
+
+      if (req.url === '/gzipped') {
+        const html = `<html><head>${'<!-- pad -->'.repeat(2000)}<title>Gzipped Title</title></head><body>${'x'.repeat(200_000)}</body></html>`
+        const compressed = zlib.gzipSync(Buffer.from(html, 'utf8'))
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Encoding': 'gzip',
+        })
+        res.end(compressed)
+        return
+      }
+
+      if (req.url === '/early-title-stream') {
+        res.writeHead(200, { 'Content-Type': 'text/html' })
+        res.write('<html><head><title>Early Title</title></head><body>start')
+        const interval = setInterval(() => {
+          if (res.destroyed) {
+            clearInterval(interval)
+            return
+          }
+          res.write('x'.repeat(16 * 1024))
+        }, 5)
+        activeIntervals.push(interval)
+        res.on('close', () => clearInterval(interval))
+        return
+      }
+
+      if (req.url === '/head-without-title') {
+        res.writeHead(200, { 'Content-Type': 'text/html' })
+        res.write('<html><head><meta charset="utf-8"></head><body>')
+        const interval = setInterval(() => {
+          if (res.destroyed) {
+            clearInterval(interval)
+            return
+          }
+          res.write('<title>Body Title Should Not Be Read</title>')
+        }, 5)
+        activeIntervals.push(interval)
+        res.on('close', () => clearInterval(interval))
+        return
+      }
+
+      if (req.url === '/exceeds-cap') {
+        res.writeHead(200, { 'Content-Type': 'text/html' })
+        const chunk = Buffer.alloc(16 * 1024, 'a')
+        let sent = 0
+        const writeNext = () => {
+          if (res.destroyed) return
+          if (sent < MAX_TITLE_SCAN_BYTES + 32 * 1024) {
+            res.write(chunk)
+            sent += chunk.length
+            setImmediate(writeNext)
+          } else {
+            res.end('<title>Too Late Title</title></head></html>')
+          }
+        }
+        res.write('<html><head>')
+        writeNext()
+        return
+      }
+
+      if (req.url === '/non-html') {
+        res.writeHead(200, { 'Content-Type': 'application/pdf' })
+        const interval = setInterval(() => {
+          if (res.destroyed) {
+            clearInterval(interval)
+            return
+          }
+          res.write('%PDF-1.7 <title>Fake PDF Title</title>')
+        }, 5)
+        activeIntervals.push(interval)
+        res.on('close', () => clearInterval(interval))
+        return
+      }
+
+      if (req.url === '/http-error') {
+        res.writeHead(404, { 'Content-Type': 'text/html' })
+        res.end('<html><head><title>Not Found</title></head></html>')
+        return
+      }
+
+      if (req.url === '/redirect-to-title') {
+        res.writeHead(302, {
+          Location: `http://public.example.test:${serverPort}/chunked-utf8`,
+        })
+        res.end()
+        return
+      }
+
+      res.writeHead(404)
+      res.end()
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    serverPort = (server.address() as AddressInfo).port
+  })
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+
+  const stubPublicHostToServer = () => {
+    jest
+      .spyOn(dns.promises, 'lookup')
+      .mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as never)
+
+    const realHttpRequest: typeof http.request = http.request.bind(http)
+    jest.spyOn(http, 'request').mockImplementation(((
+      options: http.RequestOptions,
+      callback?: (res: http.IncomingMessage) => void,
+    ) => {
+      if (options.hostname === 'public.example.test') {
+        return realHttpRequest(
+          {
+            ...options,
+            lookup: ((
+              _host: string,
+              opts: unknown,
+              cb: (...args: unknown[]) => void,
+            ) => {
+              if (typeof opts === 'function') {
+                ;(opts as (err: null, address: string, family: number) => void)(
+                  null,
+                  '127.0.0.1',
+                  4,
+                )
+                return
+              }
+              const lookupOpts = opts as { all?: boolean } | undefined
+              if (lookupOpts?.all) {
+                cb(null, [{ address: '127.0.0.1', family: 4 }])
+              } else {
+                cb(null, '127.0.0.1', 4)
+              }
+            }) as http.RequestOptions['lookup'],
+          },
+          callback,
+        )
+      }
+      return realHttpRequest(options, callback)
+    }) as typeof http.request)
+  }
+
+  beforeEach(() => {
+    Platform.isDesktop = true
+    recordedRequests = []
+    activeIntervals = []
+  })
+
+  afterEach(() => {
+    for (const interval of activeIntervals) {
+      clearInterval(interval)
+    }
+    Platform.isDesktop = originalIsDesktop
+    jest.restoreAllMocks()
+    jest.useRealTimers()
+  })
+
+  it('extracts title across chunked UTF-8 boundaries in a single GET without HEAD or Range', async () => {
+    stubPublicHostToServer()
+
+    const title = await fetchUrlTitle(
+      `http://public.example.test:${serverPort}/chunked-utf8`,
+    )
+
+    expect(title).toBe('Café 日本語 🚀')
+    expect(recordedRequests).toHaveLength(1)
+    expect(recordedRequests[0].method).toBe('GET')
+    expect(recordedRequests[0].headers.range).toBeUndefined()
+  })
+
+  it('extracts title from gzipped HTML in a single GET request', async () => {
+    stubPublicHostToServer()
+
+    const title = await fetchUrlTitle(
+      `http://public.example.test:${serverPort}/gzipped`,
+    )
+
+    expect(title).toBe('Gzipped Title')
+    expect(recordedRequests).toHaveLength(1)
+    expect(recordedRequests[0].method).toBe('GET')
+  })
+
+  it('aborts streaming immediately on </title> match in a single GET', async () => {
+    stubPublicHostToServer()
+
+    const title = await fetchUrlTitle(
+      `http://public.example.test:${serverPort}/early-title-stream`,
+    )
+
+    expect(title).toBe('Early Title')
+    expect(recordedRequests).toHaveLength(1)
+    expect(recordedRequests[0].method).toBe('GET')
+  })
+
+  it('aborts streaming immediately on </head> when no title is present', async () => {
+    stubPublicHostToServer()
+
+    const title = await fetchUrlTitle(
+      `http://public.example.test:${serverPort}/head-without-title`,
+    )
+
+    expect(title).toBeNull()
+    expect(recordedRequests).toHaveLength(1)
+    expect(recordedRequests[0].method).toBe('GET')
+  })
+
+  it('aborts streaming at MAX_TITLE_SCAN_BYTES (64 KiB) when title appears past the cap', async () => {
+    stubPublicHostToServer()
+
+    const title = await fetchUrlTitle(
+      `http://public.example.test:${serverPort}/exceeds-cap`,
+    )
+
+    expect(title).toBeNull()
+    expect(recordedRequests).toHaveLength(1)
+    expect(recordedRequests[0].method).toBe('GET')
+  })
+
+  it('aborts immediately on non-HTML Content-Type headers in a single GET', async () => {
+    stubPublicHostToServer()
+
+    const title = await fetchUrlTitle(
+      `http://public.example.test:${serverPort}/non-html`,
+    )
+
+    expect(title).toBeNull()
+    expect(recordedRequests).toHaveLength(1)
+    expect(recordedRequests[0].method).toBe('GET')
+  })
+
+  it('aborts immediately on HTTP >= 400 status even with text/html body', async () => {
+    stubPublicHostToServer()
+
+    const title = await fetchUrlTitle(
+      `http://public.example.test:${serverPort}/http-error`,
+    )
+
+    expect(title).toBeNull()
+    expect(recordedRequests).toHaveLength(1)
+    expect(recordedRequests[0].method).toBe('GET')
+  })
+
+  it('follows public redirects with GET only and zero HEAD requests', async () => {
+    stubPublicHostToServer()
+
+    const title = await fetchUrlTitle(
+      `http://public.example.test:${serverPort}/redirect-to-title`,
+    )
+
+    expect(title).toBe('Café 日本語 🚀')
+    expect(recordedRequests.map((r) => r.method)).toEqual(['GET', 'GET'])
+  })
+
+  it('aborts streaming title request on timeout and returns null', async () => {
+    jest.useFakeTimers()
+    jest
+      .spyOn(dns.promises, 'lookup')
+      .mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as never)
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const resDestroyMock = jest.fn()
+    const reqDestroyMock = jest.fn()
+    jest.spyOn(http, 'request').mockImplementation(((
+      _options: http.RequestOptions,
+      callback?: (res: http.IncomingMessage) => void,
+    ) => {
+      const req = new EventEmitter() as http.ClientRequest
+      req.write = jest.fn(() => true)
+      req.end = jest.fn(() => {
+        const res = new EventEmitter() as http.IncomingMessage
+        res.statusCode = 200
+        res.headers = { 'content-type': 'text/html' }
+        res.resume = jest.fn(() => res)
+        res.destroy = resDestroyMock.mockImplementation(() => res)
+        callback?.(res)
+        return req
+      })
+      req.destroy = reqDestroyMock.mockImplementation(() => req)
+      return req
+    }) as typeof http.request)
+
+    const pending = fetchUrlTitle('http://slow-title.example.test/')
+    await jest.advanceTimersByTimeAsync(30_000)
+
+    await expect(pending).resolves.toBeNull()
+    expect(resDestroyMock).toHaveBeenCalledTimes(1)
+    expect(reqDestroyMock).toHaveBeenCalledTimes(1)
+    expect(warnSpy).toHaveBeenCalledTimes(1)
     warnSpy.mockRestore()
   })
 })
