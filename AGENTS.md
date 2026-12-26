@@ -19,8 +19,9 @@ Node 버전은 `.nvmrc`(20.13)를 따른다.
 ```
 npm run dev          # esbuild watch 빌드 (main.js, inline sourcemap)
 npm run build        # tsc 타입 검사 후 production 번들
+npm run build:bundle # esbuild production 번들 (타입 검사 생략, CI용)
 npm run type:check
-npm run lint:check   # prettier --check + eslint (--max-warnings=0)
+npm run lint:check   # prettier --check + eslint (--max-warnings=0, node_modules/.cache 캐시 사용)
 npm run lint:fix
 npm test             # jest
 npx jest src/utils/chat/parse-tag-content.test.ts   # 단일 파일
@@ -33,7 +34,7 @@ npm run migrate:compile   # drizzle/ 마이그레이션을 src/database/migratio
 - `.husky/pre-commit`: 스테이징된 파일에 `lint-staged`(Prettier 검사 + ESLint)를 실행한다.
 - `.husky/pre-push`: `npm run type:check`를 실행한다.
 
-CI(`.github/workflows/ci.yml`)는 PR과 `main` 푸시에서 type:check → lint:check → test → build를 실행한다.
+CI(`.github/workflows/ci.yml`)는 PR과 `main` 푸시에서 `node_modules/.cache` 린트 캐시를 복원한 뒤 type:check → lint:check → test → build:bundle을 실행한다.
 
 수동 확인은 저장소를 vault의 `.obsidian/plugins/` 아래에 두고 `npm run dev` 실행 후 Obsidian을 리로드한다.
 
