@@ -4,9 +4,11 @@ import { InitialEditorStateType } from '@lexical/react/LexicalComposer'
 import {
   $getRoot,
   $insertNodes,
+  $isParagraphNode,
   COMMAND_PRIORITY_LOW,
   KEY_ENTER_COMMAND,
   LexicalEditor,
+  RootNode,
   SerializedEditorState,
   SerializedLexicalNode,
 } from 'lexical'
@@ -61,12 +63,34 @@ export function getTemplateSaveErrorMessage(templateId?: string): string {
     : 'Failed to update template'
 }
 
+function isRootPristine(root: RootNode): boolean {
+  const children = root.getChildren()
+  if (children.length === 0) {
+    return true
+  }
+  if (children.length === 1) {
+    const firstChild = children[0]
+    if ($isParagraphNode(firstChild)) {
+      return firstChild
+        .getChildren()
+        .every(
+          (child) =>
+            child.getType() === 'text' && child.getTextContent().length === 0,
+        )
+    }
+  }
+  return false
+}
+
 export function hydrateTemplateEditor(
   editor: LexicalEditor,
   nodes: BaseSerializedNode[],
 ): void {
   editor.update(() => {
     const root = $getRoot()
+    if (!isRootPristine(root)) {
+      return
+    }
     root.clear()
     const parsedNodes = $generateNodesFromSerializedNodes(nodes)
     if (parsedNodes.length > 0) {
@@ -260,16 +284,19 @@ export function TemplateFormComponent({
     void handleSubmit()
   }
 
-  const isMountedRef = useRef(true)
+  const hasEditedNameRef = useRef(false)
 
   useEffect(() => {
-    isMountedRef.current = true
+    let isCancelled = false
+    hasEditedNameRef.current = false
 
-    async function fetchExistingTemplate(templateId: string) {
+    async function fetchExistingTemplate(id: string) {
       try {
-        const existingTemplate = await templateManager.findById(templateId)
-        if (existingTemplate && isMountedRef.current) {
-          setTemplateName(existingTemplate.name)
+        const existingTemplate = await templateManager.findById(id)
+        if (existingTemplate && !isCancelled) {
+          if (!hasEditedNameRef.current) {
+            setTemplateName(existingTemplate.name)
+          }
           if (editorRef.current) {
             hydrateTemplateEditor(
               editorRef.current,
@@ -278,8 +305,10 @@ export function TemplateFormComponent({
           }
         }
       } catch (error) {
-        console.error('Failed to fetch existing template:', error)
-        new Notice('Failed to load template. Please try again.')
+        if (!isCancelled) {
+          console.error('Failed to fetch existing template:', error)
+          new Notice('Failed to load template. Please try again.')
+        }
       }
     }
     if (templateId) {
@@ -287,7 +316,7 @@ export function TemplateFormComponent({
     }
 
     return () => {
-      isMountedRef.current = false
+      isCancelled = true
     }
   }, [templateId, templateManager])
 
@@ -296,7 +325,10 @@ export function TemplateFormComponent({
       <ObsidianSetting name="Name" desc="The name of the template" required>
         <ObsidianTextInput
           value={templateName}
-          onChange={(value) => setTemplateName(value)}
+          onChange={(value) => {
+            hasEditedNameRef.current = true
+            setTemplateName(value)
+          }}
         />
       </ObsidianSetting>
 

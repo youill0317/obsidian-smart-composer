@@ -333,6 +333,127 @@ describe('TemplateFormModal helpers', () => {
 
       expect(editEditor.toJSON().editorState.root.children).toHaveLength(0)
     })
+
+    it('preserves an in-progress text draft when late template hydration runs', async () => {
+      const sourceEditor = createEditor({ nodes: [MentionNode] })
+      sourceEditor.update(
+        () => {
+          const p = $createParagraphNode()
+          p.append($createTextNode('Loaded template content'))
+          $getRoot().append(p)
+        },
+        { discrete: true },
+      )
+      const savedNodes = sourceEditor.toJSON().editorState.root.children
+
+      const editEditor = createEditor({ nodes: [MentionNode] })
+      editEditor.update(
+        () => {
+          const p = $createParagraphNode()
+          p.append($createTextNode('User typed draft'))
+          $getRoot().append(p)
+        },
+        { discrete: true },
+      )
+
+      hydrateTemplateEditor(editEditor, savedNodes)
+      await Promise.resolve()
+
+      const children = editEditor.toJSON().editorState.root.children
+      expect(children).toHaveLength(1)
+      expect(
+        (children[0] as { children?: { text?: string }[] }).children?.[0]?.text,
+      ).toBe('User typed draft')
+    })
+
+    it('preserves an in-progress mention draft when late template hydration runs', async () => {
+      const sourceEditor = createEditor({ nodes: [MentionNode] })
+      sourceEditor.update(
+        () => {
+          const p = $createParagraphNode()
+          p.append($createTextNode('Loaded template content'))
+          $getRoot().append(p)
+        },
+        { discrete: true },
+      )
+      const savedNodes = sourceEditor.toJSON().editorState.root.children
+
+      const editEditor = createEditor({ nodes: [MentionNode] })
+      editEditor.update(
+        () => {
+          const p = $createParagraphNode()
+          p.append(
+            $createMentionNode('draft.md', {
+              type: 'file',
+              file: 'draft.md',
+            }),
+          )
+          $getRoot().append(p)
+        },
+        { discrete: true },
+      )
+
+      hydrateTemplateEditor(editEditor, savedNodes)
+      await Promise.resolve()
+
+      const children = editEditor.toJSON().editorState.root.children as {
+        children?: { type?: string; mentionName?: string }[]
+      }[]
+      expect(children).toHaveLength(1)
+      expect(children[0].children?.[0]).toMatchObject({
+        type: 'mention',
+        mentionName: 'draft.md',
+      })
+    })
+
+    it('preserves whitespace and multi-paragraph drafts when late template hydration runs', async () => {
+      const sourceEditor = createEditor({ nodes: [MentionNode] })
+      sourceEditor.update(
+        () => {
+          const p = $createParagraphNode()
+          p.append($createTextNode('Loaded template content'))
+          $getRoot().append(p)
+        },
+        { discrete: true },
+      )
+      const savedNodes = sourceEditor.toJSON().editorState.root.children
+
+      const whitespaceEditor = createEditor({ nodes: [MentionNode] })
+      whitespaceEditor.update(
+        () => {
+          const p = $createParagraphNode()
+          p.append($createTextNode('   '))
+          $getRoot().append(p)
+        },
+        { discrete: true },
+      )
+
+      hydrateTemplateEditor(whitespaceEditor, savedNodes)
+      await Promise.resolve()
+
+      expect(
+        (
+          whitespaceEditor.toJSON().editorState.root.children[0] as {
+            children?: { text?: string }[]
+          }
+        ).children?.[0]?.text,
+      ).toBe('   ')
+
+      const multiParagraphEditor = createEditor({ nodes: [MentionNode] })
+      multiParagraphEditor.update(
+        () => {
+          $getRoot().append($createParagraphNode(), $createParagraphNode())
+        },
+        { discrete: true },
+      )
+
+      hydrateTemplateEditor(multiParagraphEditor, savedNodes)
+      await Promise.resolve()
+
+      expect(
+        multiParagraphEditor.toJSON().editorState.root.children,
+      ).toHaveLength(2)
+    })
   })
 })
 
