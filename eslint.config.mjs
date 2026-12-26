@@ -52,6 +52,7 @@ export default [
       // misc
       'eslint.config.mjs',
       'esbuild.config.mjs',
+      'check-zod-bundle.mjs',
       'jest.config.js',
       'version-bump.mjs',
       'versions.json',
