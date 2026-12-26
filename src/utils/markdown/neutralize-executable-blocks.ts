@@ -1,6 +1,8 @@
 // Code blocks that plugins run as JavaScript when the note or message is rendered.
-const CONTAINER_PREFIX_SOURCE =
-  '(?:[ \\t]*(?:>|(?:[-*+]|\\d+[.)])(?=[ \\t])(?:[ \\t]+\\[[ xX]\\](?=[ \\t]))?))*[ \\t]*'
+const CONTAINER_MARKER_SOURCE =
+  ' {0,3}(?:> ?|(?:[-*+]|\\d+[.)]) (?: {0,3}\\[[ xX]\\] )?)'
+
+const CONTAINER_PREFIX_SOURCE = `(?:${CONTAINER_MARKER_SOURCE})* {0,3}`
 
 const FENCED_CODE_OPENING_LINE_REGEX = new RegExp(
   `^(${CONTAINER_PREFIX_SOURCE})(\`{3,}|~{3,})([ \\t]*)([^\\r\\n]*)(\\r?\\n?)$`,
@@ -9,6 +11,13 @@ const FENCED_CODE_OPENING_LINE_REGEX = new RegExp(
 const LINE_START_CONTAINER_PREFIX_REGEX = new RegExp(
   `^${CONTAINER_PREFIX_SOURCE}$`,
 )
+
+const INDENTED_CODE_LINE_PREFIX_REGEX = new RegExp(
+  `^(?:${CONTAINER_MARKER_SOURCE})*(?: {4}| {0,3}\\t)`,
+)
+
+const LIST_MARKER_PREFIX_REGEX = /^( {0,3}(?:[-*+]|\d+[.)]) {1,4})/
+const TASK_CHECKBOX_PREFIX_REGEX = /^( {0,3}\[[ xX]\] )/
 
 const SHARED_NAMED_HTML_ENTITIES: Record<string, string> = {
   Tab: '\t',
@@ -64,6 +73,7 @@ type OpenFence = {
   char: '`' | '~'
   length: number
   quoteDepth: number
+  listIndent: number
 }
 
 const MARKDOWN_PROFILE: NeutralizerProfile = {
@@ -209,10 +219,16 @@ function scanLeadingQuoteMarkers(line: string): {
   let depth = 0
   let i = 0
   while (i < line.length) {
-    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++
-    if (line[i] === '>') {
+    let spaces = 0
+    while (spaces < 3 && i + spaces < line.length && line[i + spaces] === ' ') {
+      spaces++
+    }
+    if (i + spaces < line.length && line[i + spaces] === '>') {
       depth++
-      i++
+      i += spaces + 1
+      if (i < line.length && line[i] === ' ') {
+        i++
+      }
     } else {
       break
     }
@@ -220,8 +236,55 @@ function scanLeadingQuoteMarkers(line: string): {
   return { depth, index: i }
 }
 
+function getListContainerIndent(prefixAfterQuotes: string): number {
+  let indent = 0
+  let rest = prefixAfterQuotes
+  while (rest.length > 0) {
+    const markerMatch = LIST_MARKER_PREFIX_REGEX.exec(rest)
+    if (!markerMatch) break
+    indent += markerMatch[1].length
+    rest = rest.slice(markerMatch[1].length)
+    const checkboxMatch = TASK_CHECKBOX_PREFIX_REGEX.exec(rest)
+    if (checkboxMatch) {
+      rest = rest.slice(checkboxMatch[1].length)
+    }
+  }
+  return indent
+}
+
+function isBlankAfterIndex(line: string, index: number): boolean {
+  for (let i = index; i < line.length; i++) {
+    const ch = line[i]
+    if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') return false
+  }
+  return true
+}
+
+function countLeadingIndentColumns(line: string, index: number): number {
+  let col = 0
+  for (let i = index; i < line.length; i++) {
+    const ch = line[i]
+    if (ch === ' ') {
+      col++
+    } else if (ch === '\t') {
+      col += 4 - (col % 4)
+    } else {
+      break
+    }
+  }
+  return col
+}
+
 function isClosingFenceLine(line: string, fence: OpenFence): boolean {
-  const { index: i } = scanLeadingQuoteMarkers(line)
+  const { depth, index } = scanLeadingQuoteMarkers(line)
+  if (depth !== fence.quoteDepth) return false
+  let i = index
+  const maxSpaces = fence.listIndent + 3
+  let spaces = 0
+  while (spaces < maxSpaces && i < line.length && line[i] === ' ') {
+    i++
+    spaces++
+  }
   let count = 0
   while (i + count < line.length && line[i + count] === fence.char) count++
   if (count < fence.length) return false
@@ -230,6 +293,13 @@ function isClosingFenceLine(line: string, fence: OpenFence): boolean {
     if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') return false
   }
   return true
+}
+
+function isIndentedCodeLineAt(text: string, index: number): boolean {
+  const prevNewline = text.lastIndexOf('\n', index - 1)
+  return INDENTED_CODE_LINE_PREFIX_REGEX.test(
+    text.slice(prevNewline + 1, index),
+  )
 }
 
 function isEscapedByBackslash(text: string, index: number): boolean {
@@ -357,6 +427,15 @@ function neutralizeInlineDataviewJs(
       neutralized = content.replace(/^(\s*)\$=/, '$1\\$=')
     }
 
+    if (neutralized === content && isIndentedCodeLineAt(markdown, i)) {
+      const nextNewline = markdown.indexOf('\n', openEnd)
+      if (nextNewline !== -1 && closeStart > nextNewline) {
+        result += markdown.slice(i, openEnd)
+        i = openEnd
+        continue
+      }
+    }
+
     result +=
       markdown.slice(i, openEnd) +
       neutralized +
@@ -412,7 +491,13 @@ export function neutralizeExecutableCodeBlocks(markdown: string): string {
     const line = markdown.slice(pos, lineEnd)
 
     if (openFence !== null) {
-      if (scanLeadingQuoteMarkers(line).depth < openFence.quoteDepth) {
+      const { depth, index: afterQuotes } = scanLeadingQuoteMarkers(line)
+      if (
+        depth < openFence.quoteDepth ||
+        (openFence.listIndent > 0 &&
+          !isBlankAfterIndex(line, afterQuotes) &&
+          countLeadingIndentColumns(line, afterQuotes) < openFence.listIndent)
+      ) {
         openFence = null
         continue
       }
@@ -435,10 +520,13 @@ export function neutralizeExecutableCodeBlocks(markdown: string): string {
         }
         const safeInfo = neutralizeFenceInfoString(info, BLOCK_PROFILE)
         result += `${prefix}${fence}${spacing}${safeInfo}${lineEnding}`
+        const { depth: quoteDepth, index: quoteEnd } =
+          scanLeadingQuoteMarkers(prefix)
         openFence = {
           char: fenceChar,
           length: fence.length,
-          quoteDepth: scanLeadingQuoteMarkers(prefix).depth,
+          quoteDepth,
+          listIndent: getListContainerIndent(prefix.slice(quoteEnd)),
         }
         pos = lineEnd
         continue

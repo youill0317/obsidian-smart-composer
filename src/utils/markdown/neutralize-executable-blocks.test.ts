@@ -1,6 +1,7 @@
 import {
   decodeCommonMarkInfoString,
   isExecutableCodeBlockLanguage,
+  neutralizeExecutableCodeBlocks,
   neutralizeExecutableMarkdown,
 } from './neutralize-executable-blocks'
 
@@ -189,5 +190,212 @@ describe('neutralizeExecutableMarkdown', () => {
     ].join('\n')
 
     expect(neutralizeExecutableMarkdown(input)).toBe(input)
+  })
+
+  it('ignores 4-space and tab-indented fake fences before inline DataviewJS spans', () => {
+    const cases = [
+      {
+        input: ['    ```', '`$= "SMTCMP_MARKER"`', '```'].join('\n'),
+        expected: ['    ```', '`\\$= "SMTCMP_MARKER"`', '```'].join('\n'),
+      },
+      {
+        input: ['\t```', '`$= "SMTCMP_MARKER"`', '```'].join('\n'),
+        expected: ['\t```', '`\\$= "SMTCMP_MARKER"`', '```'].join('\n'),
+      },
+      {
+        input: ['    `', '`$= "SMTCMP_MARKER"`'].join('\n'),
+        expected: ['    `', '`\\$= "SMTCMP_MARKER"`'].join('\n'),
+      },
+      {
+        input: ['>     ```', '> `$= "SMTCMP_MARKER"`', '> ```'].join('\n'),
+        expected: ['>     ```', '> `\\$= "SMTCMP_MARKER"`', '> ```'].join('\n'),
+      },
+      {
+        input: ['>\t```', '> `$= "SMTCMP_MARKER"`', '> ```'].join('\n'),
+        expected: ['>\t```', '> `\\$= "SMTCMP_MARKER"`', '> ```'].join('\n'),
+      },
+      {
+        input: ['    ~~~', '```dataviewjs', 'dv.paragraph("x")', '```'].join(
+          '\n',
+        ),
+        expected: ['    ~~~', '```js', 'dv.paragraph("x")', '```'].join('\n'),
+      },
+      {
+        input: ['\t~~~', '```js-engine', 'return 1', '```'].join('\n'),
+        expected: ['\t~~~', '```js', 'return 1', '```'].join('\n'),
+      },
+    ]
+
+    for (const { input, expected } of cases) {
+      expect(neutralizeExecutableMarkdown(input)).toBe(expected)
+    }
+  })
+
+  it('preserves valid 0-3 space indented fences and container-nested fences', () => {
+    const input = [
+      '   ```dataviewjs',
+      '   dv.span(1)',
+      '   ```',
+      '',
+      '>    ```js-engine',
+      '>    return 1',
+      '>    ```',
+      '',
+      '  -   [x]   ```meta-bind-js-view',
+      '    return 2',
+      '    ```',
+    ].join('\n')
+
+    expect(neutralizeExecutableMarkdown(input)).toBe(
+      [
+        '   ```js',
+        '   dv.span(1)',
+        '   ```',
+        '',
+        '>    ```js',
+        '>    return 1',
+        '>    ```',
+        '',
+        '  -   [x]   ```js',
+        '    return 2',
+        '    ```',
+      ].join('\n'),
+    )
+  })
+})
+
+describe('neutralizeExecutableCodeBlocks', () => {
+  it('ignores 4-space and tab-indented fence openings before executable fences', () => {
+    const cases = [
+      {
+        input: [
+          '# Document',
+          '',
+          '    ~~~',
+          '```dataviewjs',
+          'dv.paragraph("SMTCMP_MARKER")',
+          '```',
+        ].join('\n'),
+        expected: [
+          '# Document',
+          '',
+          '    ~~~',
+          '```js',
+          'dv.paragraph("SMTCMP_MARKER")',
+          '```',
+        ].join('\n'),
+      },
+      {
+        input: ['\t~~~', '```js-engine', 'return "SMTCMP_MARKER"', '```'].join(
+          '\n',
+        ),
+        expected: ['\t~~~', '```js', 'return "SMTCMP_MARKER"', '```'].join(
+          '\n',
+        ),
+      },
+      {
+        input: ['    ```', '~~~dataviewjs', 'dv.span(1)', '~~~'].join('\n'),
+        expected: ['    ```', '~~~js', 'dv.span(1)', '~~~'].join('\n'),
+      },
+      {
+        input: ['\t```', '~~~js-engine', 'return 1', '~~~'].join('\n'),
+        expected: ['\t```', '~~~js', 'return 1', '~~~'].join('\n'),
+      },
+      {
+        input: ['    ```', '`$= "SMTCMP_MARKER"`', '```'].join('\n'),
+        expected: ['    ```', '`\\$= "SMTCMP_MARKER"`', '```'].join('\n'),
+      },
+    ]
+
+    for (const { input, expected } of cases) {
+      expect(neutralizeExecutableCodeBlocks(input)).toBe(expected)
+    }
+  })
+
+  it('ignores 4-space and tab-indented closing fence spoofs inside open code blocks', () => {
+    const fourSpaceSpoof = [
+      '```ts',
+      '    ```',
+      '```',
+      '```dataviewjs',
+      'dv.paragraph("SMTCMP_MARKER")',
+      '```',
+    ].join('\n')
+
+    expect(neutralizeExecutableCodeBlocks(fourSpaceSpoof)).toBe(
+      [
+        '```ts',
+        '    ```',
+        '```',
+        '```js',
+        'dv.paragraph("SMTCMP_MARKER")',
+        '```',
+      ].join('\n'),
+    )
+
+    const tabSpoof = [
+      '```ts',
+      '\t```',
+      '```',
+      '```js-engine',
+      'return "SMTCMP_MARKER"',
+      '```',
+    ].join('\n')
+
+    expect(neutralizeExecutableCodeBlocks(tabSpoof)).toBe(
+      ['```ts', '\t```', '```', '```js', 'return "SMTCMP_MARKER"', '```'].join(
+        '\n',
+      ),
+    )
+  })
+
+  it('handles indented fence spoofing nested inside blockquotes and list items', () => {
+    const quotedFiveSpaces = [
+      '>     ~~~',
+      '> ```dataviewjs',
+      '> dv.paragraph("quoted-5sp")',
+      '> ```',
+    ].join('\n')
+
+    expect(neutralizeExecutableCodeBlocks(quotedFiveSpaces)).toBe(
+      ['>     ~~~', '> ```js', '> dv.paragraph("quoted-5sp")', '> ```'].join(
+        '\n',
+      ),
+    )
+
+    const quotedTab = [
+      '>\t~~~',
+      '> ```dataviewjs',
+      '> dv.paragraph("quoted-tab")',
+      '> ```',
+    ].join('\n')
+
+    expect(neutralizeExecutableCodeBlocks(quotedTab)).toBe(
+      ['>\t~~~', '> ```js', '> dv.paragraph("quoted-tab")', '> ```'].join('\n'),
+    )
+
+    const listFiveSpaces = [
+      '-     ~~~',
+      '  ```dataviewjs',
+      '  dv.paragraph("list-5sp")',
+      '  ```',
+    ].join('\n')
+
+    expect(neutralizeExecutableCodeBlocks(listFiveSpaces)).toBe(
+      ['-     ~~~', '  ```js', '  dv.paragraph("list-5sp")', '  ```'].join(
+        '\n',
+      ),
+    )
+
+    const listUnclosedThenTopLevel = [
+      '- ~~~',
+      '```dataviewjs',
+      'dv.paragraph("after-list")',
+      '```',
+    ].join('\n')
+
+    expect(neutralizeExecutableCodeBlocks(listUnclosedThenTopLevel)).toBe(
+      ['- ~~~', '```js', 'dv.paragraph("after-list")', '```'].join('\n'),
+    )
   })
 })

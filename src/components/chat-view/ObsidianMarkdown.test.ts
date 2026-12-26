@@ -233,4 +233,30 @@ describe('renderMarkdownContent', () => {
     expect(container.replaceChildren).toHaveBeenCalledTimes(1)
     expect(container.querySelectorAll).toHaveBeenCalledTimes(1)
   })
+
+  it('neutralizes inline DataviewJS after 4-space and tab-indented triple-backtick lines', async () => {
+    const app = {
+      workspace: { getActiveFile: () => ({ path: 'note.md' }) },
+    } as unknown as App
+    const chatView = {} as unknown as Component
+    renderSpy.mockResolvedValue(undefined)
+
+    for (const prefix of ['    ```', '\t```']) {
+      const container = createFakeContainer()
+      const chatInput = [prefix, '`$= "SMTCMP_MARKER"`', '```'].join('\n')
+      await renderMarkdownContent({
+        app,
+        chatView,
+        content: chatInput,
+        containerEl: container as unknown as HTMLElement,
+        isCancelled: () => false,
+      })
+
+      const renderedMarkdown = renderSpy.mock.calls[
+        renderSpy.mock.calls.length - 1
+      ]?.[1] as string
+      expect(renderedMarkdown).toContain('`\\$= "SMTCMP_MARKER"`')
+      expect(renderedMarkdown).not.toContain('`$= "SMTCMP_MARKER"`')
+    }
+  })
 })

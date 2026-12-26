@@ -337,6 +337,30 @@ describe('combineOcrPages', () => {
       '> ```&#x64;ataviewjs\n> dv.span("QUOTED_HEX")\n> ```',
       '```$=dv.span("LINE_START_3TICKS")```',
       '\\`escaped `$=dv.span("AFTER_ESCAPED_TICK")`',
+      [
+        '# Document',
+        '',
+        '    ~~~',
+        '```dataviewjs',
+        'dv.paragraph("SMTCMP_MARKER")',
+        '```',
+      ].join('\n'),
+      ['\t~~~', '```js-engine', 'return "SMTCMP_MARKER"', '```'].join('\n'),
+      [
+        '>     ~~~',
+        '> ```dataviewjs',
+        '> dv.paragraph("QUOTED_INDENT")',
+        '> ```',
+      ].join('\n'),
+      [
+        '```ts',
+        '    ```',
+        '```',
+        '```dataviewjs',
+        'dv.paragraph("CLOSING_SPOOF")',
+        '```',
+      ].join('\n'),
+      ['    ```', '`$= "SMTCMP_MARKER"`', '```'].join('\n'),
     ]
 
     for (const input of cases) {
