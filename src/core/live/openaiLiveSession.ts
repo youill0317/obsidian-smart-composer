@@ -81,10 +81,7 @@ function buildOpenAILiveSessionBody({
 }
 
 /** Splits text into appends, at a line, sentence or word end when possible. */
-export function splitForAppend(
-  text: string,
-  maxBytes = MAX_APPEND_BYTES,
-): string[] {
+function splitForAppend(text: string, maxBytes = MAX_APPEND_BYTES): string[] {
   const encoder = new TextEncoder()
   const chunks: string[] = []
   let rest = text.trim()

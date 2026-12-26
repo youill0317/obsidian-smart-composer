@@ -17,6 +17,7 @@ import {
 } from '../llm/exception'
 
 import { AudioRecorder } from './audioUtils'
+import { clampConcurrency, mapWithConcurrency } from './boundedConcurrency'
 import { SEGMENT_LIMIT, TranscriptionService } from './transcriptionService'
 import { VoiceNoteGenerator } from './voiceNoteGenerator'
 import {
@@ -44,6 +45,10 @@ type VoiceNoteRun = VoiceNote &
 
 // Names this device's voice notes. Kept per device, never synced.
 const DEVICE_ID_STORAGE_KEY = 'smtcmp-voice-note-device-id'
+
+export const DEFAULT_TRANSCRIPTION_CONCURRENCY = 3
+export const MIN_TRANSCRIPTION_CONCURRENCY = 1
+export const MAX_TRANSCRIPTION_CONCURRENCY = 5
 
 function getDeviceId(app: App): string {
   const saved = voiceNoteIdSchema.safeParse(
@@ -81,6 +86,7 @@ export class VoiceRecordingController {
   readonly editorExtension: Extension
   private readonly refreshEditors: () => void
   private readonly store: VoiceNoteStore
+  private readonly transcriptionConcurrency: number
   private readonly insertions = new WeakMap<TFile, Promise<void>>()
   // At most one recording. It joins the runs when it is stopped.
   private recording: { run: VoiceNoteRun; recorder: AudioRecorder } | null =
@@ -105,11 +111,18 @@ export class VoiceRecordingController {
       statusBarEl: HTMLElement | null // null on mobile, which has no status bar
       transcriptionService: TranscriptionService
       voiceNoteGenerator: VoiceNoteGenerator
+      transcriptionConcurrency?: number
     },
   ) {
     this.store = new VoiceNoteStore(
       deps.app.vault.adapter,
       getDeviceId(deps.app),
+    )
+    this.transcriptionConcurrency = clampConcurrency(
+      deps.transcriptionConcurrency ?? DEFAULT_TRANSCRIPTION_CONCURRENCY,
+      MIN_TRANSCRIPTION_CONCURRENCY,
+      MAX_TRANSCRIPTION_CONCURRENCY,
+      DEFAULT_TRANSCRIPTION_CONCURRENCY,
     )
     const { extension, refresh } = createVoiceNoteMarker<VoiceNoteRun>({
       getVoiceNotes: () => this.getRuns(),
@@ -346,7 +359,7 @@ export class VoiceRecordingController {
     try {
       if (run.transcript === null) {
         const transcript = await this.transcribe(run)
-        if (!this.isActive(run)) return
+        if (!this.isRunValid(run)) return
         run.transcript = transcript
         this.save(run)
       }
@@ -357,14 +370,14 @@ export class VoiceRecordingController {
           run.transcript,
           run.abortController.signal,
         )
-        if (!this.isActive(run)) return
+        if (!this.isRunValid(run)) return
         run.note = note
         this.save(run)
       }
 
       file = await this.insert(run, run.note)
     } catch (error) {
-      if (!this.isActive(run)) return
+      if (!this.isRunValid(run)) return
       const step = getFailedStep(run)
       console.error(`${step} of the voice note failed:`, error)
       run.error = getMessage(error)
@@ -389,28 +402,65 @@ export class VoiceRecordingController {
       run.id,
       run.mimeType,
     ))
+    if (!this.isRunValid(run)) return ''
     // The provider selected now, which the user may have changed after a
     // failure.
     const target = this.deps.transcriptionService.getTarget()
     const { transcripts } = run
-    while (transcripts.length < segments.length && this.isActive(run)) {
+    const startIndex = transcripts.length
+    if (startIndex < segments.length) {
+      const remainingIndices = Array.from(
+        { length: segments.length - startIndex },
+        (_, offset) => startIndex + offset,
+      )
+      const completed = new Map<number, string>()
+      let completedCount = startIndex
+
       this.setState(
         run,
         'processing',
         segments.length > 1
-          ? `Transcribing ${transcripts.length + 1}/${segments.length}...`
+          ? `Transcribing ${startIndex + 1}/${segments.length}...`
           : 'Transcribing...',
       )
-      const text = await this.deps.transcriptionService.transcribe(
-        target,
-        segments[transcripts.length],
-        { segments: segments.length, durationMs: run.durationMs },
+
+      await mapWithConcurrency(
+        remainingIndices,
+        this.transcriptionConcurrency,
+        async (segmentIndex) => {
+          const text = await this.deps.transcriptionService.transcribe(
+            target,
+            segments[segmentIndex],
+            { segments: segments.length, durationMs: run.durationMs },
+          )
+          // A request cannot be stopped, and its run may be gone or aborted by now.
+          if (!this.isRunValid(run)) return
+          completed.set(segmentIndex, text)
+          completedCount += 1
+
+          let advanced = false
+          while (completed.has(transcripts.length)) {
+            const nextText = completed.get(transcripts.length)
+            if (nextText === undefined) break
+            completed.delete(transcripts.length)
+            transcripts.push(nextText)
+            advanced = true
+          }
+          if (advanced) {
+            this.save(run)
+          }
+          if (segments.length > 1 && completedCount < segments.length) {
+            this.setState(
+              run,
+              'processing',
+              `Transcribing ${completedCount + 1}/${segments.length}...`,
+            )
+          }
+        },
+        { shouldContinue: () => this.isRunValid(run) },
       )
-      // A request cannot be stopped, and its run may be gone by now.
-      if (!this.isActive(run)) return ''
-      transcripts.push(text)
-      this.save(run)
     }
+    if (!this.isRunValid(run)) return ''
     const transcript = transcripts
       .map((text) => text.trim())
       .filter(Boolean)
@@ -508,6 +558,7 @@ export class VoiceRecordingController {
   }
 
   private save(run: VoiceNoteRun): void {
+    const transcriptsSnapshot = [...run.transcripts]
     this.persist(run, () =>
       this.store.save({
         id: run.id,
@@ -516,7 +567,7 @@ export class VoiceRecordingController {
         startedAt: run.startedAt,
         mimeType: run.mimeType,
         durationMs: run.durationMs,
-        transcripts: run.transcripts,
+        transcripts: transcriptsSnapshot,
         transcript: run.transcript,
         note: run.note,
       }),
@@ -578,6 +629,10 @@ export class VoiceRecordingController {
 
   private isActive(run: VoiceNoteRun): boolean {
     return this.recording?.run === run || this.runs.includes(run)
+  }
+
+  private isRunValid(run: VoiceNoteRun): boolean {
+    return !run.abortController.signal.aborted && this.isActive(run)
   }
 
   // The one in the active note if there is one, else the latest.

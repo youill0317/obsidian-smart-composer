@@ -1,22 +1,20 @@
 import { SettingMigration } from '../setting.types'
 
 /**
- * Adds opt-in enableAutoCompaction option to chatOptions (default false)
- * while preserving existing chat preferences.
+ * Adds moveOriginalPdf (default true) to ocr options while preserving existing
+ * OCR preferences.
  */
 export const migrateFrom30To31: SettingMigration['migrate'] = (data) => {
   const newData: Record<string, unknown> = { ...data, version: 31 }
-  const chatOptions =
-    data.chatOptions && typeof data.chatOptions === 'object'
-      ? (data.chatOptions as Record<string, unknown>)
+  const ocr =
+    data.ocr && typeof data.ocr === 'object'
+      ? (data.ocr as Record<string, unknown>)
       : {}
 
-  newData.chatOptions = {
-    ...chatOptions,
-    enableAutoCompaction:
-      typeof chatOptions.enableAutoCompaction === 'boolean'
-        ? chatOptions.enableAutoCompaction
-        : false,
+  newData.ocr = {
+    ...ocr,
+    moveOriginalPdf:
+      typeof ocr.moveOriginalPdf === 'boolean' ? ocr.moveOriginalPdf : true,
   }
 
   return newData

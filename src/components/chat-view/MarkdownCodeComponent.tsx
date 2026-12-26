@@ -1,11 +1,17 @@
 import { Check, CopyIcon, Eye, Loader2, Play, X } from 'lucide-react'
-import { PropsWithChildren, useMemo, useState } from 'react'
+import { Notice } from 'obsidian'
+import { PropsWithChildren, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useDarkModeContext } from '../../contexts/dark-mode-context'
 import { FileLinkButton } from '../common/FileLinkButton'
 
 import { ObsidianMarkdown } from './ObsidianMarkdown'
 import { MemoizedSyntaxHighlighterWrapper } from './SyntaxHighlighterWrapper'
+
+function isMarkdownLanguage(language?: string): boolean {
+  const normalized = language?.trim().toLowerCase()
+  return !normalized || normalized === 'markdown' || normalized === 'md'
+}
 
 export default function MarkdownCodeComponent({
   onApply,
@@ -25,22 +31,67 @@ export default function MarkdownCodeComponent({
 }>) {
   const { isDarkMode } = useDarkModeContext()
 
-  const [isPreviewMode, setIsPreviewMode] = useState(true)
+  const [isPreviewMode, setIsPreviewMode] = useState(() =>
+    isMarkdownLanguage(language),
+  )
   const [copied, setCopied] = useState(false)
+  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const isMountedRef = useRef(true)
 
-  const wrapLines = useMemo(() => {
-    return !language || ['markdown'].includes(language)
-  }, [language])
+  const wrapLines = useMemo(() => isMarkdownLanguage(language), [language])
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      if (copyTimeoutRef.current !== null) {
+        clearTimeout(copyTimeoutRef.current)
+        copyTimeoutRef.current = null
+      }
+    }
+  }, [])
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(String(children))
+      if (!isMountedRef.current) {
+        return
+      }
       setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+      if (copyTimeoutRef.current !== null) {
+        clearTimeout(copyTimeoutRef.current)
+      }
+      copyTimeoutRef.current = setTimeout(() => {
+        setCopied(false)
+        copyTimeoutRef.current = null
+      }, 2000)
     } catch (err) {
       console.error('Failed to copy text: ', err)
+      new Notice('Failed to copy code block.')
     }
   }
+
+  const renderCopyButton = () => (
+    <button
+      className="clickable-icon smtcmp-code-block-header-button"
+      onClick={() => {
+        handleCopy()
+      }}
+      aria-label={copied ? 'Copied' : 'Copy'}
+    >
+      {copied ? (
+        <>
+          <Check size={10} aria-hidden="true" />
+          <span className="smtcmp-code-block-header-button-label">Copied</span>
+        </>
+      ) : (
+        <>
+          <CopyIcon size={10} aria-hidden="true" />
+          <span className="smtcmp-code-block-header-button-label">Copy</span>
+        </>
+      )}
+    </button>
+  )
 
   const renderApplyControls = () =>
     isApplying ? (
@@ -95,7 +146,7 @@ export default function MarkdownCodeComponent({
           <button
             className="clickable-icon smtcmp-code-block-header-button"
             onClick={() => {
-              setIsPreviewMode(!isPreviewMode)
+              setIsPreviewMode((prev) => !prev)
             }}
             aria-label={isPreviewMode ? 'View Raw Text' : 'View Formatted'}
           >
@@ -104,29 +155,7 @@ export default function MarkdownCodeComponent({
               {isPreviewMode ? 'View Raw Text' : 'View Formatted'}
             </span>
           </button>
-          <button
-            className="clickable-icon smtcmp-code-block-header-button"
-            onClick={() => {
-              handleCopy()
-            }}
-            aria-label={copied ? 'Copied' : 'Copy'}
-          >
-            {copied ? (
-              <>
-                <Check size={10} aria-hidden="true" />
-                <span className="smtcmp-code-block-header-button-label">
-                  Copied
-                </span>
-              </>
-            ) : (
-              <>
-                <CopyIcon size={10} aria-hidden="true" />
-                <span className="smtcmp-code-block-header-button-label">
-                  Copy
-                </span>
-              </>
-            )}
-          </button>
+          {renderCopyButton()}
           {renderApplyControls()}
         </div>
       </div>
@@ -146,24 +175,7 @@ export default function MarkdownCodeComponent({
       )}
       <div className="smtcmp-code-block-footer">
         <div className="smtcmp-code-block-header-button-container">
-          <button
-            className="clickable-icon smtcmp-code-block-header-button"
-            onClick={() => {
-              handleCopy()
-            }}
-          >
-            {copied ? (
-              <>
-                <Check size={10} />
-                <span>Copied</span>
-              </>
-            ) : (
-              <>
-                <CopyIcon size={10} />
-                <span>Copy</span>
-              </>
-            )}
-          </button>
+          {renderCopyButton()}
           {renderApplyControls()}
         </div>
       </div>

@@ -40,7 +40,7 @@ const inFlightRefreshes = new Map<string, Promise<CodexOAuth>>()
 const replacedTokens = new Map<string, CodexOAuth>()
 const REFRESH_MARGIN_MS = 60 * 1000
 
-export const CODEX_TOOL_NAMESPACE = 'smart_composer'
+const CODEX_TOOL_NAMESPACE = 'smart_composer'
 
 /** Waits for a running token refresh so callers see the latest tokens. */
 export async function waitForCodexRefresh(providerId: string) {

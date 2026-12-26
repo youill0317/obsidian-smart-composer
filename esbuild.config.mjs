@@ -58,7 +58,6 @@ const context = await esbuild.context({
     '@lezer/common',
     '@lezer/highlight',
     '@lezer/lr',
-    '@lexical/clipboard/clipboard',
     ...nodeBuiltins,
   ],
   format: 'cjs',

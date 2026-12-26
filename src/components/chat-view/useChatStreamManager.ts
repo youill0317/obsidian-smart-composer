@@ -272,7 +272,7 @@ export function useChatStreamManager({
 
           // The user can answer the approvals of the last tool calls before
           // the other calls end. The response goes on from them then.
-          const toolMessage = response.at(-1)
+          const toolMessage = response[response.length - 1]
           const continuation =
             toolMessage?.role === 'tool' &&
             getToolMessageState(toolMessage) !== 'complete'

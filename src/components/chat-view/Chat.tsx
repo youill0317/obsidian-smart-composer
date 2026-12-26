@@ -963,6 +963,105 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   isManualCompactingRef.current = isManualCompacting
   const handleUserMessageSubmitRef = useRef(handleUserMessageSubmit)
   handleUserMessageSubmitRef.current = handleUserMessageSubmit
+  const handleManualCompactionRef = useRef(handleManualCompaction)
+  handleManualCompactionRef.current = handleManualCompaction
+  const handleLoadConversationRef = useRef(handleLoadConversation)
+  handleLoadConversationRef.current = handleLoadConversation
+  const handleNewChatRef = useRef(handleNewChat)
+  handleNewChatRef.current = handleNewChat
+
+  const chatHistoryIcon = useMemo(() => <History size={18} />, [])
+
+  const handleSelectConversation = useCallback(
+    async (conversationId: string) => {
+      if (conversationId === currentConversationIdRef.current) return
+      await handleLoadConversationRef.current(conversationId)
+    },
+    [],
+  )
+
+  const handleDeleteConversation = useCallback(
+    async (conversationId: string) => {
+      const target = chatList.find((chat) => chat.id === conversationId)
+      const confirmed = await confirmAsync(app, {
+        title: 'Delete conversation',
+        message: target
+          ? `Delete "${target.title}"?`
+          : 'Delete this conversation?',
+        ctaText: 'Delete',
+      })
+      if (!confirmed) return false
+
+      await deleteConversation(conversationId)
+      clearConversationDraft(draftsByConversationIdRef.current, conversationId)
+      if (conversationId === currentConversationIdRef.current) {
+        const nextConversation = chatList.find(
+          (chat) => chat.id !== conversationId,
+        )
+        if (nextConversation) {
+          void handleLoadConversationRef.current(nextConversation.id, {
+            skipSaveCurrentDraft: true,
+          })
+        } else {
+          handleNewChatRef.current(undefined, { skipSaveCurrentDraft: true })
+        }
+      }
+      return true
+    },
+    [app, chatList, deleteConversation],
+  )
+
+  const handleUpdateConversationTitle = useCallback(
+    async (conversationId: string, newTitle: string) => {
+      await updateConversationTitle(conversationId, newTitle)
+    },
+    [updateConversationTitle],
+  )
+
+  const handleTogglePinConversation = useCallback(
+    async (conversationId: string) => {
+      await togglePinConversation(conversationId)
+    },
+    [togglePinConversation],
+  )
+
+  const handleToggleArchiveConversation = useCallback(
+    async (conversationId: string) => {
+      await toggleArchiveConversation(conversationId)
+    },
+    [toggleArchiveConversation],
+  )
+
+  const handleComposerSubmit = useCallback(
+    (content: SerializedEditorState, useVaultSearch?: boolean) => {
+      const plainText = editorStateToPlainText(content).trim()
+      if (plainText === '') return
+      if (conversationLoadRef.current) return
+      const compactCommand = parseCompactCommand(plainText)
+      if (compactCommand) {
+        void handleManualCompactionRef.current(
+          compactCommand.customInstructions,
+        )
+        return
+      }
+      setEditingMessageId(null)
+      clearConversationDraft(
+        draftsByConversationIdRef.current,
+        currentConversationIdRef.current,
+      )
+      void handleUserMessageSubmitRef.current(
+        { ...latestInputMessageRef.current, content },
+        useVaultSearch,
+      )
+      updateInputMessage(getNewInputMessage(app))
+    },
+    [app, updateInputMessage],
+  )
+
+  const handleToggleLiveVoice = useCallback(() => {
+    if (conversationLoadRef.current) return
+    liveVoiceRef.current.toggle()
+  }, [])
 
   const handleUserMessageEditStart = useCallback((messageId: string) => {
     setEditingMessageId(messageId)
@@ -1239,51 +1338,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           <ChatListDropdown
             chatList={chatList}
             currentConversationId={currentConversationId}
-            onSelect={async (conversationId) => {
-              if (conversationId === currentConversationId) return
-              await handleLoadConversation(conversationId)
-            }}
-            onDelete={async (conversationId) => {
-              const target = chatList.find((chat) => chat.id === conversationId)
-              const confirmed = await confirmAsync(app, {
-                title: 'Delete conversation',
-                message: target
-                  ? `Delete "${target.title}"?`
-                  : 'Delete this conversation?',
-                ctaText: 'Delete',
-              })
-              if (!confirmed) return false
-
-              await deleteConversation(conversationId)
-              clearConversationDraft(
-                draftsByConversationIdRef.current,
-                conversationId,
-              )
-              if (conversationId === currentConversationIdRef.current) {
-                const nextConversation = chatList.find(
-                  (chat) => chat.id !== conversationId,
-                )
-                if (nextConversation) {
-                  void handleLoadConversation(nextConversation.id, {
-                    skipSaveCurrentDraft: true,
-                  })
-                } else {
-                  handleNewChat(undefined, { skipSaveCurrentDraft: true })
-                }
-              }
-              return true
-            }}
-            onUpdateTitle={async (conversationId, newTitle) => {
-              await updateConversationTitle(conversationId, newTitle)
-            }}
-            onTogglePin={async (conversationId) => {
-              await togglePinConversation(conversationId)
-            }}
-            onToggleArchive={async (conversationId) => {
-              await toggleArchiveConversation(conversationId)
-            }}
+            onSelect={handleSelectConversation}
+            onDelete={handleDeleteConversation}
+            onUpdateTitle={handleUpdateConversationTitle}
+            onTogglePin={handleTogglePinConversation}
+            onToggleArchive={handleToggleArchiveConversation}
           >
-            <History size={18} />
+            {chatHistoryIcon}
           </ChatListDropdown>
           <button
             onClick={() => {
@@ -1395,7 +1456,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
               const item = (
                 <AssistantToolMessageGroupItem
-                  key={messageOrGroup.at(0)?.id}
+                  key={messageOrGroup[0]?.id}
                   messages={messageOrGroup}
                   conversationId={currentConversationId}
                   applyingBlockId={isApplyingInGroup ? applyingBlockId : null}
@@ -1525,34 +1586,12 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         ref={bottomComposerRef}
         initialSerializedEditorState={inputMessage.content}
         onChange={handleInputContentChange}
-        onSubmit={(content, useVaultSearch) => {
-          const plainText = editorStateToPlainText(content).trim()
-          if (plainText === '') return
-          if (conversationLoadRef.current) return
-          const compactCommand = parseCompactCommand(plainText)
-          if (compactCommand) {
-            void handleManualCompaction(compactCommand.customInstructions)
-            return
-          }
-          setEditingMessageId(null)
-          clearConversationDraft(
-            draftsByConversationIdRef.current,
-            currentConversationIdRef.current,
-          )
-          handleUserMessageSubmit(
-            { ...latestInputMessageRef.current, content },
-            useVaultSearch,
-          )
-          updateInputMessage(getNewInputMessage(app))
-        }}
+        onSubmit={handleComposerSubmit}
         mentionables={inputMessage.mentionables}
         setMentionables={handleSetMentionables}
         autoFocus
         addedBlockKey={addedBlockKey}
-        onToggleLiveVoice={() => {
-          if (conversationLoadRef.current) return
-          liveVoice.toggle()
-        }}
+        onToggleLiveVoice={handleToggleLiveVoice}
         isLiveVoiceActive={liveVoice.isActive}
       />
     </div>

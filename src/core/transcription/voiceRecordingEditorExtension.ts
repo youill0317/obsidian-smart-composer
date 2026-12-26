@@ -18,7 +18,7 @@ export type VoiceNoteState = {
   error?: string
 }
 
-export type VoiceNoteTarget = {
+type VoiceNoteTarget = {
   // null when the note was gone when the voice note was restored
   file: TFile | null
   offset: number

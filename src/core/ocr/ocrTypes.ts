@@ -2,7 +2,7 @@
  * Mistral OCR REST API shapes (snake_case, as returned on the wire).
  * Only the fields this plugin uses are typed.
  */
-export type MistralOcrImage = {
+type MistralOcrImage = {
   id: string
   image_base64?: string | null
 }

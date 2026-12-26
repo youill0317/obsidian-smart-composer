@@ -16,7 +16,7 @@ import AssistantWorkGroup, { WorkEntry } from './AssistantWorkGroup'
 import StreamStats from './StreamStats'
 import ToolMessage, { ToolCallUpdateHandler } from './ToolMessage'
 
-export type AssistantToolMessageGroupItemProps = {
+type AssistantToolMessageGroupItemProps = {
   messages: AssistantToolMessageGroup
   conversationId: string
   applyingBlockId: string | null
@@ -80,7 +80,7 @@ const AssistantToolMessageGroupItem = memo(
             ? { type: 'reasoning', message }
             : null
       if (entry) {
-        const last = items.at(-1)
+        const last = items[items.length - 1]
         if (last?.type === 'work') {
           last.entries.push(entry)
         } else {

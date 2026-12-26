@@ -19,7 +19,7 @@ type GeminiInteraction = {
   }[]
 }
 
-export function parseGeminiTranscription({
+function parseGeminiTranscription({
   status,
   errors,
   steps = [],

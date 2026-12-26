@@ -1,46 +1,52 @@
 import { migrateFrom30To31 } from './30_to_31'
 
 describe('migrateFrom30To31', () => {
-  it('adds default enableAutoCompaction=false while preserving existing chatOptions', () => {
+  it('adds moveOriginalPdf defaulting to true while preserving existing ocr options', () => {
     const result = migrateFrom30To31({
       version: 30,
-      chatOptions: {
-        includeCurrentFileContent: false,
-        enableTools: true,
-        maxAutoIterations: 5,
-        exportFolder: 'Chats',
-        includeThinkingInExport: true,
+      ocr: {
+        providerId: 'mistral-custom',
+        enabled: false,
       },
     })
 
     expect(result).toEqual({
       version: 31,
-      chatOptions: {
-        includeCurrentFileContent: false,
-        enableTools: true,
-        maxAutoIterations: 5,
-        exportFolder: 'Chats',
-        includeThinkingInExport: true,
-        enableAutoCompaction: false,
+      ocr: {
+        providerId: 'mistral-custom',
+        enabled: false,
+        moveOriginalPdf: true,
       },
     })
   })
 
-  it('preserves existing enableAutoCompaction when already present', () => {
+  it('preserves existing moveOriginalPdf when already present', () => {
     const result = migrateFrom30To31({
       version: 30,
-      chatOptions: {
-        includeCurrentFileContent: true,
-        enableTools: true,
-        maxAutoIterations: 1,
-        exportFolder: '',
-        includeThinkingInExport: false,
-        enableAutoCompaction: true,
+      ocr: {
+        providerId: 'mistral',
+        enabled: true,
+        moveOriginalPdf: false,
       },
     })
 
-    expect(result.chatOptions).toMatchObject({
-      enableAutoCompaction: true,
+    expect(result.ocr).toMatchObject({
+      providerId: 'mistral',
+      enabled: true,
+      moveOriginalPdf: false,
+    })
+  })
+
+  it('creates ocr object with moveOriginalPdf true when ocr is missing', () => {
+    const result = migrateFrom30To31({
+      version: 30,
+    })
+
+    expect(result).toEqual({
+      version: 31,
+      ocr: {
+        moveOriginalPdf: true,
+      },
     })
   })
 })
