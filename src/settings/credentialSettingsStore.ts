@@ -12,6 +12,7 @@ import {
 import { parseSmartComposerSettings } from './schema/settings'
 
 // The API has no way to delete an entry, so removed ones are emptied.
+export type SecretStorageReader = Pick<SecretStorage, 'getSecret'>
 type Storage = Pick<SecretStorage, 'getSecret' | 'setSecret'>
 
 const payloadSchema = z.object({
@@ -57,6 +58,37 @@ function holdsPayload(provider: LLMProvider, id: string) {
       id,
     )
   )
+}
+
+function resolveStoredCredentials(
+  provider: LLMProvider,
+  storage: SecretStorageReader | undefined,
+): { provider: LLMProvider; secretId?: string; rawValue?: string } {
+  const id = provider.credentialsSecretId
+  // Plaintext is authoritative after a fallback, including interrupted
+  // migrations. Never restore an older Keychain value over it.
+  if (!id || hasCredentials(provider)) return { provider }
+  try {
+    if (!storage || !ownsSecret(id)) throw new Error()
+    const value = storage.getSecret(id)
+    if (!value) throw new Error()
+    const payload = holdsPayload(provider, id)
+      ? payloadSchema.parse(JSON.parse(value))
+      : { apiKey: value }
+    const resolved = llmProviderSchema.parse({ ...provider, ...payload })
+    if (!hasCredentials(resolved)) throw new Error()
+    return { provider: resolved, secretId: id, rawValue: value }
+  } catch {
+    // Preserve an unresolved reference through unrelated settings saves.
+    return { provider }
+  }
+}
+
+export function resolveProviderCredentials(
+  provider: LLMProvider,
+  storage?: SecretStorageReader,
+): LLMProvider {
+  return resolveStoredCredentials(provider, storage).provider
 }
 
 // Only the references removed by the v20 -> v21 (openai-plan) and v24 -> v25
@@ -127,25 +159,11 @@ export class CredentialSettingsStore {
     this.settings = {
       ...parsed,
       providers: parsed.providers.map((provider) => {
-        const id = provider.credentialsSecretId
-        // Plaintext is authoritative after a fallback, including interrupted
-        // migrations. Never restore an older Keychain value over it.
-        if (!id || hasCredentials(provider)) return provider
-        try {
-          if (!this.storage || !ownsSecret(id)) throw new Error()
-          const value = this.storage.getSecret(id)
-          if (!value) throw new Error()
-          const payload = holdsPayload(provider, id)
-            ? payloadSchema.parse(JSON.parse(value))
-            : { apiKey: value }
-          const resolved = llmProviderSchema.parse({ ...provider, ...payload })
-          if (!hasCredentials(resolved)) throw new Error()
-          this.syncedSecrets.set(id, value)
-          return resolved
-        } catch {
-          // Preserve an unresolved reference through unrelated settings saves.
-          return provider
+        const result = resolveStoredCredentials(provider, this.storage)
+        if (result.secretId && result.rawValue !== undefined) {
+          this.syncedSecrets.set(result.secretId, result.rawValue)
         }
+        return result.provider
       }),
     }
     try {

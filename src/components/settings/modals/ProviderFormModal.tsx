@@ -58,6 +58,54 @@ export class EditProviderModal extends ReactModal<ProviderFormComponentProps> {
   }
 }
 
+export function buildProviderForConnectionTest({
+  formData,
+  initialProvider,
+  apiKeyChanged,
+  savedProviders,
+}: {
+  formData: LLMProvider
+  initialProvider: LLMProvider | null
+  apiKeyChanged: boolean
+  savedProviders: LLMProvider[]
+}): LLMProvider {
+  const hasEnteredApiKey = !!formData.apiKey?.trim()
+  if (!initialProvider) {
+    return apiKeyChanged && !hasEnteredApiKey
+      ? { ...formData, credentialsSecretId: undefined }
+      : formData
+  }
+
+  const savedItem = savedProviders.find((item) => item.id === formData.id)
+  if (!savedItem) {
+    return apiKeyChanged && !hasEnteredApiKey
+      ? { ...formData, credentialsSecretId: undefined }
+      : formData
+  }
+
+  const merged: LLMProvider = {
+    ...savedItem,
+    ...formData,
+    apiKey: apiKeyChanged
+      ? formData.apiKey
+      : (savedItem.apiKey ?? formData.apiKey),
+    credentialsSecretId:
+      apiKeyChanged && !hasEnteredApiKey
+        ? undefined
+        : (savedItem.credentialsSecretId ?? formData.credentialsSecretId),
+  } as LLMProvider
+
+  if (merged.type === 'openai-plan' && savedItem.type === 'openai-plan') {
+    return {
+      ...merged,
+      oauth: savedItem.oauth ?? merged.oauth,
+      registration: savedItem.registration ?? merged.registration,
+    }
+  }
+
+  return merged
+}
+
 export function ProviderFormComponent({
   plugin,
   provider,
@@ -101,9 +149,21 @@ export function ProviderFormComponent({
     setConnectionTestState({ status: 'testing' })
 
     try {
+      const candidateProvider = buildProviderForConnectionTest({
+        formData,
+        initialProvider: provider,
+        apiKeyChanged,
+        savedProviders: plugin.settings.providers,
+      })
+      const secretStorage =
+        typeof plugin.app?.secretStorage?.getSecret === 'function'
+          ? plugin.app.secretStorage
+          : undefined
       const result = await testProviderConnection({
-        provider: formData,
+        provider: candidateProvider,
+        settings: plugin.settings,
         setSettings: provider ? plugin.setSettings.bind(plugin) : undefined,
+        secretStorage,
         options: { signal: controller.signal },
       })
       if (testRequestIdRef.current !== requestId) return

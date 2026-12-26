@@ -1,5 +1,9 @@
 import { PROVIDER_TYPES_INFO } from '../../constants'
 import {
+  SecretStorageReader,
+  resolveProviderCredentials,
+} from '../../settings/credentialSettingsStore'
+import {
   SettingsSetter,
   SmartComposerSettings,
 } from '../../settings/schema/setting.types'
@@ -231,13 +235,58 @@ function getEffectiveLocalBaseUrl(provider: LLMProvider): string | undefined {
   return undefined
 }
 
+function hasInlineCredentials(provider: LLMProvider): boolean {
+  const hasApiKey = !!provider.apiKey && provider.apiKey.length > 0
+  const hasOauth = 'oauth' in provider && !!provider.oauth
+  return hasApiKey || hasOauth
+}
+
+function resolveConnectionTestProvider(
+  provider: LLMProvider,
+  settings?: SmartComposerSettings,
+  secretStorage?: SecretStorageReader,
+): LLMProvider {
+  const fromStorage = resolveProviderCredentials(provider, secretStorage)
+  if (hasInlineCredentials(fromStorage) || !fromStorage.credentialsSecretId) {
+    return fromStorage
+  }
+
+  const saved = settings?.providers.find(
+    (item) =>
+      item.id === fromStorage.id &&
+      item.type === fromStorage.type &&
+      item.credentialsSecretId === fromStorage.credentialsSecretId,
+  )
+  if (!saved || !hasInlineCredentials(saved)) {
+    return fromStorage
+  }
+
+  if (fromStorage.type === 'openai-plan' && saved.type === 'openai-plan') {
+    return {
+      ...fromStorage,
+      apiKey: saved.apiKey ?? fromStorage.apiKey,
+      oauth: saved.oauth ?? fromStorage.oauth,
+      registration: fromStorage.registration ?? saved.registration,
+    }
+  }
+
+  return {
+    ...fromStorage,
+    apiKey: saved.apiKey ?? fromStorage.apiKey,
+  }
+}
+
 export async function testProviderConnection({
   provider,
+  settings,
   setSettings,
+  secretStorage,
   options,
 }: {
   provider: LLMProvider
+  settings?: SmartComposerSettings
   setSettings?: SettingsSetter
+  secretStorage?: SecretStorageReader
   options?: ProviderConnectionTestOptions
 }): Promise<ProviderConnectionTestResult> {
   const providerInfo = PROVIDER_TYPES_INFO[provider.type]
@@ -256,7 +305,11 @@ export async function testProviderConnection({
     }
   }
 
-  const parsedProvider = validation.data
+  const parsedProvider = resolveConnectionTestProvider(
+    validation.data,
+    settings,
+    secretStorage,
+  )
   try {
     if (parsedProvider.type === 'microsoft-ai') {
       await testMicrosoftAiConnection(parsedProvider, options)
@@ -283,7 +336,11 @@ export async function testProviderConnection({
       ok: false,
       message: formatConnectionTestError(error, {
         providerLabel: providerInfo.label,
-        apiKey: parsedProvider.apiKey,
+        apiKey:
+          parsedProvider.apiKey ??
+          ('oauth' in parsedProvider
+            ? parsedProvider.oauth?.accessToken
+            : undefined),
         baseUrl: getEffectiveLocalBaseUrl(parsedProvider),
         isLocal:
           parsedProvider.type === 'ollama' ||

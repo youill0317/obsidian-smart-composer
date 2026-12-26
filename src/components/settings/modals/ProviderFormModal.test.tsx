@@ -4,7 +4,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import SmartComposerPlugin from '../../../main'
 import { LLMProvider } from '../../../types/provider.types'
 
-import { ProviderFormComponent } from './ProviderFormModal'
+import {
+  ProviderFormComponent,
+  buildProviderForConnectionTest,
+} from './ProviderFormModal'
 
 jest.mock('../../common/ObsidianSetting', () => ({
   ObsidianSetting: ({
@@ -128,5 +131,86 @@ describe('ProviderFormComponent', () => {
 
     expect(ollamaHtml).toContain('>Test connection</button>')
     expect(ollamaHtml).toContain('>Save</button>')
+  })
+})
+
+describe('buildProviderForConnectionTest', () => {
+  it('preserves saved credentials and credentialsSecretId when API key was not edited', () => {
+    const initialProvider: LLMProvider = {
+      type: 'openai',
+      id: 'openai',
+      credentialsSecretId: 'smart-composer-openai',
+    }
+    const formData: LLMProvider = {
+      type: 'openai',
+      id: 'openai',
+      baseUrl: 'https://proxy.example.com/v1',
+      credentialsSecretId: 'smart-composer-openai',
+    }
+    const savedProviders: LLMProvider[] = [
+      {
+        type: 'openai',
+        id: 'openai',
+        apiKey: 'sk-saved-keychain-value',
+        credentialsSecretId: 'smart-composer-openai',
+      },
+    ]
+
+    const result = buildProviderForConnectionTest({
+      formData,
+      initialProvider,
+      apiKeyChanged: false,
+      savedProviders,
+    })
+
+    expect(result).toEqual({
+      type: 'openai',
+      id: 'openai',
+      baseUrl: 'https://proxy.example.com/v1',
+      apiKey: 'sk-saved-keychain-value',
+      credentialsSecretId: 'smart-composer-openai',
+    })
+  })
+
+  it('uses newly typed API key when apiKeyChanged is true and drops credentialsSecretId when cleared', () => {
+    const initialProvider: LLMProvider = {
+      type: 'openai',
+      id: 'openai',
+      credentialsSecretId: 'smart-composer-openai',
+    }
+    const savedProviders: LLMProvider[] = [
+      {
+        type: 'openai',
+        id: 'openai',
+        credentialsSecretId: 'smart-composer-openai',
+      },
+    ]
+
+    const typed = buildProviderForConnectionTest({
+      formData: {
+        type: 'openai',
+        id: 'openai',
+        apiKey: 'sk-unsaved-replacement',
+        credentialsSecretId: 'smart-composer-openai',
+      },
+      initialProvider,
+      apiKeyChanged: true,
+      savedProviders,
+    })
+    expect(typed.apiKey).toBe('sk-unsaved-replacement')
+
+    const cleared = buildProviderForConnectionTest({
+      formData: {
+        type: 'openai',
+        id: 'openai',
+        apiKey: '   ',
+        credentialsSecretId: 'smart-composer-openai',
+      },
+      initialProvider,
+      apiKeyChanged: true,
+      savedProviders,
+    })
+    expect(cleared.apiKey).toBe('   ')
+    expect(cleared.credentialsSecretId).toBeUndefined()
   })
 })

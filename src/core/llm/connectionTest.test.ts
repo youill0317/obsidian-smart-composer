@@ -275,4 +275,135 @@ describe('testProviderConnection', () => {
     })
     expect(formatted).not.toContain(secret)
   })
+
+  it('resolves API key credentials saved in Obsidian SecretStorage', async () => {
+    const fetchMock = mockFetchResponse(200, { data: [{ id: 'gpt-6.2-sol' }] })
+    const secretStorage = {
+      getSecret: jest.fn((id: string) =>
+        id === 'smart-composer-openai' ? 'sk-from-secret-storage' : null,
+      ),
+    }
+
+    const result = await testProviderConnection({
+      provider: {
+        type: 'openai',
+        id: 'openai',
+        credentialsSecretId: 'smart-composer-openai',
+      },
+      secretStorage,
+    })
+
+    expect(result).toEqual({ ok: true, message: 'Connection successful' })
+    expect(secretStorage.getSecret).toHaveBeenCalledWith(
+      'smart-composer-openai',
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('resolves legacy UUID JSON payloads and openai-plan OAuth tokens from SecretStorage', async () => {
+    const legacyId = 'smart-composer-12345678-1234-1234-1234-123456789abc'
+    const oauthPayload = JSON.stringify({
+      oauth: {
+        accessToken: 'codex-keychain-access-token',
+        refreshToken: 'codex-keychain-refresh-token',
+        expiresAt: Date.now() + 600_000,
+        idToken: 'id-token',
+        scopes: [CODEX_PLAN_USAGE_SCOPE],
+      },
+    })
+    const secretStorage = {
+      getSecret: jest.fn((id: string) => {
+        if (id === legacyId) {
+          return JSON.stringify({ apiKey: 'sk-legacy-json-key' })
+        }
+        if (id === 'smart-composer-openai-plan') {
+          return oauthPayload
+        }
+        return null
+      }),
+    }
+
+    mockFetchResponse(200, { data: [] })
+    const legacyResult = await testProviderConnection({
+      provider: {
+        type: 'openai',
+        id: 'openai',
+        credentialsSecretId: legacyId,
+      },
+      secretStorage,
+    })
+    expect(legacyResult).toEqual({ ok: true, message: 'Connection successful' })
+
+    const codexFetch = mockFetchResponse(200, { models: [] })
+    const planResult = await testProviderConnection({
+      provider: {
+        type: 'openai-plan',
+        id: 'openai-plan',
+        credentialsSecretId: 'smart-composer-openai-plan',
+        registration: { clientId: 'client-1', subject: 'sub-1' },
+      },
+      secretStorage,
+    })
+    expect(planResult).toEqual({ ok: true, message: 'Connection successful' })
+    expect(codexFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/models'),
+      expect.objectContaining({
+        headers: { authorization: 'Bearer codex-keychain-access-token' },
+      }),
+    )
+  })
+
+  it('does not read SecretStorage entries owned by other plugins', async () => {
+    const secretStorage = {
+      getSecret: jest.fn(() => 'other-plugin-secret'),
+    }
+
+    const result = await testProviderConnection({
+      provider: {
+        type: 'openai',
+        id: 'openai',
+        credentialsSecretId: 'other-plugin-key',
+      },
+      secretStorage,
+    })
+
+    expect(result.ok).toBe(false)
+    expect(result.message).toMatch(/API key is missing/i)
+    expect(secretStorage.getSecret).not.toHaveBeenCalled()
+  })
+
+  it('prefers an unsaved form API key over SecretStorage and redacts SecretStorage keys on error', async () => {
+    const keychainSecret = 'sk-keychain-secret-do-not-leak'
+    const secretStorage = {
+      getSecret: jest.fn(() => keychainSecret),
+    }
+
+    const fetchWithTypedKey = mockFetchResponse(200, { data: [] })
+    const typedResult = await testProviderConnection({
+      provider: {
+        type: 'openai',
+        id: 'openai',
+        apiKey: 'sk-newly-typed-key',
+        credentialsSecretId: 'smart-composer-openai',
+      },
+      secretStorage,
+    })
+    expect(typedResult.ok).toBe(true)
+    expect(secretStorage.getSecret).not.toHaveBeenCalled()
+    expect(fetchWithTypedKey).toHaveBeenCalledTimes(1)
+
+    mockFetchResponse(500, {
+      error: { message: `Upstream error for ${keychainSecret}` },
+    })
+    const errorResult = await testProviderConnection({
+      provider: {
+        type: 'openai',
+        id: 'openai',
+        credentialsSecretId: 'smart-composer-openai',
+      },
+      secretStorage,
+    })
+    expect(errorResult.ok).toBe(false)
+    expect(errorResult.message).not.toContain(keychainSecret)
+  })
 })
