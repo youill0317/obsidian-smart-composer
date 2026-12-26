@@ -1,7 +1,9 @@
 import {
   decodeCommonMarkInfoString,
   isExecutableCodeBlockLanguage,
+  neutralizeExecutableCodeBlocks,
   neutralizeExecutableMarkdown,
+  sanitizeExecutableFenceLanguage,
 } from './neutralize-executable-blocks'
 
 describe('decodeCommonMarkInfoString', () => {
@@ -189,5 +191,104 @@ describe('neutralizeExecutableMarkdown', () => {
     ].join('\n')
 
     expect(neutralizeExecutableMarkdown(input)).toBe(input)
+  })
+})
+
+describe('sanitizeExecutableFenceLanguage', () => {
+  it('neutralizes executable languages including meta-bind-js-view and HTML whitespace entity prefixes', () => {
+    expect(sanitizeExecutableFenceLanguage('meta-bind-js-view')).toBe('js')
+    expect(sanitizeExecutableFenceLanguage('META-BIND-JS-VIEW')).toBe('js')
+    expect(sanitizeExecutableFenceLanguage('&#32; dataviewjs')).toBe('js')
+    expect(sanitizeExecutableFenceLanguage('&Tab; js-engine')).toBe('js')
+    expect(sanitizeExecutableFenceLanguage('&nbsp; dataviewjs')).toBe('js')
+    expect(sanitizeExecutableFenceLanguage('&#32; meta-bind-js-view')).toBe(
+      'js',
+    )
+    expect(sanitizeExecutableFenceLanguage('js&#45;engine title="demo"')).toBe(
+      'js title="demo"',
+    )
+  })
+
+  it('preserves non-executable languages and empty inputs', () => {
+    expect(sanitizeExecutableFenceLanguage('ts')).toBe('ts')
+    expect(sanitizeExecutableFenceLanguage('python')).toBe('python')
+    expect(sanitizeExecutableFenceLanguage('json')).toBe('json')
+    expect(sanitizeExecutableFenceLanguage('dataviewjs-docs')).toBe(
+      'dataviewjs-docs',
+    )
+    expect(sanitizeExecutableFenceLanguage('')).toBe('')
+    expect(sanitizeExecutableFenceLanguage(undefined)).toBe('')
+  })
+})
+
+describe('neutralizeExecutableCodeBlocks', () => {
+  it('neutralizes meta-bind-js-view and HTML whitespace entity prefixed fences', () => {
+    const input = [
+      '```meta-bind-js-view',
+      'return "SMTCMP_MARKER"',
+      '```',
+      '',
+      '```&#32; dataviewjs',
+      'dv.paragraph("SMTCMP_MARKER")',
+      '```',
+      '',
+      '```&Tab; js-engine',
+      'return "SMTCMP_MARKER"',
+      '```',
+      '',
+      '~~~&nbsp; meta-bind-js-view',
+      'return "SMTCMP_MARKER"',
+      '~~~',
+    ].join('\n')
+
+    expect(neutralizeExecutableCodeBlocks(input)).toBe(
+      [
+        '```js',
+        'return "SMTCMP_MARKER"',
+        '```',
+        '',
+        '```js',
+        'dv.paragraph("SMTCMP_MARKER")',
+        '```',
+        '',
+        '```js',
+        'return "SMTCMP_MARKER"',
+        '```',
+        '',
+        '~~~js',
+        'return "SMTCMP_MARKER"',
+        '~~~',
+      ].join('\n'),
+    )
+  })
+
+  it('neutralizes inline DataviewJS spans after unclosed backticks across empty blockquote lines', () => {
+    const input = '> `unclosed\n>\n> `$= "SMTCMP_MARKER"`'
+    expect(neutralizeExecutableCodeBlocks(input)).toBe(
+      '> `unclosed\n>\n> `\\$= "SMTCMP_MARKER"`',
+    )
+
+    const nestedInput = '> > `unclosed\n> >\n> > `$= dv.current()`'
+    expect(neutralizeExecutableCodeBlocks(nestedInput)).toBe(
+      '> > `unclosed\n> >\n> > `\\$= dv.current()`',
+    )
+  })
+
+  it('preserves stateful fence tracking and standard non-executable Markdown', () => {
+    const input = [
+      '```ts',
+      'const snippet = `$= dv.current()`',
+      '```',
+      '',
+      '```python',
+      'print("hello")',
+      '```',
+      '',
+      '```dataviewjs-docs',
+      'example',
+      '```',
+    ].join('\n')
+
+    expect(neutralizeExecutableCodeBlocks(input)).toBe(input)
   })
 })

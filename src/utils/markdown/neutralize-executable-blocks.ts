@@ -10,9 +10,21 @@ const LINE_START_CONTAINER_PREFIX_REGEX = new RegExp(
   `^${CONTAINER_PREFIX_SOURCE}$`,
 )
 
-const SHARED_NAMED_HTML_ENTITIES: Record<string, string> = {
+const EXECUTABLE_LANGUAGES: ReadonlySet<string> = new Set([
+  'dataviewjs',
+  'js-engine',
+  'meta-bind-js-view',
+])
+
+const COMMONMARK_TOKEN_REGEX =
+  /\\([^\r\n])|&#([0-9]{1,7});|&#[xX]([0-9a-fA-F]{1,6});|&([a-zA-Z][a-zA-Z0-9]*);/g
+
+const BLANK_LINE_PATTERN_SOURCE = '\\r?\\n(?:[ \\t]*>)*[ \\t]*\\r?\\n'
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
   Tab: '\t',
   NewLine: '\n',
+  nbsp: '\u00a0',
   excl: '!',
   quot: '"',
   QUOT: '"',
@@ -25,6 +37,7 @@ const SHARED_NAMED_HTML_ENTITIES: Record<string, string> = {
   lpar: '(',
   rpar: ')',
   ast: '*',
+  midast: '*',
   plus: '+',
   comma: ',',
   period: '.',
@@ -39,14 +52,23 @@ const SHARED_NAMED_HTML_ENTITIES: Record<string, string> = {
   quest: '?',
   commat: '@',
   lsqb: '[',
+  lbrack: '[',
   bsol: '\\',
   rsqb: ']',
+  rbrack: ']',
   Hat: '^',
   lowbar: '_',
+  UnderBar: '_',
   grave: '`',
+  DiacriticalGrave: '`',
   lcub: '{',
+  lbrace: '{',
   verbar: '|',
+  vert: '|',
+  VerticalLine: '|',
   rcub: '}',
+  rbrace: '}',
+  tilde: '~',
 }
 
 type NeutralizerProfile = {
@@ -67,44 +89,23 @@ type OpenFence = {
 }
 
 const MARKDOWN_PROFILE: NeutralizerProfile = {
-  executableLanguages: new Set([
-    'dataviewjs',
-    'js-engine',
-    'meta-bind-js-view',
-  ]),
-  tokenRegex:
-    /\\([^\r\n])|&#([0-9]{1,7});|&#[xX]([0-9a-fA-F]{1,6});|&([a-zA-Z][a-zA-Z0-9]*);/g,
-  namedEntities: {
-    ...SHARED_NAMED_HTML_ENTITIES,
-    nbsp: '\u00a0',
-    tilde: '~',
-  },
+  executableLanguages: EXECUTABLE_LANGUAGES,
+  tokenRegex: COMMONMARK_TOKEN_REGEX,
+  namedEntities: NAMED_HTML_ENTITIES,
   guardSurrogates: true,
   decodeFullInfoString: true,
-  blankLinePatternSource: '\\r?\\n(?:[ \\t]*>)*[ \\t]*\\r?\\n',
+  blankLinePatternSource: BLANK_LINE_PATTERN_SOURCE,
   skipFencedCodeOpenings: true,
   normalizeCodeSpan: false,
 }
 
 const BLOCK_PROFILE: NeutralizerProfile = {
-  executableLanguages: new Set(['dataviewjs', 'js-engine']),
-  tokenRegex:
-    /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])|&#([0-9]+);|&#[xX]([0-9a-fA-F]+);|&([a-zA-Z][a-zA-Z0-9]+);/g,
-  namedEntities: {
-    ...SHARED_NAMED_HTML_ENTITIES,
-    midast: '*',
-    lbrack: '[',
-    rbrack: ']',
-    UnderBar: '_',
-    DiacriticalGrave: '`',
-    lbrace: '{',
-    vert: '|',
-    VerticalLine: '|',
-    rbrace: '}',
-  },
-  guardSurrogates: false,
-  decodeFullInfoString: false,
-  blankLinePatternSource: '\\r?\\n[ \\t]*\\r?\\n',
+  executableLanguages: EXECUTABLE_LANGUAGES,
+  tokenRegex: COMMONMARK_TOKEN_REGEX,
+  namedEntities: NAMED_HTML_ENTITIES,
+  guardSurrogates: true,
+  decodeFullInfoString: true,
+  blankLinePatternSource: BLANK_LINE_PATTERN_SOURCE,
   skipFencedCodeOpenings: false,
   normalizeCodeSpan: true,
 }
@@ -162,7 +163,7 @@ export function decodeCommonMarkInfoString(rawInfo: string): string {
 }
 
 export function isExecutableCodeBlockLanguage(language: string): boolean {
-  return MARKDOWN_PROFILE.executableLanguages.has(language.trim().toLowerCase())
+  return EXECUTABLE_LANGUAGES.has(language.trim().toLowerCase())
 }
 
 function neutralizeFenceInfoString(
@@ -397,8 +398,8 @@ export function neutralizeExecutableMarkdown(markdown: string): string {
 
 /**
  * Turns code blocks and inline expressions that plugins would execute
- * (DataviewJS, JS Engine) into non-executable Markdown, so untrusted text
- * never runs as code.
+ * (DataviewJS, JS Engine, Meta Bind JS View) into non-executable Markdown, so
+ * untrusted text never runs as code.
  */
 export function neutralizeExecutableCodeBlocks(markdown: string): string {
   let result = ''
