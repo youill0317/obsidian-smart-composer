@@ -217,6 +217,19 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       return nextGroups
     }, [chatMessages])
 
+  const latestPromptTokens = useMemo<number | null>(() => {
+    for (let i = chatMessages.length - 1; i >= 0; i--) {
+      const message = chatMessages[i]
+      if (
+        message.role === 'assistant' &&
+        typeof message.metadata?.usage?.prompt_tokens === 'number'
+      ) {
+        return message.metadata.usage.prompt_tokens
+      }
+    }
+    return null
+  }, [chatMessages])
+
   const editingGroupIndex = useMemo(() => {
     if (!editingMessageId) return -1
     return groupedChatMessages.findIndex(
@@ -1227,6 +1240,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         key={inputMessage.id} // this is needed to clear the editor when the user submits a new message
         ref={bottomComposerRef}
         initialSerializedEditorState={inputMessage.content}
+        draftContent={inputMessage.content}
+        latestPromptTokens={latestPromptTokens}
         onChange={(content) => {
           updateInputMessage((prevInputMessage) => ({
             ...prevInputMessage,

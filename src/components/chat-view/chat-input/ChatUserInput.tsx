@@ -11,6 +11,7 @@ import {
 } from 'react'
 
 import { useApp } from '../../../contexts/app-context'
+import { useSettings } from '../../../contexts/settings-context'
 import { Mentionable } from '../../../types/mentionable'
 import {
   hasDraggableVaultItems,
@@ -23,6 +24,7 @@ import {
 } from '../../../utils/chat/mentionable'
 import { filesToMentionableImages } from '../../../utils/llm/image'
 
+import { ComposerTokenCounter } from './ComposerTokenCounter'
 import { ImageUploadButton } from './ImageUploadButton'
 import LexicalContentEditable from './LexicalContentEditable'
 import { LiveVoiceButton } from './LiveVoiceButton'
@@ -31,6 +33,7 @@ import { MentionableContentPreview } from './MentionableContentPreview'
 import { ModelSelect } from './ModelSelect'
 import { SubmitButton } from './SubmitButton'
 import ToolBadge from './ToolBadge'
+import { useComposerTokenCount } from './useComposerTokenCount'
 import { useMentionableHandlers } from './useMentionableHandlers'
 import { VaultChatButton } from './VaultChatButton'
 
@@ -41,6 +44,8 @@ export type ChatUserInputRef = {
 
 export type ChatUserInputProps = {
   initialSerializedEditorState: SerializedEditorState | null
+  draftContent?: SerializedEditorState | null
+  latestPromptTokens?: number | null
   onChange: (content: SerializedEditorState) => void
   onSubmit: (content: SerializedEditorState, useVaultSearch?: boolean) => void
   onFocus?: () => void
@@ -56,6 +61,8 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
   (
     {
       initialSerializedEditorState,
+      draftContent,
+      latestPromptTokens = null,
       onChange,
       onSubmit,
       onFocus,
@@ -69,6 +76,17 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
     ref,
   ) => {
     const app = useApp()
+    const { settings } = useSettings()
+
+    const tokenCountState = useComposerTokenCount({
+      app,
+      draftContent:
+        draftContent !== undefined
+          ? draftContent
+          : initialSerializedEditorState,
+      mentionables,
+      thresholdTokens: settings.ragOptions.thresholdTokens,
+    })
 
     const editorRef = useRef<LexicalEditor | null>(null)
     const contentEditableRef = useRef<HTMLDivElement>(null)
@@ -232,6 +250,15 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
             <ModelSelect />
           </div>
           <div className="smtcmp-chat-user-input-controls__buttons">
+            <ComposerTokenCounter
+              draftTokens={tokenCountState.draftTokens}
+              attachedFileTokens={tokenCountState.attachedFileTokens}
+              thresholdTokens={tokenCountState.thresholdTokens}
+              exceedsRagThreshold={tokenCountState.exceedsRagThreshold}
+              isApproximate={tokenCountState.isApproximate}
+              latestPromptTokens={latestPromptTokens}
+              excludedMentionables={tokenCountState.excludedMentionables}
+            />
             {onToggleLiveVoice && (
               <LiveVoiceButton
                 isActive={isLiveVoiceActive}

@@ -2,6 +2,12 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 import { ChatActionButton } from './ChatActionButton'
 import { ComposerBadge } from './ComposerBadge'
+import {
+  ComposerTokenCounter,
+  formatCompactTokenCount,
+  formatTokenCounterLabel,
+  getTokenBreakdownLines,
+} from './ComposerTokenCounter'
 import { ImageUploadButton } from './ImageUploadButton'
 import { LiveVoiceButton } from './LiveVoiceButton'
 import { SubmitButton } from './SubmitButton'
@@ -114,5 +120,90 @@ describe('Composer accessible primitives', () => {
     expect(buttonOpenings).toHaveLength(3)
     expect(buttonClosings).toHaveLength(3)
     expect(html).not.toMatch(/<button\b[^>]*>(?:(?!<\/button>).)*<button\b/)
+  })
+
+  it('hides ComposerTokenCounter when draft is empty and no prior assistant usage exists', () => {
+    const html = renderToStaticMarkup(
+      <ComposerTokenCounter
+        draftTokens={0}
+        attachedFileTokens={0}
+        thresholdTokens={8192}
+        exceedsRagThreshold={false}
+        isApproximate={false}
+        latestPromptTokens={null}
+      />,
+    )
+
+    expect(html).toBe('')
+  })
+
+  it('renders plain-text muted readout for active draft tokens without badges or icons', () => {
+    const html = renderToStaticMarkup(
+      <ComposerTokenCounter
+        draftTokens={200}
+        attachedFileTokens={1000}
+        thresholdTokens={8192}
+        exceedsRagThreshold={false}
+        isApproximate={false}
+        latestPromptTokens={3450}
+      />,
+    )
+
+    expect(html).toContain('class="smtcmp-chat-user-input-token-counter"')
+    expect(html).toContain('~1.2k tok')
+    expect(html).not.toContain('<svg')
+    expect(html).not.toContain('<button')
+  })
+
+  it('shows latest prompt tokens when draft is empty after an assistant response', () => {
+    const html = renderToStaticMarkup(
+      <ComposerTokenCounter
+        draftTokens={0}
+        attachedFileTokens={0}
+        thresholdTokens={8192}
+        exceedsRagThreshold={false}
+        isApproximate={false}
+        latestPromptTokens={2450}
+      />,
+    )
+
+    expect(html).toContain('2.5k tok')
+    expect(
+      formatTokenCounterLabel({
+        draftTokens: 0,
+        attachedFileTokens: 0,
+        latestPromptTokens: null,
+        excludedMentionables: ['vault'],
+      }),
+    ).toBe('~0 tok')
+  })
+
+  it('formats compact token counts and tooltip breakdown lines accurately', () => {
+    expect(formatCompactTokenCount(0)).toBe('0')
+    expect(formatCompactTokenCount(420)).toBe('420')
+    expect(formatCompactTokenCount(1000)).toBe('1k')
+    expect(formatCompactTokenCount(1200)).toBe('1.2k')
+    expect(formatCompactTokenCount(125_000)).toBe('125k')
+    expect(formatCompactTokenCount(1_200_000)).toBe('1.2M')
+
+    const breakdown = getTokenBreakdownLines({
+      draftTokens: 150,
+      attachedFileTokens: 9200,
+      thresholdTokens: 8192,
+      exceedsRagThreshold: true,
+      isApproximate: true,
+      latestPromptTokens: 4321,
+      excludedMentionables: ['vault', 'url', 'image'],
+    })
+
+    expect(breakdown.rows).toEqual([
+      { label: 'Draft', value: '~150 tok' },
+      { label: 'Attached context', value: '~9,200 / 8,192 tok (RAG)' },
+      { label: 'Last prompt', value: '4,321 tok' },
+    ])
+    expect(breakdown.notes).toEqual([
+      'Estimated for large input (>100k chars)',
+      'Excludes @vault, URLs, images from local count',
+    ])
   })
 })
