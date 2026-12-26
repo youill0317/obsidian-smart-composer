@@ -3,38 +3,31 @@ import {
   $createParagraphNode,
   $createTextNode,
   $getRoot,
-  $nodesOfType,
   LexicalEditor,
   SerializedEditorState,
 } from 'lexical'
 import {
+  Dispatch,
   DragEvent,
+  SetStateAction,
   forwardRef,
-  useCallback,
-  useEffect,
   useImperativeHandle,
   useRef,
   useState,
 } from 'react'
 
 import { useApp } from '../../../contexts/app-context'
-import {
-  Mentionable,
-  MentionableImage,
-  SerializedMentionable,
-} from '../../../types/mentionable'
+import { Mentionable } from '../../../types/mentionable'
 import {
   hasDraggableVaultItems,
   isPotentialVaultDrag,
   resolveVaultDropMentionables,
 } from '../../../utils/chat/drag-drop'
 import {
-  deserializeMentionable,
   getMentionableKey,
   serializeMentionable,
 } from '../../../utils/chat/mentionable'
 import { filesToMentionableImages } from '../../../utils/llm/image'
-import { openMarkdownFile } from '../../../utils/obsidian'
 
 import { ImageUploadButton } from './ImageUploadButton'
 import LexicalContentEditable from './LexicalContentEditable'
@@ -42,10 +35,9 @@ import { LiveVoiceButton } from './LiveVoiceButton'
 import MentionableBadge from './MentionableBadge'
 import { MentionableContentPreview } from './MentionableContentPreview'
 import { ModelSelect } from './ModelSelect'
-import { MentionNode } from './plugins/mention/MentionNode'
-import { NodeMutations } from './plugins/on-mutation/OnMutationPlugin'
 import { SubmitButton } from './SubmitButton'
 import ToolBadge from './ToolBadge'
+import { useMentionableHandlers } from './useMentionableHandlers'
 import { VaultChatButton } from './VaultChatButton'
 
 export type ChatUserInputRef = {
@@ -60,7 +52,7 @@ export type ChatUserInputProps = {
   onSubmit: (content: SerializedEditorState, useVaultSearch?: boolean) => void
   onFocus?: () => void
   mentionables: Mentionable[]
-  setMentionables: (mentionables: Mentionable[]) => void
+  setMentionables: Dispatch<SetStateAction<Mentionable[]>>
   autoFocus?: boolean
   addedBlockKey?: string | null
   onToggleLiveVoice?: () => void
@@ -91,154 +83,44 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
     const dragCounterRef = useRef(0)
 
     const [isDragOver, setIsDragOver] = useState(false)
-    const [displayedMentionableKey, setDisplayedMentionableKey] = useState<
-      string | null
-    >(addedBlockKey ?? null)
-
-    useEffect(() => {
-      if (addedBlockKey) {
-        setDisplayedMentionableKey(addedBlockKey)
-      }
-    }, [addedBlockKey])
-
-    useImperativeHandle(ref, () => ({
-      focus: () => {
-        contentEditableRef.current?.focus()
-      },
+    const {
+      displayedMentionableKey,
+      handleMentionNodeMutation,
+      addMentionables,
+      handleCreateImageMentionables,
       removeMentionables,
-      setPlainText: (text: string) => {
-        editorRef.current?.update(() => {
-          const root = $getRoot()
-          root.clear()
-          for (const line of text.split('\n')) {
-            const paragraph = $createParagraphNode()
-            paragraph.append($createTextNode(line))
-            root.append(paragraph)
-          }
-          root.selectEnd()
-        })
-      },
-    }))
+      handleMentionableDelete,
+      handleMentionableClick,
+    } = useMentionableHandlers({
+      app,
+      editorRef,
+      mentionables,
+      setMentionables,
+      addedBlockKey,
+    })
 
-    const handleMentionNodeMutation = (
-      mutations: NodeMutations<MentionNode>,
-    ) => {
-      const destroyedMentionableKeys: string[] = []
-      const addedMentionables: SerializedMentionable[] = []
-      mutations.forEach((mutation) => {
-        const mentionable = mutation.node.getMentionable()
-        const mentionableKey = getMentionableKey(mentionable)
-
-        if (mutation.mutation === 'destroyed') {
-          const nodeWithSameMentionable = editorRef.current?.read(() =>
-            $nodesOfType(MentionNode).find(
-              (node) =>
-                getMentionableKey(node.getMentionable()) === mentionableKey,
-            ),
-          )
-
-          if (!nodeWithSameMentionable) {
-            // remove mentionable only if it's not present in the editor state
-            destroyedMentionableKeys.push(mentionableKey)
-          }
-        } else if (mutation.mutation === 'created') {
-          if (
-            mentionables.some(
-              (m) =>
-                getMentionableKey(serializeMentionable(m)) === mentionableKey,
-            ) ||
-            addedMentionables.some(
-              (m) => getMentionableKey(m) === mentionableKey,
-            )
-          ) {
-            // do nothing if mentionable is already added
-            return
-          }
-
-          addedMentionables.push(mentionable)
-        }
-      })
-
-      setMentionables(
-        mentionables
-          .filter(
-            (m) =>
-              !destroyedMentionableKeys.includes(
-                getMentionableKey(serializeMentionable(m)),
-              ),
-          )
-          .concat(
-            addedMentionables
-              .map((m) => deserializeMentionable(m, app))
-              .filter((v) => !!v),
-          ),
-      )
-      if (addedMentionables.length > 0) {
-        setDisplayedMentionableKey(
-          getMentionableKey(addedMentionables[addedMentionables.length - 1]),
-        )
-      }
-    }
-
-    const addMentionables = useCallback(
-      (incomingMentionables: Mentionable[]) => {
-        const existingKeys = new Set(
-          mentionables.map((mentionable) =>
-            getMentionableKey(serializeMentionable(mentionable)),
-          ),
-        )
-        const newMentionables: Mentionable[] = []
-        for (const incoming of incomingMentionables) {
-          const key = getMentionableKey(serializeMentionable(incoming))
-          if (existingKeys.has(key)) continue
-          existingKeys.add(key)
-          newMentionables.push(incoming)
-        }
-        if (newMentionables.length === 0) return
-        setMentionables([...mentionables, ...newMentionables])
-        setDisplayedMentionableKey(
-          getMentionableKey(
-            serializeMentionable(newMentionables[newMentionables.length - 1]),
-          ),
-        )
-      },
-      [mentionables, setMentionables],
+    useImperativeHandle(
+      ref,
+      () => ({
+        focus: () => {
+          contentEditableRef.current?.focus()
+        },
+        removeMentionables,
+        setPlainText: (text: string) => {
+          editorRef.current?.update(() => {
+            const root = $getRoot()
+            root.clear()
+            for (const line of text.split('\n')) {
+              const paragraph = $createParagraphNode()
+              paragraph.append($createTextNode(line))
+              root.append(paragraph)
+            }
+            root.selectEnd()
+          })
+        },
+      }),
+      [removeMentionables],
     )
-
-    const handleCreateImageMentionables = useCallback(
-      (mentionableImages: MentionableImage[]) => {
-        addMentionables(mentionableImages)
-      },
-      [addMentionables],
-    )
-
-    const removeMentionables = (removed: Mentionable[]) => {
-      const mentionableKeys = removed.map((mentionable) =>
-        getMentionableKey(serializeMentionable(mentionable)),
-      )
-      setMentionables(
-        mentionables.filter(
-          (m) =>
-            !mentionableKeys.includes(
-              getMentionableKey(serializeMentionable(m)),
-            ),
-        ),
-      )
-
-      editorRef.current?.update(() => {
-        $nodesOfType(MentionNode).forEach((node) => {
-          if (
-            mentionableKeys.includes(getMentionableKey(node.getMentionable()))
-          ) {
-            node.remove()
-          }
-        })
-      })
-    }
-
-    const handleMentionableDelete = (mentionable: Mentionable) => {
-      removeMentionables([mentionable])
-    }
 
     const handleUploadImages = async (images: File[]) => {
       const mentionableImages = await filesToMentionableImages(images)
@@ -318,27 +200,7 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
               key={getMentionableKey(serializeMentionable(m))}
               mentionable={m}
               onDelete={() => handleMentionableDelete(m)}
-              onClick={() => {
-                const mentionableKey = getMentionableKey(
-                  serializeMentionable(m),
-                )
-                if (
-                  (m.type === 'current-file' ||
-                    m.type === 'file' ||
-                    m.type === 'block') &&
-                  m.file &&
-                  mentionableKey === displayedMentionableKey
-                ) {
-                  // open file on click again
-                  openMarkdownFile(
-                    app,
-                    m.file.path,
-                    m.type === 'block' ? m.startLine : undefined,
-                  )
-                } else {
-                  setDisplayedMentionableKey(mentionableKey)
-                }
-              }}
+              onClick={() => handleMentionableClick(m)}
               isFocused={
                 getMentionableKey(serializeMentionable(m)) ===
                 displayedMentionableKey

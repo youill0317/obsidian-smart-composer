@@ -1,10 +1,12 @@
-import { App, TFile } from 'obsidian'
+import { App, Platform, TFile, requestUrl } from 'obsidian'
 
 import { plainTextToEditorState } from '../../components/chat-view/chat-input/utils/plain-text-to-editor-state'
 import { smartComposerSettingsSchema } from '../../settings/schema/setting.types'
 import { ChatMessage, ChatUserMessage } from '../../types/chat'
+import * as fetchUtils from '../fetch-utils'
 
 import { PromptGenerator } from './promptGenerator'
+import { YoutubeTranscript } from './youtube-transcript'
 
 it('keeps the current file stable during a response and refreshes it on the next turn', async () => {
   let note = 'original note content'
@@ -54,4 +56,56 @@ it('keeps the current file stable during a response and refreshes it on the next
   const next = JSON.stringify(await request())
   expect(next).toContain(note)
   expect(next).not.toContain('original note content')
+})
+
+describe('PromptGenerator mobile URL handling', () => {
+  const originalIsDesktop = Platform.isDesktop
+  const requestUrlMock = requestUrl as jest.Mock
+
+  afterEach(() => {
+    Platform.isDesktop = originalIsDesktop
+    jest.restoreAllMocks()
+  })
+
+  it('returns a clear desktop-only fallback message for mentioned URLs on mobile without fetching', async () => {
+    Platform.isDesktop = false
+    requestUrlMock.mockClear()
+    const requestPublicUrlSpy = jest.spyOn(fetchUtils, 'requestPublicUrl')
+    const youtubeSpy = jest.spyOn(
+      YoutubeTranscript,
+      'fetchTranscriptAndMetadata',
+    )
+
+    const app = {
+      vault: { cachedRead: async () => '' },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'mobile-url-msg',
+      content: plainTextToEditorState('Summarize these links'),
+      promptContent: null,
+      mentionables: [
+        { type: 'url', url: 'https://example.com/article' },
+        { type: 'url', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessage({
+      message,
+      previousMessages: [],
+    })
+
+    const promptText = JSON.stringify(compiled.promptContent)
+    expect(promptText).toContain('only supported on desktop')
+    expect(requestPublicUrlSpy).not.toHaveBeenCalled()
+    expect(youtubeSpy).not.toHaveBeenCalled()
+    expect(requestUrlMock).not.toHaveBeenCalled()
+  })
 })

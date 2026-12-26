@@ -9,7 +9,6 @@ import { AppProvider } from './contexts/app-context'
 import { ChatViewProvider } from './contexts/chat-view-context'
 import { DarkModeProvider } from './contexts/dark-mode-context'
 import { DatabaseProvider } from './contexts/database-context'
-import { DialogContainerProvider } from './contexts/dialog-container-context'
 import { PluginProvider } from './contexts/plugin-context'
 import { RAGProvider } from './contexts/rag-context'
 import { SettingsProvider } from './contexts/settings-context'
@@ -88,13 +87,7 @@ export class ChatView extends ItemView {
                   <RAGProvider getRAGEngine={() => this.plugin.getRAGEngine()}>
                     <QueryClientProvider client={queryClient}>
                       <React.StrictMode>
-                        <DialogContainerProvider
-                          container={
-                            this.containerEl.children[1] as HTMLElement
-                          }
-                        >
-                          <Chat ref={this.chatRef} {...this.initialChatProps} />
-                        </DialogContainerProvider>
+                        <Chat ref={this.chatRef} {...this.initialChatProps} />
                       </React.StrictMode>
                     </QueryClientProvider>
                   </RAGProvider>

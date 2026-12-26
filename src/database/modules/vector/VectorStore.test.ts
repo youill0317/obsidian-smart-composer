@@ -2,7 +2,6 @@ import {
   VectorStorageAdapter,
   VectorStore,
   createScopeMatcher,
-  isInScope,
 } from './VectorStore'
 
 const model = { id: 'provider/model', dimension: 3 }
@@ -56,7 +55,7 @@ it('finds the right note and line after reopening an index', async () => {
 })
 
 describe('scope matching', () => {
-  it('matches the same paths with createScopeMatcher and isInScope', () => {
+  it('matches paths accurately for undefined, empty, file, folder, combined, and prefix-collision scopes', () => {
     const paths = [
       'root.md',
       'notes/a.md',
@@ -64,23 +63,40 @@ describe('scope matching', () => {
       'notes-archive/c.md',
       'work/d.md',
     ]
-    const scopes = [
-      undefined,
-      { files: [], folders: [] },
-      { files: ['root.md', 'notes/a.md'], folders: [] },
-      { files: [], folders: ['notes'] },
-      { files: ['root.md'], folders: ['notes', 'work'] },
+
+    const cases = [
+      {
+        scope: undefined,
+        expected: [true, true, true, true, true],
+      },
+      {
+        scope: { files: [], folders: [] },
+        expected: [true, true, true, true, true],
+      },
+      {
+        scope: { files: ['root.md', 'notes/a.md'], folders: [] },
+        expected: [true, true, false, false, false],
+      },
+      {
+        scope: { files: [], folders: ['notes'] },
+        expected: [false, true, true, false, false],
+      },
+      {
+        scope: { files: ['root.md'], folders: ['notes', 'work'] },
+        expected: [true, true, true, false, true],
+      },
     ]
 
-    for (const scope of scopes) {
+    for (const { scope, expected } of cases) {
       const matcher = createScopeMatcher(scope)
-      for (const path of paths) {
-        expect(matcher(path)).toBe(isInScope(path, scope))
-      }
+      expect(paths.map((path) => matcher(path))).toEqual(expected)
     }
-    expect(
-      isInScope('notes-archive/c.md', { files: [], folders: ['notes'] }),
-    ).toBe(false)
+
+    const notesFolderMatcher = createScopeMatcher({
+      files: [],
+      folders: ['notes'],
+    })
+    expect(notesFolderMatcher('notes-archive/c.md')).toBe(false)
   })
 })
 

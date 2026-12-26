@@ -1,28 +1,24 @@
 import * as Tooltip from '@radix-ui/react-tooltip'
 import clsx from 'clsx'
-import { $nodesOfType, LexicalEditor, SerializedEditorState } from 'lexical'
+import { LexicalEditor, SerializedEditorState } from 'lexical'
 import { Check, CopyIcon, Pencil } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useApp } from '../../contexts/app-context'
 import { ChatUserMessage } from '../../types/chat'
+import { Mentionable } from '../../types/mentionable'
 import {
-  Mentionable,
-  MentionableImage,
-  SerializedMentionable,
-} from '../../types/mentionable'
-import {
-  deserializeMentionable,
   getMentionableKey,
   serializeMentionable,
 } from '../../utils/chat/mentionable'
-import { openMarkdownFile } from '../../utils/obsidian'
 
 import LexicalContentEditable from './chat-input/LexicalContentEditable'
 import MentionableBadge from './chat-input/MentionableBadge'
 import { MentionableContentPreview } from './chat-input/MentionableContentPreview'
-import { MentionNode } from './chat-input/plugins/mention/MentionNode'
-import { NodeMutations } from './chat-input/plugins/on-mutation/OnMutationPlugin'
+import {
+  useMentionableHandlers,
+  useMentionablePreview,
+} from './chat-input/useMentionableHandlers'
 import SimilaritySearchResults from './SimilaritySearchResults'
 import {
   extractUserMessageParagraphs,
@@ -33,9 +29,10 @@ export type UserMessageItemProps = {
   message: ChatUserMessage
   isEditing: boolean
   hasLaterMessages: boolean
-  onEditStart: () => void
+  onEditStart: (messageId: string) => void
   onEditCancel: () => void
   onEditSave: (
+    messageId: string,
     content: SerializedEditorState,
     mentionables: Mentionable[],
   ) => void
@@ -55,9 +52,8 @@ function UserMessageReadOnlyBubble({
   onEditStart: () => void
 }) {
   const app = useApp()
-  const [displayedMentionableKey, setDisplayedMentionableKey] = useState<
-    string | null
-  >(null)
+  const { displayedMentionableKey, handleMentionableClick } =
+    useMentionablePreview({ app })
   const [copied, setCopied] = useState(false)
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -91,27 +87,6 @@ function UserMessageReadOnlyBubble({
     copyTimeoutRef.current = setTimeout(() => {
       setCopied(false)
     }, 1500)
-  }
-
-  const handleMentionableClick = (mentionable: Mentionable) => {
-    const mentionableKey = getMentionableKey(serializeMentionable(mentionable))
-    if (
-      (mentionable.type === 'current-file' ||
-        mentionable.type === 'file' ||
-        mentionable.type === 'block') &&
-      mentionable.file &&
-      mentionableKey === displayedMentionableKey
-    ) {
-      openMarkdownFile(
-        app,
-        mentionable.file.path,
-        mentionable.type === 'block' ? mentionable.startLine : undefined,
-      )
-    } else if (mentionableKey === displayedMentionableKey) {
-      setDisplayedMentionableKey(null)
-    } else {
-      setDisplayedMentionableKey(mentionableKey)
-    }
   }
 
   const actionButtons = (
@@ -244,9 +219,18 @@ function UserMessageInlineEditor({
   const [draftMentionables, setDraftMentionables] = useState<Mentionable[]>(
     message.mentionables,
   )
-  const [displayedMentionableKey, setDisplayedMentionableKey] = useState<
-    string | null
-  >(null)
+  const {
+    displayedMentionableKey,
+    handleMentionNodeMutation,
+    handleCreateImageMentionables,
+    handleMentionableDelete,
+    handleMentionableClick,
+  } = useMentionableHandlers({
+    app,
+    editorRef,
+    mentionables: draftMentionables,
+    setMentionables: setDraftMentionables,
+  })
 
   const visibleMentionables = useMemo(
     () => getVisibleMentionables(draftMentionables),
@@ -256,99 +240,6 @@ function UserMessageInlineEditor({
     () => userMessageToPlainText(draftContent).trim() === '',
     [draftContent],
   )
-
-  const handleMentionNodeMutation = (mutations: NodeMutations<MentionNode>) => {
-    const destroyedMentionableKeys: string[] = []
-    const addedMentionables: SerializedMentionable[] = []
-    mutations.forEach((mutation) => {
-      const mentionable = mutation.node.getMentionable()
-      const mentionableKey = getMentionableKey(mentionable)
-
-      if (mutation.mutation === 'destroyed') {
-        const nodeWithSameMentionable = editorRef.current?.read(() =>
-          $nodesOfType(MentionNode).find(
-            (node) =>
-              getMentionableKey(node.getMentionable()) === mentionableKey,
-          ),
-        )
-        if (!nodeWithSameMentionable) {
-          destroyedMentionableKeys.push(mentionableKey)
-        }
-      } else if (mutation.mutation === 'created') {
-        if (
-          draftMentionables.some(
-            (m) =>
-              getMentionableKey(serializeMentionable(m)) === mentionableKey,
-          ) ||
-          addedMentionables.some((m) => getMentionableKey(m) === mentionableKey)
-        ) {
-          return
-        }
-        addedMentionables.push(mentionable)
-      }
-    })
-
-    setDraftMentionables((prev) =>
-      prev
-        .filter(
-          (m) =>
-            !destroyedMentionableKeys.includes(
-              getMentionableKey(serializeMentionable(m)),
-            ),
-        )
-        .concat(
-          addedMentionables
-            .map((m) => deserializeMentionable(m, app))
-            .filter((v) => !!v),
-        ),
-    )
-    if (addedMentionables.length > 0) {
-      setDisplayedMentionableKey(
-        getMentionableKey(addedMentionables[addedMentionables.length - 1]),
-      )
-    }
-  }
-
-  const handleCreateImageMentionables = useCallback(
-    (mentionableImages: MentionableImage[]) => {
-      setDraftMentionables((prev) => {
-        const newMentionableImages = mentionableImages.filter(
-          (m) =>
-            !prev.some(
-              (mentionable) =>
-                getMentionableKey(serializeMentionable(mentionable)) ===
-                getMentionableKey(serializeMentionable(m)),
-            ),
-        )
-        if (newMentionableImages.length === 0) return prev
-        setDisplayedMentionableKey(
-          getMentionableKey(
-            serializeMentionable(
-              newMentionableImages[newMentionableImages.length - 1],
-            ),
-          ),
-        )
-        return [...prev, ...newMentionableImages]
-      })
-    },
-    [],
-  )
-
-  const handleMentionableDelete = (mentionable: Mentionable) => {
-    const mentionableKey = getMentionableKey(serializeMentionable(mentionable))
-    setDraftMentionables((prev) =>
-      prev.filter(
-        (m) => getMentionableKey(serializeMentionable(m)) !== mentionableKey,
-      ),
-    )
-    editorRef.current?.update(() => {
-      $nodesOfType(MentionNode).forEach((node) => {
-        if (getMentionableKey(node.getMentionable()) === mentionableKey) {
-          node.remove()
-        }
-      })
-    })
-  }
 
   const handleSave = () => {
     const content =
@@ -381,25 +272,7 @@ function UserMessageInlineEditor({
                 mentionable={m}
                 hideCurrentFileToggle
                 onDelete={() => handleMentionableDelete(m)}
-                onClick={() => {
-                  if (
-                    (m.type === 'current-file' ||
-                      m.type === 'file' ||
-                      m.type === 'block') &&
-                    m.file &&
-                    mentionableKey === displayedMentionableKey
-                  ) {
-                    openMarkdownFile(
-                      app,
-                      m.file.path,
-                      m.type === 'block' ? m.startLine : undefined,
-                    )
-                  } else if (mentionableKey === displayedMentionableKey) {
-                    setDisplayedMentionableKey(null)
-                  } else {
-                    setDisplayedMentionableKey(mentionableKey)
-                  }
-                }}
+                onClick={() => handleMentionableClick(m)}
                 isFocused={mentionableKey === displayedMentionableKey}
               />
             )
@@ -460,7 +333,7 @@ function UserMessageInlineEditor({
   )
 }
 
-export default function UserMessageItem({
+const UserMessageItem = memo(function UserMessageItem({
   message,
   isEditing,
   hasLaterMessages,
@@ -468,6 +341,17 @@ export default function UserMessageItem({
   onEditCancel,
   onEditSave,
 }: UserMessageItemProps) {
+  const handleEditStart = useCallback(() => {
+    onEditStart(message.id)
+  }, [onEditStart, message.id])
+
+  const handleEditSave = useCallback(
+    (content: SerializedEditorState, mentionables: Mentionable[]) => {
+      onEditSave(message.id, content, mentionables)
+    },
+    [onEditSave, message.id],
+  )
+
   return (
     <div className="smtcmp-chat-messages-user">
       {isEditing ? (
@@ -476,12 +360,12 @@ export default function UserMessageItem({
           message={message}
           hasLaterMessages={hasLaterMessages}
           onCancel={onEditCancel}
-          onSave={onEditSave}
+          onSave={handleEditSave}
         />
       ) : (
         <UserMessageReadOnlyBubble
           message={message}
-          onEditStart={onEditStart}
+          onEditStart={handleEditStart}
         />
       )}
       {message.similaritySearchResults && (
@@ -491,4 +375,6 @@ export default function UserMessageItem({
       )}
     </div>
   )
-}
+})
+
+export default UserMessageItem

@@ -185,7 +185,6 @@ export class CodexMessageAdapter {
           },
         },
       ],
-      system_fingerprint: getSystemFingerprint(responsePayload),
       usage: mapUsage(responsePayload.usage),
     }
   }
@@ -212,7 +211,6 @@ export class CodexMessageAdapter {
     let responseId = ''
     let created = Math.floor(Date.now() / 1000)
     let resolvedModel = model
-    let systemFingerprint: string | undefined
     let sentRole = false
     const toolCallInfoByIndex = new Map<
       number,
@@ -230,7 +228,6 @@ export class CodexMessageAdapter {
         responseId = chunk.response.id
         created = chunk.response.created_at
         resolvedModel = chunk.response.model
-        systemFingerprint = getSystemFingerprint(chunk.response)
         continue
       }
 
@@ -242,7 +239,6 @@ export class CodexMessageAdapter {
             created,
             model: resolvedModel,
             object: 'chat.completion.chunk',
-            system_fingerprint: systemFingerprint,
             choices: [
               {
                 finish_reason: null,
@@ -275,7 +271,6 @@ export class CodexMessageAdapter {
             created,
             model: resolvedModel,
             object: 'chat.completion.chunk',
-            system_fingerprint: systemFingerprint,
             choices: [
               {
                 finish_reason: null,
@@ -300,7 +295,6 @@ export class CodexMessageAdapter {
           created,
           model: resolvedModel,
           object: 'chat.completion.chunk',
-          system_fingerprint: systemFingerprint,
           choices: [
             {
               finish_reason: null,
@@ -326,7 +320,6 @@ export class CodexMessageAdapter {
           created,
           model: resolvedModel,
           object: 'chat.completion.chunk',
-          system_fingerprint: systemFingerprint,
           choices: [
             {
               finish_reason: null,
@@ -347,7 +340,6 @@ export class CodexMessageAdapter {
           created,
           model: resolvedModel,
           object: 'chat.completion.chunk',
-          system_fingerprint: systemFingerprint,
           choices: [
             {
               finish_reason: null,
@@ -370,7 +362,6 @@ export class CodexMessageAdapter {
           created,
           model: resolvedModel,
           object: 'chat.completion.chunk',
-          system_fingerprint: systemFingerprint,
           choices: [
             {
               finish_reason: null,
@@ -392,7 +383,6 @@ export class CodexMessageAdapter {
           created,
           model: resolvedModel,
           object: 'chat.completion.chunk',
-          system_fingerprint: systemFingerprint,
           choices: [
             {
               finish_reason: null,
@@ -426,7 +416,6 @@ export class CodexMessageAdapter {
             created,
             model: resolvedModel,
             object: 'chat.completion.chunk',
-            system_fingerprint: systemFingerprint,
             choices: [
               {
                 finish_reason: null,
@@ -463,7 +452,6 @@ export class CodexMessageAdapter {
           created,
           model: resolvedModel,
           object: 'chat.completion.chunk',
-          system_fingerprint: systemFingerprint,
           choices: [
             {
               finish_reason: 'stop',
@@ -488,7 +476,6 @@ export class CodexMessageAdapter {
           created,
           model: resolvedModel,
           object: 'chat.completion.chunk',
-          system_fingerprint: systemFingerprint,
           choices: [
             {
               finish_reason: 'length',
@@ -582,11 +569,13 @@ export class CodexMessageAdapter {
         reasoning,
       }),
       // xAI keeps its cache per server and routes by this key. OpenAI does not
-      // need it, and a key would keep conversations from sharing a prefix. The
-      // installed SDK types predate both fields.
-      ...((this.clientCompaction
-        ? { prompt_cache_key: request.prompt_cache_key }
-        : { context_management: [{ type: 'compaction' }] }) as object),
+      // need it, and a key would keep conversations from sharing a prefix.
+      ...(this.clientCompaction && {
+        prompt_cache_key: request.prompt_cache_key,
+      }),
+      // The installed SDK types predate context_management.
+      ...(!this.clientCompaction &&
+        ({ context_management: [{ type: 'compaction' }] } as object)),
     }
     return body
   }
@@ -788,10 +777,6 @@ function extractCompaction(
     }
   }
   return compaction
-}
-
-function getSystemFingerprint(payload: Response): string | undefined {
-  return (payload as { system_fingerprint?: string }).system_fingerprint
 }
 
 function accumulateResponseSnapshot(

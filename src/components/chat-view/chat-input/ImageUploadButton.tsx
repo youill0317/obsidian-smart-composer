@@ -31,7 +31,9 @@ export function ImageUploadButton({
         aria-hidden="true"
       />
       <ChatActionButton
+        className="smtcmp-chat-user-input-compact-action"
         onClick={() => fileInputRef.current?.click()}
+        aria-label="Upload image"
         icon={<ImageIcon size={12} aria-hidden="true" />}
         label="Image"
       />

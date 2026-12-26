@@ -1,0 +1,574 @@
+import { $nodesOfType, LexicalEditor } from 'lexical'
+import { App, TFile, TFolder } from 'obsidian'
+import { StrictMode, act, useRef, useState } from 'react'
+import { Root, createRoot } from 'react-dom/client'
+
+import {
+  Mentionable,
+  MentionableBlock,
+  MentionableCurrentFile,
+  MentionableFile,
+  MentionableImage,
+  SerializedMentionable,
+} from '../../../types/mentionable'
+import {
+  getMentionableKey,
+  serializeMentionable,
+} from '../../../utils/chat/mentionable'
+import { openMarkdownFile } from '../../../utils/obsidian'
+
+import { MentionNode } from './plugins/mention/MentionNode'
+import { NodeMutations } from './plugins/on-mutation/OnMutationPlugin'
+import {
+  useMentionableHandlers,
+  useMentionablePreview,
+} from './useMentionableHandlers'
+
+jest.mock('lexical', () => ({
+  ...jest.requireActual<typeof import('lexical')>('lexical'),
+  $nodesOfType: jest.fn(),
+}))
+
+jest.mock('../../../utils/obsidian', () => ({
+  openMarkdownFile: jest.fn(),
+}))
+
+const mockNodesOfType = $nodesOfType as jest.Mock
+const mockOpenMarkdownFile = openMarkdownFile as jest.Mock
+
+// Minimal DOM shim so React 18 createRoot can run in Jest's node environment.
+class NodeShim {
+  nodeType: number
+  nodeName: string
+  tagName?: string
+  nodeValue: string | null = null
+  childNodes: NodeShim[] = []
+  parentNode: NodeShim | null = null
+  ownerDocument: DocumentShim | null = null
+  style: Record<string, string> = {}
+
+  constructor(nodeType: number, nodeName: string) {
+    this.nodeType = nodeType
+    this.nodeName = nodeName
+  }
+
+  appendChild(child: NodeShim) {
+    if (child.parentNode) child.parentNode.removeChild(child)
+    child.parentNode = this
+    this.childNodes.push(child)
+    return child
+  }
+
+  insertBefore(child: NodeShim, before: NodeShim | null) {
+    if (child.parentNode) child.parentNode.removeChild(child)
+    child.parentNode = this
+    const idx = before ? this.childNodes.indexOf(before) : -1
+    if (idx === -1) this.childNodes.push(child)
+    else this.childNodes.splice(idx, 0, child)
+    return child
+  }
+
+  removeChild(child: NodeShim) {
+    const idx = this.childNodes.indexOf(child)
+    if (idx !== -1) this.childNodes.splice(idx, 1)
+    child.parentNode = null
+    return child
+  }
+
+  addEventListener() {}
+  removeEventListener() {}
+}
+
+class DocumentShim extends NodeShim {
+  body: NodeShim
+  activeElement: NodeShim
+  defaultView: typeof globalThis
+
+  constructor() {
+    super(9, '#document')
+    this.body = new NodeShim(1, 'BODY')
+    this.body.ownerDocument = this
+    this.activeElement = this.body
+    this.defaultView = globalThis
+  }
+
+  createElement(tag: string) {
+    const el = new NodeShim(1, tag.toUpperCase())
+    el.ownerDocument = this
+    el.tagName = tag.toUpperCase()
+    return el
+  }
+
+  createTextNode(text: string) {
+    const t = new NodeShim(3, '#text')
+    t.nodeValue = String(text)
+    t.ownerDocument = this
+    return t
+  }
+
+  createComment(text: string) {
+    const c = new NodeShim(8, '#comment')
+    c.nodeValue = String(text)
+    c.ownerDocument = this
+    return c
+  }
+}
+
+function installDomShim() {
+  const doc = new DocumentShim()
+  const g = globalThis as Record<string, unknown>
+  g.window = globalThis
+  g.document = doc
+  g.HTMLElement = NodeShim
+  g.Element = NodeShim
+  g.Node = NodeShim
+  g.HTMLIFrameElement = class HTMLIFrameElement extends NodeShim {}
+  g.IS_REACT_ACT_ENVIRONMENT = true
+  return doc
+}
+
+type FakeMentionNode = {
+  getMentionable: () => SerializedMentionable
+  remove: jest.Mock
+}
+
+function createFakeMentionNode(
+  mentionable: SerializedMentionable,
+): FakeMentionNode {
+  return {
+    getMentionable: () => mentionable,
+    remove: jest.fn(),
+  }
+}
+
+function createMockEditor(nodes: FakeMentionNode[] = []): LexicalEditor {
+  mockNodesOfType.mockReturnValue(nodes)
+  return {
+    read: (cb: () => unknown) => cb(),
+    update: (cb: () => void) => cb(),
+  } as unknown as LexicalEditor
+}
+
+const mockFileA = { name: 'alpha.md', path: 'notes/alpha.md' } as TFile
+const mockFileB = { name: 'beta.md', path: 'notes/beta.md' } as TFile
+const mockFolder = { name: 'docs', path: 'docs' } as TFolder
+
+function createMockApp(files: Record<string, TFile> = {}): App {
+  return {
+    vault: {
+      getFileByPath: (path: string) => files[path] ?? null,
+      getFolderByPath: (path: string) =>
+        path === mockFolder.path ? mockFolder : null,
+    },
+  } as unknown as App
+}
+
+function createImageMentionable(name: string, data: string): MentionableImage {
+  return {
+    type: 'image',
+    name,
+    mimeType: 'image/png',
+    data,
+  }
+}
+
+describe('useMentionablePreview', () => {
+  let doc: DocumentShim
+  let root: Root
+
+  beforeEach(() => {
+    doc = installDomShim()
+    mockOpenMarkdownFile.mockReset()
+    const container = doc.createElement('div') as unknown as HTMLElement
+    root = createRoot(container)
+  })
+
+  afterEach(() => {
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('syncs displayedMentionableKey with addedBlockKey', () => {
+    const app = createMockApp()
+    let hookResult!: ReturnType<typeof useMentionablePreview>
+
+    function Harness({ addedBlockKey }: { addedBlockKey?: string | null }) {
+      hookResult = useMentionablePreview({ app, addedBlockKey })
+      return null
+    }
+
+    act(() => {
+      root.render(<Harness addedBlockKey="block:initial" />)
+    })
+    expect(hookResult.displayedMentionableKey).toBe('block:initial')
+
+    act(() => {
+      root.render(<Harness addedBlockKey="block:updated" />)
+    })
+    expect(hookResult.displayedMentionableKey).toBe('block:updated')
+  })
+
+  it('focuses on first click and opens markdown file on second click for file, current-file, and block badges', () => {
+    const app = createMockApp()
+    let hookResult!: ReturnType<typeof useMentionablePreview>
+
+    function Harness() {
+      hookResult = useMentionablePreview({ app })
+      return null
+    }
+
+    act(() => {
+      root.render(<Harness />)
+    })
+
+    const fileMentionable: MentionableFile = { type: 'file', file: mockFileA }
+    const currentFileMentionable: MentionableCurrentFile = {
+      type: 'current-file',
+      file: mockFileB,
+    }
+    const blockMentionable: MentionableBlock = {
+      type: 'block',
+      file: mockFileA,
+      content: 'snippet',
+      startLine: 12,
+      endLine: 20,
+    }
+
+    // File badge: first click focuses, second click opens file
+    act(() => {
+      hookResult.handleMentionableClick(fileMentionable)
+    })
+    expect(hookResult.displayedMentionableKey).toBe(
+      getMentionableKey(serializeMentionable(fileMentionable)),
+    )
+    expect(mockOpenMarkdownFile).not.toHaveBeenCalled()
+
+    act(() => {
+      hookResult.handleMentionableClick(fileMentionable)
+    })
+    expect(mockOpenMarkdownFile).toHaveBeenCalledWith(
+      app,
+      'notes/alpha.md',
+      undefined,
+    )
+
+    // Current-file badge: first click focuses, second click opens file
+    act(() => {
+      hookResult.handleMentionableClick(currentFileMentionable)
+    })
+    expect(hookResult.displayedMentionableKey).toBe(
+      getMentionableKey(serializeMentionable(currentFileMentionable)),
+    )
+
+    act(() => {
+      hookResult.handleMentionableClick(currentFileMentionable)
+    })
+    expect(mockOpenMarkdownFile).toHaveBeenCalledWith(
+      app,
+      'notes/beta.md',
+      undefined,
+    )
+
+    // Block badge: first click focuses, second click opens file at startLine
+    act(() => {
+      hookResult.handleMentionableClick(blockMentionable)
+    })
+    expect(hookResult.displayedMentionableKey).toBe(
+      getMentionableKey(serializeMentionable(blockMentionable)),
+    )
+
+    act(() => {
+      hookResult.handleMentionableClick(blockMentionable)
+    })
+    expect(mockOpenMarkdownFile).toHaveBeenCalledWith(app, 'notes/alpha.md', 12)
+  })
+
+  it.each<{ name: string; mentionable: Mentionable }>([
+    { name: 'vault', mentionable: { type: 'vault' } },
+    { name: 'folder', mentionable: { type: 'folder', folder: mockFolder } },
+    { name: 'url', mentionable: { type: 'url', url: 'https://example.com' } },
+    {
+      name: 'image',
+      mentionable: createImageMentionable('shot.png', 'base64data'),
+    },
+    {
+      name: 'current-file with null file',
+      mentionable: { type: 'current-file', file: null },
+    },
+  ])(
+    'collapses preview on second click for focused non-file badge ($name)',
+    ({ mentionable }) => {
+      const app = createMockApp()
+      let hookResult!: ReturnType<typeof useMentionablePreview>
+
+      function Harness() {
+        hookResult = useMentionablePreview({ app })
+        return null
+      }
+
+      act(() => {
+        root.render(<Harness />)
+      })
+
+      act(() => {
+        hookResult.handleMentionableClick(mentionable)
+      })
+      expect(hookResult.displayedMentionableKey).toBe(
+        getMentionableKey(serializeMentionable(mentionable)),
+      )
+
+      act(() => {
+        hookResult.handleMentionableClick(mentionable)
+      })
+      expect(hookResult.displayedMentionableKey).toBeNull()
+      expect(mockOpenMarkdownFile).not.toHaveBeenCalled()
+    },
+  )
+})
+
+describe('useMentionableHandlers', () => {
+  let doc: DocumentShim
+  let root: Root
+
+  beforeEach(() => {
+    doc = installDomShim()
+    mockNodesOfType.mockReset()
+    mockOpenMarkdownFile.mockReset()
+    const container = doc.createElement('div') as unknown as HTMLElement
+    root = createRoot(container)
+  })
+
+  afterEach(() => {
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('deduplicates images within the same batch and against existing items without invoking state updates inside updaters', () => {
+    const app = createMockApp()
+    const editor = createMockEditor()
+    const imgA = createImageMentionable('a.png', 'data-a')
+    const imgB = createImageMentionable('b.png', 'data-b')
+
+    let currentMentionables: Mentionable[] = []
+    let hookResult!: ReturnType<typeof useMentionableHandlers>
+    const setMentionablesSpy = jest.fn()
+
+    function Harness() {
+      const editorRef = useRef<LexicalEditor | null>(editor)
+      const [mentionables, setMentionablesState] = useState<Mentionable[]>([])
+      currentMentionables = mentionables
+
+      const trackedSetMentionables: typeof setMentionablesState = (action) => {
+        setMentionablesSpy(action)
+        setMentionablesState(action)
+      }
+
+      hookResult = useMentionableHandlers({
+        app,
+        editorRef,
+        mentionables,
+        setMentionables: trackedSetMentionables,
+      })
+      return null
+    }
+
+    act(() => {
+      root.render(
+        <StrictMode>
+          <Harness />
+        </StrictMode>,
+      )
+    })
+
+    // Paste duplicate images in one batch
+    act(() => {
+      hookResult.handleCreateImageMentionables([imgA, imgA])
+    })
+
+    expect(currentMentionables).toEqual([imgA])
+    expect(hookResult.displayedMentionableKey).toBe(
+      getMentionableKey(serializeMentionable(imgA)),
+    )
+
+    // Verify the functional updater passed to setMentionables is pure (does not call setDisplayedMentionableKey)
+    expect(setMentionablesSpy).toHaveBeenCalledTimes(1)
+    const updater = setMentionablesSpy.mock.calls[0][0] as (
+      prev: Mentionable[],
+    ) => Mentionable[]
+    expect(typeof updater).toBe('function')
+    expect(updater([])).toEqual([imgA])
+    expect(updater([imgA])).toEqual([imgA])
+
+    // Paste a batch containing an already-existing image and duplicates of a new image
+    act(() => {
+      hookResult.handleCreateImageMentionables([imgA, imgB, imgB])
+    })
+
+    expect(currentMentionables).toEqual([imgA, imgB])
+    expect(hookResult.displayedMentionableKey).toBe(
+      getMentionableKey(serializeMentionable(imgB)),
+    )
+
+    // Paste only duplicates of existing images -> no state update
+    setMentionablesSpy.mockClear()
+    act(() => {
+      hookResult.handleCreateImageMentionables([imgA, imgB])
+    })
+    expect(setMentionablesSpy).not.toHaveBeenCalled()
+    expect(currentMentionables).toEqual([imgA, imgB])
+  })
+
+  it('handles sequential addMentionables calls in the same tick without stale closures', () => {
+    const app = createMockApp()
+    const editor = createMockEditor()
+    const imgA = createImageMentionable('a.png', 'data-a')
+    const imgB = createImageMentionable('b.png', 'data-b')
+
+    let currentMentionables: Mentionable[] = []
+    let hookResult!: ReturnType<typeof useMentionableHandlers>
+
+    function Harness() {
+      const editorRef = useRef<LexicalEditor | null>(editor)
+      const [mentionables, setMentionables] = useState<Mentionable[]>([])
+      currentMentionables = mentionables
+      hookResult = useMentionableHandlers({
+        app,
+        editorRef,
+        mentionables,
+        setMentionables,
+      })
+      return null
+    }
+
+    act(() => {
+      root.render(<Harness />)
+    })
+
+    act(() => {
+      hookResult.addMentionables([imgA])
+      hookResult.addMentionables([imgB])
+      hookResult.addMentionables([imgA])
+    })
+
+    expect(currentMentionables).toEqual([imgA, imgB])
+  })
+
+  it('syncs mention node created and destroyed mutations with mentionables and preview key', () => {
+    const app = createMockApp({
+      'notes/alpha.md': mockFileA,
+      'notes/beta.md': mockFileB,
+    })
+    const serializedA: SerializedMentionable = {
+      type: 'file',
+      file: 'notes/alpha.md',
+    }
+    const serializedB: SerializedMentionable = {
+      type: 'file',
+      file: 'notes/beta.md',
+    }
+
+    const nodeA = createFakeMentionNode(serializedA)
+    const nodeB = createFakeMentionNode(serializedB)
+    const editor = createMockEditor([nodeA, nodeB])
+
+    let currentMentionables: Mentionable[] = []
+    let hookResult!: ReturnType<typeof useMentionableHandlers>
+
+    function Harness() {
+      const editorRef = useRef<LexicalEditor | null>(editor)
+      const [mentionables, setMentionables] = useState<Mentionable[]>([])
+      currentMentionables = mentionables
+      hookResult = useMentionableHandlers({
+        app,
+        editorRef,
+        mentionables,
+        setMentionables,
+      })
+      return null
+    }
+
+    act(() => {
+      root.render(<Harness />)
+    })
+
+    // Create A twice and B once in a single mutation batch
+    const createMutations = new Map([
+      ['1', { mutation: 'created' as const, node: nodeA }],
+      ['2', { mutation: 'created' as const, node: nodeA }],
+      ['3', { mutation: 'created' as const, node: nodeB }],
+    ]) as unknown as NodeMutations<MentionNode>
+
+    act(() => {
+      hookResult.handleMentionNodeMutation(createMutations)
+    })
+
+    expect(currentMentionables).toEqual([
+      { type: 'file', file: mockFileA },
+      { type: 'file', file: mockFileB },
+    ])
+    expect(hookResult.displayedMentionableKey).toBe(
+      getMentionableKey(serializedB),
+    )
+
+    // Destroy A while another nodeA still exists in editor -> should NOT remove A
+    mockNodesOfType.mockReturnValue([nodeA, nodeB])
+    const destroyStillPresent = new Map([
+      ['1', { mutation: 'destroyed' as const, node: nodeA }],
+    ]) as unknown as NodeMutations<MentionNode>
+
+    act(() => {
+      hookResult.handleMentionNodeMutation(destroyStillPresent)
+    })
+    expect(currentMentionables).toHaveLength(2)
+
+    // Destroy A when no nodeA remains in editor -> should remove A
+    mockNodesOfType.mockReturnValue([nodeB])
+    act(() => {
+      hookResult.handleMentionNodeMutation(destroyStillPresent)
+    })
+    expect(currentMentionables).toEqual([{ type: 'file', file: mockFileB }])
+  })
+
+  it('removes mentionables from state and removes matching MentionNodes from Lexical editor', () => {
+    const app = createMockApp()
+    const fileA: MentionableFile = { type: 'file', file: mockFileA }
+    const fileB: MentionableFile = { type: 'file', file: mockFileB }
+
+    const nodeA = createFakeMentionNode(serializeMentionable(fileA))
+    const nodeB = createFakeMentionNode(serializeMentionable(fileB))
+    const editor = createMockEditor([nodeA, nodeB])
+
+    let currentMentionables: Mentionable[] = []
+    let hookResult!: ReturnType<typeof useMentionableHandlers>
+
+    function Harness() {
+      const editorRef = useRef<LexicalEditor | null>(editor)
+      const [mentionables, setMentionables] = useState<Mentionable[]>([
+        fileA,
+        fileB,
+      ])
+      currentMentionables = mentionables
+      hookResult = useMentionableHandlers({
+        app,
+        editorRef,
+        mentionables,
+        setMentionables,
+      })
+      return null
+    }
+
+    act(() => {
+      root.render(<Harness />)
+    })
+
+    act(() => {
+      hookResult.handleMentionableDelete(fileA)
+    })
+
+    expect(currentMentionables).toEqual([fileB])
+    expect(nodeA.remove).toHaveBeenCalledTimes(1)
+    expect(nodeB.remove).not.toHaveBeenCalled()
+  })
+})
