@@ -18,7 +18,7 @@ import { InstallerUpdateRequiredModal } from './components/modals/InstallerUpdat
 import { APPLY_VIEW_TYPE, CHAT_VIEW_TYPE } from './constants'
 import { CliManager } from './core/cli/cliManager'
 import { McpManager } from './core/mcp/mcpManager'
-import { OcrConverter, isPdf } from './core/ocr/ocrConverter'
+import { OcrConverter, convertPdfBatch, isPdf } from './core/ocr/ocrConverter'
 import { RAGEngine } from './core/rag/ragEngine'
 import { RAGErrorSummary, classifyRAGError } from './core/rag/ragErrors'
 import { ToolManager } from './core/tools/toolManager'
@@ -478,31 +478,13 @@ export default class SmartComposerPlugin extends Plugin {
     })
   }
 
-  // Converts sequentially; opens the result when a single PDF was converted.
+  // Converts up to 3 PDFs concurrently; opens the result when a single PDF was converted.
   private async convertPdfsWithOcr(pdfs: TFile[]) {
-    let converted = 0
-    let lastResult: TFile | null = null
-    for (const pdf of pdfs) {
-      try {
-        const md = await this.ocrConverter.convertFile(pdf)
-        if (md) {
-          converted++
-          lastResult = md
-        }
-      } catch (error) {
-        // The converter already showed a Notice.
-        console.error(`OCR conversion failed for ${pdf.path}`, error)
-      }
-    }
-    if (pdfs.length > 1) {
-      new Notice(`OCR finished: ${converted} of ${pdfs.length} PDFs converted.`)
-    } else if (lastResult) {
-      try {
-        await this.app.workspace.getLeaf('tab').openFile(lastResult)
-      } catch (error) {
-        console.error(`Failed to open ${lastResult.path}`, error)
-      }
-    }
+    await convertPdfBatch(
+      pdfs,
+      (pdf) => this.ocrConverter.convertFile(pdf),
+      (file) => this.app.workspace.getLeaf('tab').openFile(file),
+    )
   }
 
   async getDbManager(): Promise<DatabaseManager | null> {

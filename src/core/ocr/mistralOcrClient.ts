@@ -103,9 +103,16 @@ export class MistralOcrClient {
       }
       throw error
     }
-    if (!(await this.deleteFile(fileId))) {
-      new Notice(leftoverUploadMessage(fileId))
-    }
+    void this.deleteFile(fileId)
+      .then((deleted) => {
+        if (!deleted) {
+          new Notice(leftoverUploadMessage(fileId))
+        }
+      })
+      .catch((error) => {
+        console.warn('Failed to delete uploaded file from Mistral', error)
+        new Notice(leftoverUploadMessage(fileId))
+      })
     return result
   }
 

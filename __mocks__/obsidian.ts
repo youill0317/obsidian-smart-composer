@@ -22,3 +22,10 @@ export const normalizePath = jest.fn((path: string) => path)
 export const htmlToMarkdown = jest.fn((html: string) => html)
 export const apiVersion = '1.11.4'
 export const requestUrl = jest.fn()
+export const arrayBufferToBase64 = jest.fn((buffer: ArrayBuffer) =>
+  Buffer.from(buffer).toString('base64'),
+)
+export const base64ToArrayBuffer = jest.fn((base64: string) => {
+  const buf = Buffer.from(base64, 'base64')
+  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
+})

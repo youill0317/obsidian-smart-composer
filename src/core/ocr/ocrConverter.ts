@@ -11,6 +11,7 @@ import { confirmAsync } from '../../components/modals/ConfirmModal'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
 
 import { MistralOcrClient, OcrProgressStage } from './mistralOcrClient'
+import { createSerialRunner, runWithConcurrency } from './ocrConcurrency'
 import {
   OcrOutputPaths,
   getOcrOutputPaths,
@@ -19,8 +20,46 @@ import {
 } from './ocrPaths'
 import { combineOcrPages } from './ocrResult'
 
+export const OCR_IMAGE_WRITE_CONCURRENCY = 8
+export const OCR_BATCH_CONCURRENCY = 3
+
 export function isPdf(file: TAbstractFile | null | undefined): file is TFile {
   return file instanceof TFile && file.extension.toLowerCase() === 'pdf'
+}
+
+export async function convertPdfBatch(
+  pdfs: readonly TFile[],
+  convertFile: (pdf: TFile) => Promise<TFile | null>,
+  openFile: (file: TFile) => Promise<void>,
+): Promise<{ converted: number; lastResult: TFile | null }> {
+  const convertedFiles: TFile[] = []
+
+  await runWithConcurrency(pdfs, OCR_BATCH_CONCURRENCY, async (pdf) => {
+    try {
+      const md = await convertFile(pdf)
+      if (md) {
+        convertedFiles.push(md)
+      }
+    } catch (error) {
+      // The converter already showed a Notice.
+      console.error(`OCR conversion failed for ${pdf.path}`, error)
+    }
+  })
+
+  const converted = convertedFiles.length
+  const lastResult = convertedFiles[converted - 1] ?? null
+
+  if (pdfs.length > 1) {
+    new Notice(`OCR finished: ${converted} of ${pdfs.length} PDFs converted.`)
+  } else if (lastResult) {
+    try {
+      await openFile(lastResult)
+    } catch (error) {
+      console.error(`Failed to open ${lastResult.path}`, error)
+    }
+  }
+
+  return { converted, lastResult }
 }
 
 function errorMessage(error: unknown): string {
@@ -34,6 +73,8 @@ function errorMessage(error: unknown): string {
 export class OcrConverter {
   // PDFs currently being converted, so the same PDF never runs twice at once.
   private inFlight = new Map<string, Promise<TFile | null>>()
+  // Serialize overwrite confirmation modals across concurrent batch runs.
+  private readonly serializeConfirm = createSerialRunner()
 
   constructor(
     private readonly app: App,
@@ -82,11 +123,13 @@ export class OcrConverter {
         throw new Error(`${paths.markdownPath} already exists as a folder.`)
       }
       if (target) {
-        const overwrite = await confirmAsync(this.app, {
-          title: 'Overwrite existing file?',
-          message: `${target.path} already exists. Replace it with the OCR result of ${pdf.name}?`,
-          ctaText: 'Overwrite',
-        })
+        const overwrite = await this.serializeConfirm(() =>
+          confirmAsync(this.app, {
+            title: 'Overwrite existing file?',
+            message: `${target.path} already exists. Replace it with the OCR result of ${pdf.name}?`,
+            ctaText: 'Overwrite',
+          }),
+        )
         if (!overwrite) return null
       }
 
@@ -122,17 +165,21 @@ export class OcrConverter {
       )
 
       let failedImages = 0
-      for (const image of result.images) {
-        try {
-          await this.writeBinary(
-            joinVaultPath(paths.assetDir, image.fileName),
-            base64ToArrayBuffer(image.base64),
-          )
-        } catch (error) {
-          failedImages++
-          console.error(`Failed to save OCR image ${image.fileName}`, error)
-        }
-      }
+      await runWithConcurrency(
+        result.images,
+        OCR_IMAGE_WRITE_CONCURRENCY,
+        async (image) => {
+          try {
+            await this.writeBinary(
+              joinVaultPath(paths.assetDir, image.fileName),
+              base64ToArrayBuffer(image.base64),
+            )
+          } catch (error) {
+            failedImages++
+            console.error(`Failed to save OCR image ${image.fileName}`, error)
+          }
+        },
+      )
 
       await this.moveOriginal(pdf, paths.movedPdfPath)
 
