@@ -1,8 +1,7 @@
-import { MarkdownView, Notice, TFile, WorkspaceLeaf } from 'obsidian'
+import { TFile } from 'obsidian'
 import { ReactNode, Ref, act, forwardRef } from 'react'
 import { createRoot } from 'react-dom/client'
 
-import { CHAT_VIEW_TYPE } from '../../constants'
 import { ChatAssistantMessage, ChatMessage } from '../../types/chat'
 import { applyChangesToFile } from '../../utils/chat/apply'
 
@@ -154,9 +153,6 @@ function installDomShim() {
   return doc
 }
 
-const workspaceListeners = new Map<string, ((...args: unknown[]) => void)[]>()
-let activeMarkdownView: MarkdownView | null = null
-let openMarkdownLeaves: WorkspaceLeaf[] = []
 const mockOpenFile = jest.fn().mockResolvedValue(undefined)
 const mockVaultCreate = jest.fn(async (filePath: string, _content: string) => {
   return { path: filePath } as TFile
@@ -164,9 +160,6 @@ const mockVaultCreate = jest.fn(async (filePath: string, _content: string) => {
 
 let streamSetChatMessages:
   | ((updater: (messages: ChatMessage[]) => ChatMessage[]) => void)
-  | null = null
-let capturedInsertHandler:
-  | ((content: string) => boolean | Promise<boolean>)
   | null = null
 let capturedCreateNoteHandler:
   | ((content: string, filename?: string) => boolean | Promise<boolean>)
@@ -186,21 +179,9 @@ jest.mock('../../contexts/app-context', () => {
     },
     workspace: {
       getActiveFile: () => null,
-      getActiveViewOfType: () => activeMarkdownView,
-      getLeavesOfType: () => openMarkdownLeaves,
       getLeaf: () => ({ openFile: mockOpenFile }),
-      on: (event: string, cb: (...args: unknown[]) => void) => {
-        const list = workspaceListeners.get(event) ?? []
-        list.push(cb)
-        workspaceListeners.set(event, list)
-      },
-      off: (event: string, cb: (...args: unknown[]) => void) => {
-        const list = workspaceListeners.get(event) ?? []
-        workspaceListeners.set(
-          event,
-          list.filter((fn) => fn !== cb),
-        )
-      },
+      on: jest.fn(),
+      off: jest.fn(),
     },
   }
   return { useApp: () => app }
@@ -342,13 +323,10 @@ jest.mock('./chat-input/ChatUserInput', () => {
 jest.mock('./AssistantToolMessageGroupActions', () => ({
   __esModule: true,
   default: ({
-    onInsertAtCursor,
     onCreateNote,
   }: {
-    onInsertAtCursor?: (content: string) => boolean | Promise<boolean>
     onCreateNote?: (content: string) => boolean | Promise<boolean>
   }) => {
-    capturedInsertHandler = onInsertAtCursor ?? null
     capturedCreateNoteHandler = onCreateNote ?? null
     return null
   },
@@ -392,38 +370,16 @@ jest.mock('@radix-ui/react-tooltip', () => ({
   Content: ({ children }: { children: ReactNode }) => <>{children}</>,
 }))
 
-describe('Chat leaf tracking for direct insert and create-note', () => {
+describe('Chat create-note action', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    workspaceListeners.clear()
-    activeMarkdownView = null
-    openMarkdownLeaves = []
-    capturedInsertHandler = null
     capturedCreateNoteHandler = null
   })
 
-  it('retains the last active MarkdownView when focus shifts to Chat, clears on Canvas, and never invokes Apply model', async () => {
+  it('creates a new note in exportFolder from an assistant response without invoking Apply model', async () => {
     const doc = installDomShim()
     const container = doc.createElement('div')
     const root = createRoot(container as unknown as Element)
-
-    const replaceSelection = jest.fn()
-    const mdView = Object.create(MarkdownView.prototype) as MarkdownView
-    Object.assign(mdView, {
-      editor: { replaceSelection },
-      getMode: () => 'source',
-      getViewType: () => 'markdown',
-    })
-    const mdLeaf = { view: mdView } as unknown as WorkspaceLeaf
-    ;(mdView as unknown as { leaf: WorkspaceLeaf }).leaf = mdLeaf
-    openMarkdownLeaves = [mdLeaf]
-
-    const chatLeaf = {
-      view: { getViewType: () => CHAT_VIEW_TYPE },
-    } as unknown as WorkspaceLeaf
-    const canvasLeaf = {
-      view: { getViewType: () => 'canvas' },
-    } as unknown as WorkspaceLeaf
 
     act(() => {
       root.render(<Chat />)
@@ -438,37 +394,6 @@ describe('Chat leaf tracking for direct insert and create-note', () => {
       streamSetChatMessages?.(() => [msg])
     })
 
-    const emitLeafChange = (leaf: WorkspaceLeaf | null) => {
-      for (const listener of workspaceListeners.get('active-leaf-change') ??
-        []) {
-        listener(leaf)
-      }
-    }
-
-    // 1. User focuses MarkdownView, then clicks into Chat sidebar
-    act(() => {
-      activeMarkdownView = mdView
-      emitLeafChange(mdLeaf)
-      activeMarkdownView = null
-      emitLeafChange(chatLeaf)
-    })
-
-    expect(capturedInsertHandler?.('Hello cursor')).toBe(true)
-    expect(replaceSelection).toHaveBeenCalledWith('Hello cursor')
-    expect(applyChangesToFile).not.toHaveBeenCalled()
-
-    // 2. User switches to a Canvas leaf, then clicks back into Chat sidebar
-    act(() => {
-      activeMarkdownView = null
-      emitLeafChange(canvasLeaf)
-      emitLeafChange(chatLeaf)
-    })
-
-    expect(capturedInsertHandler?.('Should not insert')).toBe(false)
-    expect(replaceSelection).toHaveBeenCalledTimes(1)
-    expect(Notice).toHaveBeenCalled()
-
-    // 3. User clicks Create new note
     const created = await capturedCreateNoteHandler?.(
       '# Note Heading\nBody text',
     )

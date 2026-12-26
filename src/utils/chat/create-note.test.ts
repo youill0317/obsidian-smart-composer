@@ -1,46 +1,14 @@
-import { App, MarkdownView, Notice, TFile, WorkspaceLeaf } from 'obsidian'
+import { App, Notice, TFile } from 'obsidian'
 
 import { AssistantToolMessageGroup } from '../../types/chat'
 
 import {
-  NO_ACTIVE_MARKDOWN_VIEW_NOTICE,
-  READING_VIEW_NOTICE,
   createNoteFromContent,
   extractTitleFromMarkdown,
   formatMessageGroupToMarkdown,
-  insertTextAtCursor,
-  resolveTargetMarkdownView,
-} from './insert-and-create-note'
+} from './create-note'
 
-function createMockMarkdownView(options?: {
-  mode?: 'source' | 'preview'
-  replaceSelection?: jest.Mock
-  leaf?: WorkspaceLeaf
-}): MarkdownView {
-  const view = Object.create(MarkdownView.prototype) as MarkdownView
-  const replaceSelection = options?.replaceSelection ?? jest.fn()
-  Object.assign(view, {
-    editor: { replaceSelection },
-    getMode: jest.fn(() => options?.mode ?? 'source'),
-    getViewType: jest.fn(() => 'markdown'),
-    leaf: options?.leaf,
-  })
-  return view
-}
-
-function createMockLeaf(view: unknown): WorkspaceLeaf {
-  const leaf = { view } as unknown as WorkspaceLeaf
-  if (view && typeof view === 'object') {
-    ;(view as { leaf?: WorkspaceLeaf }).leaf = leaf
-  }
-  return leaf
-}
-
-function createMockApp(options?: {
-  activeMarkdownView?: MarkdownView | null
-  markdownLeaves?: WorkspaceLeaf[]
-  existingFiles?: Record<string, string>
-}) {
+function createMockApp(options?: { existingFiles?: Record<string, string> }) {
   const files = new Map<string, string>(
     Object.entries(options?.existingFiles ?? {}),
   )
@@ -72,8 +40,7 @@ function createMockApp(options?: {
       },
     },
     workspace: {
-      getActiveViewOfType: jest.fn(() => options?.activeMarkdownView ?? null),
-      getLeavesOfType: jest.fn(() => options?.markdownLeaves ?? []),
+      getLeavesOfType: jest.fn(() => []),
       getLeaf,
     },
   } as unknown as App
@@ -81,7 +48,7 @@ function createMockApp(options?: {
   return { app, files, createdFolders, openFile, getLeaf }
 }
 
-describe('insert-and-create-note', () => {
+describe('create-note', () => {
   beforeEach(() => {
     jest.clearAllMocks()
   })
@@ -117,67 +84,6 @@ describe('insert-and-create-note', () => {
       expect(result).toContain('> [!quote] [[Notes/Source.md]] (lines 1-2)')
       expect(result).toContain('> Alpha\n> Beta')
       expect(result).toContain('```ts\nexport const value = 42\n```')
-    })
-  })
-
-  describe('resolveTargetMarkdownView and insertTextAtCursor', () => {
-    it('inserts or replaces selection in the last active MarkdownView when chat has focus', () => {
-      const replaceSelection = jest.fn()
-      const view = createMockMarkdownView({ mode: 'source', replaceSelection })
-      const leaf = createMockLeaf(view)
-      const { app } = createMockApp({
-        activeMarkdownView: null,
-        markdownLeaves: [leaf],
-      })
-
-      const ok = insertTextAtCursor(app, 'Inserted markdown', leaf)
-
-      expect(ok).toBe(true)
-      expect(replaceSelection).toHaveBeenCalledWith('Inserted markdown')
-      expect(Notice).not.toHaveBeenCalled()
-    })
-
-    it('fails safely with an actionable Notice when the note is in Reading view', () => {
-      const replaceSelection = jest.fn()
-      const view = createMockMarkdownView({ mode: 'preview', replaceSelection })
-      const leaf = createMockLeaf(view)
-      const { app } = createMockApp({
-        activeMarkdownView: view,
-        markdownLeaves: [leaf],
-      })
-
-      const ok = insertTextAtCursor(app, 'Inserted markdown', leaf)
-
-      expect(ok).toBe(false)
-      expect(replaceSelection).not.toHaveBeenCalled()
-      expect(Notice).toHaveBeenCalledWith(READING_VIEW_NOTICE)
-    })
-
-    it('fails safely with a Notice when no MarkdownView is open or tracked leaf is non-Markdown', () => {
-      const canvasLeaf = createMockLeaf({
-        getViewType: () => 'canvas',
-      })
-      const { app } = createMockApp({
-        activeMarkdownView: null,
-        markdownLeaves: [],
-      })
-
-      const ok = insertTextAtCursor(app, 'Inserted markdown', canvasLeaf)
-
-      expect(ok).toBe(false)
-      expect(Notice).toHaveBeenCalledWith(NO_ACTIVE_MARKDOWN_VIEW_NOTICE)
-    })
-
-    it('fails safely when the previously tracked MarkdownView leaf has been closed', () => {
-      const view = createMockMarkdownView({ mode: 'source' })
-      const closedLeaf = createMockLeaf(view)
-      const { app } = createMockApp({
-        activeMarkdownView: null,
-        markdownLeaves: [],
-      })
-
-      const resolved = resolveTargetMarkdownView(app, closedLeaf)
-      expect(resolved).toEqual({ error: NO_ACTIVE_MARKDOWN_VIEW_NOTICE })
     })
   })
 

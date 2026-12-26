@@ -1,6 +1,6 @@
 import { SerializedEditorState } from 'lexical'
 import { Book, CircleStop, Download, History, Plus } from 'lucide-react'
-import { App, MarkdownView, Notice, WorkspaceLeaf, apiVersion } from 'obsidian'
+import { App, Notice, apiVersion } from 'obsidian'
 import {
   forwardRef,
   useCallback,
@@ -13,7 +13,7 @@ import {
 import { v4 as uuidv4 } from 'uuid'
 
 import { ApplyViewState } from '../../ApplyView'
-import { APPLY_VIEW_TYPE, CHAT_VIEW_TYPE } from '../../constants'
+import { APPLY_VIEW_TYPE } from '../../constants'
 import { useApp } from '../../contexts/app-context'
 import { usePlugin } from '../../contexts/plugin-context'
 import { useRAG } from '../../contexts/rag-context'
@@ -38,10 +38,7 @@ import {
   isAbortError,
   resolveApplyTargetFile,
 } from '../../utils/chat/apply'
-import {
-  createNoteFromContent,
-  insertTextAtCursor,
-} from '../../utils/chat/insert-and-create-note'
+import { createNoteFromContent } from '../../utils/chat/create-note'
 import {
   getMentionableKey,
   serializeMentionable,
@@ -202,7 +199,6 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const latestChatMessagesRef = useRef(chatMessages)
   const latestInputMessageRef = useRef(inputMessage)
   const currentConversationIdRef = useRef(currentConversationId)
-  const lastActiveMarkdownLeafRef = useRef<WorkspaceLeaf | null>(null)
   const chatListRef = useRef(chatList)
   chatListRef.current = chatList
   const exportFolderRef = useRef(settings.chatOptions.exportFolder)
@@ -991,13 +987,6 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     updateConversationAsync()
   }, [currentConversationId, chatMessages, createOrUpdateConversation])
 
-  const handleInsertAtCursor = useCallback(
-    (content: string): boolean => {
-      return insertTextAtCursor(app, content, lastActiveMarkdownLeafRef.current)
-    },
-    [app],
-  )
-
   const handleCreateNote = useCallback(
     async (content: string, filename?: string): Promise<boolean> => {
       const currentConversation = chatListRef.current.find(
@@ -1013,25 +1002,6 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       return Boolean(created)
     },
     [app],
-  )
-
-  const updateLastActiveMarkdownLeaf = useCallback(
-    (leaf?: WorkspaceLeaf | null) => {
-      if (leaf && leaf.view instanceof MarkdownView) {
-        lastActiveMarkdownLeafRef.current = leaf
-        return
-      }
-      const activeMarkdownView =
-        app.workspace.getActiveViewOfType?.(MarkdownView) ?? null
-      if (activeMarkdownView) {
-        lastActiveMarkdownLeafRef.current = activeMarkdownView.leaf
-        return
-      }
-      if (leaf && leaf.view?.getViewType?.() !== CHAT_VIEW_TYPE) {
-        lastActiveMarkdownLeafRef.current = null
-      }
-    },
-    [app.workspace],
   )
 
   // Updates the currentFile of the bottom composer when the active file changes
@@ -1055,24 +1025,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   }, [app.workspace, updateInputMessage])
 
   useEffect(() => {
-    updateLastActiveMarkdownLeaf()
-
-    const handleLeafChange = (leaf: WorkspaceLeaf | null) => {
-      updateLastActiveMarkdownLeaf(leaf)
-      handleActiveFileChange()
-    }
-    const handleFileOpen = () => {
-      updateLastActiveMarkdownLeaf()
-      handleActiveFileChange()
-    }
-
-    app.workspace.on('active-leaf-change', handleLeafChange)
-    app.workspace.on('file-open', handleFileOpen)
+    app.workspace.on('active-leaf-change', handleActiveFileChange)
+    app.workspace.on('file-open', handleActiveFileChange)
     return () => {
-      app.workspace.off('active-leaf-change', handleLeafChange)
-      app.workspace.off('file-open', handleFileOpen)
+      app.workspace.off('active-leaf-change', handleActiveFileChange)
+      app.workspace.off('file-open', handleActiveFileChange)
     }
-  }, [app.workspace, handleActiveFileChange, updateLastActiveMarkdownLeaf])
+  }, [app.workspace, handleActiveFileChange])
 
   useImperativeHandle(ref, () => ({
     openNewChat: (selectedBlock?: MentionableBlockData) =>
@@ -1233,7 +1192,6 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                   }
                   onApply={handleApply}
                   onCancelApply={cancelActiveApply}
-                  onInsertAtCursor={handleInsertAtCursor}
                   onCreateNote={handleCreateNote}
                   onToolCallUpdate={handleToolCallUpdate}
                   onRegenerate={handleRegenerate}

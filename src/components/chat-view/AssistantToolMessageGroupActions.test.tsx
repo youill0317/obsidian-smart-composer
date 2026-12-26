@@ -213,12 +213,11 @@ describe('AssistantToolMessageGroupActions', () => {
     jest.useRealTimers()
   })
 
-  it('formats assistant content without smtcmp_block tags on Insert at cursor and Create new note', async () => {
+  it('formats assistant content without smtcmp_block tags on Create new note and does not render direct insert controls', async () => {
     const doc = installDomShim()
     const container = doc.createElement('div')
     const root = createRoot(container as unknown as HTMLElement)
 
-    const onInsertAtCursor = jest.fn<boolean, [string]>(() => true)
     const onCreateNote = jest
       .fn<Promise<boolean>, [string]>()
       .mockResolvedValue(true)
@@ -238,18 +237,17 @@ describe('AssistantToolMessageGroupActions', () => {
       root.render(
         <AssistantToolMessageGroupActions
           messages={messages}
-          onInsertAtCursor={onInsertAtCursor}
           onCreateNote={onCreateNote}
         />,
       )
     })
 
-    const insertButton = findNodes(
+    const insertButtons = findNodes(
       container,
       (node) =>
         node.tagName === 'BUTTON' &&
         node.getAttribute('aria-label') === 'Insert at cursor',
-    )[0]
+    )
     const createNoteButton = findNodes(
       container,
       (node) =>
@@ -257,34 +255,25 @@ describe('AssistantToolMessageGroupActions', () => {
         node.getAttribute('aria-label') === 'Create new note',
     )[0]
 
-    expect(insertButton).toBeDefined()
+    expect(insertButtons).toHaveLength(0)
     expect(createNoteButton).toBeDefined()
-
-    await act(async () => {
-      invokeReactOnClick(insertButton)
-      await Promise.resolve()
-    })
-
-    expect(onInsertAtCursor).toHaveBeenCalledTimes(1)
-    const insertedText = onInsertAtCursor.mock.calls[0][0]
-    expect(insertedText).not.toContain('<smtcmp_block')
-    expect(insertedText).not.toContain('hidden')
-    expect(insertedText).toContain('# Draft Title')
-    expect(insertedText).toContain('```ts\nconst a = 1\n```')
-    expect(insertButton.getAttribute('aria-label')).toBe('Inserted at cursor')
 
     await act(async () => {
       invokeReactOnClick(createNoteButton)
       await Promise.resolve()
     })
 
-    expect(onCreateNote).toHaveBeenCalledWith(insertedText)
+    expect(onCreateNote).toHaveBeenCalledTimes(1)
+    const createdText = onCreateNote.mock.calls[0][0]
+    expect(createdText).not.toContain('<smtcmp_block')
+    expect(createdText).not.toContain('hidden')
+    expect(createdText).toContain('# Draft Title')
+    expect(createdText).toContain('```ts\nconst a = 1\n```')
     expect(createNoteButton.getAttribute('aria-label')).toBe('Note created')
 
     act(() => {
       jest.runAllTimers()
     })
-    expect(insertButton.getAttribute('aria-label')).toBe('Insert at cursor')
     expect(createNoteButton.getAttribute('aria-label')).toBe('Create new note')
 
     await act(async () => {

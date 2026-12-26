@@ -1,13 +1,4 @@
-import {
-  Check,
-  CopyIcon,
-  Eye,
-  FilePlus,
-  Loader2,
-  Play,
-  TextCursorInput,
-  X,
-} from 'lucide-react'
+import { Check, CopyIcon, Eye, Loader2, Play, X } from 'lucide-react'
 import { PropsWithChildren, useMemo, useState } from 'react'
 
 import { useDarkModeContext } from '../../contexts/dark-mode-context'
@@ -19,8 +10,6 @@ import { MemoizedSyntaxHighlighterWrapper } from './SyntaxHighlighterWrapper'
 export default function MarkdownCodeComponent({
   onApply,
   onCancelApply,
-  onInsertAtCursor,
-  onCreateNote,
   isApplying,
   applyCharsReceived,
   language,
@@ -29,11 +18,6 @@ export default function MarkdownCodeComponent({
 }: PropsWithChildren<{
   onApply: (blockToApply: string, filename?: string) => void
   onCancelApply?: () => void
-  onInsertAtCursor?: (content: string) => boolean | Promise<boolean>
-  onCreateNote?: (
-    content: string,
-    filename?: string,
-  ) => boolean | Promise<boolean>
   isApplying: boolean
   applyCharsReceived?: number
   language?: string
@@ -43,8 +27,6 @@ export default function MarkdownCodeComponent({
 
   const [isPreviewMode, setIsPreviewMode] = useState(true)
   const [copied, setCopied] = useState(false)
-  const [inserted, setInserted] = useState(false)
-  const [created, setCreated] = useState(false)
 
   const wrapLines = useMemo(() => {
     return !language || ['markdown'].includes(language)
@@ -59,73 +41,6 @@ export default function MarkdownCodeComponent({
       console.error('Failed to copy text: ', err)
     }
   }
-
-  const handleInsertAtCursor = async () => {
-    if (!onInsertAtCursor) return
-    const didInsert = await onInsertAtCursor(String(children))
-    if (didInsert) {
-      setInserted(true)
-      setTimeout(() => setInserted(false), 1500)
-    }
-  }
-
-  const handleCreateNote = async () => {
-    if (!onCreateNote) return
-    const didCreate = await onCreateNote(String(children), filename)
-    if (didCreate) {
-      setCreated(true)
-      setTimeout(() => setCreated(false), 1500)
-    }
-  }
-
-  const renderDirectActionControls = () => (
-    <>
-      <button
-        type="button"
-        className="clickable-icon smtcmp-code-block-header-button"
-        onClick={inserted ? undefined : () => void handleInsertAtCursor()}
-        aria-label={inserted ? 'Inserted at cursor' : 'Insert at cursor'}
-      >
-        {inserted ? (
-          <>
-            <Check size={10} aria-hidden="true" />
-            <span className="smtcmp-code-block-header-button-label">
-              Inserted
-            </span>
-          </>
-        ) : (
-          <>
-            <TextCursorInput size={10} aria-hidden="true" />
-            <span className="smtcmp-code-block-header-button-label">
-              Insert
-            </span>
-          </>
-        )}
-      </button>
-      <button
-        type="button"
-        className="clickable-icon smtcmp-code-block-header-button"
-        onClick={created ? undefined : () => void handleCreateNote()}
-        aria-label={created ? 'Note created' : 'Create new note'}
-      >
-        {created ? (
-          <>
-            <Check size={10} aria-hidden="true" />
-            <span className="smtcmp-code-block-header-button-label">
-              Created
-            </span>
-          </>
-        ) : (
-          <>
-            <FilePlus size={10} aria-hidden="true" />
-            <span className="smtcmp-code-block-header-button-label">
-              New Note
-            </span>
-          </>
-        )}
-      </button>
-    </>
-  )
 
   const renderApplyControls = () =>
     isApplying ? (
@@ -212,7 +127,6 @@ export default function MarkdownCodeComponent({
               </>
             )}
           </button>
-          {renderDirectActionControls()}
           {renderApplyControls()}
         </div>
       </div>
@@ -237,25 +151,19 @@ export default function MarkdownCodeComponent({
             onClick={() => {
               handleCopy()
             }}
-            aria-label={copied ? 'Copied' : 'Copy'}
           >
             {copied ? (
               <>
-                <Check size={10} aria-hidden="true" />
-                <span className="smtcmp-code-block-header-button-label">
-                  Copied
-                </span>
+                <Check size={10} />
+                <span>Copied</span>
               </>
             ) : (
               <>
-                <CopyIcon size={10} aria-hidden="true" />
-                <span className="smtcmp-code-block-header-button-label">
-                  Copy
-                </span>
+                <CopyIcon size={10} />
+                <span>Copy</span>
               </>
             )}
           </button>
-          {renderDirectActionControls()}
           {renderApplyControls()}
         </div>
       </div>

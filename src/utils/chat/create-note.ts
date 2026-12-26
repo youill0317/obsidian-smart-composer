@@ -1,11 +1,4 @@
-import {
-  App,
-  MarkdownView,
-  Notice,
-  TFile,
-  WorkspaceLeaf,
-  normalizePath,
-} from 'obsidian'
+import { App, Notice, TFile, normalizePath } from 'obsidian'
 
 import { AssistantToolMessageGroup } from '../../types/chat'
 
@@ -16,12 +9,6 @@ import {
 } from './export-markdown'
 
 const DEFAULT_NOTE_TITLE = 'Untitled note'
-
-export const NO_ACTIVE_MARKDOWN_VIEW_NOTICE =
-  'No active Markdown note found. Open a Markdown note in Editing view to insert at cursor.'
-
-export const READING_VIEW_NOTICE =
-  'The active note is in Reading view. Switch to Editing view to insert at cursor.'
 
 export async function formatMessageGroupToMarkdown(
   messages: AssistantToolMessageGroup,
@@ -39,57 +26,6 @@ export async function formatMessageGroupToMarkdown(
     }),
   )
   return formattedParts.filter(Boolean).join('\n\n')
-}
-
-export function resolveTargetMarkdownView(
-  app: App,
-  lastActiveLeaf: WorkspaceLeaf | null,
-): { view: MarkdownView } | { error: string } {
-  let targetView: MarkdownView | null =
-    app.workspace.getActiveViewOfType?.(MarkdownView) ?? null
-
-  if (
-    !targetView &&
-    lastActiveLeaf &&
-    lastActiveLeaf.view instanceof MarkdownView
-  ) {
-    const markdownLeaves = app.workspace.getLeavesOfType?.('markdown')
-    const isStillOpen =
-      !markdownLeaves || markdownLeaves.includes(lastActiveLeaf)
-    if (isStillOpen) {
-      targetView = lastActiveLeaf.view
-    }
-  }
-
-  if (!targetView) {
-    return { error: NO_ACTIVE_MARKDOWN_VIEW_NOTICE }
-  }
-
-  if (targetView.getMode?.() === 'preview' || !targetView.editor) {
-    return { error: READING_VIEW_NOTICE }
-  }
-
-  return { view: targetView }
-}
-
-export function insertTextAtCursor(
-  app: App,
-  text: string,
-  lastActiveLeaf: WorkspaceLeaf | null,
-): boolean {
-  if (!text.trim()) {
-    new Notice('Nothing to insert')
-    return false
-  }
-
-  const resolved = resolveTargetMarkdownView(app, lastActiveLeaf)
-  if ('error' in resolved) {
-    new Notice(resolved.error)
-    return false
-  }
-
-  resolved.view.editor.replaceSelection(text)
-  return true
 }
 
 export function extractTitleFromMarkdown(content: string): string | null {
