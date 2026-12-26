@@ -9,6 +9,7 @@ import {
   LLMResponseStreaming,
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
+import { mapWithConcurrency } from '../../utils/common/bounded-concurrency'
 
 export type ProviderEmbeddingOptions = {
   dimensions?: number
@@ -112,28 +113,11 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
     texts: string[],
     options?: ProviderEmbeddingOptions,
   ): Promise<number[][]> {
-    if (texts.length === 0) {
-      return []
-    }
-    const results = new Array<number[]>(texts.length)
-    let nextIndex = 0
-    const workerCount = Math.min(
+    return mapWithConcurrency(
+      texts,
       BaseLLMProvider.DEFAULT_EMBEDDING_CONCURRENCY,
-      texts.length,
+      (text) => this.getEmbedding(model, text, options),
     )
-    await Promise.all(
-      Array.from({ length: workerCount }, async () => {
-        while (nextIndex < texts.length) {
-          const currentIndex = nextIndex++
-          results[currentIndex] = await this.getEmbedding(
-            model,
-            texts[currentIndex],
-            options,
-          )
-        }
-      }),
-    )
-    return results
   }
 }
 

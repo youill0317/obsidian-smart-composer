@@ -1,4 +1,4 @@
-import { clampConcurrency, mapWithConcurrency } from './boundedConcurrency'
+import { clampConcurrency, mapWithConcurrency } from './bounded-concurrency'
 
 describe('clampConcurrency', () => {
   it('clamps finite values to [min, max] and truncates floats', () => {
