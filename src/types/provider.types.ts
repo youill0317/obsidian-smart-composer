@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-export const baseLlmProviderSchema = z.object({
+const baseLlmProviderSchema = z.object({
   id: z.string().min(1, 'id is required'),
   baseUrl: z.string().optional(),
   apiKey: z.string().optional(),

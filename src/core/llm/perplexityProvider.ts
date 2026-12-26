@@ -2,71 +2,45 @@ import OpenAI from 'openai'
 
 import { ChatModel } from '../../types/chat-model.types'
 import {
-  LLMOptions,
   LLMRequestNonStreaming,
   LLMRequestStreaming,
 } from '../../types/llm/request'
-import {
-  LLMResponseNonStreaming,
-  LLMResponseStreaming,
-} from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 
-import { BaseLLMProvider, ProviderConnectionTestOptions } from './base'
-import {
-  LLMAPIKeyInvalidException,
-  LLMAPIKeyNotSetException,
-} from './exception'
+import { ProviderConnectionTestOptions } from './base'
+import { LLMAPIKeyInvalidException } from './exception'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
+import { OpenAISdkProvider } from './openaiSdkProvider'
 import { PerplexityMessageAdapter } from './perplexityMessageAdapter'
 
-export class PerplexityProvider extends BaseLLMProvider<
-  Extract<LLMProvider, { type: 'perplexity' }>
+export class PerplexityProvider extends OpenAISdkProvider<
+  Extract<LLMProvider, { type: 'perplexity' }>,
+  NoStainlessOpenAI,
+  PerplexityMessageAdapter
 > {
-  private adapter: PerplexityMessageAdapter
-  private client: NoStainlessOpenAI
+  protected readonly modelLabel = 'a Perplexity model'
 
   constructor(provider: Extract<LLMProvider, { type: 'perplexity' }>) {
-    super(provider)
-    this.adapter = new PerplexityMessageAdapter()
     const baseURL = (
       provider.baseUrl ? provider.baseUrl : 'https://api.perplexity.ai/v1'
     ).replace(/\/+$/, '')
-    this.client = new NoStainlessOpenAI({
-      apiKey: provider.apiKey ?? '',
-      // Upgrade the legacy official root; custom proxy base paths stay intact.
-      baseURL:
-        baseURL === 'https://api.perplexity.ai' ? `${baseURL}/v1` : baseURL,
-      dangerouslyAllowBrowser: true,
-    })
-  }
-
-  async generateResponse(
-    model: ChatModel,
-    request: LLMRequestNonStreaming,
-    options?: LLMOptions,
-  ): Promise<LLMResponseNonStreaming> {
-    const formattedRequest = this.prepareRequest(model, request)
-    return this.adapter.generateResponse(this.client, formattedRequest, options)
-  }
-
-  async streamResponse(
-    model: ChatModel,
-    request: LLMRequestStreaming,
-    options?: LLMOptions,
-  ): Promise<AsyncIterable<LLMResponseStreaming>> {
-    const formattedRequest = this.prepareRequest(model, request)
-    return this.adapter.streamResponse(this.client, formattedRequest, options)
+    super(
+      provider,
+      new NoStainlessOpenAI({
+        apiKey: provider.apiKey ?? '',
+        // Upgrade the legacy official root; custom proxy base paths stay intact.
+        baseURL:
+          baseURL === 'https://api.perplexity.ai' ? `${baseURL}/v1` : baseURL,
+        dangerouslyAllowBrowser: true,
+      }),
+      new PerplexityMessageAdapter(),
+    )
   }
 
   override async testConnection(
     options?: ProviderConnectionTestOptions,
   ): Promise<void> {
-    if (!this.client.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
+    this.assertApiKey()
     await this.runWithConnectionTimeout(
       options,
       async ({ signal, timeoutMs }) => {
@@ -96,21 +70,16 @@ export class PerplexityProvider extends BaseLLMProvider<
     )
   }
 
-  private prepareRequest<
+  protected override prepareRequest<
     T extends LLMRequestNonStreaming | LLMRequestStreaming,
   >(model: ChatModel, request: T): T {
-    if (model.providerType !== 'perplexity') {
-      throw new Error('Model is not a Perplexity model')
-    }
-    if (!this.client.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
+    const perplexityModel = this.assertModelProviderType(model)
+    this.assertApiKey()
 
     return {
       ...request,
-      web_search_options: model.web_search_options as T['web_search_options'],
+      web_search_options:
+        perplexityModel.web_search_options as T['web_search_options'],
     }
   }
 }

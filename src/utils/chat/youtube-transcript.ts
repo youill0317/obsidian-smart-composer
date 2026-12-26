@@ -37,13 +37,13 @@ export function isAllowedYoutubeCaptionUrl(url: string): boolean {
   )
 }
 
-export class YoutubeTranscriptError extends Error {
+class YoutubeTranscriptError extends Error {
   constructor(message: string) {
     super(`[YoutubeTranscript] 🚨 ${message}`)
   }
 }
 
-export class YoutubeTranscriptTooManyRequestError extends YoutubeTranscriptError {
+class YoutubeTranscriptTooManyRequestError extends YoutubeTranscriptError {
   constructor() {
     super(
       'YouTube is receiving too many requests from this IP and now requires solving a captcha to continue',
@@ -51,13 +51,13 @@ export class YoutubeTranscriptTooManyRequestError extends YoutubeTranscriptError
   }
 }
 
-export class YoutubeTranscriptVideoUnavailableError extends YoutubeTranscriptError {
+class YoutubeTranscriptVideoUnavailableError extends YoutubeTranscriptError {
   constructor(videoId: string) {
     super(`The video is no longer available (${videoId})`)
   }
 }
 
-export class YoutubeTranscriptDisabledError extends YoutubeTranscriptError {
+class YoutubeTranscriptDisabledError extends YoutubeTranscriptError {
   constructor(videoId: string) {
     super(`Transcript is disabled on this video (${videoId})`)
   }
@@ -69,27 +69,14 @@ export class YoutubeTranscriptNotAvailableError extends YoutubeTranscriptError {
   }
 }
 
-export class YoutubeTranscriptNotAvailableLanguageError extends YoutubeTranscriptError {
-  constructor(lang: string, availableLangs: string[], videoId: string) {
-    super(
-      `No transcripts are available in ${lang} this video (${videoId}). Available languages: ${availableLangs.join(
-        ', ',
-      )}`,
-    )
-  }
-}
-
-export type TranscriptConfig = {
-  lang?: string
-}
-export type Transcript = {
+type Transcript = {
   text: string
   duration: number
   offset: number
   lang?: string
 }
 
-export type TranscriptAndMetadataResponse = {
+type TranscriptAndMetadataResponse = {
   title: string
   transcript: Transcript[]
 }
@@ -101,17 +88,14 @@ export class YoutubeTranscript {
   /**
    * Fetch transcript from YTB Video
    * @param videoId Video url or video identifier
-   * @param config Get transcript in a specific language ISO
    */
   public static async fetchTranscriptAndMetadata(
     videoId: string,
-    config?: TranscriptConfig,
   ): Promise<TranscriptAndMetadataResponse> {
     const identifier = this.retrieveVideoId(videoId)
     const videoPageResponse = await requestUrl({
       url: `https://www.youtube.com/watch?v=${identifier}`,
       headers: {
-        ...(config?.lang && { 'Accept-Language': config.lang }),
         'User-Agent': USER_AGENT,
       },
     })
@@ -154,27 +138,7 @@ export class YoutubeTranscript {
       throw new YoutubeTranscriptNotAvailableError(videoId)
     }
 
-    if (
-      config?.lang &&
-      !captions.captionTracks.some(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (track: any) => track.languageCode === config?.lang,
-      )
-    ) {
-      throw new YoutubeTranscriptNotAvailableLanguageError(
-        config?.lang,
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-return
-        captions.captionTracks.map((track: any) => track.languageCode),
-        videoId,
-      )
-    }
-
-    const selectedTrack = config?.lang
-      ? captions.captionTracks.find(
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (track: any) => track.languageCode === config?.lang,
-        )
-      : captions.captionTracks[0]
+    const selectedTrack = captions.captionTracks[0]
     const transcriptURL: unknown = selectedTrack?.baseUrl
 
     if (
@@ -187,7 +151,6 @@ export class YoutubeTranscript {
     const transcriptResponse = await requestPublicUrl({
       url: transcriptURL,
       headers: {
-        ...(config?.lang && { 'Accept-Language': config.lang }),
         'User-Agent': USER_AGENT,
       },
     })
@@ -202,7 +165,7 @@ export class YoutubeTranscript {
         text: result[3],
         duration: parseFloat(result[2]),
         offset: parseFloat(result[1]),
-        lang: config?.lang ?? captions.captionTracks[0].languageCode,
+        lang: captions.captionTracks[0].languageCode,
       })),
     }
   }
