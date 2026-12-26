@@ -4,7 +4,7 @@ import { App, MarkdownView, Notice, TFile } from 'obsidian'
 import { v4 as uuidv4 } from 'uuid'
 
 import { ErrorModal } from '../../components/modals/ErrorModal'
-import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralizeExecutableCodeBlocks'
+import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralize-executable-blocks'
 import {
   insertTextIntoFileContent,
   resolveTextInsertion,

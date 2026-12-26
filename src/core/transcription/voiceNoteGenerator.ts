@@ -2,7 +2,7 @@ import {
   SettingsSetter,
   SmartComposerSettings,
 } from '../../settings/schema/setting.types'
-import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralizeExecutableCodeBlocks'
+import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralize-executable-blocks'
 import { getChatModelClient } from '../llm/manager'
 
 const NOTE_GENERATION_PROMPT = [

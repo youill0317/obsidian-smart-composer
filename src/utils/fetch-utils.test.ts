@@ -4,7 +4,7 @@ import * as http from 'http'
 import * as https from 'https'
 import type { AddressInfo } from 'net'
 
-import { Platform } from 'obsidian'
+import { Platform, requestUrl } from 'obsidian'
 
 import {
   MAX_RESPONSE_BYTES,
@@ -512,5 +512,47 @@ describe('desktop requestPublicUrl SSRF protections', () => {
       expect(res.arrayBuffer.byteLength).toBe(MAX_RESPONSE_BYTES)
       expect(res.text.length).toBe(MAX_RESPONSE_BYTES)
     })
+  })
+})
+
+describe('mobile requestPublicUrl fail-closed protection', () => {
+  const originalIsDesktop = Platform.isDesktop
+  const requestUrlMock = requestUrl as jest.Mock
+
+  beforeEach(() => {
+    Platform.isDesktop = false
+    requestUrlMock.mockClear()
+  })
+
+  afterEach(() => {
+    Platform.isDesktop = originalIsDesktop
+    jest.restoreAllMocks()
+  })
+
+  it('rejects public-looking URLs on mobile without invoking requestUrl', async () => {
+    const lookupSpy = jest.spyOn(dns.promises, 'lookup')
+    const httpRequestSpy = jest.spyOn(http, 'request')
+
+    await expect(
+      requestPublicUrl({ url: 'https://example.com/public-page' }),
+    ).rejects.toThrow(/only supported on desktop/i)
+    await expect(
+      requestPublicUrl({ url: 'http://rebind.example.test/canary' }),
+    ).rejects.toThrow(/only supported on desktop/i)
+
+    expect(requestUrlMock).not.toHaveBeenCalled()
+    expect(lookupSpy).not.toHaveBeenCalled()
+    expect(httpRequestSpy).not.toHaveBeenCalled()
+  })
+
+  it('returns null from fetchUrlTitle on mobile without invoking requestUrl', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await expect(
+      fetchUrlTitle('https://example.com/mobile-title'),
+    ).resolves.toBeNull()
+    expect(requestUrlMock).not.toHaveBeenCalled()
+
+    warnSpy.mockRestore()
   })
 })

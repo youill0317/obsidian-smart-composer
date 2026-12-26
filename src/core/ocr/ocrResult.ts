@@ -1,4 +1,4 @@
-import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralizeExecutableCodeBlocks'
+import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralize-executable-blocks'
 
 import { OCR_ASSET_FOLDER } from './ocrPaths'
 import { MistralOcrPage } from './ocrTypes'

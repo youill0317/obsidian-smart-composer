@@ -2,6 +2,8 @@
 const EXECUTABLE_FENCE_PATTERN =
   /^((?:[ \t]*(?:>|(?:[-*+]|\d+[.)])(?=[ \t])(?:[ \t]+\[[ xX]\](?=[ \t]))?))*[ \t]*(?:`{3,}|~{3,})[ \t]*)(dataviewjs|js-engine)(?![\w-])/gim
 
+const EXECUTABLE_LANGUAGE_PATTERN = /^(dataviewjs|js-engine)(?![\w-])/i
+
 function findClosingBackticks(
   text: string,
   from: number,
@@ -73,10 +75,15 @@ function neutralizeInlineDataviewJs(markdown: string): string {
   return result
 }
 
+export function sanitizeExecutableFenceLanguage(language?: string): string {
+  const trimmed = language?.trim() ?? ''
+  return trimmed.replace(EXECUTABLE_LANGUAGE_PATTERN, 'js')
+}
+
 /**
  * Turns code blocks and inline expressions that plugins would execute
  * (DataviewJS, JS Engine) into non-executable Markdown, so untrusted text
- * never runs as code when inserted into a note.
+ * never runs as code.
  */
 export function neutralizeExecutableCodeBlocks(markdown: string): string {
   return neutralizeInlineDataviewJs(
