@@ -652,6 +652,10 @@ export class VectorManager {
         const indexedMtime = index.getMtime(file.path)
         if (indexedMtime === undefined) {
           // File is not indexed, so we need to index it
+          if (file.stat?.size === 0) {
+            // Skip empty files without reading from disk
+            return null
+          }
           const fileContent = await this.app.vault.cachedRead(file)
           if (fileContent.length === 0) {
             // Ignore empty files
