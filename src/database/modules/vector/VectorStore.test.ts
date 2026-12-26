@@ -328,4 +328,290 @@ describe('ModelVectorIndex.flush', () => {
     const reloaded = await new VectorStore(adapter).getIndex(model)
     expect(reloaded.chunkCount).toBe(20)
   })
+
+  it('writes 64 dirty shards with bounded concurrency in ascending order and checks dir once', async () => {
+    const { adapter, getStats, resetStats } = delayedMemoryAdapter(5)
+    const index = await new VectorStore(adapter).getIndex(model)
+    for (let i = 0; i < 400; i++) {
+      index.setFile(`dir-${i % 16}/doc-${i}.md`, i, [
+        chunk(`content-${i}`, [1, i * 0.001, 0.5]),
+      ])
+    }
+
+    resetStats()
+    const existsSpy = jest.spyOn(adapter, 'exists')
+    const writePaths: string[] = []
+    const origWrite = adapter.writeBinary
+    jest
+      .spyOn(adapter, 'writeBinary')
+      .mockImplementation(async (path, data) => {
+        writePaths.push(path)
+        return origWrite(path, data)
+      })
+
+    await index.flush()
+
+    const stats = getStats()
+    expect(writePaths).toHaveLength(64)
+    expect(writePaths).toEqual([...writePaths].sort())
+    expect(existsSpy).toHaveBeenCalledTimes(1)
+    expect(stats.maxConcurrency).toBeGreaterThan(1)
+    expect(stats.maxConcurrency).toBeLessThanOrEqual(8)
+  })
+
+  it('clears and flushes 64 shards with bounded concurrency and skips dir checks', async () => {
+    const { adapter, files, getStats, resetStats } = delayedMemoryAdapter(5)
+    const index = await new VectorStore(adapter).getIndex(model)
+    for (let i = 0; i < 400; i++) {
+      index.setFile(`dir-${i % 16}/doc-${i}.md`, i, [
+        chunk(`content-${i}`, [1, i * 0.001, 0.5]),
+      ])
+    }
+    await index.flush()
+    expect(files.size).toBe(64)
+
+    resetStats()
+    const existsSpy = jest.spyOn(adapter, 'exists')
+    index.clear()
+    await index.flush()
+
+    const stats = getStats()
+    expect(files.size).toBe(0)
+    expect(existsSpy.mock.calls.every(([path]) => path.endsWith('.bin'))).toBe(
+      true,
+    )
+    expect(stats.maxConcurrency).toBeGreaterThan(1)
+    expect(stats.maxConcurrency).toBeLessThanOrEqual(8)
+  })
+
+  it('waits for in-flight shard writes to settle before rejecting and recovers on retry', async () => {
+    const { adapter } = delayedMemoryAdapter(0)
+    const index = await new VectorStore(adapter).getIndex(model)
+    for (let i = 0; i < 120; i++) {
+      index.setFile(`dir-${i % 10}/doc-${i}.md`, i, [
+        chunk(`content-${i}`, [1, 0, 0]),
+      ])
+    }
+
+    const origWrite = adapter.writeBinary
+    let inFlight = 0
+    let callCount = 0
+    const writeSpy = jest
+      .spyOn(adapter, 'writeBinary')
+      .mockImplementation(async (path, data) => {
+        callCount += 1
+        const currentCall = callCount
+        inFlight += 1
+        try {
+          if (currentCall === 2) {
+            await new Promise((resolve) => setTimeout(resolve, 5))
+            throw new Error('disk full')
+          }
+          await new Promise((resolve) => setTimeout(resolve, 25))
+          return await origWrite(path, data)
+        } finally {
+          inFlight -= 1
+        }
+      })
+
+    await expect(index.flush()).rejects.toThrow('disk full')
+    expect(inFlight).toBe(0)
+
+    writeSpy.mockRestore()
+    await index.flush()
+
+    const reloaded = await new VectorStore(adapter).getIndex(model)
+    expect(reloaded.chunkCount).toBe(120)
+  })
+})
+
+function delayedMemoryAdapter(delayMs: number) {
+  const files = new Map<string, ArrayBuffer>()
+  const folders = new Set<string>()
+  let active = 0
+  let maxConcurrency = 0
+  let readBinaryCalls = 0
+
+  async function track<T>(fn: () => T): Promise<T> {
+    active += 1
+    if (active > maxConcurrency) {
+      maxConcurrency = active
+    }
+    try {
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs))
+      }
+      return fn()
+    } finally {
+      active -= 1
+    }
+  }
+
+  const adapter: VectorStorageAdapter = {
+    exists: (path) => track(() => folders.has(path) || files.has(path)),
+    mkdir: (path) =>
+      track(() => {
+        const parts = path.split('/')
+        for (let i = 1; i <= parts.length; i++) {
+          folders.add(parts.slice(0, i).join('/'))
+        }
+      }),
+    list: (dir) =>
+      track(() => {
+        const prefix = `${dir}/`
+        const childFiles: string[] = []
+        const childFolders = new Set<string>()
+        for (const path of files.keys()) {
+          if (!path.startsWith(prefix)) continue
+          const rest = path.slice(prefix.length)
+          const slash = rest.indexOf('/')
+          if (slash === -1) {
+            childFiles.push(path)
+          } else {
+            childFolders.add(`${prefix}${rest.slice(0, slash)}`)
+          }
+        }
+        for (const folder of folders) {
+          if (!folder.startsWith(prefix)) continue
+          const rest = folder.slice(prefix.length)
+          if (rest && !rest.includes('/')) {
+            childFolders.add(folder)
+          }
+        }
+        return { files: childFiles, folders: [...childFolders] }
+      }),
+    writeBinary: (path, data) =>
+      track(() => {
+        files.set(path, data.slice(0))
+      }),
+    readBinary: (path) =>
+      track(() => {
+        readBinaryCalls += 1
+        const data = files.get(path)
+        if (!data) throw new Error(path)
+        return data.slice(0)
+      }),
+    remove: (path) =>
+      track(() => {
+        files.delete(path)
+      }),
+  }
+
+  return {
+    adapter,
+    files,
+    folders,
+    resetStats: () => {
+      active = 0
+      maxConcurrency = 0
+      readBinaryCalls = 0
+    },
+    getStats: () => ({ maxConcurrency, readBinaryCalls }),
+  }
+}
+
+describe('VectorStore.getStats', () => {
+  it('serves exact persisted stats from memory for loaded models with zero readBinary calls', async () => {
+    const { adapter, getStats, resetStats } = delayedMemoryAdapter(0)
+    const store = new VectorStore(adapter)
+    const modelA = { id: 'provider/model-a', dimension: 3 }
+    const modelB = { id: 'provider/model-b', dimension: 3 }
+
+    const indexA = await store.getIndex(modelA)
+    indexA.setFile('notes/1.md', 1, [
+      chunk('a1', [1, 0, 0]),
+      chunk('a2', [0, 1, 0]),
+    ])
+    await indexA.flush()
+
+    const indexB = await store.getIndex(modelB)
+    indexB.setFile('notes/2.md', 2, [chunk('b1', [0, 0, 1])])
+    await indexB.flush()
+
+    // Unflushed mutations must not change persisted stats.
+    indexA.setFile('notes/unflushed.md', 3, [chunk('u1', [1, 0, 0])])
+    indexB.clear()
+
+    const freshStore = new VectorStore(adapter)
+    const expectedFromDisk = await freshStore.getStats()
+
+    resetStats()
+    const loadedStats = await store.getStats()
+    expect(loadedStats).toEqual(expectedFromDisk)
+    expect(getStats().readBinaryCalls).toBe(0)
+
+    // After flushing mutations, loaded stats reflect the new on-disk state.
+    await indexA.flush()
+    await indexB.flush()
+
+    const expectedAfterFlush = await new VectorStore(adapter).getStats()
+    resetStats()
+    const loadedStatsAfterFlush = await store.getStats()
+    expect(loadedStatsAfterFlush).toEqual(expectedAfterFlush)
+    expect(loadedStatsAfterFlush.map((s) => s.model)).toEqual([modelA.id])
+    expect(loadedStatsAfterFlush[0].rowCount).toBe(3)
+    expect(getStats().readBinaryCalls).toBe(0)
+  })
+
+  it('reads unloaded models concurrently within bounds and matches disk stats for mixed and corrupt directories', async () => {
+    const { adapter, files, folders, getStats, resetStats } =
+      delayedMemoryAdapter(4)
+    const writerStore = new VectorStore(adapter)
+    const models = [
+      { id: 'provider/model-z', dimension: 3 },
+      { id: 'provider/model-a', dimension: 3 },
+      { id: 'provider/model-m', dimension: 3 },
+    ]
+
+    for (const m of models) {
+      const idx = await writerStore.getIndex(m)
+      for (let i = 0; i < 80; i++) {
+        idx.setFile(`folder-${i % 8}/note-${i}.md`, i, [
+          chunk(`${m.id}-${i}`, [1, i * 0.01, 0]),
+        ])
+      }
+      await idx.flush()
+    }
+
+    // Add a corrupt shard in model-a and a directory with only a corrupt shard.
+    const modelADir = '.smtcmp_vector_store/provider%2Fmodel-a'
+    files.set(`${modelADir}/63.bin`, new Uint8Array([1, 2, 3, 4]).buffer)
+    const corruptOnlyDir = '.smtcmp_vector_store/provider%2Fcorrupt-only'
+    folders.add(corruptOnlyDir)
+    files.set(`${corruptOnlyDir}/00.bin`, new Uint8Array([9, 9, 9]).buffer)
+
+    // Unloaded store reads all models with bounded concurrency.
+    const unloadedStore = new VectorStore(adapter)
+    resetStats()
+    const unloadedStats = await unloadedStore.getStats()
+    const unloadedCounters = getStats()
+
+    expect(unloadedStats.map((s) => s.model)).toEqual([
+      'provider/model-a',
+      'provider/model-m',
+      'provider/model-z',
+    ])
+    expect(unloadedCounters.maxConcurrency).toBeGreaterThan(1)
+    expect(unloadedCounters.maxConcurrency).toBeLessThanOrEqual(8)
+
+    // Mixed store: load model-a (which has a corrupt shard), leave model-m and model-z unloaded.
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const mixedStore = new VectorStore(adapter)
+      await mixedStore.getIndex(models[1]) // model-a
+
+      resetStats()
+      const mixedStats = await mixedStore.getStats()
+      const mixedCounters = getStats()
+
+      expect(mixedStats).toEqual(unloadedStats)
+      expect(mixedCounters.readBinaryCalls).toBeLessThan(
+        unloadedCounters.readBinaryCalls,
+      )
+      expect(mixedCounters.maxConcurrency).toBeGreaterThan(1)
+      expect(mixedCounters.maxConcurrency).toBeLessThanOrEqual(8)
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
 })

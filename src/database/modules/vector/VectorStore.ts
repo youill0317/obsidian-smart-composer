@@ -16,6 +16,7 @@ const SHARD_MAGIC = 0x53435653
 // discarded and their notes re-indexed.
 const SHARD_VERSION = 1
 const SHARD_COUNT = 64
+const SHARD_IO_CONCURRENCY = 8
 const PREAMBLE_BYTES = 12
 
 export type VectorStorageAdapter = Pick<
@@ -59,6 +60,11 @@ type SearchMatch = {
   file: IndexedFile
   chunk: number
   similarity: number
+}
+
+type PersistedShardStats = {
+  rowCount: number
+  byteLength: number
 }
 
 // Search results need an id that is unique within a session (React key).
@@ -142,6 +148,43 @@ function shardOf(path: string): number {
 
 function shardFileName(shard: number): string {
   return `${String(shard).padStart(2, '0')}.bin`
+}
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) {
+    return
+  }
+  const workerCount = Math.min(Math.max(1, concurrency), items.length)
+  let nextIndex = 0
+  let firstError: unknown
+  let hasError = false
+
+  const runWorker = async () => {
+    while (!hasError) {
+      const index = nextIndex++
+      if (index >= items.length) {
+        return
+      }
+      try {
+        await worker(items[index])
+      } catch (error) {
+        if (!hasError) {
+          hasError = true
+          firstError = error
+        }
+        return
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
+  if (hasError) {
+    throw firstError
+  }
 }
 
 // Model ids such as "voyage/voyage-4" are not valid directory names.
@@ -264,19 +307,10 @@ function parseShard(
   }
 }
 
-function decodeShard(
-  buffer: ArrayBuffer,
-  model: string,
+function decodeParsedShard(
+  parsed: { header: ShardHeader; floats: Float32Array },
   dimension: number,
-): IndexedFile[] | null {
-  const parsed = parseShard(buffer)
-  if (
-    !parsed ||
-    parsed.header.model !== model ||
-    parsed.header.dimension !== dimension
-  ) {
-    return null
-  }
+): IndexedFile[] {
   let offset = 0
   return parsed.header.files.map((file) => {
     const vectors = parsed.floats.subarray(
@@ -306,6 +340,8 @@ export class ModelVectorIndex {
   private dir: string
   private files = new Map<string, IndexedFile>()
   private dirtyShards = new Set<number>()
+  private persistedShardStats = new Map<number, PersistedShardStats>()
+  private hasExternalStatsShards = false
   private flushQueue: Promise<void> = Promise.resolve()
 
   private constructor(
@@ -330,26 +366,47 @@ export class ModelVectorIndex {
     if (!(await adapter.exists(index.dir))) {
       return index
     }
-    const shardFiles = (await adapter.list(index.dir)).files.flatMap(
-      (filePath) => {
-        const match = /(?:^|\/)(\d{2})\.bin$/.exec(filePath)
-        const shard = match ? Number(match[1]) : NaN
-        return shard < SHARD_COUNT ? [{ filePath, shard }] : []
-      },
-    )
+    const shardFiles: { filePath: string; shard: number }[] = []
+    for (const filePath of (await adapter.list(index.dir)).files) {
+      const match = /(?:^|\/)(\d{2})\.bin$/.exec(filePath)
+      const shard = match ? Number(match[1]) : NaN
+      if (shard < SHARD_COUNT) {
+        shardFiles.push({ filePath, shard })
+      } else if (filePath.endsWith('.bin')) {
+        index.hasExternalStatsShards = true
+      }
+    }
     await Promise.all(
       shardFiles.map(async ({ filePath, shard }) => {
-        const files = decodeShard(
-          await adapter.readBinary(filePath),
-          model,
-          dimension,
-        )
-        if (!files) {
+        const buffer = await adapter.readBinary(filePath)
+        const parsed = parseShard(buffer)
+        if (!parsed) {
           // Rewrite or remove it on the next flush; its notes get re-indexed.
           console.warn(`Discarding unreadable embedding shard ${filePath}`)
           index.dirtyShards.add(shard)
           return
         }
+        if (parsed.header.model !== model) {
+          console.warn(`Discarding unreadable embedding shard ${filePath}`)
+          index.dirtyShards.add(shard)
+          index.hasExternalStatsShards = true
+          return
+        }
+        const rowCount = parsed.header.files.reduce(
+          (acc, file) => acc + file.chunks.length,
+          0,
+        )
+        index.persistedShardStats.set(shard, {
+          rowCount,
+          byteLength: buffer.byteLength,
+        })
+        if (parsed.header.dimension !== dimension) {
+          // Rewrite or remove it on the next flush; its notes get re-indexed.
+          console.warn(`Discarding unreadable embedding shard ${filePath}`)
+          index.dirtyShards.add(shard)
+          return
+        }
+        const files = decodeParsedShard(parsed, dimension)
         for (const file of files) {
           index.files.set(file.path, file)
           if (file.shard !== shard) {
@@ -360,6 +417,31 @@ export class ModelVectorIndex {
       }),
     )
     return index
+  }
+
+  get dirPath(): string {
+    return this.dir
+  }
+
+  get canServeStatsFromMemory(): boolean {
+    return !this.hasExternalStatsShards
+  }
+
+  getPersistedStats(): EmbeddingDbStats | null {
+    if (this.persistedShardStats.size === 0) {
+      return null
+    }
+    let rowCount = 0
+    let totalDataBytes = 0
+    for (const shardStats of this.persistedShardStats.values()) {
+      rowCount += shardStats.rowCount
+      totalDataBytes += shardStats.byteLength
+    }
+    return {
+      model: this.model,
+      rowCount,
+      totalDataBytes,
+    }
   }
 
   get chunkCount(): number {
@@ -537,28 +619,35 @@ export class ModelVectorIndex {
       filesByShard[file.shard]?.push(file)
     }
 
-    let dirEnsured = false
+    const hasWrites = shards.some(
+      (shard) => (filesByShard[shard]?.length ?? 0) > 0,
+    )
+
     try {
-      for (const shard of shards) {
+      if (hasWrites && !(await this.adapter.exists(this.dir))) {
+        await this.adapter.mkdir(this.dir)
+      }
+      await runWithConcurrency(shards, SHARD_IO_CONCURRENCY, async (shard) => {
         const filePath = normalizePath(`${this.dir}/${shardFileName(shard)}`)
         const files = filesByShard[shard] ?? []
         if (files.length === 0) {
           if (await this.adapter.exists(filePath)) {
             await this.adapter.remove(filePath)
           }
-          continue
+          this.persistedShardStats.delete(shard)
+          return
         }
-        if (!dirEnsured) {
-          if (!(await this.adapter.exists(this.dir))) {
-            await this.adapter.mkdir(this.dir)
-          }
-          dirEnsured = true
-        }
-        await this.adapter.writeBinary(
-          filePath,
-          encodeShard(this.model, this.dimension, files),
+        const encoded = encodeShard(this.model, this.dimension, files)
+        await this.adapter.writeBinary(filePath, encoded)
+        const rowCount = files.reduce(
+          (acc, file) => acc + file.chunks.length,
+          0,
         )
-      }
+        this.persistedShardStats.set(shard, {
+          rowCount,
+          byteLength: encoded.byteLength,
+        })
+      })
     } catch (error) {
       shards.forEach((shard) => this.dirtyShards.add(shard))
       throw error
@@ -627,27 +716,75 @@ export class VectorStore {
     if (!(await this.adapter.exists(this.rootDir))) {
       return []
     }
-    const statsByModel = new Map<string, EmbeddingDbStats>()
-    for (const dir of (await this.adapter.list(this.rootDir)).folders) {
-      for (const filePath of (await this.adapter.list(dir)).files) {
-        if (!filePath.endsWith('.bin')) continue
-        const buffer = await this.adapter.readBinary(filePath)
-        const parsed = parseShard(buffer)
-        if (!parsed) continue
-        const { model, files } = parsed.header
-        const stats = statsByModel.get(model) ?? {
-          model,
-          rowCount: 0,
-          totalDataBytes: 0,
-        }
-        stats.rowCount += files.reduce(
-          (acc, file) => acc + file.chunks.length,
-          0,
-        )
-        stats.totalDataBytes += buffer.byteLength
-        statsByModel.set(model, stats)
+    const loadedByDir = new Map<string, ModelVectorIndex>()
+    const [loadedEntries, rootListing] = await Promise.all([
+      Promise.all(
+        [...this.indexes.values()].map((promise) =>
+          promise.catch(() => undefined),
+        ),
+      ),
+      this.adapter.list(this.rootDir),
+    ])
+    for (const index of loadedEntries) {
+      if (index) {
+        loadedByDir.set(index.dirPath, index)
       }
     }
+
+    const statsByModel = new Map<string, EmbeddingDbStats>()
+    const addStats = (stats: EmbeddingDbStats) => {
+      const existing = statsByModel.get(stats.model)
+      if (existing) {
+        existing.rowCount += stats.rowCount
+        existing.totalDataBytes += stats.totalDataBytes
+      } else {
+        statsByModel.set(stats.model, { ...stats })
+      }
+    }
+
+    const unloadedDirs: string[] = []
+    for (const dir of rootListing.folders) {
+      const loadedIndex = loadedByDir.get(normalizePath(dir))
+      if (loadedIndex?.canServeStatsFromMemory) {
+        const stats = loadedIndex.getPersistedStats()
+        if (stats) {
+          addStats(stats)
+        }
+      } else {
+        unloadedDirs.push(dir)
+      }
+    }
+
+    const unloadedShardFiles: string[] = []
+    await runWithConcurrency(
+      unloadedDirs,
+      SHARD_IO_CONCURRENCY,
+      async (dir) => {
+        const listing = await this.adapter.list(dir)
+        for (const filePath of listing.files) {
+          if (filePath.endsWith('.bin')) {
+            unloadedShardFiles.push(filePath)
+          }
+        }
+      },
+    )
+
+    await runWithConcurrency(
+      unloadedShardFiles,
+      SHARD_IO_CONCURRENCY,
+      async (filePath) => {
+        const buffer = await this.adapter.readBinary(filePath)
+        const parsed = parseShard(buffer)
+        if (!parsed) return
+        const { model, files } = parsed.header
+        addStats({
+          model,
+          rowCount: files.reduce((acc, file) => acc + file.chunks.length, 0),
+          totalDataBytes: buffer.byteLength,
+        })
+      },
+    )
+
     return [...statsByModel.values()].sort((a, b) =>
       a.model.localeCompare(b.model),
     )
