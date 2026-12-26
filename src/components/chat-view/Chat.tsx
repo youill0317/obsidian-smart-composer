@@ -1485,7 +1485,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
               const groupContent = isDimmed ? (
                 <div
-                  key={`dimmed-${messageOrGroup.at(0)?.id ?? index}`}
+                  key={`dimmed-${messageOrGroup[0]?.id ?? index}`}
                   className="smtcmp-chat-message-dimmed"
                 >
                   {item}
@@ -1496,7 +1496,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
               return compactionDividerLabel ? (
                 <Fragment
-                  key={`group-boundary-${messageOrGroup.at(0)?.id ?? index}`}
+                  key={`group-boundary-${messageOrGroup[0]?.id ?? index}`}
                 >
                   {groupContent}
                   <CompactionDivider label={compactionDividerLabel} />
