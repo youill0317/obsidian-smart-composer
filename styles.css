@@ -181,6 +181,36 @@ button.smtcmp-disclosure-trigger {
   flex-direction: column;
   flex-grow: 1;
   min-height: 0;
+
+  button.smtcmp-scroll-to-bottom-btn {
+    position: absolute;
+    bottom: var(--size-4-2);
+    right: var(--size-4-3);
+    z-index: 1000;
+    width: var(--size-4-8);
+    height: var(--size-4-8);
+    padding: 0;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--background-primary);
+    color: var(--text-muted);
+    border: 1px solid var(--background-modifier-border);
+    box-shadow: var(--shadow-s);
+    cursor: pointer;
+
+    &:hover {
+      color: var(--text-normal);
+      background-color: var(--background-modifier-hover);
+      border-color: var(--background-modifier-border-hover);
+    }
+
+    &:focus-visible {
+      outline: none;
+      box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+    }
+  }
 }
 
 .smtcmp-chat-messages {
@@ -214,6 +244,30 @@ button.smtcmp-disclosure-trigger {
   .smtcmp-chat-message-dimmed {
     opacity: 0.45;
     transition: opacity 0.15s ease-in-out;
+  }
+
+  .smtcmp-compaction-divider {
+    display: flex;
+    align-items: center;
+    gap: var(--size-4-2);
+    margin: var(--size-4-2) 0;
+    color: var(--text-faint);
+    font-size: var(--font-smallest);
+    line-height: 1.2;
+    user-select: none;
+  }
+
+  .smtcmp-compaction-divider-line {
+    flex: 1;
+    height: 1px;
+    background-color: var(--background-modifier-border);
+  }
+
+  .smtcmp-compaction-divider-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 80%;
   }
 }
 
@@ -1585,8 +1639,14 @@ button.smtcmp-chat-input-model-select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--size-4-1);
+  gap: var(--size-4-2);
   width: 100%;
+}
+
+.smtcmp-template-menu-item-description {
+  color: var(--text-faint);
+  font-size: var(--font-smallest);
+  white-space: nowrap;
 }
 
 .smtcmp-assistant-message-actions {
@@ -2168,6 +2228,47 @@ button.smtcmp-chat-input-model-select {
 .smtcmp-obsidian-code-block {
   pre {
     margin: 0;
+  }
+}
+
+.smtcmp-code-block-raw {
+  pre {
+    margin: 0;
+    padding: var(--size-4-2);
+    border-radius: var(--radius-s);
+    background-color: var(--code-background);
+    color: var(--code-normal);
+    font-family: var(--font-monospace);
+    font-size: var(--font-ui-small);
+    overflow-x: auto;
+    white-space: pre;
+  }
+
+  pre code {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+    background-color: transparent;
+    white-space: inherit;
+  }
+
+  &.smtcmp-code-block-raw-wrap {
+    pre,
+    pre code {
+      white-space: pre-wrap;
+      overflow-wrap: break-word;
+    }
+  }
+
+  &.smtcmp-code-block-raw-has-filename pre {
+    border-radius: 0 0 var(--radius-s) var(--radius-s);
+  }
+
+  &.smtcmp-code-block-raw-markdown {
+    pre,
+    pre code {
+      font-family: var(--font-interface);
+    }
   }
 }
 

@@ -1,10 +1,16 @@
-// Code blocks that plugins run as JavaScript when the note is opened.
-const EXECUTABLE_LANGUAGES = new Set(['dataviewjs', 'js-engine'])
-const FENCE_OPEN_PATTERN =
-  /^((?:[ \t]*(?:>|(?:[-*+]|\d+[.)])(?=[ \t])(?:[ \t]+\[[ xX]\](?=[ \t]))?))*[ \t]*)(`{3,}|~{3,})([ \t]*)([^\r\n]*)(\r?\n?)$/
-const COMMONMARK_ESCAPE_OR_ENTITY =
-  /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])|&#([0-9]+);|&#[xX]([0-9a-fA-F]+);|&([a-zA-Z][a-zA-Z0-9]+);/g
-const ASCII_NAMED_ENTITIES: Record<string, string> = {
+// Code blocks that plugins run as JavaScript when the note or message is rendered.
+const CONTAINER_PREFIX_SOURCE =
+  '(?:[ \\t]*(?:>|(?:[-*+]|\\d+[.)])(?=[ \\t])(?:[ \\t]+\\[[ xX]\\](?=[ \\t]))?))*[ \\t]*'
+
+const FENCED_CODE_OPENING_LINE_REGEX = new RegExp(
+  `^(${CONTAINER_PREFIX_SOURCE})(\`{3,}|~{3,})([ \\t]*)([^\\r\\n]*)(\\r?\\n?)$`,
+)
+
+const LINE_START_CONTAINER_PREFIX_REGEX = new RegExp(
+  `^${CONTAINER_PREFIX_SOURCE}$`,
+)
+
+const SHARED_NAMED_HTML_ENTITIES: Record<string, string> = {
   Tab: '\t',
   NewLine: '\n',
   excl: '!',
@@ -19,7 +25,6 @@ const ASCII_NAMED_ENTITIES: Record<string, string> = {
   lpar: '(',
   rpar: ')',
   ast: '*',
-  midast: '*',
   plus: '+',
   comma: ',',
   period: '.',
@@ -34,22 +39,25 @@ const ASCII_NAMED_ENTITIES: Record<string, string> = {
   quest: '?',
   commat: '@',
   lsqb: '[',
-  lbrack: '[',
   bsol: '\\',
   rsqb: ']',
-  rbrack: ']',
   Hat: '^',
   lowbar: '_',
-  UnderBar: '_',
   grave: '`',
-  DiacriticalGrave: '`',
   lcub: '{',
-  lbrace: '{',
   verbar: '|',
-  vert: '|',
-  VerticalLine: '|',
   rcub: '}',
-  rbrace: '}',
+}
+
+type NeutralizerProfile = {
+  executableLanguages: ReadonlySet<string>
+  tokenRegex: RegExp
+  namedEntities: Record<string, string>
+  guardSurrogates: boolean
+  decodeFullInfoString: boolean
+  blankLinePatternSource: string
+  skipFencedCodeOpenings: boolean
+  normalizeCodeSpan: boolean
 }
 
 type OpenFence = {
@@ -58,28 +66,146 @@ type OpenFence = {
   quoteDepth: number
 }
 
-function decodeCommonMarkEscapes(value: string): string {
-  return value.replace(
-    COMMONMARK_ESCAPE_OR_ENTITY,
-    (match, escaped?: string, dec?: string, hex?: string, named?: string) => {
+const MARKDOWN_PROFILE: NeutralizerProfile = {
+  executableLanguages: new Set([
+    'dataviewjs',
+    'js-engine',
+    'meta-bind-js-view',
+  ]),
+  tokenRegex:
+    /\\([^\r\n])|&#([0-9]{1,7});|&#[xX]([0-9a-fA-F]{1,6});|&([a-zA-Z][a-zA-Z0-9]*);/g,
+  namedEntities: {
+    ...SHARED_NAMED_HTML_ENTITIES,
+    nbsp: '\u00a0',
+    tilde: '~',
+  },
+  guardSurrogates: true,
+  decodeFullInfoString: true,
+  blankLinePatternSource: '\\r?\\n(?:[ \\t]*>)*[ \\t]*\\r?\\n',
+  skipFencedCodeOpenings: true,
+  normalizeCodeSpan: false,
+}
+
+const BLOCK_PROFILE: NeutralizerProfile = {
+  executableLanguages: new Set(['dataviewjs', 'js-engine']),
+  tokenRegex:
+    /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])|&#([0-9]+);|&#[xX]([0-9a-fA-F]+);|&([a-zA-Z][a-zA-Z0-9]+);/g,
+  namedEntities: {
+    ...SHARED_NAMED_HTML_ENTITIES,
+    midast: '*',
+    lbrack: '[',
+    rbrack: ']',
+    UnderBar: '_',
+    DiacriticalGrave: '`',
+    lbrace: '{',
+    vert: '|',
+    VerticalLine: '|',
+    rbrace: '}',
+  },
+  guardSurrogates: false,
+  decodeFullInfoString: false,
+  blankLinePatternSource: '\\r?\\n[ \\t]*\\r?\\n',
+  skipFencedCodeOpenings: false,
+  normalizeCodeSpan: true,
+}
+
+function decodeCodePoint(codePoint: number, guardSurrogates: boolean): string {
+  if (
+    !Number.isFinite(codePoint) ||
+    codePoint <= 0 ||
+    codePoint > 0x10ffff ||
+    (guardSurrogates && codePoint >= 0xd800 && codePoint <= 0xdfff)
+  ) {
+    return '\ufffd'
+  }
+  return String.fromCodePoint(codePoint)
+}
+
+function decodeCommonMarkTokens(
+  rawInfo: string,
+  profile: NeutralizerProfile,
+): string {
+  return rawInfo.replace(
+    profile.tokenRegex,
+    (
+      match,
+      escaped?: string,
+      dec?: string,
+      hex?: string,
+      entityName?: string,
+    ) => {
       if (escaped !== undefined) return escaped
       if (dec !== undefined || hex !== undefined) {
         const codePoint =
           dec !== undefined
             ? Number.parseInt(dec, 10)
             : Number.parseInt(hex ?? '', 16)
-        if (codePoint === 0 || codePoint > 0x10ffff) return '\uFFFD'
-        return String.fromCodePoint(codePoint)
+        return decodeCodePoint(codePoint, profile.guardSurrogates)
       }
-      if (named !== undefined && named in ASCII_NAMED_ENTITIES) {
-        return ASCII_NAMED_ENTITIES[named]
+      if (
+        entityName !== undefined &&
+        Object.prototype.hasOwnProperty.call(profile.namedEntities, entityName)
+      ) {
+        return profile.namedEntities[entityName]
       }
       return match
     },
   )
 }
 
-function countLeadingQuoteMarkers(line: string): number {
+/**
+ * Decodes CommonMark backslash escapes and HTML character references in a
+ * fenced code block info string in a single left-to-right pass.
+ */
+export function decodeCommonMarkInfoString(rawInfo: string): string {
+  return decodeCommonMarkTokens(rawInfo, MARKDOWN_PROFILE)
+}
+
+export function isExecutableCodeBlockLanguage(language: string): boolean {
+  return MARKDOWN_PROFILE.executableLanguages.has(language.trim().toLowerCase())
+}
+
+function neutralizeFenceInfoString(
+  rawInfo: string,
+  profile: NeutralizerProfile,
+): string {
+  if (!rawInfo) return rawInfo
+
+  if (profile.decodeFullInfoString) {
+    const decodedInfo = decodeCommonMarkTokens(rawInfo, profile).trim()
+    const firstWord = /^(\S+)/.exec(decodedInfo)?.[1]
+    if (
+      !firstWord ||
+      !profile.executableLanguages.has(firstWord.toLowerCase())
+    ) {
+      return rawInfo
+    }
+
+    const rawTokenMatch = /^(\S+)([\s\S]*)$/.exec(rawInfo)
+    if (rawTokenMatch) {
+      const [, rawFirstToken, rawRest] = rawTokenMatch
+      if (
+        decodeCommonMarkTokens(rawFirstToken, profile).trim().toLowerCase() ===
+        firstWord.toLowerCase()
+      ) {
+        return `js${rawRest}`
+      }
+    }
+    return 'js'
+  }
+
+  const firstWordMatch = /^(\S+)([\s\S]*)$/.exec(rawInfo)
+  if (!firstWordMatch) return rawInfo
+  const [, rawFirstWord, rest] = firstWordMatch
+  const decoded = decodeCommonMarkTokens(rawFirstWord, profile)
+  const language = decoded.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
+  return profile.executableLanguages.has(language) ? `js${rest}` : rawInfo
+}
+
+function scanLeadingQuoteMarkers(line: string): {
+  depth: number
+  index: number
+} {
   let depth = 0
   let i = 0
   while (i < line.length) {
@@ -91,19 +217,11 @@ function countLeadingQuoteMarkers(line: string): number {
       break
     }
   }
-  return depth
+  return { depth, index: i }
 }
 
 function isClosingFenceLine(line: string, fence: OpenFence): boolean {
-  let i = 0
-  while (i < line.length) {
-    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++
-    if (line[i] === '>') {
-      i++
-    } else {
-      break
-    }
-  }
+  const { index: i } = scanLeadingQuoteMarkers(line)
   let count = 0
   while (i + count < line.length && line[i + count] === fence.char) count++
   if (count < fence.length) return false
@@ -114,20 +232,31 @@ function isClosingFenceLine(line: string, fence: OpenFence): boolean {
   return true
 }
 
-function neutralizeFenceInfoString(info: string): string {
-  const firstWordMatch = /^(\S+)([\s\S]*)$/.exec(info)
-  if (!firstWordMatch) return info
-  const [, rawFirstWord, rest] = firstWordMatch
-  const decoded = decodeCommonMarkEscapes(rawFirstWord)
-  const language = decoded.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
-  if (!EXECUTABLE_LANGUAGES.has(language)) return info
-  return `js${rest}`
+function isEscapedByBackslash(text: string, index: number): boolean {
+  let backslashes = 0
+  for (let pos = index - 1; pos >= 0 && text[pos] === '\\'; pos--) {
+    backslashes++
+  }
+  return backslashes % 2 === 1
 }
 
-function isEscapedByBackslash(text: string, pos: number): boolean {
-  let backslashes = 0
-  for (let i = pos - 1; i >= 0 && text[i] === '\\'; i--) backslashes++
-  return backslashes % 2 === 1
+function isFencedCodeOpeningAt(
+  text: string,
+  tickStart: number,
+  tickEnd: number,
+): boolean {
+  if (tickEnd - tickStart < 3) return false
+  const prevNewline = text.lastIndexOf('\n', tickStart - 1)
+  if (
+    !LINE_START_CONTAINER_PREFIX_REGEX.test(
+      text.slice(prevNewline + 1, tickStart),
+    )
+  ) {
+    return false
+  }
+  const nextNewline = text.indexOf('\n', tickEnd)
+  const lineEnd = nextNewline === -1 ? text.length : nextNewline
+  return !text.slice(tickEnd, lineEnd).includes('`')
 }
 
 function normalizeCodeSpanContent(raw: string): string {
@@ -163,8 +292,11 @@ function findClosingBackticks(
   return -1
 }
 
-function neutralizeInlineDataviewJs(markdown: string): string {
-  const blankLinePattern = /\r?\n[ \t]*\r?\n/g
+function neutralizeInlineDataviewJs(
+  markdown: string,
+  profile: NeutralizerProfile,
+): string {
+  const blankLinePattern = new RegExp(profile.blankLinePatternSource, 'g')
   let nextBlankLine = -1
   let result = ''
   let i = 0
@@ -176,12 +308,15 @@ function neutralizeInlineDataviewJs(markdown: string): string {
       break
     }
     result += markdown.slice(i, nextTick)
-    if (isEscapedByBackslash(markdown, nextTick)) {
+    i = nextTick
+
+    // In CommonMark, a backslash-escaped backtick outside a code span is
+    // literal and cannot open a code span.
+    if (isEscapedByBackslash(markdown, i)) {
       result += '`'
-      i = nextTick + 1
+      i++
       continue
     }
-    i = nextTick
 
     let openEnd = i
     while (openEnd < markdown.length && markdown[openEnd] === '`') openEnd++
@@ -207,10 +342,21 @@ function neutralizeInlineDataviewJs(markdown: string): string {
 
     const content = markdown.slice(openEnd, closeStart)
     const closeEnd = closeStart + tickCount
-    const normalized = normalizeCodeSpanContent(content)
-    const neutralized = normalized.trimStart().startsWith('$=')
-      ? content.replace(/^(\s*)\$=/, '$1\\$=')
-      : content
+    let neutralized: string
+    if (
+      profile.skipFencedCodeOpenings &&
+      isFencedCodeOpeningAt(markdown, i, openEnd)
+    ) {
+      neutralized = content
+    } else if (profile.normalizeCodeSpan) {
+      const normalized = normalizeCodeSpanContent(content)
+      neutralized = normalized.trimStart().startsWith('$=')
+        ? content.replace(/^(\s*)\$=/, '$1\\$=')
+        : content
+    } else {
+      neutralized = content.replace(/^(\s*)\$=/, '$1\\$=')
+    }
+
     result +=
       markdown.slice(i, openEnd) +
       neutralized +
@@ -222,8 +368,31 @@ function neutralizeInlineDataviewJs(markdown: string): string {
 }
 
 export function sanitizeExecutableFenceLanguage(language?: string): string {
-  const trimmed = language?.trim() ?? ''
-  return neutralizeFenceInfoString(trimmed)
+  return neutralizeFenceInfoString(language?.trim() ?? '', BLOCK_PROFILE)
+}
+
+/**
+ * Neutralizes executable Obsidian plugin code fences (e.g. dataviewjs,
+ * js-engine, meta-bind-js-view) and inline DataviewJS ($=) code spans so
+ * untrusted Markdown renders safely without executing arbitrary JavaScript.
+ */
+export function neutralizeExecutableMarkdown(markdown: string): string {
+  const neutralizedFences = markdown.replace(/[^\r\n]+/g, (line) => {
+    const match = FENCED_CODE_OPENING_LINE_REGEX.exec(line)
+    if (!match) return line
+    const [, prefix, fence, leadingSpaces, rawInfo] = match
+    // Per CommonMark, backtick fence info strings cannot contain backticks;
+    // such lines are inline code spans rather than fenced code blocks.
+    if (!rawInfo || (fence.startsWith('`') && rawInfo.includes('`'))) {
+      return line
+    }
+    const safeInfo = neutralizeFenceInfoString(rawInfo, MARKDOWN_PROFILE)
+    return safeInfo === rawInfo
+      ? line
+      : `${prefix}${fence}${leadingSpaces}${safeInfo}`
+  })
+
+  return neutralizeInlineDataviewJs(neutralizedFences, MARKDOWN_PROFILE)
 }
 
 /**
@@ -243,7 +412,7 @@ export function neutralizeExecutableCodeBlocks(markdown: string): string {
     const line = markdown.slice(pos, lineEnd)
 
     if (openFence !== null) {
-      if (countLeadingQuoteMarkers(line) < openFence.quoteDepth) {
+      if (scanLeadingQuoteMarkers(line).depth < openFence.quoteDepth) {
         openFence = null
         continue
       }
@@ -255,21 +424,21 @@ export function neutralizeExecutableCodeBlocks(markdown: string): string {
       continue
     }
 
-    const fenceMatch = FENCE_OPEN_PATTERN.exec(line)
+    const fenceMatch = FENCED_CODE_OPENING_LINE_REGEX.exec(line)
     if (fenceMatch) {
       const [, prefix, fence, spacing, info, lineEnding] = fenceMatch
       const fenceChar = fence[0] as '`' | '~'
       if (fenceChar === '~' || !info.includes('`')) {
         if (textBuffer.length > 0) {
-          result += neutralizeInlineDataviewJs(textBuffer)
+          result += neutralizeInlineDataviewJs(textBuffer, BLOCK_PROFILE)
           textBuffer = ''
         }
-        const safeInfo = neutralizeFenceInfoString(info)
+        const safeInfo = neutralizeFenceInfoString(info, BLOCK_PROFILE)
         result += `${prefix}${fence}${spacing}${safeInfo}${lineEnding}`
         openFence = {
           char: fenceChar,
           length: fence.length,
-          quoteDepth: countLeadingQuoteMarkers(prefix),
+          quoteDepth: scanLeadingQuoteMarkers(prefix).depth,
         }
         pos = lineEnd
         continue
@@ -281,7 +450,7 @@ export function neutralizeExecutableCodeBlocks(markdown: string): string {
   }
 
   if (textBuffer.length > 0) {
-    result += neutralizeInlineDataviewJs(textBuffer)
+    result += neutralizeInlineDataviewJs(textBuffer, BLOCK_PROFILE)
   }
 
   return result

@@ -121,6 +121,7 @@ export const smartComposerSettingsSchema = z.object({
       maxAutoIterations: z.number().catch(1),
       exportFolder: z.string().catch(''),
       includeThinkingInExport: z.boolean().catch(false),
+      enableAutoCompaction: z.boolean().catch(false),
     })
     .catch({
       includeCurrentFileContent: true,
@@ -128,6 +129,7 @@ export const smartComposerSettingsSchema = z.object({
       maxAutoIterations: 1,
       exportFolder: '',
       includeThinkingInExport: false,
+      enableAutoCompaction: false,
     }),
 
   // Document OCR options
