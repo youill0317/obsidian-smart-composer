@@ -2,67 +2,42 @@ import OpenAI from 'openai'
 
 import { ChatModel } from '../../types/chat-model.types'
 import {
-  LLMOptions,
   LLMRequestNonStreaming,
   LLMRequestStreaming,
 } from '../../types/llm/request'
-import {
-  LLMResponseNonStreaming,
-  LLMResponseStreaming,
-} from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 import { formatMessages } from '../../utils/llm/request'
 
-import { BaseLLMProvider, ProviderEmbeddingOptions } from './base'
-import {
-  LLMBaseUrlNotSetException,
-  LLMRateLimitExceededException,
-} from './exception'
+import { LLMBaseUrlNotSetException } from './exception'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
+import { OpenAISdkEmbeddingProvider } from './openaiSdkProvider'
 
-export class OpenAICompatibleProvider extends BaseLLMProvider<
+export class OpenAICompatibleProvider extends OpenAISdkEmbeddingProvider<
   Extract<LLMProvider, { type: 'openai-compatible' }>
 > {
-  private adapter: OpenAIMessageAdapter
-  private client: OpenAI
+  protected readonly modelLabel = 'an OpenAI Compatible model'
+  protected readonly embeddingRateLimitMessage =
+    'OpenAI Compatible API rate limit exceeded. Please try again later.'
 
   constructor(provider: Extract<LLMProvider, { type: 'openai-compatible' }>) {
-    super(provider)
-    this.adapter = new OpenAIMessageAdapter()
-    this.client = new (
-      provider.additionalSettings?.noStainless ? NoStainlessOpenAI : OpenAI
-    )({
-      apiKey: provider.apiKey ?? '',
-      baseURL: provider.baseUrl ? provider.baseUrl?.replace(/\/+$/, '') : '',
-      dangerouslyAllowBrowser: true,
-    })
+    super(
+      provider,
+      new (provider.additionalSettings?.noStainless
+        ? NoStainlessOpenAI
+        : OpenAI)({
+        apiKey: provider.apiKey ?? '',
+        baseURL: provider.baseUrl ? provider.baseUrl?.replace(/\/+$/, '') : '',
+        dangerouslyAllowBrowser: true,
+      }),
+      new OpenAIMessageAdapter(),
+    )
   }
 
-  async generateResponse(
-    model: ChatModel,
-    request: LLMRequestNonStreaming,
-    options?: LLMOptions,
-  ): Promise<LLMResponseNonStreaming> {
-    const formattedRequest = this.prepareRequest(model, request)
-    return this.adapter.generateResponse(this.client, formattedRequest, options)
-  }
-
-  async streamResponse(
-    model: ChatModel,
-    request: LLMRequestStreaming,
-    options?: LLMOptions,
-  ): Promise<AsyncIterable<LLMResponseStreaming>> {
-    const formattedRequest = this.prepareRequest(model, request)
-    return this.adapter.streamResponse(this.client, formattedRequest, options)
-  }
-
-  private prepareRequest<
+  protected override prepareRequest<
     T extends LLMRequestNonStreaming | LLMRequestStreaming,
   >(model: ChatModel, request: T): T {
-    if (model.providerType !== 'openai-compatible') {
-      throw new Error('Model is not an OpenAI Compatible model')
-    }
+    this.assertModelProviderType(model)
 
     if (!this.provider.baseUrl) {
       throw new LLMBaseUrlNotSetException(
@@ -73,42 +48,6 @@ export class OpenAICompatibleProvider extends BaseLLMProvider<
     return {
       ...request,
       messages: formatMessages(request.messages),
-    }
-  }
-
-  async getEmbedding(
-    model: string,
-    text: string,
-    options?: ProviderEmbeddingOptions,
-  ): Promise<number[]> {
-    return this.adapter.getEmbedding(this.client, model, text, options)
-  }
-
-  override async getEmbeddings(
-    model: string,
-    texts: string[],
-    options?: { dimensions?: number },
-  ): Promise<number[][]> {
-    if (texts.length === 0) {
-      return []
-    }
-    try {
-      const embedding = await this.client.embeddings.create({
-        model: model,
-        input: texts,
-        encoding_format: 'float',
-        ...(options?.dimensions && { dimensions: options.dimensions }),
-      })
-      return [...embedding.data]
-        .sort((a, b) => a.index - b.index)
-        .map((item) => item.embedding)
-    } catch (error) {
-      if (error.status === 429) {
-        throw new LLMRateLimitExceededException(
-          'OpenAI Compatible API rate limit exceeded. Please try again later.',
-        )
-      }
-      throw error
     }
   }
 }

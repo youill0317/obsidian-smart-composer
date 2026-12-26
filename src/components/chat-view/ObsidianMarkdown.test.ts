@@ -123,6 +123,11 @@ describe('ObsidianCodeBlock', () => {
     'js;alert(1)',
     'a/b',
     '',
+    'dataviewjs',
+    'DATAVIEWJS',
+    'js-engine',
+    'JS-Engine',
+    'meta-bind-js-view',
   ])(
     'rejects untrusted language info string %j and falls back to empty language',
     (language) => {

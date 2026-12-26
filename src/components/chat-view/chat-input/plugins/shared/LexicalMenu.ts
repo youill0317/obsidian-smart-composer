@@ -25,7 +25,7 @@ import {
   TextNode,
   createCommand,
 } from 'lexical'
-import {
+import React, {
   MutableRefObject,
   ReactPortal,
   useCallback,
@@ -46,9 +46,6 @@ export type MenuResolution = {
   match?: MenuTextMatch
   getRect: () => DOMRect
 }
-
-export const PUNCTUATION =
-  '\\.,\\+\\*\\?\\$\\@\\|#{}\\(\\)\\^\\-\\[\\]\\\\/!%\'"~=<>_:;'
 
 export class MenuOption {
   key: string
@@ -74,7 +71,7 @@ export type MenuRenderFn<TOption extends MenuOption> = (
     options: TOption[]
   },
   matchingString: string | null,
-) => ReactPortal | JSX.Element | null
+) => ReactPortal | React.JSX.Element | null
 
 const scrollIntoViewIfNeeded = (target: HTMLElement) => {
   const typeaheadContainerNode = document.getElementById('typeahead-menu')
@@ -103,14 +100,14 @@ const scrollIntoViewIfNeeded = (target: HTMLElement) => {
  * Walk backwards along user input and forward through entity title to try
  * and replace more of the user's text with entity.
  */
-function getFullMatchOffset(
+export function getFullMatchOffset(
   documentText: string,
   entryText: string,
   offset: number,
 ): number {
   let triggerOffset = offset
   for (let i = triggerOffset; i <= entryText.length; i++) {
-    if (documentText.substr(-i) === entryText.substr(0, i)) {
+    if (documentText.endsWith(entryText.slice(0, i))) {
       triggerOffset = i
     }
   }
@@ -157,7 +154,7 @@ function $splitNodeContainingQuery(match: MenuTextMatch): TextNode | null {
 }
 
 // Got from https://stackoverflow.com/a/42543908/2013580
-export function getScrollParent(
+function getScrollParent(
   element: HTMLElement,
   includeHidden: boolean,
 ): HTMLElement | HTMLBodyElement {
@@ -195,7 +192,7 @@ function isTriggerVisibleInNearestScrollContainer(
 }
 
 // Reposition the menu on scroll, window resize, and element resize.
-export function useDynamicPositioning(
+function useDynamicPositioning(
   resolution: MenuResolution | null,
   targetElement: HTMLElement | null,
   onReposition: () => void,
@@ -249,7 +246,7 @@ export function useDynamicPositioning(
   }, [targetElement, editor, onVisibilityChange, onReposition, resolution])
 }
 
-export const SCROLL_TYPEAHEAD_OPTION_INTO_VIEW_COMMAND: LexicalCommand<{
+const SCROLL_TYPEAHEAD_OPTION_INTO_VIEW_COMMAND: LexicalCommand<{
   index: number
   option: MenuOption
 }> = createCommand('SCROLL_TYPEAHEAD_OPTION_INTO_VIEW_COMMAND')
@@ -279,7 +276,7 @@ export function LexicalMenu<TOption extends MenuOption>({
     matchingString: string,
   ) => void
   commandPriority?: CommandListenerPriority
-}): JSX.Element | null {
+}): React.JSX.Element | null {
   const [selectedIndex, setHighlightedIndex] = useState<null | number>(null)
 
   const matchingString = resolution.match?.matchingString
@@ -477,6 +474,29 @@ export function LexicalMenu<TOption extends MenuOption>({
   )
 }
 
+export function computeClampedMenuLeft({
+  left,
+  menuWidth,
+  rootRight,
+  viewportWidth,
+  pageXOffset,
+  margin = 8,
+}: {
+  left: number
+  menuWidth: number
+  rootRight: number
+  viewportWidth: number
+  pageXOffset: number
+  margin?: number
+}): number {
+  const maxRight = Math.min(rootRight, viewportWidth - margin)
+  let clampedLeft = left
+  if (clampedLeft + menuWidth > maxRight) {
+    clampedLeft = maxRight - menuWidth
+  }
+  return Math.max(margin, clampedLeft) + pageXOffset
+}
+
 export function useMenuAnchorRef(
   resolution: MenuResolution | null,
   setResolution: (r: MenuResolution | null) => void,
@@ -499,9 +519,9 @@ export function useMenuAnchorRef(
         top +
         anchorHeight +
         3 +
-        (shouldIncludePageYOffset__EXPERIMENTAL ? window.pageYOffset : 0)
+        (shouldIncludePageYOffset__EXPERIMENTAL ? window.scrollY : 0)
       }px`
-      containerDiv.style.left = `${left + window.pageXOffset}px`
+      containerDiv.style.left = `${Math.max(8, left) + window.scrollX}px`
       containerDiv.style.height = `${height}px`
       containerDiv.style.width = `${width}px`
       if (menuEle !== null) {
@@ -512,11 +532,13 @@ export function useMenuAnchorRef(
 
         const rootElementRect = rootElement.getBoundingClientRect()
 
-        if (left + menuWidth > rootElementRect.right) {
-          containerDiv.style.left = `${
-            rootElementRect.right - menuWidth + window.pageXOffset
-          }px`
-        }
+        containerDiv.style.left = `${computeClampedMenuLeft({
+          left,
+          menuWidth,
+          rootRight: rootElementRect.right,
+          viewportWidth: window.innerWidth,
+          pageXOffset: window.scrollX,
+        })}px`
         if (
           // If it exceeds the window height, it should always be displayed above, but the original code checks if it doesn't exceed the editor's top as well. So I modified it.
           // (top + menuHeight > window.innerHeight ||
@@ -529,7 +551,7 @@ export function useMenuAnchorRef(
             top -
             menuHeight -
             height +
-            (shouldIncludePageYOffset__EXPERIMENTAL ? window.pageYOffset : 0)
+            (shouldIncludePageYOffset__EXPERIMENTAL ? window.scrollY : 0)
           }px`
         }
       }

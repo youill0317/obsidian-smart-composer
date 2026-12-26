@@ -2,6 +2,7 @@ import {
   SettingsSetter,
   SmartComposerSettings,
 } from '../../settings/schema/setting.types'
+import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralize-executable-blocks'
 import { getChatModelClient } from '../llm/manager'
 
 const NOTE_GENERATION_PROMPT = [
@@ -55,8 +56,9 @@ export class VoiceNoteGenerator {
     if (!note) throw new Error('Failed to format the voice note')
 
     const endsWithHeading = /(^|\n)## [^\n]+$/.test(note)
-    return endsWithHeading
+    const combined = endsWithHeading
       ? `${note}\n${transcript}`
       : `${note}\n\n## Transcript\n${transcript}`
+    return neutralizeExecutableCodeBlocks(combined)
   }
 }

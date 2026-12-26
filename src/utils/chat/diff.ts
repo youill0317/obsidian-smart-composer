@@ -219,7 +219,7 @@ export function createDiffBlocks(
 
   const advOptions: ILinesDiffComputerOptions = {
     ignoreTrimWhitespace: false,
-    computeMoves: true,
+    computeMoves: false,
     maxComputationTimeMs: 0,
   }
   const advDiffComputer = new AdvancedLinesDiffComputer()

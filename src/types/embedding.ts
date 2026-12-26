@@ -1,8 +1,8 @@
 import { RAGErrorSummary, RAGFailedFile } from '../core/rag/ragErrors'
 
-export type EmbeddingPurpose = 'query' | 'document'
+type EmbeddingPurpose = 'query' | 'document'
 
-export type EmbeddingRequestOptions = {
+type EmbeddingRequestOptions = {
   purpose?: EmbeddingPurpose
 }
 
