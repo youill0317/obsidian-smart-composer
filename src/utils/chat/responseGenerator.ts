@@ -26,7 +26,10 @@ import {
 } from '../../types/tool-call.types'
 import { isHttpUrl } from '../fetch-utils'
 
-import { summarizeConversation } from './compaction'
+import {
+  DEFAULT_MAX_COMPACTION_INPUT_CHARS,
+  summarizeConversation,
+} from './compaction'
 import { fetchAnnotationTitles } from './fetch-annotation-titles'
 import { PromptGenerator } from './promptGenerator'
 import { getToolCallExecutionId } from './tool-calls'
@@ -42,6 +45,7 @@ export type ResponseGeneratorParams = {
   messages: ChatMessage[]
   conversationId: string
   enableTools: boolean
+  enableAutoCompaction?: boolean
   maxAutoIterations: number
   promptGenerator: PromptGenerator
   toolManager: ToolManager
@@ -55,6 +59,7 @@ export class ResponseGenerator {
   private readonly model: ChatModel
   private readonly conversationId: string
   private readonly enableTools: boolean
+  private readonly enableAutoCompaction: boolean
   private readonly promptGenerator: PromptGenerator
   private readonly toolManager: ToolManager
   private readonly abortSignal?: AbortSignal
@@ -74,6 +79,7 @@ export class ResponseGenerator {
     this.model = params.model
     this.conversationId = params.conversationId
     this.enableTools = params.enableTools
+    this.enableAutoCompaction = params.enableAutoCompaction ?? false
     this.maxAutoIterations = Math.max(1, params.maxAutoIterations) // Ensure maxAutoIterations is at least 1
     this.receivedMessages = [...params.messages]
     this.promptGenerator = params.promptGenerator
@@ -226,13 +232,21 @@ export class ResponseGenerator {
       contextWindow,
     })
 
+    const historyLimit = getClientHistoryLimit(this.model, contextWindow)
     if (
-      getClientHistoryLimit(this.model, contextWindow) &&
+      this.enableAutoCompaction &&
+      historyLimit &&
       generatedRequest.didAdvanceHistoryStart &&
       generatedRequest.requestStartId
     ) {
+      const maxInputChars = Math.min(
+        DEFAULT_MAX_COMPACTION_INPUT_CHARS,
+        Math.max(4_000, Math.floor(historyLimit.target * 2)),
+      )
       const compacted = await this.tryAutoCompactHistory({
         requestStartId: generatedRequest.requestStartId,
+        previousRequestStartId: generatedRequest.previousRequestStartId,
+        maxInputChars,
       })
       if (compacted) {
         generatedRequest = await this.promptGenerator.generateRequestMessages({
@@ -421,15 +435,26 @@ export class ResponseGenerator {
 
   private async tryAutoCompactHistory({
     requestStartId,
+    previousRequestStartId,
+    maxInputChars,
   }: {
     requestStartId: string
+    previousRequestStartId?: string
+    maxInputChars: number
   }): Promise<boolean> {
     const allMessages = [...this.receivedMessages, ...this.responseMessages]
     const startIndex = allMessages.findIndex((m) => m.id === requestStartId)
     if (startIndex <= 0) return false
 
+    const previousStartIndex = previousRequestStartId
+      ? allMessages.findIndex((m) => m.id === previousRequestStartId)
+      : 0
+    if (previousStartIndex < 0 || previousStartIndex >= startIndex) {
+      return false
+    }
+
     let anchorIndex = -1
-    for (let i = startIndex - 1; i >= 0; i--) {
+    for (let i = startIndex - 1; i >= previousStartIndex; i--) {
       if (allMessages[i].role === 'assistant') {
         anchorIndex = i
         break
@@ -449,8 +474,9 @@ export class ResponseGenerator {
       const summary = await summarizeConversation({
         providerClient: this.providerClient,
         model: this.model,
-        messages: allMessages.slice(0, startIndex),
+        messages: allMessages.slice(previousStartIndex, startIndex),
         promptGenerator: this.promptGenerator,
+        maxInputChars,
         abortSignal: this.abortSignal,
       })
       if (this.abortSignal?.aborted) {

@@ -223,6 +223,7 @@ export function useChatStreamManager({
             messages,
             conversationId,
             enableTools: settings.chatOptions.enableTools,
+            enableAutoCompaction: settings.chatOptions.enableAutoCompaction,
             maxAutoIterations: settings.chatOptions.maxAutoIterations,
             promptGenerator,
             toolManager,

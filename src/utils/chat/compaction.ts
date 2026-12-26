@@ -13,6 +13,16 @@ import { LLMProvider } from '../../types/provider.types'
 import type { PromptGenerator } from './promptGenerator'
 
 const COMPACT_COMMAND_REGEX = /^\/compact(?:\s+([\s\S]*))?$/i
+const COMPACTION_SUMMARY_TAG = '<conversation_summary>'
+const TRUNCATED_FOR_COMPACTION_MARKER = '\n[... truncated for compaction ...]'
+const OMITTED_IMAGE_PLACEHOLDER =
+  '[Image attachment omitted from compaction summary]'
+
+/**
+ * Default upper bound (in characters) on conversation history sent in a
+ * single compaction summarization request.
+ */
+export const DEFAULT_MAX_COMPACTION_INPUT_CHARS = 120_000
 
 export type ParsedCompactCommand = {
   customInstructions?: string
@@ -53,6 +63,188 @@ Produce a concise, self-contained summary covering:
 
 Be factual, preserve exact identifiers and file paths, and omit filler or redundant details.`
 
+function sanitizeMessageForCompaction(message: RequestMessage): RequestMessage {
+  if (message.role !== 'user' || typeof message.content === 'string') {
+    return message
+  }
+  const textContent = message.content
+    .map((part) =>
+      part.type === 'text' ? part.text : OMITTED_IMAGE_PLACEHOLDER,
+    )
+    .join('\n')
+  return {
+    ...message,
+    content: textContent,
+  }
+}
+
+function getCompactionMessageChars(message: RequestMessage): number {
+  let chars =
+    typeof message.content === 'string'
+      ? message.content.length
+      : message.content.reduce(
+          (sum, part) => sum + (part.type === 'text' ? part.text.length : 0),
+          0,
+        )
+  if (message.role === 'assistant') {
+    chars += message.providerMetadata?.deepseek?.reasoningContent?.length ?? 0
+    for (const toolCall of message.tool_calls ?? []) {
+      chars += toolCall.name.length + (toolCall.arguments?.length ?? 0)
+    }
+  }
+  return chars
+}
+
+function truncateTextToBudget(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  if (maxChars <= TRUNCATED_FOR_COMPACTION_MARKER.length) {
+    return text.slice(0, Math.max(0, maxChars))
+  }
+  return `${text.slice(0, maxChars - TRUNCATED_FOR_COMPACTION_MARKER.length)}${TRUNCATED_FOR_COMPACTION_MARKER}`
+}
+
+function truncateMessageToBudget(
+  message: RequestMessage,
+  maxChars: number,
+): RequestMessage {
+  const sanitized = sanitizeMessageForCompaction(message)
+  const content = typeof sanitized.content === 'string' ? sanitized.content : ''
+  if (sanitized.role === 'assistant') {
+    return {
+      role: 'assistant',
+      content: truncateTextToBudget(content, maxChars),
+    }
+  }
+  if (sanitized.role === 'tool') {
+    return {
+      ...sanitized,
+      content: truncateTextToBudget(content, maxChars),
+    }
+  }
+  return {
+    ...sanitized,
+    content: truncateTextToBudget(content, maxChars),
+  }
+}
+
+function filterValidToolPairs(messages: RequestMessage[]): RequestMessage[] {
+  return messages
+    .map((msg): RequestMessage | null => {
+      if (msg.role === 'assistant') {
+        const filteredToolCalls = msg.tool_calls?.filter((t) =>
+          messages.some((rm) => rm.role === 'tool' && rm.tool_call.id === t.id),
+        )
+        return {
+          ...msg,
+          tool_calls:
+            filteredToolCalls && filteredToolCalls.length > 0
+              ? filteredToolCalls
+              : undefined,
+        }
+      }
+      if (msg.role === 'tool') {
+        const hasAssistant = messages.some(
+          (rm) =>
+            rm.role === 'assistant' &&
+            rm.tool_calls?.some((t) => t.id === msg.tool_call.id),
+        )
+        return hasAssistant ? msg : null
+      }
+      return msg
+    })
+    .filter((m): m is RequestMessage => m !== null)
+}
+
+/**
+ * Bounds compaction history messages to a maximum character budget while
+ * stripping image attachments, preserving any leading conversation summary
+ * anchor, keeping the newest messages, and maintaining valid tool-call pairs.
+ */
+export function boundCompactionHistoryMessages(
+  historyMessages: RequestMessage[],
+  maxChars: number = DEFAULT_MAX_COMPACTION_INPUT_CHARS,
+): RequestMessage[] {
+  const sanitized = historyMessages
+    .filter((message) => message.role !== 'system')
+    .map(sanitizeMessageForCompaction)
+
+  if (sanitized.length === 0) return []
+  const effectiveMax = Math.max(1, maxChars)
+
+  const totalChars = sanitized.reduce(
+    (sum, msg) => sum + getCompactionMessageChars(msg),
+    0,
+  )
+  if (totalChars <= effectiveMax) {
+    return sanitized
+  }
+
+  const first = sanitized[0]
+  const hasLeadingSummary =
+    first.role === 'user' &&
+    typeof first.content === 'string' &&
+    first.content.includes(COMPACTION_SUMMARY_TAG)
+
+  let leadingSummary: RequestMessage | null = null
+  let remainingBudget = effectiveMax
+  const tailCandidates = hasLeadingSummary ? sanitized.slice(1) : sanitized
+
+  if (hasLeadingSummary) {
+    const summaryCap =
+      tailCandidates.length > 0
+        ? Math.max(1, Math.floor(effectiveMax * 0.4))
+        : effectiveMax
+    leadingSummary =
+      getCompactionMessageChars(first) <= summaryCap
+        ? first
+        : truncateMessageToBudget(first, summaryCap)
+    remainingBudget = Math.max(
+      0,
+      effectiveMax - getCompactionMessageChars(leadingSummary),
+    )
+  }
+
+  const selectedReversed: RequestMessage[] = []
+  let usedChars = 0
+  for (let i = tailCandidates.length - 1; i >= 0; i--) {
+    const msg = tailCandidates[i]
+    const msgChars = getCompactionMessageChars(msg)
+    if (usedChars + msgChars > remainingBudget) {
+      break
+    }
+    selectedReversed.push(msg)
+    usedChars += msgChars
+  }
+
+  let selectedTail = filterValidToolPairs(selectedReversed.reverse())
+
+  if (
+    selectedTail.length === 0 &&
+    tailCandidates.length > 0 &&
+    remainingBudget > 0
+  ) {
+    const fallbackCandidate =
+      [...tailCandidates].reverse().find((m) => m.role !== 'tool') ??
+      tailCandidates[tailCandidates.length - 1]
+    const truncated = truncateMessageToBudget(
+      fallbackCandidate,
+      remainingBudget,
+    )
+    selectedTail =
+      truncated.role === 'tool'
+        ? [
+            {
+              role: 'user',
+              content:
+                typeof truncated.content === 'string' ? truncated.content : '',
+            },
+          ]
+        : [truncated]
+  }
+
+  return leadingSummary ? [leadingSummary, ...selectedTail] : selectedTail
+}
+
 export function buildCompactionRequestMessages({
   historyMessages,
   customInstructions,
@@ -83,6 +275,7 @@ export async function summarizeConversation({
   messages,
   promptGenerator,
   customInstructions,
+  maxInputChars = DEFAULT_MAX_COMPACTION_INPUT_CHARS,
   abortSignal,
 }: {
   providerClient: BaseLLMProvider<LLMProvider>
@@ -90,6 +283,7 @@ export async function summarizeConversation({
   messages: ChatMessage[]
   promptGenerator: Pick<PromptGenerator, 'generateCompactionHistoryMessages'>
   customInstructions?: string
+  maxInputChars?: number
   abortSignal?: AbortSignal
 }): Promise<string> {
   const historyMessages =
@@ -98,12 +292,17 @@ export async function summarizeConversation({
       model,
     })
 
-  if (historyMessages.length === 0) {
+  const boundedHistoryMessages = boundCompactionHistoryMessages(
+    historyMessages,
+    maxInputChars,
+  )
+
+  if (boundedHistoryMessages.length === 0) {
     throw new Error('No conversation history to compact')
   }
 
   const requestMessages = buildCompactionRequestMessages({
-    historyMessages,
+    historyMessages: boundedHistoryMessages,
     customInstructions,
   })
 

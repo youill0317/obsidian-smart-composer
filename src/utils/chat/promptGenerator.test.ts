@@ -324,5 +324,73 @@ describe('PromptGenerator client compaction anchoring', () => {
 
     expect(result.didAdvanceHistoryStart).toBe(true)
     expect(result.requestStartId).toBe('u2')
+    expect(result.previousRequestStartId).toBeUndefined()
+  })
+
+  it('returns previousRequestStartId when advancing past an existing cutoff and excludes pre-cutoff turns from generateCompactionHistoryMessages', async () => {
+    const generator = createGenerator()
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: plainTextToEditorState('Turn 1 with vault note'),
+        promptContent: 'EXCLUDED_VAULT_CONTEXT_TURN_1 '.repeat(60),
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'Reply 1',
+      },
+      {
+        role: 'user',
+        id: 'u2',
+        content: plainTextToEditorState('Turn 2'),
+        promptContent: 'ACTIVE_TURN_2 '.repeat(150),
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a2',
+        content: 'Reply 2 '.repeat(250),
+        requestStartId: 'u2',
+        requestChars: 4000,
+        metadata: {
+          usage: {
+            prompt_tokens: 4000,
+            completion_tokens: 100,
+            total_tokens: 4100,
+          },
+        },
+      },
+      {
+        role: 'user',
+        id: 'u3',
+        content: plainTextToEditorState('Turn 3'),
+        promptContent: 'CURRENT_TURN_3 '.repeat(150),
+        mentionables: [],
+      },
+    ]
+
+    const result = await generator.generateRequestMessages({
+      messages,
+      model: { providerType: 'ollama', model: 'llama3' },
+      contextWindow: 5000,
+    })
+
+    expect(result.didAdvanceHistoryStart).toBe(true)
+    expect(result.previousRequestStartId).toBe('u2')
+    expect(result.requestStartId).toBe('u3')
+
+    const compactionHistory = await generator.generateCompactionHistoryMessages(
+      {
+        messages,
+        model: { providerType: 'ollama', model: 'llama3' },
+      },
+    )
+    const serialized = JSON.stringify(compactionHistory)
+    expect(serialized).not.toContain('EXCLUDED_VAULT_CONTEXT_TURN_1')
+    expect(serialized).toContain('ACTIVE_TURN_2')
+    expect(serialized).toContain('CURRENT_TURN_3')
   })
 })

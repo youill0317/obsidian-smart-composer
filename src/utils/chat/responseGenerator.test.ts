@@ -207,7 +207,69 @@ describe('ResponseGenerator automatic client compaction', () => {
     },
   ]
 
-  it('runs automatic client compaction on non-compacting providers, persists anchor, and rebuilds request', async () => {
+  it('does not send automatic summarization requests when enableAutoCompaction is disabled (default)', async () => {
+    const generateResponse = jest.fn()
+    const streamResponse = jest.fn().mockResolvedValue(
+      (async function* () {
+        yield createStreamChunk('Cutoff answer')
+      })(),
+    )
+    const providerClient = {
+      generateResponse,
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(4096),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const generateRequestMessages = jest.fn().mockResolvedValue({
+      requestMessages: [{ role: 'user', content: 'Current user turn' }],
+      requestStartId: 'u2',
+      requestChars: 200,
+      didAdvanceHistoryStart: true,
+    })
+    const promptGenerator = {
+      generateRequestMessages,
+      generateCompactionHistoryMessages: jest.fn(),
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model: {
+        id: 'ollama-llama3',
+        providerId: 'ollama',
+        providerType: 'ollama',
+        model: 'llama3',
+      } as ChatModel,
+      messages: buildLongHistory(),
+      conversationId: 'conv-default-off',
+      enableTools: false,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+
+    let emitted: ChatMessage[] = []
+    generator.subscribe((messages) => {
+      emitted = messages
+    })
+
+    await generator.run()
+
+    expect(generateResponse).not.toHaveBeenCalled()
+    expect(generateRequestMessages).toHaveBeenCalledTimes(1)
+    expect(streamResponse).toHaveBeenCalledTimes(1)
+    const reply = emitted.find((m) => m.role === 'assistant')
+    expect(reply?.role).toBe('assistant')
+    if (reply?.role === 'assistant') {
+      expect(reply.content).toBe('Cutoff answer')
+      expect(reply.requestStartId).toBe('u2')
+    }
+  })
+
+  it('runs automatic client compaction when opted in, persists anchor, and rebuilds request', async () => {
     const generateResponse = jest.fn().mockResolvedValue({
       id: 'summary-1',
       model: 'llama3',
@@ -274,6 +336,7 @@ describe('ResponseGenerator automatic client compaction', () => {
       messages: buildLongHistory(),
       conversationId: 'conv-auto',
       enableTools: false,
+      enableAutoCompaction: true,
       maxAutoIterations: 1,
       promptGenerator,
       toolManager,
@@ -314,6 +377,137 @@ describe('ResponseGenerator automatic client compaction', () => {
       expect(newReply.content).toBe('Final answer')
       expect(newReply.requestStartId).toBeUndefined()
     }
+  })
+
+  it('excludes turns before previousRequestStartId when auto-compacting', async () => {
+    const generateResponse = jest.fn().mockResolvedValue({
+      id: 'summary-2',
+      model: 'llama3',
+      object: 'chat.completion',
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: { role: 'assistant', content: 'Summary of active turn 2' },
+        },
+      ],
+    })
+    const streamResponse = jest.fn().mockResolvedValue(
+      (async function* () {
+        yield createStreamChunk('Answer 3')
+      })(),
+    )
+    const providerClient = {
+      generateResponse,
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(4096),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const historyWithPriorCutoff: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: null,
+        promptContent: 'SECRET_EXCLUDED_VAULT_NOTE',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'Old reply 1',
+      },
+      {
+        role: 'user',
+        id: 'u2',
+        content: null,
+        promptContent: 'Active turn 2',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a2',
+        content: 'Active reply 2',
+        requestStartId: 'u2',
+      },
+      {
+        role: 'user',
+        id: 'u3',
+        content: null,
+        promptContent: 'Current turn 3',
+        mentionables: [],
+      },
+    ]
+
+    const generateRequestMessages = jest
+      .fn()
+      .mockResolvedValueOnce({
+        requestMessages: [{ role: 'user', content: 'Current turn 3' }],
+        requestStartId: 'u3',
+        previousRequestStartId: 'u2',
+        requestChars: 500,
+        didAdvanceHistoryStart: true,
+      })
+      .mockResolvedValueOnce({
+        requestMessages: [
+          { role: 'user', content: 'Summary of active turn 2' },
+          { role: 'user', content: 'Current turn 3' },
+        ],
+        requestStartId: undefined,
+        previousRequestStartId: 'u2',
+        requestChars: 120,
+        didAdvanceHistoryStart: false,
+      })
+
+    const generateCompactionHistoryMessages = jest
+      .fn()
+      .mockImplementation(({ messages }: { messages: ChatMessage[] }) =>
+        Promise.resolve(
+          messages.map((m) => ({
+            role: m.role === 'user' ? 'user' : 'assistant',
+            content:
+              m.role === 'user'
+                ? String(m.promptContent ?? '')
+                : m.role === 'assistant'
+                  ? m.content
+                  : '',
+          })),
+        ),
+      )
+
+    const promptGenerator = {
+      generateRequestMessages,
+      generateCompactionHistoryMessages,
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model: {
+        id: 'ollama-llama3',
+        providerId: 'ollama',
+        providerType: 'ollama',
+        model: 'llama3',
+      } as ChatModel,
+      messages: historyWithPriorCutoff,
+      conversationId: 'conv-cutoff-respect',
+      enableTools: false,
+      enableAutoCompaction: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+
+    await generator.run()
+
+    expect(generateCompactionHistoryMessages).toHaveBeenCalledTimes(1)
+    const passedMessages =
+      generateCompactionHistoryMessages.mock.calls[0][0].messages
+    expect(passedMessages.map((m: ChatMessage) => m.id)).toEqual(['u2', 'a2'])
+    expect(JSON.stringify(generateResponse.mock.calls[0][1])).not.toContain(
+      'SECRET_EXCLUDED_VAULT_NOTE',
+    )
   })
 
   it('falls back to requestStartId cutoff and sends main message when auto-compaction fails', async () => {
@@ -364,6 +558,7 @@ describe('ResponseGenerator automatic client compaction', () => {
       messages: buildLongHistory(),
       conversationId: 'conv-fallback',
       enableTools: false,
+      enableAutoCompaction: true,
       maxAutoIterations: 1,
       promptGenerator,
       toolManager,
@@ -431,6 +626,7 @@ describe('ResponseGenerator automatic client compaction', () => {
       messages: buildLongHistory(),
       conversationId: 'conv-abort',
       enableTools: false,
+      enableAutoCompaction: true,
       maxAutoIterations: 1,
       promptGenerator,
       toolManager,

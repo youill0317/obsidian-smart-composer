@@ -74,6 +74,8 @@ export class PromptGenerator {
     requestChars: number
     // Id of the first chat message sent, when older ones were left out
     requestStartId?: string
+    // Id of the first chat message sent before this request advanced the cutoff
+    previousRequestStartId?: string
     // True when getHistoryStart moved the cutoff forward on this request
     didAdvanceHistoryStart: boolean
   }> {
@@ -105,7 +107,7 @@ export class PromptGenerator {
         customInstructionMessage,
         capturingMessage,
       })
-    const { start, didAdvance } = this.getHistoryStart({
+    const { start, previousStart, didAdvance } = this.getHistoryStart({
       messages: compiledMessages,
       model,
       contextWindow,
@@ -115,13 +117,16 @@ export class PromptGenerator {
     return {
       ...build(start),
       requestStartId: start > 0 ? compiledMessages[start].id : undefined,
+      previousRequestStartId:
+        previousStart > 0 ? compiledMessages[previousStart].id : undefined,
       didAdvanceHistoryStart: didAdvance,
     }
   }
 
   /**
    * Builds the active conversation messages to summarize for client compaction,
-   * starting from the latest client compaction anchor if one exists.
+   * starting from the latest client compaction anchor or existing history
+   * cutoff so turns already excluded from outgoing requests are not resent.
    */
   public async generateCompactionHistoryMessages({
     messages,
@@ -135,6 +140,7 @@ export class PromptGenerator {
     }
 
     const compiledMessages = await this.ensureCompiledUserMessages(messages)
+    const historyStart = this.getExistingHistoryStart(compiledMessages)
     let cut = -1
     let compactionAnchor: CompactionAnchor | undefined
     compiledMessages.forEach((message, index) => {
@@ -147,7 +153,7 @@ export class PromptGenerator {
     let anchor = cut + 1
     while (cut >= 0 && compiledMessages[anchor]?.role === 'tool') anchor++
 
-    if (compactionAnchor?.kind === 'client') {
+    if (compactionAnchor?.kind === 'client' && anchor >= historyStart) {
       return [
         {
           role: 'user',
@@ -162,7 +168,7 @@ export class PromptGenerator {
     }
 
     return this.getChatHistoryMessages({
-      messages: compiledMessages,
+      messages: compiledMessages.slice(historyStart),
     })
   }
 
@@ -293,6 +299,25 @@ export class PromptGenerator {
     }
   }
 
+  private getExistingHistoryStart(messages: ChatMessage[]): number {
+    let currentTurn = 0
+    messages.forEach((message, index) => {
+      if (message.role === 'user') currentTurn = index
+    })
+    const cutIndex = (id: string | undefined, before: number) => {
+      const index = id ? messages.findIndex((m) => m.id === id) : -1
+      return index > 0 && index <= before && messages[index].role === 'user'
+        ? index
+        : 0
+    }
+    let start = 0
+    for (const message of messages) {
+      if (message.role !== 'assistant') continue
+      start = Math.max(start, cutIndex(message.requestStartId, currentTurn))
+    }
+    return start
+  }
+
   // Index of the first chat message to send. Whole turns are dropped from the
   // start so the request fits the model's context window: a cut recorded on an
   // earlier reply is kept, and it moves forward once the request would reach
@@ -308,24 +333,16 @@ export class PromptGenerator {
     model: Pick<ChatModel, 'providerType' | 'model'>
     contextWindow?: number
     getRequestChars: (start: number) => number
-  }): { start: number; didAdvance: boolean } {
+  }): { start: number; previousStart: number; didAdvance: boolean } {
     let currentTurn = 0
     messages.forEach((message, index) => {
       if (message.role === 'user') currentTurn = index
     })
-    // A cut must name a user message that still exists up to the current turn
-    const cutIndex = (id: string | undefined, before: number) => {
-      const index = id ? messages.findIndex((m) => m.id === id) : -1
-      return index > 0 && index <= before && messages[index].role === 'user'
-        ? index
-        : 0
-    }
-
-    let start = 0
+    const previousStart = this.getExistingHistoryStart(messages)
+    const start = previousStart
     let tokensPerChar = 0
     for (const message of messages) {
       if (message.role !== 'assistant') continue
-      start = Math.max(start, cutIndex(message.requestStartId, currentTurn))
       const promptTokens = message.metadata?.usage?.prompt_tokens
       if (promptTokens && message.requestChars) {
         tokensPerChar = promptTokens / message.requestChars
@@ -334,19 +351,23 @@ export class PromptGenerator {
 
     const historyLimit = getClientHistoryLimit(model, contextWindow)
     if (!historyLimit || tokensPerChar <= 0) {
-      return { start, didAdvance: false }
+      return { start, previousStart, didAdvance: false }
     }
 
     const estimate = (from: number) => tokensPerChar * getRequestChars(from)
     if (estimate(start) < historyLimit.limit) {
-      return { start, didAdvance: false }
+      return { start, previousStart, didAdvance: false }
     }
     for (let i = start + 1; i < currentTurn; i++) {
       if (messages[i].role === 'user' && estimate(i) <= historyLimit.target) {
-        return { start: i, didAdvance: true }
+        return { start: i, previousStart, didAdvance: true }
       }
     }
-    return { start: currentTurn, didAdvance: currentTurn > start }
+    return {
+      start: currentTurn,
+      previousStart,
+      didAdvance: currentTurn > start,
+    }
   }
 
   private getChatHistoryMessages({

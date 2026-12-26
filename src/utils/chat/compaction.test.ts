@@ -6,7 +6,9 @@ import { ToolCallResponseStatus } from '../../types/tool-call.types'
 
 import {
   applyClientCompactionToMessages,
+  boundCompactionHistoryMessages,
   buildCompactionRequestMessages,
+  formatClientCompactionSummary,
   isClientCompactionOnlyMessage,
   parseCompactCommand,
   summarizeConversation,
@@ -233,5 +235,126 @@ describe('summarizeConversation', () => {
         promptGenerator,
       }),
     ).rejects.toThrow('Compaction returned an empty summary')
+  })
+
+  it('bounds oversized history to maxInputChars before sending the summarization request', async () => {
+    const generateResponse = jest.fn().mockResolvedValue({
+      id: 'resp-bounded',
+      model: testModel.model,
+      object: 'chat.completion',
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: { role: 'assistant', content: 'Bounded summary' },
+        },
+      ],
+    })
+    const providerClient = {
+      generateResponse,
+    } as unknown as BaseLLMProvider<LLMProvider>
+    const promptGenerator = {
+      generateCompactionHistoryMessages: jest.fn().mockResolvedValue([
+        { role: 'user', content: 'OLD_LARGE_VAULT_NOTE '.repeat(200) },
+        { role: 'assistant', content: 'Old answer' },
+        { role: 'user', content: 'Recent question' },
+        { role: 'assistant', content: 'Recent answer' },
+      ]),
+    }
+
+    const summary = await summarizeConversation({
+      providerClient,
+      model: testModel,
+      messages: [],
+      promptGenerator,
+      maxInputChars: 200,
+    })
+
+    expect(summary).toBe('Bounded summary')
+    const sentMessages = generateResponse.mock.calls[0][1].messages
+    const serialized = JSON.stringify(sentMessages)
+    expect(serialized).not.toContain('OLD_LARGE_VAULT_NOTE')
+    expect(serialized).toContain('Recent question')
+    expect(serialized).toContain('Recent answer')
+  })
+})
+
+describe('boundCompactionHistoryMessages', () => {
+  it('strips image attachments and preserves leading summary while keeping newest turns within maxChars', () => {
+    const leadingSummary = {
+      role: 'user' as const,
+      content: formatClientCompactionSummary('Prior summary'),
+    }
+    const bounded = boundCompactionHistoryMessages(
+      [
+        leadingSummary,
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Old text '.repeat(40) },
+            {
+              type: 'image_url',
+              image_url: { url: 'data:image/png;base64,AAAA' },
+            },
+          ],
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Recent image question' },
+            {
+              type: 'image_url',
+              image_url: { url: 'data:image/png;base64,BBBB' },
+            },
+          ],
+        },
+        { role: 'assistant', content: 'Recent reply' },
+      ],
+      500,
+    )
+
+    const serialized = JSON.stringify(bounded)
+    expect(serialized).toContain('Prior summary')
+    expect(serialized).not.toContain('Old text')
+    expect(serialized).not.toContain('base64,BBBB')
+    expect(serialized).toContain(
+      '[Image attachment omitted from compaction summary]',
+    )
+    expect(serialized).toContain('Recent image question')
+    expect(serialized).toContain('Recent reply')
+  })
+
+  it('truncates a single oversized message cleanly so it never exceeds maxChars', () => {
+    const bounded = boundCompactionHistoryMessages(
+      [{ role: 'user', content: 'X'.repeat(500) }],
+      120,
+    )
+
+    expect(bounded).toHaveLength(1)
+    expect(typeof bounded[0].content).toBe('string')
+    const content = bounded[0].content as string
+    expect(content.length).toBeLessThanOrEqual(120)
+    expect(content).toContain('[... truncated for compaction ...]')
+  })
+
+  it('drops orphaned tool messages when older assistant tool calls are trimmed out', () => {
+    const bounded = boundCompactionHistoryMessages(
+      [
+        {
+          role: 'assistant',
+          content: 'Calling tool '.repeat(30),
+          tool_calls: [{ id: 'tc-1', name: 'read_file', arguments: '{}' }],
+        },
+        {
+          role: 'tool',
+          tool_call: { id: 'tc-1', name: 'read_file', arguments: '{}' },
+          content: 'Tool output',
+        },
+        { role: 'user', content: 'Follow up' },
+      ],
+      100,
+    )
+
+    expect(bounded.some((m) => m.role === 'tool')).toBe(false)
+    expect(bounded).toEqual([{ role: 'user', content: 'Follow up' }])
   })
 })
