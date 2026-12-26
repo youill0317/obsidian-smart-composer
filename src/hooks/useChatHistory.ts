@@ -316,6 +316,7 @@ const projectNonUserMessage = (
         providerMetadata: message.providerMetadata,
         requestStartId: message.requestStartId,
         requestChars: message.requestChars,
+        clientCompaction: message.clientCompaction,
         liveVoice: message.liveVoice,
       }
     case 'tool':

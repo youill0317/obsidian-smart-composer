@@ -245,6 +245,30 @@ button.smtcmp-disclosure-trigger {
     opacity: 0.45;
     transition: opacity 0.15s ease-in-out;
   }
+
+  .smtcmp-compaction-divider {
+    display: flex;
+    align-items: center;
+    gap: var(--size-4-2);
+    margin: var(--size-4-2) 0;
+    color: var(--text-faint);
+    font-size: var(--font-smallest);
+    line-height: 1.2;
+    user-select: none;
+  }
+
+  .smtcmp-compaction-divider-line {
+    flex: 1;
+    height: 1px;
+    background-color: var(--background-modifier-border);
+  }
+
+  .smtcmp-compaction-divider-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 80%;
+  }
 }
 
 .smtcmp-user-message-bubble {
@@ -1615,8 +1639,14 @@ button.smtcmp-chat-input-model-select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--size-4-1);
+  gap: var(--size-4-2);
   width: 100%;
+}
+
+.smtcmp-template-menu-item-description {
+  color: var(--text-faint);
+  font-size: var(--font-smallest);
+  white-space: nowrap;
 }
 
 .smtcmp-assistant-message-actions {

@@ -1,5 +1,6 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import {
+  $createTextNode,
   $parseSerializedNode,
   COMMAND_PRIORITY_NORMAL,
   TextNode,
@@ -17,13 +18,34 @@ import {
 
 class TemplateTypeaheadOption extends MenuOption {
   name: string
-  template: Template
+  description?: string
+  kind: 'command' | 'template'
+  commandText?: string
+  template?: Template
 
-  constructor(name: string, template: Template) {
-    super(name)
-    this.name = name
-    this.template = template
+  constructor(params: {
+    key: string
+    name: string
+    description?: string
+    kind: 'command' | 'template'
+    commandText?: string
+    template?: Template
+  }) {
+    super(params.key)
+    this.name = params.name
+    this.description = params.description
+    this.kind = params.kind
+    this.commandText = params.commandText
+    this.template = params.template
   }
+}
+
+const COMPACT_COMMAND_NAME = 'compact'
+
+function matchesCompactCommand(query: string | null): boolean {
+  if (query === null) return false
+  const normalized = query.trim().toLowerCase()
+  return normalized === '' || COMPACT_COMMAND_NAME.startsWith(normalized)
 }
 
 export default function TemplatePlugin() {
@@ -38,13 +60,31 @@ export default function TemplatePlugin() {
     templateManager.searchTemplates(queryString).then(setSearchResults)
   }, [queryString, templateManager])
 
-  const options = useMemo(
-    () =>
-      searchResults.map(
-        (result) => new TemplateTypeaheadOption(result.name, result),
-      ),
-    [searchResults],
-  )
+  const options = useMemo(() => {
+    const commandOptions = matchesCompactCommand(queryString)
+      ? [
+          new TemplateTypeaheadOption({
+            key: 'command:compact',
+            name: '/compact',
+            description: 'Summarize conversation',
+            kind: 'command',
+            commandText: '/compact ',
+          }),
+        ]
+      : []
+
+    const templateOptions = searchResults.map(
+      (result) =>
+        new TemplateTypeaheadOption({
+          key: `template:${result.id}`,
+          name: result.name,
+          kind: 'template',
+          template: result,
+        }),
+    )
+
+    return [...commandOptions, ...templateOptions]
+  }, [queryString, searchResults])
 
   const checkForTriggerMatch = useBasicTypeaheadTriggerMatch('/', {
     minLength: 0,
@@ -57,6 +97,21 @@ export default function TemplatePlugin() {
       closeMenu: () => void,
     ) => {
       editor.update(() => {
+        if (selectedOption.kind === 'command' && selectedOption.commandText) {
+          const commandNode = $createTextNode(selectedOption.commandText)
+          if (nodeToRemove) {
+            nodeToRemove.replace(commandNode)
+            commandNode.selectEnd()
+          }
+          closeMenu()
+          return
+        }
+
+        if (!selectedOption.template) {
+          closeMenu()
+          return
+        }
+
         const parsedNodes = selectedOption.template.content.nodes.map((node) =>
           $parseSerializedNode(node),
         )
@@ -92,6 +147,11 @@ export default function TemplatePlugin() {
           renderOptionContent={(option) => (
             <div className="smtcmp-template-menu-item">
               <div className="text">{option.name}</div>
+              {option.description && (
+                <div className="smtcmp-template-menu-item-description">
+                  {option.description}
+                </div>
+              )}
             </div>
           )}
         />

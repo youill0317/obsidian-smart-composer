@@ -30,6 +30,7 @@ import {
 import { readTFileContent } from '../../utils/obsidian'
 
 import Chat from './Chat'
+import { plainTextToEditorState } from './chat-input/utils/plain-text-to-editor-state'
 import { ToolCallUpdateHandler } from './ToolMessage'
 
 // Minimal DOM shim so React 18 createRoot can run in Jest's node environment.
@@ -214,6 +215,8 @@ let composerSetMentionables: Dispatch<SetStateAction<Mentionable[]>> | null =
 let isStreamPending = false
 let chatDropdownOnSelect: ((conversationId: string) => Promise<void>) | null =
   null
+const regenerateHandlersByFirstMessageId = new Map<string, () => void>()
+const mockGenerateResponse = jest.fn<Promise<unknown>, unknown[]>()
 const applyHandlersByCode = new Map<
   string,
   (blockToApply: string, filename?: string) => void
@@ -262,12 +265,14 @@ jest.mock('../../contexts/settings-context', () => {
       chatModelId: 'test-model',
       applyModelId: 'test-model',
       embeddingModelId: 'test-embed',
+      systemPrompt: '',
       chatModels: [],
       embeddingModels: [],
       providers: [],
       chatOptions: {
         exportFolder: '',
         includeThinkingInExport: false,
+        includeCurrentFileContent: false,
       },
       ragOptions: {
         thresholdTokens: 8192,
@@ -283,8 +288,10 @@ jest.mock('../../contexts/settings-context', () => {
 
 jest.mock('../../core/llm/manager', () => ({
   getChatModelClient: jest.fn(() => ({
-    providerClient: {},
-    model: { id: 'test-model', providerType: 'openai' },
+    providerClient: {
+      generateResponse: (...args: unknown[]) => mockGenerateResponse(...args),
+    },
+    model: { id: 'test-model', providerType: 'openai', model: 'gpt-4o' },
   })),
 }))
 
@@ -301,6 +308,7 @@ jest.mock('../../utils/obsidian', () => ({
   openMarkdownFile: jest.fn(),
   readTFileContent: jest.fn().mockResolvedValue('original content'),
   readMultipleTFiles: jest.fn().mockResolvedValue(['note content']),
+  getNestedFiles: jest.fn().mockReturnValue([]),
 }))
 
 jest.mock('../../hooks/useChatHistory', () => {
@@ -467,10 +475,19 @@ jest.mock('./chat-input/MentionableContentPreview', () => ({
 
 jest.mock('./AssistantToolMessageGroupActions', () => ({
   __esModule: true,
-  default: ({ messages }: { messages: { id: string }[] }) => {
+  default: ({
+    messages,
+    onRegenerate,
+  }: {
+    messages: { id: string }[]
+    onRegenerate?: () => void
+  }) => {
     renderCounts.assistantGroups++
     if (!messages.some((m) => m.id === activeAssistantId)) {
       renderCounts.historicalAssistantGroups++
+    }
+    if (messages[0] && onRegenerate) {
+      regenerateHandlersByFirstMessageId.set(messages[0].id, onRegenerate)
     }
     return null
   },
@@ -1048,6 +1065,241 @@ describe('Chat memoization and callback stability', () => {
 
     expect(seenValues.length).toBeGreaterThanOrEqual(2)
     expect(seenValues[0]).toBe(seenValues[seenValues.length - 1])
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('renders minimal inline dividers for manual compaction, auto compaction, and requestStartId fallback', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: null,
+        promptContent: 'First question',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'First answer',
+        clientCompaction: {
+          summary: 'Summary after turn 1',
+          mode: 'manual',
+        },
+      },
+      {
+        role: 'user',
+        id: 'u2',
+        content: null,
+        promptContent: 'Second question',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a2',
+        content: 'Second answer',
+        clientCompaction: {
+          summary: 'Summary after turn 2',
+          mode: 'auto',
+        },
+      },
+      {
+        role: 'user',
+        id: 'u3',
+        content: null,
+        promptContent: 'Third question',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a3',
+        content: 'Third answer',
+      },
+      {
+        role: 'user',
+        id: 'u4',
+        content: null,
+        promptContent: 'Fourth question',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a4',
+        content: 'Fourth answer',
+        requestStartId: 'u4',
+      },
+    ]
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => messages)
+    })
+
+    const text = container.textContent
+    expect(text).toContain('Conversation compacted')
+    expect(text).toContain('Earlier messages compacted')
+    expect(text).toContain('Earlier messages trimmed from context')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('intercepts /compact submissions, persists anchor on success, and preserves draft on error', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const history: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: plainTextToEditorState('Earlier question'),
+        promptContent: 'Earlier question',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'Earlier answer',
+      },
+    ]
+
+    isStreamPending = false
+    mockMutate.mockClear()
+    mockGenerateResponse.mockReset()
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => history)
+    })
+
+    // First test error: draft should remain intact and chat history unchanged
+    const draftState = plainTextToEditorState('/compact focus on citations')
+    act(() => {
+      composerOnChange?.(draftState)
+    })
+    mockGenerateResponse.mockRejectedValueOnce(new Error('Provider error'))
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+
+    await act(async () => {
+      composerOnSubmit?.(draftState, false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    consoleErrorSpy.mockRestore()
+    expect(mockMutate).not.toHaveBeenCalled()
+    act(() => {
+      composerSetMentionables?.((prev) => [...prev])
+    })
+    expect(composerInitialState).toBe(draftState)
+    expect(container.textContent).not.toContain('Conversation compacted')
+
+    // Now test success: anchor is persisted and composer clears
+    mockGenerateResponse.mockResolvedValueOnce({
+      id: 'compact-1',
+      model: 'gpt-4o',
+      object: 'chat.completion',
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: { role: 'assistant', content: 'Compacted citation summary' },
+        },
+      ],
+    })
+
+    await act(async () => {
+      composerOnSubmit?.(draftState, false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockMutate).not.toHaveBeenCalled()
+    expect(composerInitialState).toBeNull()
+    expect(container.textContent).toContain('Conversation compacted')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('regenerates the preceding user turn cleanly after a compaction boundary', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const u1: ChatUserMessage = {
+      role: 'user',
+      id: 'u1',
+      content: plainTextToEditorState('Turn 1'),
+      promptContent: 'Turn 1',
+      mentionables: [],
+    }
+    const a1: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a1',
+      content: 'Reply 1',
+      clientCompaction: {
+        summary: 'Summary of turn 1',
+        mode: 'manual',
+      },
+    }
+    const u2: ChatUserMessage = {
+      role: 'user',
+      id: 'u2',
+      content: plainTextToEditorState('Turn 2'),
+      promptContent: 'Turn 2',
+      mentionables: [],
+    }
+    const a2: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a2',
+      content: 'Reply 2',
+    }
+
+    isStreamPending = false
+    mockMutate.mockClear()
+    regenerateHandlersByFirstMessageId.clear()
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => [u1, a1, u2, a2])
+    })
+
+    const regenerateA2 = regenerateHandlersByFirstMessageId.get('a2')
+    expect(regenerateA2).toBeDefined()
+
+    await act(async () => {
+      regenerateA2?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    const submittedMessages = mockMutate.mock.calls[0][0]
+      .chatMessages as ChatMessage[]
+    expect(submittedMessages.map((m) => m.id)).toEqual(['u1', 'a1', 'u2'])
+    expect(
+      submittedMessages[1].role === 'assistant'
+        ? submittedMessages[1].clientCompaction?.summary
+        : undefined,
+    ).toBe('Summary of turn 1')
 
     act(() => {
       root.unmount()

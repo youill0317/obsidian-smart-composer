@@ -1,9 +1,16 @@
 import { v4 as uuidv4 } from 'uuid'
 
 import { BaseLLMProvider } from '../../core/llm/base'
-import { needsContextWindowLookup } from '../../core/llm/modelCompatibility'
+import {
+  getClientHistoryLimit,
+  needsContextWindowLookup,
+} from '../../core/llm/modelCompatibility'
 import { ToolManager } from '../../core/tools/toolManager'
-import { ChatMessage, ChatToolMessage } from '../../types/chat'
+import {
+  ChatAssistantMessage,
+  ChatMessage,
+  ChatToolMessage,
+} from '../../types/chat'
 import { ChatModel } from '../../types/chat-model.types'
 import { RequestTool } from '../../types/llm/request'
 import {
@@ -19,9 +26,18 @@ import {
 } from '../../types/tool-call.types'
 import { isHttpUrl } from '../fetch-utils'
 
+import {
+  DEFAULT_MAX_COMPACTION_INPUT_CHARS,
+  summarizeConversation,
+} from './compaction'
 import { fetchAnnotationTitles } from './fetch-annotation-titles'
 import { PromptGenerator } from './promptGenerator'
 import { getToolCallExecutionId } from './tool-calls'
+
+export type AutoCompactionProgress = {
+  mode: 'auto'
+  targetUserMessageId: string
+}
 
 export type ResponseGeneratorParams = {
   providerClient: BaseLLMProvider<LLMProvider>
@@ -29,10 +45,13 @@ export type ResponseGeneratorParams = {
   messages: ChatMessage[]
   conversationId: string
   enableTools: boolean
+  enableAutoCompaction?: boolean
   maxAutoIterations: number
   promptGenerator: PromptGenerator
   toolManager: ToolManager
   abortSignal?: AbortSignal
+  onCompactionStateChange?: (state: AutoCompactionProgress | null) => void
+  onCompactionFallback?: (error: unknown) => void
 }
 
 export class ResponseGenerator {
@@ -40,12 +59,18 @@ export class ResponseGenerator {
   private readonly model: ChatModel
   private readonly conversationId: string
   private readonly enableTools: boolean
+  private readonly enableAutoCompaction: boolean
   private readonly promptGenerator: PromptGenerator
   private readonly toolManager: ToolManager
   private readonly abortSignal?: AbortSignal
+  private readonly onCompactionStateChange?: (
+    state: AutoCompactionProgress | null,
+  ) => void
+  private readonly onCompactionFallback?: (error: unknown) => void
   private readonly receivedMessages: ChatMessage[]
   private readonly maxAutoIterations: number
 
+  private updatedReceivedMessages: ChatMessage[] = []
   private responseMessages: ChatMessage[] = [] // Response messages that are generated after the initial messages
   private subscribers: ((messages: ChatMessage[]) => void)[] = []
   private hasPendingNotification = false
@@ -60,11 +85,14 @@ export class ResponseGenerator {
     this.model = params.model
     this.conversationId = params.conversationId
     this.enableTools = params.enableTools
+    this.enableAutoCompaction = params.enableAutoCompaction ?? false
     this.maxAutoIterations = Math.max(1, params.maxAutoIterations) // Ensure maxAutoIterations is at least 1
-    this.receivedMessages = params.messages
+    this.receivedMessages = [...params.messages]
     this.promptGenerator = params.promptGenerator
     this.toolManager = params.toolManager
     this.abortSignal = params.abortSignal
+    this.onCompactionStateChange = params.onCompactionStateChange
+    this.onCompactionFallback = params.onCompactionFallback
   }
 
   public subscribe(callback: (messages: ChatMessage[]) => void) {
@@ -205,17 +233,43 @@ export class ResponseGenerator {
     toolCallRequests: ToolCallRequest[]
     availableToolNames: Set<string>
   }> {
-    const { requestMessages, requestStartId, requestChars } =
-      await this.promptGenerator.generateRequestMessages({
-        messages: [...this.receivedMessages, ...this.responseMessages],
-        model: this.model,
-        contextWindow: needsContextWindowLookup(this.model)
-          ? ((await this.providerClient.getContextWindow(this.model.model)) ??
-            ('contextWindow' in this.model
-              ? this.model.contextWindow
-              : undefined))
-          : undefined,
+    const contextWindow = needsContextWindowLookup(this.model)
+      ? ((await this.providerClient.getContextWindow(this.model.model)) ??
+        ('contextWindow' in this.model ? this.model.contextWindow : undefined))
+      : undefined
+
+    let generatedRequest = await this.promptGenerator.generateRequestMessages({
+      messages: [...this.receivedMessages, ...this.responseMessages],
+      model: this.model,
+      contextWindow,
+    })
+
+    const historyLimit = getClientHistoryLimit(this.model, contextWindow)
+    if (
+      this.enableAutoCompaction &&
+      historyLimit &&
+      generatedRequest.didAdvanceHistoryStart &&
+      generatedRequest.requestStartId
+    ) {
+      const maxInputChars = Math.min(
+        DEFAULT_MAX_COMPACTION_INPUT_CHARS,
+        Math.max(4_000, Math.floor(historyLimit.target * 2)),
+      )
+      const compacted = await this.tryAutoCompactHistory({
+        requestStartId: generatedRequest.requestStartId,
+        previousRequestStartId: generatedRequest.previousRequestStartId,
+        maxInputChars,
       })
+      if (compacted) {
+        generatedRequest = await this.promptGenerator.generateRequestMessages({
+          messages: [...this.receivedMessages, ...this.responseMessages],
+          model: this.model,
+          contextWindow,
+        })
+      }
+    }
+
+    const { requestMessages, requestStartId, requestChars } = generatedRequest
 
     const availableTools = this.enableTools
       ? await this.toolManager.listAvailableTools()
@@ -396,6 +450,99 @@ export class ResponseGenerator {
     }
   }
 
+  private async tryAutoCompactHistory({
+    requestStartId,
+    previousRequestStartId,
+    maxInputChars,
+  }: {
+    requestStartId: string
+    previousRequestStartId?: string
+    maxInputChars: number
+  }): Promise<boolean> {
+    const allMessages = [...this.receivedMessages, ...this.responseMessages]
+    const startIndex = allMessages.findIndex((m) => m.id === requestStartId)
+    if (startIndex <= 0) return false
+
+    const previousStartIndex = previousRequestStartId
+      ? allMessages.findIndex((m) => m.id === previousRequestStartId)
+      : 0
+    if (previousStartIndex < 0 || previousStartIndex >= startIndex) {
+      return false
+    }
+
+    let anchorIndex = -1
+    for (let i = startIndex - 1; i >= previousStartIndex; i--) {
+      if (allMessages[i].role === 'assistant') {
+        anchorIndex = i
+        break
+      }
+    }
+    if (anchorIndex === -1) return false
+
+    const anchorMessage = allMessages[anchorIndex]
+    if (anchorMessage.role !== 'assistant') return false
+
+    this.onCompactionStateChange?.({
+      mode: 'auto',
+      targetUserMessageId: requestStartId,
+    })
+
+    try {
+      const summary = await summarizeConversation({
+        providerClient: this.providerClient,
+        model: this.model,
+        messages: allMessages.slice(previousStartIndex, startIndex),
+        promptGenerator: this.promptGenerator,
+        maxInputChars,
+        abortSignal: this.abortSignal,
+      })
+      if (this.abortSignal?.aborted) {
+        return false
+      }
+
+      const updatedAnchor: ChatAssistantMessage = {
+        ...anchorMessage,
+        clientCompaction: {
+          summary,
+          mode: 'auto',
+        },
+      }
+
+      if (anchorIndex < this.receivedMessages.length) {
+        this.receivedMessages[anchorIndex] = updatedAnchor
+        const existingIdx = this.updatedReceivedMessages.findIndex(
+          (m) => m.id === updatedAnchor.id,
+        )
+        if (existingIdx >= 0) {
+          this.updatedReceivedMessages[existingIdx] = updatedAnchor
+        } else {
+          this.updatedReceivedMessages.push(updatedAnchor)
+        }
+        this.notifySubscribers()
+      } else {
+        const responseIndex = anchorIndex - this.receivedMessages.length
+        this.updateResponseMessages((messages) =>
+          messages.map((message, index) =>
+            index === responseIndex ? updatedAnchor : message,
+          ),
+        )
+      }
+      return true
+    } catch (error) {
+      if (this.abortSignal?.aborted) {
+        throw error
+      }
+      console.error(
+        'Automatic client compaction failed; falling back to history cutoff',
+        error,
+      )
+      this.onCompactionFallback?.(error)
+      return false
+    } finally {
+      this.onCompactionStateChange?.(null)
+    }
+  }
+
   private updateResponseMessages(
     updaterFunction: (messages: ChatMessage[]) => ChatMessage[],
     options?: { batched?: boolean },
@@ -410,7 +557,7 @@ export class ResponseGenerator {
     }
     this.cancelScheduledNotification()
     this.hasPendingNotification = false
-    this.notifySubscribers(this.responseMessages)
+    this.notifySubscribers()
   }
 
   private scheduleNotification() {
@@ -421,7 +568,7 @@ export class ResponseGenerator {
       this.pendingNotificationHandle = null
       if (!this.hasPendingNotification) return
       this.hasPendingNotification = false
-      this.notifySubscribers(this.responseMessages)
+      this.notifySubscribers()
     }
 
     if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -455,11 +602,15 @@ export class ResponseGenerator {
     this.cancelScheduledNotification()
     if (!this.hasPendingNotification) return
     this.hasPendingNotification = false
-    this.notifySubscribers(this.responseMessages)
+    this.notifySubscribers()
   }
 
-  private notifySubscribers(messages: ChatMessage[]) {
-    this.subscribers.forEach((callback) => callback(messages))
+  private notifySubscribers() {
+    const payload =
+      this.updatedReceivedMessages.length > 0
+        ? [...this.updatedReceivedMessages, ...this.responseMessages]
+        : this.responseMessages
+    this.subscribers.forEach((callback) => callback(payload))
   }
 
   private mergeToolCallDeltas(
