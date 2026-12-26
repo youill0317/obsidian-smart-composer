@@ -16,6 +16,14 @@ describe('decodeCommonMarkInfoString', () => {
     expect(decodeCommonMarkInfoString('&Tab;dataviewjs')).toBe('\tdataviewjs')
     expect(decodeCommonMarkInfoString('dataview\\\\js')).toBe('dataview\\js')
     expect(decodeCommonMarkInfoString('&#0;')).toBe('\ufffd')
+    expect(decodeCommonMarkInfoString('&#00000100;ataviewjs')).toBe(
+      'dataviewjs',
+    )
+    expect(decodeCommonMarkInfoString('&#x0000064;ataviewjs')).toBe(
+      'dataviewjs',
+    )
+    expect(decodeCommonMarkInfoString('&#999999999999;')).toBe('\ufffd')
+    expect(decodeCommonMarkInfoString('&#xD800;')).toBe('\ufffd')
   })
 })
 
@@ -207,6 +215,13 @@ describe('sanitizeExecutableFenceLanguage', () => {
     expect(sanitizeExecutableFenceLanguage('js&#45;engine title="demo"')).toBe(
       'js title="demo"',
     )
+    expect(sanitizeExecutableFenceLanguage('&#00000100;ataviewjs')).toBe('js')
+    expect(sanitizeExecutableFenceLanguage('&#x0000064;ataviewjs')).toBe('js')
+    expect(sanitizeExecutableFenceLanguage('js&#00000045;engine')).toBe('js')
+    expect(sanitizeExecutableFenceLanguage('&#00000032; dataviewjs')).toBe('js')
+    expect(
+      sanitizeExecutableFenceLanguage('&#x0000009; meta-bind-js-view'),
+    ).toBe('js')
   })
 
   it('preserves non-executable languages and empty inputs', () => {
@@ -239,6 +254,26 @@ describe('neutralizeExecutableCodeBlocks', () => {
       '~~~&nbsp; meta-bind-js-view',
       'return "SMTCMP_MARKER"',
       '~~~',
+      '',
+      '```&#00000100;ataviewjs',
+      'dv.paragraph("LONG_DEC")',
+      '```',
+      '',
+      '```&#x0000064;ataviewjs',
+      'dv.paragraph("LONG_HEX")',
+      '```',
+      '',
+      '```js&#00000045;engine',
+      'return "LONG_DEC_HYPHEN"',
+      '```',
+      '',
+      '```&#00000032; dataviewjs',
+      'dv.paragraph("LONG_DEC_SPACE")',
+      '```',
+      '',
+      '~~~&#x0000009; meta-bind-js-view',
+      'return "LONG_HEX_TAB"',
+      '~~~',
     ].join('\n')
 
     expect(neutralizeExecutableCodeBlocks(input)).toBe(
@@ -257,6 +292,26 @@ describe('neutralizeExecutableCodeBlocks', () => {
         '',
         '~~~js',
         'return "SMTCMP_MARKER"',
+        '~~~',
+        '',
+        '```js',
+        'dv.paragraph("LONG_DEC")',
+        '```',
+        '',
+        '```js',
+        'dv.paragraph("LONG_HEX")',
+        '```',
+        '',
+        '```js',
+        'return "LONG_DEC_HYPHEN"',
+        '```',
+        '',
+        '```js',
+        'dv.paragraph("LONG_DEC_SPACE")',
+        '```',
+        '',
+        '~~~js',
+        'return "LONG_HEX_TAB"',
         '~~~',
       ].join('\n'),
     )

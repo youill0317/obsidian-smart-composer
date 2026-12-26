@@ -16,8 +16,12 @@ const EXECUTABLE_LANGUAGES: ReadonlySet<string> = new Set([
   'meta-bind-js-view',
 ])
 
+// Union of CommonMark and permissive HTML5 numeric-entity tokenization:
+// unbounded digit quantifiers preserve coverage for zero-padded character
+// references (e.g. &#00000100;, &#x0000064;) decoded by permissive renderers,
+// while decodeCodePoint guards out-of-range and surrogate values.
 const COMMONMARK_TOKEN_REGEX =
-  /\\([^\r\n])|&#([0-9]{1,7});|&#[xX]([0-9a-fA-F]{1,6});|&([a-zA-Z][a-zA-Z0-9]*);/g
+  /\\([^\r\n])|&#([0-9]+);|&#[xX]([0-9a-fA-F]+);|&([a-zA-Z][a-zA-Z0-9]*);/g
 
 const BLANK_LINE_PATTERN_SOURCE = '\\r?\\n(?:[ \\t]*>)*[ \\t]*\\r?\\n'
 

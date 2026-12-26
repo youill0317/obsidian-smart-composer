@@ -16,7 +16,11 @@ function collectExecutableNodes(
 ) {
   if (node.type === 'code' && typeof node.lang === 'string') {
     const lang = node.lang.trim().toLowerCase()
-    if (lang === 'dataviewjs' || lang === 'js-engine') {
+    if (
+      lang === 'dataviewjs' ||
+      lang === 'js-engine' ||
+      lang === 'meta-bind-js-view'
+    ) {
       found.push({ type: 'code', detail: node.lang })
     }
   }
@@ -337,6 +341,12 @@ describe('combineOcrPages', () => {
       '> ```&#x64;ataviewjs\n> dv.span("QUOTED_HEX")\n> ```',
       '```$=dv.span("LINE_START_3TICKS")```',
       '\\`escaped `$=dv.span("AFTER_ESCAPED_TICK")`',
+      '```&#00000100;ataviewjs\ndv.span("LONG_ZERO_PADDED_DEC")\n```',
+      '```&#x0000064;ataviewjs\ndv.span("LONG_ZERO_PADDED_HEX")\n```',
+      '```js&#00000045;engine\nreturn "LONG_ZERO_PADDED_HYPHEN"\n```',
+      '```meta-bind-js-view\nreturn "META_BIND"\n```',
+      '```&#32; dataviewjs\ndv.span("WHITESPACE_ENTITY_PREFIX")\n```',
+      '> `unclosed\n>\n> `$= dv.span("QUOTE_BREAK")`',
     ]
 
     for (const input of cases) {
