@@ -9,10 +9,12 @@ import {
   LLMResponseStreaming,
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
+import { createAbortError } from '../../utils/common/abort'
 
 export type ProviderEmbeddingOptions = {
   dimensions?: number
   purpose?: 'query' | 'document'
+  signal?: AbortSignal
 }
 
 const modelLimits = new Map<string, Promise<number | undefined>>()
@@ -95,6 +97,9 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
         while (nextIndex < texts.length) {
+          if (options?.signal?.aborted) {
+            throw createAbortError()
+          }
           const currentIndex = nextIndex++
           results[currentIndex] = await this.getEmbedding(
             model,

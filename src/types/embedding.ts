@@ -2,8 +2,9 @@ import { RAGErrorSummary, RAGFailedFile } from '../core/rag/ragErrors'
 
 type EmbeddingPurpose = 'query' | 'document'
 
-type EmbeddingRequestOptions = {
+export type EmbeddingRequestOptions = {
   purpose?: EmbeddingPurpose
+  signal?: AbortSignal
 }
 
 export type EmbeddingModelClient = {
@@ -26,6 +27,7 @@ export type UpdateVaultIndexResult = {
   indexedFiles: number
   failedFiles: RAGFailedFile[]
   errorSummary?: RAGErrorSummary
+  cancelled?: boolean
 }
 
 export type EmbeddingDbStats = {

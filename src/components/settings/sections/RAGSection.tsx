@@ -1,17 +1,17 @@
 import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
 import { App } from 'obsidian'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { RECOMMENDED_MODELS_FOR_EMBEDDING } from '../../../constants'
 import { useSettings } from '../../../contexts/settings-context'
 import { getEmbeddingProviderReadiness } from '../../../core/rag/embeddingProvider'
+import { ModelIndexingState } from '../../../core/rag/indexingCoordinator'
 import {
   RAGErrorSummary,
   formatProviderDisplayName,
 } from '../../../core/rag/ragErrors'
 import SmartComposerPlugin from '../../../main'
 import { findFilesMatchingPatterns } from '../../../utils/glob-utils'
-import { IndexProgress } from '../../chat-view/QueryProgress'
 import { ObsidianButton } from '../../common/ObsidianButton'
 import { ObsidianDropdown } from '../../common/ObsidianDropdown'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
@@ -31,9 +31,14 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
   const [indexedChunkCount, setIndexedChunkCount] = useState<number | null>(
     null,
   )
-  const [isIndexing, setIsIndexing] = useState(false)
-  const [indexProgress, setIndexProgress] = useState<IndexProgress | null>(null)
+  const [activeRun, setActiveRun] = useState<ModelIndexingState | null>(() =>
+    plugin.indexingCoordinator.getState(settings.embeddingModelId),
+  )
   const [lastError, setLastError] = useState<RAGErrorSummary | null>(null)
+  const wasActiveRef = useRef(activeRun !== null)
+
+  const isIndexing = activeRun !== null
+  const indexProgress = activeRun?.progress ?? null
 
   const readiness = useMemo(
     () => getEmbeddingProviderReadiness(settings),
@@ -85,27 +90,32 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
     }
   }, [plugin])
 
+  useEffect(() => {
+    const syncState = () => {
+      const nextState = plugin.indexingCoordinator.getState(
+        settings.embeddingModelId,
+      )
+      setActiveRun(nextState)
+      if (wasActiveRef.current && nextState === null) {
+        void refreshStats()
+      }
+      wasActiveRef.current = nextState !== null
+    }
+    syncState()
+    return plugin.indexingCoordinator.subscribe(syncState)
+  }, [plugin, settings.embeddingModelId, refreshStats])
+
   const handleRunIndex = async (reindexAll: boolean) => {
     if (isIndexing) return
-    setIsIndexing(true)
-    setIndexProgress(null)
     setLastError(null)
-    try {
-      const { error } = await plugin.runVaultIndex({
-        reindexAll,
-        showNotice: false,
-        onProgress: (progress) => {
-          setIndexProgress(progress)
-        },
-      })
-      if (error) {
-        setLastError(error)
-      }
-    } finally {
-      setIsIndexing(false)
-      setIndexProgress(null)
-      await refreshStats()
+    const { error, cancelled } = await plugin.runVaultIndex({
+      reindexAll,
+      showNotice: false,
+    })
+    if (error && !cancelled) {
+      setLastError(error)
     }
+    await refreshStats()
   }
 
   const progressPercent =
@@ -215,13 +225,26 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
 
         {isIndexing && (
           <div className="smtcmp-rag-status-progress">
-            <div className="smtcmp-rag-status-progress-text">
-              <Loader2 size={14} className="spinner" />
-              <span>
-                {indexProgress
-                  ? `Indexing ${indexProgress.completedChunks}/${indexProgress.totalChunks} chunks (${indexProgress.totalFiles} ${indexProgress.totalFiles === 1 ? 'file' : 'files'})`
-                  : 'Preparing vault index...'}
-              </span>
+            <div className="smtcmp-rag-status-progress-row">
+              <div className="smtcmp-rag-status-progress-text">
+                <Loader2 size={14} className="spinner" />
+                <span>
+                  {activeRun.cancelling
+                    ? 'Cancelling...'
+                    : indexProgress
+                      ? `Indexing ${indexProgress.completedChunks}/${indexProgress.totalChunks} chunks (${indexProgress.totalFiles} ${indexProgress.totalFiles === 1 ? 'file' : 'files'})`
+                      : 'Preparing vault index...'}
+                </span>
+              </div>
+              {activeRun.mode !== 'remove' && (
+                <ObsidianButton
+                  text="Cancel"
+                  onClick={() => {
+                    plugin.cancelVaultIndex(settings.embeddingModelId)
+                  }}
+                  disabled={activeRun.cancelling}
+                />
+              )}
             </div>
             {indexProgress && indexProgress.totalChunks > 0 && (
               <div className="smtcmp-rag-status-progress-track">

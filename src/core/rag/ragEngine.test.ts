@@ -257,4 +257,53 @@ describe('RAGEngine preflight validation and error propagation', () => {
       warnSpy.mockRestore()
     }
   })
+
+  it('propagates AbortSignal in processQuery and aborts cleanly without running similarity search', async () => {
+    const settings = createOpenAISettings('sk-valid')
+    const controller = new AbortController()
+    let receivedIndexSignal: AbortSignal | undefined
+    let receivedQuerySignal: AbortSignal | undefined
+
+    const updateVaultIndex = jest.fn(
+      async (
+        _model: EmbeddingModelClient,
+        options: { signal?: AbortSignal },
+      ) => {
+        receivedIndexSignal = options.signal
+        controller.abort()
+        return { indexedFiles: 0, failedFiles: [], cancelled: true }
+      },
+    )
+    const performSimilaritySearch = jest.fn()
+    const vectorManager = {
+      updateVaultIndex,
+      performSimilaritySearch,
+    } as unknown as VectorManager
+
+    const engine = new RAGEngine(settings, vectorManager)
+    const embeddingModel = (
+      engine as unknown as { embeddingModel: EmbeddingModelClient }
+    ).embeddingModel
+    const getEmbeddingSpy = jest
+      .spyOn(embeddingModel, 'getEmbedding')
+      .mockImplementation(async (_text, options) => {
+        receivedQuerySignal = options?.signal
+        return [0.1, 0.2, 0.3]
+      })
+
+    try {
+      await expect(
+        engine.processQuery({
+          query: 'search term',
+          signal: controller.signal,
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+
+      expect(receivedIndexSignal).toBeDefined()
+      expect(receivedQuerySignal).toBe(controller.signal)
+      expect(performSimilaritySearch).not.toHaveBeenCalled()
+    } finally {
+      getEmbeddingSpy.mockRestore()
+    }
+  })
 })

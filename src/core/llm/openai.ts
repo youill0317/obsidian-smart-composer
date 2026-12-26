@@ -13,7 +13,7 @@ import {
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 
-import { BaseLLMProvider } from './base'
+import { BaseLLMProvider, ProviderEmbeddingOptions } from './base'
 import { CodexMessageAdapter } from './codexMessageAdapter'
 import {
   LLMAPIKeyInvalidException,
@@ -132,16 +132,19 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
   private async requestEmbeddings(
     model: string,
     input: string | string[],
-    options?: { dimensions?: number },
+    options?: ProviderEmbeddingOptions,
   ) {
     this.assertApiKey()
 
     try {
-      return await this.client.embeddings.create({
+      const body = {
         model,
         input,
         ...(options?.dimensions && { dimensions: options.dimensions }),
-      })
+      }
+      return options?.signal
+        ? await this.client.embeddings.create(body, { signal: options.signal })
+        : await this.client.embeddings.create(body)
     } catch (error) {
       if (error.status === 429) {
         throw new LLMRateLimitExceededException(
@@ -155,7 +158,7 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
   async getEmbedding(
     model: string,
     text: string,
-    options?: { dimensions?: number },
+    options?: ProviderEmbeddingOptions,
   ): Promise<number[]> {
     const embedding = await this.requestEmbeddings(model, text, options)
     return embedding.data[0].embedding
@@ -164,7 +167,7 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
   override async getEmbeddings(
     model: string,
     texts: string[],
-    options?: { dimensions?: number },
+    options?: ProviderEmbeddingOptions,
   ): Promise<number[][]> {
     if (texts.length === 0) {
       return []

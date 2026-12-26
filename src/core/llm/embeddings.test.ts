@@ -425,3 +425,99 @@ describe.each([
     ).rejects.toBeInstanceOf(LLMRateLimitExceededException)
   })
 })
+
+describe('Provider embedding AbortSignal forwarding', () => {
+  const originalFetch = global.fetch
+
+  afterEach(() => {
+    global.fetch = originalFetch
+  })
+
+  it('forwards AbortSignal in OpenAIAuthenticatedProvider.getEmbeddings', async () => {
+    const provider = new OpenAIAuthenticatedProvider({
+      id: 'openai',
+      type: 'openai',
+      apiKey: 'sk-test',
+    })
+    const createMock = jest.fn().mockResolvedValue({
+      data: [{ index: 0, embedding: [1, 2] }],
+    })
+    ;(
+      provider as unknown as {
+        client: { embeddings: { create: jest.Mock } }
+      }
+    ).client.embeddings.create = createMock
+
+    const controller = new AbortController()
+    await provider.getEmbeddings('text-embedding-3-small', ['hello'], {
+      signal: controller.signal,
+    })
+
+    expect(createMock).toHaveBeenCalledWith(
+      {
+        model: 'text-embedding-3-small',
+        input: ['hello'],
+      },
+      { signal: controller.signal },
+    )
+  })
+
+  it('forwards abortSignal in GeminiProvider.getEmbeddings', async () => {
+    const provider = new GeminiProvider({
+      id: 'gemini',
+      type: 'gemini',
+      apiKey: 'gem-test',
+    })
+    const embedContentMock = jest.fn().mockResolvedValue({
+      embeddings: [{ values: [0.1, 0.2] }],
+    })
+    ;(
+      provider as unknown as {
+        client: { models: { embedContent: jest.Mock } }
+      }
+    ).client.models.embedContent = embedContentMock
+
+    const controller = new AbortController()
+    await provider.getEmbeddings('gemini-embedding-001', ['alpha'], {
+      dimensions: 2,
+      signal: controller.signal,
+    })
+
+    expect(embedContentMock).toHaveBeenCalledWith({
+      model: 'gemini-embedding-001',
+      contents: ['alpha'],
+      config: {
+        outputDimensionality: 2,
+        abortSignal: controller.signal,
+      },
+    })
+  })
+
+  it('aborts VoyageProvider.getEmbeddings fetch when caller signal aborts', async () => {
+    const provider = new VoyageProvider({
+      id: 'voyage',
+      type: 'voyage',
+      apiKey: 'pa-test',
+    })
+    const controller = new AbortController()
+    let receivedSignal: AbortSignal | undefined
+    global.fetch = jest.fn(async (_url, init) => {
+      receivedSignal = init?.signal ?? undefined
+      controller.abort()
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: [{ index: 0, embedding: [0.1, 0.2] }],
+        }),
+      } as unknown as Response
+    })
+
+    await provider.getEmbeddings('voyage-3', ['one'], {
+      signal: controller.signal,
+    })
+
+    expect(receivedSignal).toBeDefined()
+    expect(receivedSignal?.aborted).toBe(true)
+  })
+})

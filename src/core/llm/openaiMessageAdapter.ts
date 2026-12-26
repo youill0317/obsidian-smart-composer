@@ -118,12 +118,15 @@ export class OpenAIMessageAdapter {
     text: string,
     options?: ProviderEmbeddingOptions,
   ): Promise<number[]> {
-    const embedding = await client.embeddings.create({
+    const body = {
       model,
       input: text,
-      encoding_format: 'float',
+      encoding_format: 'float' as const,
       ...(options?.dimensions && { dimensions: options.dimensions }),
-    })
+    }
+    const embedding = options?.signal
+      ? await client.embeddings.create(body, { signal: options.signal })
+      : await client.embeddings.create(body)
     return embedding.data[0].embedding
   }
 
@@ -138,12 +141,15 @@ export class OpenAIMessageAdapter {
       return []
     }
     try {
-      const embedding = await client.embeddings.create({
+      const body = {
         model,
         input: texts,
-        encoding_format: 'float',
+        encoding_format: 'float' as const,
         ...(options?.dimensions && { dimensions: options.dimensions }),
-      })
+      }
+      const embedding = options?.signal
+        ? await client.embeddings.create(body, { signal: options.signal })
+        : await client.embeddings.create(body)
       return [...embedding.data]
         .sort((a, b) => a.index - b.index)
         .map((item) => item.embedding)

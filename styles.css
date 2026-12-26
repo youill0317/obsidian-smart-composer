@@ -1321,6 +1321,20 @@ button.smtcmp-chat-input-model-select {
   color: var(--text-muted);
 }
 
+.smtcmp-query-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+}
+
+.smtcmp-query-progress-cancel {
+  font-size: var(--font-smallest);
+  padding: 2px 8px;
+  height: auto;
+  flex-shrink: 0;
+}
+
 .smtcmp-query-progress-detail {
   font-size: var(--font-smallest);
   color: var(--text-faint);
@@ -1449,6 +1463,13 @@ button.smtcmp-chat-input-model-select {
   gap: var(--size-4-1);
   padding-top: var(--size-4-1);
   border-top: 1px solid var(--background-modifier-border);
+}
+
+.smtcmp-rag-status-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
 }
 
 .smtcmp-rag-status-progress-text {

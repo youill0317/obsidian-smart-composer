@@ -1,4 +1,3 @@
-import { backOff } from 'exponential-backoff'
 import { Minimatch } from 'minimatch'
 import { App, TFile } from 'obsidian'
 
@@ -24,6 +23,11 @@ import {
   EmbeddingModelClient,
   UpdateVaultIndexResult,
 } from '../../../types/embedding'
+import {
+  createAbortError,
+  isAbortError,
+  waitForAbortableDelay,
+} from '../../../utils/common/abort'
 import { chunkArray } from '../../../utils/common/chunk-array'
 import { diagnosticsBuffer } from '../../../utils/diagnostics/diagnostics'
 import { classifyError } from '../../../utils/diagnostics/error-classifier'
@@ -62,6 +66,41 @@ type FailedChunkRecord = {
 const EMBEDDING_BATCH_SIZE = 100
 const MAX_CONCURRENT_BATCHES = 3
 const FALLBACK_EMBEDDING_CONCURRENCY = 4
+const RATE_LIMIT_MAX_ATTEMPTS = 8
+const RATE_LIMIT_STARTING_DELAY_MS = 2000
+const RATE_LIMIT_TIME_MULTIPLE = 2
+const RATE_LIMIT_MAX_DELAY_MS = 60000
+
+async function retryWithAbortableBackoff<T>(
+  request: () => Promise<T>,
+  options: {
+    signal?: AbortSignal
+    onRateLimitWait?: () => void
+  },
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    if (options.signal?.aborted) {
+      throw createAbortError()
+    }
+    try {
+      return await request()
+    } catch (error) {
+      if (isAbortError(error, options.signal)) {
+        throw createAbortError()
+      }
+      if (attempt >= RATE_LIMIT_MAX_ATTEMPTS || !isRateLimitError(error)) {
+        throw error
+      }
+      options.onRateLimitWait?.()
+      const delayMs = Math.min(
+        RATE_LIMIT_STARTING_DELAY_MS *
+          Math.pow(RATE_LIMIT_TIME_MULTIPLE, attempt - 1),
+        RATE_LIMIT_MAX_DELAY_MS,
+      )
+      await waitForAbortableDelay(delayMs, options.signal)
+    }
+  }
+}
 
 function isFatalEmbeddingError(error: unknown): boolean {
   return (
@@ -141,15 +180,23 @@ export class VectorManager {
       includePatterns: string[]
       reindexAll?: boolean
       scope?: { files: string[]; folders: string[] }
+      signal?: AbortSignal
     },
     updateProgress?: (indexProgress: IndexProgress) => void,
   ): Promise<UpdateVaultIndexResult> {
+    const signal = options.signal
+    if (signal?.aborted) {
+      return { indexedFiles: 0, failedFiles: [], cancelled: true }
+    }
     const errorContext = {
       providerId: embeddingModel.providerId,
       providerLabel: embeddingModel.providerLabel,
       modelId: embeddingModel.id,
     }
     const index = await this.store.getIndex(embeddingModel)
+    if (signal?.aborted) {
+      return { indexedFiles: 0, failedFiles: [], cancelled: true }
+    }
     const compiledPatterns: CompiledIndexPatterns = {
       excludeMatchers: compileGlobPatterns(options.excludePatterns),
       includeMatchers: compileGlobPatterns(options.includePatterns),
@@ -161,6 +208,9 @@ export class VectorManager {
         compiledPatterns,
         reindexAll: true,
       })
+      if (signal?.aborted) {
+        return { indexedFiles: 0, failedFiles: [], cancelled: true }
+      }
       index.clear()
     } else {
       this.deleteStaleVectors(index, compiledPatterns)
@@ -169,6 +219,10 @@ export class VectorManager {
         compiledPatterns,
         scope: options.scope,
       })
+      if (signal?.aborted) {
+        await this.requestSave(index, embeddingModel)
+        return { indexedFiles: 0, failedFiles: [], cancelled: true }
+      }
       index.deleteFiles(filesToIndex.map((file) => file.path))
     }
 
@@ -189,8 +243,14 @@ export class VectorManager {
     const contentChunks = (
       await Promise.all(
         filesToIndex.map(async (file) => {
+          if (signal?.aborted) {
+            return []
+          }
           try {
             const fileContent = await this.app.vault.cachedRead(file)
+            if (signal?.aborted) {
+              return []
+            }
             // Remove null bytes from the content
             // eslint-disable-next-line no-control-regex
             const sanitizedContent = fileContent.replace(/\x00/g, '')
@@ -217,6 +277,15 @@ export class VectorManager {
         }),
       )
     ).flat()
+
+    if (signal?.aborted) {
+      await this.requestSave(index, embeddingModel)
+      return {
+        indexedFiles: 0,
+        failedFiles: deduplicateFailedFiles(failedFiles),
+        cancelled: true,
+      }
+    }
 
     if (failedFiles.length > 0) {
       diagnosticsBuffer.recordError({
@@ -290,21 +359,14 @@ export class VectorManager {
     }
 
     const backOffOptions = {
-      numOfAttempts: 8,
-      startingDelay: 2000,
-      timeMultiple: 2,
-      maxDelay: 60000,
-      retry: (error: unknown) => {
-        if (isRateLimitError(error)) {
-          updateProgress?.({
-            completedChunks,
-            totalChunks: contentChunks.length,
-            totalFiles: filesToIndex.length,
-            waitingForRateLimit: true,
-          })
-          return true
-        }
-        return false
+      signal,
+      onRateLimitWait: () => {
+        updateProgress?.({
+          completedChunks,
+          totalChunks: contentChunks.length,
+          totalFiles: filesToIndex.length,
+          waitingForRateLimit: true,
+        })
       },
     }
 
@@ -337,9 +399,10 @@ export class VectorManager {
       batchFailures: FailedChunkRecord[],
     ): Promise<EmbeddedPositionedChunk | null> => {
       try {
-        return await backOff(async () => {
+        return await retryWithAbortableBackoff(async () => {
           const embedding = await embeddingModel.getEmbedding(chunk.content, {
             purpose: 'document',
+            signal,
           })
           if (embedding.length !== embeddingModel.dimension) {
             throw new Error(
@@ -363,6 +426,9 @@ export class VectorManager {
           }
         }, backOffOptions)
       } catch (error) {
+        if (isAbortError(error, signal)) {
+          throw createAbortError()
+        }
         // Every chunk would fail the same way until settings change
         if (isFatalEmbeddingError(error)) {
           throw error
@@ -387,13 +453,16 @@ export class VectorManager {
       embedded: EmbeddedPositionedChunk[]
       batchFailures: FailedChunkRecord[]
     }> => {
+      if (signal?.aborted) {
+        throw createAbortError()
+      }
       const batchFailures: FailedChunkRecord[] = []
       if (getEmbeddings) {
         try {
-          const embeddings = await backOff(async () => {
+          const embeddings = await retryWithAbortableBackoff(async () => {
             const result = await getEmbeddings(
               batchChunk.map((chunk) => chunk.content),
-              { purpose: 'document' },
+              { purpose: 'document', signal },
             )
             if (result.length !== batchChunk.length) {
               throw new Error(
@@ -428,6 +497,9 @@ export class VectorManager {
             batchFailures,
           }
         } catch (error) {
+          if (isAbortError(error, signal)) {
+            throw createAbortError()
+          }
           if (isFatalEmbeddingError(error)) {
             throw error
           }
@@ -462,7 +534,11 @@ export class VectorManager {
       )
       await Promise.all(
         Array.from({ length: workerCount }, async () => {
-          while (!fallbackAborted && nextChunkIndex < batchChunk.length) {
+          while (
+            !fallbackAborted &&
+            !signal?.aborted &&
+            nextChunkIndex < batchChunk.length
+          ) {
             const currentIndex = nextChunkIndex++
             try {
               embeddingChunks[currentIndex] = await embedChunkSingle(
@@ -477,6 +553,10 @@ export class VectorManager {
         }),
       )
 
+      if (signal?.aborted) {
+        throw createAbortError()
+      }
+
       return {
         embedded: embeddingChunks.filter(
           (chunk): chunk is EmbeddedPositionedChunk => chunk !== null,
@@ -489,6 +569,7 @@ export class VectorManager {
 
     let indexingError: unknown = null
     let saveError: Error | null = null
+    let wasCancelled = false
     try {
       if (validChunks.length === 0 && contentChunks.length > 0) {
         throwBatchFailure(failedChunks)
@@ -502,7 +583,11 @@ export class VectorManager {
       )
       await Promise.all(
         Array.from({ length: batchWorkerCount }, async () => {
-          while (!aborted && nextBatchIndex < batchChunks.length) {
+          while (
+            !aborted &&
+            !signal?.aborted &&
+            nextBatchIndex < batchChunks.length
+          ) {
             const batchChunk = batchChunks[nextBatchIndex++]
             try {
               const { embedded: validEmbeddingChunks, batchFailures } =
@@ -529,16 +614,23 @@ export class VectorManager {
           }
         }),
       )
+      if (signal?.aborted) {
+        wasCancelled = true
+      }
     } catch (error) {
-      const classified = classifyError(error)
-      diagnosticsBuffer.recordError({
-        source: 'vector',
-        category: classified.category,
-        modelId: embeddingModel.id,
-        message: error instanceof Error ? error.message : 'Unknown error',
-      })
-      indexingError = error
-      throw error
+      if (isAbortError(error, signal)) {
+        wasCancelled = true
+      } else {
+        const classified = classifyError(error)
+        diagnosticsBuffer.recordError({
+          source: 'vector',
+          category: classified.category,
+          modelId: embeddingModel.id,
+          message: error instanceof Error ? error.message : 'Unknown error',
+        })
+        indexingError = error
+        throw error
+      }
     } finally {
       try {
         await this.requestSave(index, embeddingModel)
@@ -553,6 +645,14 @@ export class VectorManager {
 
     if (saveError) {
       throw saveError
+    }
+
+    if (wasCancelled) {
+      return {
+        indexedFiles: indexedFilesCount,
+        failedFiles: deduplicateFailedFiles(failedFiles),
+        cancelled: true,
+      }
     }
 
     const allFailedFiles = deduplicateFailedFiles([

@@ -11,6 +11,7 @@ import {
   LLMResponseStreaming,
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
+import { combineAbortSignals } from '../../utils/common/abort'
 
 import { BaseLLMProvider, ProviderEmbeddingOptions } from './base'
 import {
@@ -73,24 +74,34 @@ export class VoyageProvider extends BaseLLMProvider<
       )
     }
 
-    const response = await fetch(`${this.baseUrl}/embeddings`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        input,
-        model,
-        ...(options?.purpose && { input_type: options.purpose }),
-        ...(options?.dimensions && {
-          output_dimension: options.dimensions,
+    const { signal, cleanup } = combineAbortSignals([
+      AbortSignal.timeout(60_000),
+      options?.signal,
+    ])
+
+    let response: Response
+    try {
+      response = await fetch(`${this.baseUrl}/embeddings`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          input,
+          model,
+          ...(options?.purpose && { input_type: options.purpose }),
+          ...(options?.dimensions && {
+            output_dimension: options.dimensions,
+          }),
         }),
-      }),
-      // A stalled response would otherwise block indexing indefinitely.
-      // ponytail: no byte cap; a fast oversized body is still parsed whole.
-      signal: AbortSignal.timeout(60_000),
-    })
+        // A stalled response would otherwise block indexing indefinitely.
+        // ponytail: no byte cap; a fast oversized body is still parsed whole.
+        signal,
+      })
+    } finally {
+      cleanup()
+    }
 
     if (response.status === 401) {
       throw new LLMAPIKeyInvalidException(

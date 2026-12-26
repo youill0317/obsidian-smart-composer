@@ -8,32 +8,27 @@ import {
 } from '../../../core/llm/exception'
 import { RAGException, RAGSetupException } from '../../../core/rag/ragErrors'
 import { EmbeddingModelClient } from '../../../types/embedding'
+import * as abortUtils from '../../../utils/common/abort'
+import { diagnosticsBuffer } from '../../../utils/diagnostics/diagnostics'
 
 import { VectorManager } from './VectorManager'
 import { VectorStorageAdapter, VectorStore } from './VectorStore'
 
-jest.mock('exponential-backoff', () => ({
-  backOff: async <T>(
-    request: () => Promise<T>,
-    options?: {
-      numOfAttempts?: number
-      retry?: (e: unknown, attemptNumber: number) => boolean
-    },
-  ): Promise<T> => {
-    const maxAttempts = options?.numOfAttempts ?? 1
-    let attempt = 1
-    for (;;) {
-      try {
-        return await request()
-      } catch (error) {
-        if (attempt >= maxAttempts || !options?.retry?.(error, attempt)) {
-          throw error
-        }
-        attempt += 1
+const realWaitForAbortableDelay = abortUtils.waitForAbortableDelay
+
+beforeEach(() => {
+  jest
+    .spyOn(abortUtils, 'waitForAbortableDelay')
+    .mockImplementation(async (_delayMs, signal) => {
+      if (signal?.aborted) {
+        throw abortUtils.createAbortError()
       }
-    }
-  },
-}))
+    })
+})
+
+afterEach(() => {
+  jest.restoreAllMocks()
+})
 
 function memoryAdapter(options?: {
   failWrite?: boolean
@@ -583,5 +578,131 @@ describe('VectorManager empty-file handling in getFilesToIndex', () => {
     expect(cachedRead).toHaveBeenCalledWith(
       expect.objectContaining({ path: 'notes/empty-without-size.md' }),
     )
+  })
+})
+
+describe('VectorManager cancellation', () => {
+  it('aborts pending batches, flushes completed files, and avoids diagnosticsBuffer error logs', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 250; i++) {
+      fileContents[`notes/doc-${i}.md`] = `Content for note ${i}`
+    }
+    const app = createMockApp(fileContents)
+    const adapter = memoryAdapter()
+    const store = new VectorStore(adapter)
+    const manager = new VectorManager(app, store)
+    const controller = new AbortController()
+    const recordErrorSpy = jest.spyOn(diagnosticsBuffer, 'recordError')
+
+    let batchCalls = 0
+    const getEmbeddingsMock = jest.fn(
+      async (texts: string[], options?: { signal?: AbortSignal }) => {
+        batchCalls += 1
+        if (batchCalls === 1) {
+          return texts.map(() => [0.1, 0.2, 0.3])
+        }
+        return await new Promise<number[][]>((_resolve, reject) => {
+          const onAbort = () => reject(abortUtils.createAbortError())
+          if (options?.signal?.aborted) {
+            onAbort()
+            return
+          }
+          options?.signal?.addEventListener('abort', onAbort, { once: true })
+          controller.abort()
+        })
+      },
+    )
+
+    const model = createModel({
+      getEmbeddings: getEmbeddingsMock,
+    })
+
+    const result = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      signal: controller.signal,
+    })
+
+    expect(result.cancelled).toBe(true)
+    expect(result.errorSummary).toBeUndefined()
+    expect(result.indexedFiles).toBe(100)
+    expect(recordErrorSpy).not.toHaveBeenCalled()
+
+    // Completed files must be flushed to storage.
+    const reloadedStore = new VectorStore(adapter)
+    const reloadedIndex = await reloadedStore.getIndex(model)
+    expect(reloadedIndex.paths()).toHaveLength(100)
+  })
+
+  it('exits rate-limit backoff immediately when aborted without waiting for retry delay', async () => {
+    jest
+      .spyOn(abortUtils, 'waitForAbortableDelay')
+      .mockImplementation((delayMs, signal) =>
+        realWaitForAbortableDelay(delayMs, signal),
+      )
+
+    const app = createMockApp({ 'a.md': 'Rate limited note' })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const controller = new AbortController()
+    const recordErrorSpy = jest.spyOn(diagnosticsBuffer, 'recordError')
+
+    const getEmbeddingMock = jest.fn(async () => {
+      throw new LLMRateLimitExceededException('Rate limit exceeded')
+    })
+    const model = createModel({ getEmbedding: getEmbeddingMock })
+
+    const startTime = Date.now()
+    const result = await manager.updateVaultIndex(
+      model,
+      {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+        signal: controller.signal,
+      },
+      (progress) => {
+        if (progress.waitingForRateLimit) {
+          setTimeout(() => controller.abort(), 15)
+        }
+      },
+    )
+    const elapsedMs = Date.now() - startTime
+
+    expect(result.cancelled).toBe(true)
+    expect(result.indexedFiles).toBe(0)
+    expect(result.errorSummary).toBeUndefined()
+    expect(getEmbeddingMock).toHaveBeenCalledTimes(1)
+    expect(elapsedMs).toBeLessThan(1000)
+    expect(recordErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('does not clear existing vectors if reindexAll is called with an already aborted signal', async () => {
+    const app = createMockApp({ 'keep.md': 'Keep this note' })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel()
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    const controller = new AbortController()
+    controller.abort()
+
+    const result = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: true,
+      signal: controller.signal,
+    })
+
+    expect(result.cancelled).toBe(true)
+    const index = await store.getIndex(model)
+    expect(index.paths()).toEqual(['keep.md'])
   })
 })

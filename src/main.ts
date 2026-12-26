@@ -19,6 +19,11 @@ import { APPLY_VIEW_TYPE, CHAT_VIEW_TYPE } from './constants'
 import { CliManager } from './core/cli/cliManager'
 import { McpManager } from './core/mcp/mcpManager'
 import { OcrConverter, isPdf } from './core/ocr/ocrConverter'
+import { getEmbeddingModelClient } from './core/rag/embedding'
+import {
+  IndexingCoordinator,
+  IndexingInProgressError,
+} from './core/rag/indexingCoordinator'
 import { RAGEngine } from './core/rag/ragEngine'
 import { RAGErrorSummary, classifyRAGError } from './core/rag/ragErrors'
 import { ToolManager } from './core/tools/toolManager'
@@ -59,6 +64,7 @@ export default class SmartComposerPlugin extends Plugin {
   dbManager: DatabaseManager | null = null
   vectorManager: VectorManager | null = null
   ragEngine: RAGEngine | null = null
+  readonly indexingCoordinator = new IndexingCoordinator()
   private dbManagerInitPromise: Promise<DatabaseManager | null> | null = null
   private vectorManagerInitPromise: Promise<VectorManager> | null = null
   private ragEngineInitPromise: Promise<RAGEngine> | null = null
@@ -147,6 +153,9 @@ export default class SmartComposerPlugin extends Plugin {
     this.timeoutIds = []
 
     this.voiceRecordingController?.cleanup()
+
+    // Abort any active vault indexing runs
+    this.indexingCoordinator.cancelAll()
 
     // RagEngine cleanup
     this.ragEngine?.cleanup()
@@ -245,14 +254,35 @@ export default class SmartComposerPlugin extends Plugin {
     return false
   }
 
+  cancelVaultIndex(modelId?: string): boolean {
+    return this.indexingCoordinator.cancel(
+      modelId ?? this.settings.embeddingModelId,
+    )
+  }
+
+  async removeVaultIndex(modelId: string): Promise<void> {
+    await this.indexingCoordinator.runRemove(modelId, async () => {
+      const embeddingModel = getEmbeddingModelClient({
+        settings: this.settings,
+        embeddingModelId: modelId,
+      })
+      await (await this.getVectorManager()).clearAllVectors(embeddingModel)
+    })
+  }
+
   async runVaultIndex(options: {
     reindexAll: boolean
+    modelId?: string
     showNotice?: boolean
     onProgress?: (progress: IndexProgress) => void
+    signal?: AbortSignal
   }): Promise<{
     result?: UpdateVaultIndexResult
     error?: RAGErrorSummary
+    cancelled?: boolean
+    busy?: boolean
   }> {
+    const targetModelId = options.modelId ?? this.settings.embeddingModelId
     const notice = options.showNotice
       ? new Notice(
           options.reindexAll
@@ -265,7 +295,11 @@ export default class SmartComposerPlugin extends Plugin {
     try {
       const ragEngine = await this.getRAGEngine()
       const result = await ragEngine.updateVaultIndex(
-        { reindexAll: options.reindexAll },
+        {
+          modelId: targetModelId,
+          reindexAll: options.reindexAll,
+          signal: options.signal,
+        },
         (queryProgress) => {
           if (queryProgress.type === 'indexing') {
             options.onProgress?.(queryProgress.indexProgress)
@@ -283,6 +317,10 @@ export default class SmartComposerPlugin extends Plugin {
           }
         },
       )
+      if (result.cancelled) {
+        notice?.setMessage('Vault indexing cancelled')
+        return { result, cancelled: true }
+      }
       if (result.errorSummary) {
         noticeDurationMs = 5000
         notice?.setMessage(result.errorSummary.message)
@@ -295,9 +333,16 @@ export default class SmartComposerPlugin extends Plugin {
       )
       return { result }
     } catch (error) {
+      if (error instanceof IndexingInProgressError) {
+        noticeDurationMs = 3000
+        notice?.setMessage(
+          'Vault indexing is already in progress for this model.',
+        )
+        return { busy: true }
+      }
       console.error(error)
       const summary = classifyRAGError(error, {
-        modelId: this.settings.embeddingModelId,
+        modelId: targetModelId,
       })
       noticeDurationMs = 5000
       notice?.setMessage(summary.message)
@@ -565,6 +610,7 @@ export default class SmartComposerPlugin extends Plugin {
           this.ragEngine = new RAGEngine(
             this.settings,
             await this.getVectorManager(),
+            this.indexingCoordinator,
           )
           return this.ragEngine
         } catch (error) {

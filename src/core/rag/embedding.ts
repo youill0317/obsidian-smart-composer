@@ -51,6 +51,7 @@ export const getEmbeddingModelClient = ({
         {
           dimensions: embeddingModel.outputDimension,
           purpose: options?.purpose,
+          signal: options?.signal,
         },
       )
       if (embedding.length !== expectedDimension) {
@@ -70,6 +71,7 @@ export const getEmbeddingModelClient = ({
         {
           dimensions: embeddingModel.outputDimension,
           purpose: options?.purpose,
+          signal: options?.signal,
         },
       )
       if (embeddings.length !== texts.length) {

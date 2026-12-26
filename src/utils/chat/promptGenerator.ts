@@ -408,11 +408,13 @@ ${message.annotations
     message,
     previousMessages,
     useVaultSearch,
+    signal,
     onQueryProgressChange,
   }: {
     message: ChatUserMessage
     previousMessages: ChatMessage[]
     useVaultSearch?: boolean
+    signal?: AbortSignal
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
   }): Promise<
     Pick<
@@ -424,6 +426,7 @@ ${message.annotations
       await this.compileUserMessagePrompt({
         message,
         useVaultSearch,
+        signal,
         onQueryProgressChange,
       })
     const currentFile = await this.captureCurrentFile({
@@ -436,10 +439,12 @@ ${message.annotations
   public async compileUserMessagePrompt({
     message,
     useVaultSearch,
+    signal,
     onQueryProgressChange,
   }: {
     message: ChatUserMessage
     useVaultSearch?: boolean
+    signal?: AbortSignal
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
   }): Promise<{
     promptContent: ChatUserMessage['promptContent']
@@ -501,6 +506,7 @@ ${message.annotations
               await this.getRagEngine()
             ).processQuery({
               query,
+              signal,
               onQueryProgressChange: onQueryProgressChange,
             }) // TODO: Add similarity boosting for mentioned files or folders
           : await (
@@ -511,6 +517,7 @@ ${message.annotations
                 files: files.map((f) => f.path),
                 folders: folders.map((f) => f.path),
               },
+              signal,
               onQueryProgressChange: onQueryProgressChange,
             })
         filePrompt = `## Potentially Relevant Snippets from the current vault

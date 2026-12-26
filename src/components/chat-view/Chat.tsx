@@ -403,13 +403,33 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setApplyCharsReceived(0)
   }, [])
 
+  const compileAbortControllerRef = useRef<AbortController | null>(null)
+
+  const cancelActiveCompile = useCallback(() => {
+    if (compileAbortControllerRef.current) {
+      compileAbortControllerRef.current.abort()
+      compileAbortControllerRef.current = null
+    }
+  }, [])
+
+  const handleCancelQueryProgress = useCallback(() => {
+    cancelActiveCompile()
+    setQueryProgress({ type: 'idle' })
+  }, [cancelActiveCompile])
+
   useEffect(() => {
     return () => {
+      cancelActiveCompile()
       cancelActiveApply()
       endLiveVoice()
       saveCurrentConversation().catch(notifySaveError)
     }
-  }, [cancelActiveApply, endLiveVoice, saveCurrentConversation])
+  }, [
+    cancelActiveApply,
+    cancelActiveCompile,
+    endLiveVoice,
+    saveCurrentConversation,
+  ])
 
   const handleLoadConversation = async (
     conversationId: string,
@@ -418,6 +438,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     const load = {}
     conversationLoadRef.current = load
     try {
+      cancelActiveCompile()
       cancelActiveApply()
       endLiveVoice()
       abortActiveStreams()
@@ -434,6 +455,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         throw new Error('Conversation not found')
       }
       // Drop anything started for the previous conversation during the load.
+      cancelActiveCompile()
       cancelActiveApply()
       abortActiveStreams()
       if (!options?.skipSaveCurrentDraft) {
@@ -473,6 +495,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     options?: { skipSaveCurrentDraft?: boolean },
   ) => {
     conversationLoadRef.current = null
+    cancelActiveCompile()
     cancelActiveApply()
     endLiveVoice()
     abortActiveStreams()
@@ -518,6 +541,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   ) => {
     if (conversationLoadRef.current) return
     endLiveVoice()
+    cancelActiveCompile()
+    const compileAbortController = new AbortController()
+    compileAbortControllerRef.current = compileAbortController
     const requestGeneration = abortActiveStreams({ withdrawApprovals: true })
     setQueryProgress({
       type: 'idle',
@@ -547,8 +573,12 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                 message: chatMessage,
                 previousMessages: messagesToSend.slice(0, -1),
                 useVaultSearch,
+                signal: compileAbortController.signal,
                 onQueryProgressChange: (state) => {
-                  if (isRequestCurrent(requestGeneration)) {
+                  if (
+                    isRequestCurrent(requestGeneration) &&
+                    !compileAbortController.signal.aborted
+                  ) {
                     setQueryProgress(state)
                   }
                 },
@@ -561,6 +591,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             const { promptContent, similaritySearchResults } =
               await promptGenerator.compileUserMessagePrompt({
                 message: chatMessage,
+                signal: compileAbortController.signal,
               })
             return { ...chatMessage, promptContent, similaritySearchResults }
           }
@@ -568,7 +599,14 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         }),
       )
     } catch (error) {
+      if (compileAbortControllerRef.current === compileAbortController) {
+        compileAbortControllerRef.current = null
+      }
       if (!isRequestCurrent(requestGeneration)) return
+      if (compileAbortController.signal.aborted || isAbortError(error)) {
+        setQueryProgress({ type: 'idle' })
+        return
+      }
       const classified = classifyError(error)
       if (useVaultSearch || error instanceof RAGException) {
         const activeEmbeddingModel = settings.embeddingModels.find(
@@ -614,6 +652,16 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           })
         },
       })
+      return
+    }
+
+    if (compileAbortControllerRef.current === compileAbortController) {
+      compileAbortControllerRef.current = null
+    }
+    if (compileAbortController.signal.aborted) {
+      if (isRequestCurrent(requestGeneration)) {
+        setQueryProgress({ type: 'idle' })
+      }
       return
     }
 
@@ -1159,6 +1207,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           })()}
           <QueryProgress
             state={queryProgress}
+            onCancel={handleCancelQueryProgress}
             onOpenSettings={() => {
               plugin.openSettings('rag')
             }}

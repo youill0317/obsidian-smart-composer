@@ -207,4 +207,43 @@ describe('OpenAIMessageAdapter.getEmbeddings', () => {
       ),
     ).rejects.toBe(serverError)
   })
+
+  it('forwards AbortSignal to client.embeddings.create when provided', async () => {
+    const create = jest.fn().mockResolvedValue({
+      data: [{ index: 0, embedding: [0.5, 0.6] }],
+    })
+    const client = {
+      embeddings: {
+        create,
+      },
+    } as unknown as OpenAI
+    const adapter = new OpenAIMessageAdapter()
+    const controller = new AbortController()
+
+    await adapter.getEmbedding(client, 'embed-model', 'hello', {
+      signal: controller.signal,
+    })
+    await adapter.getEmbeddings(client, 'embed-model', ['hello'], {
+      signal: controller.signal,
+    })
+
+    expect(create).toHaveBeenNthCalledWith(
+      1,
+      {
+        model: 'embed-model',
+        input: 'hello',
+        encoding_format: 'float',
+      },
+      { signal: controller.signal },
+    )
+    expect(create).toHaveBeenNthCalledWith(
+      2,
+      {
+        model: 'embed-model',
+        input: ['hello'],
+        encoding_format: 'float',
+      },
+      { signal: controller.signal },
+    )
+  })
 })

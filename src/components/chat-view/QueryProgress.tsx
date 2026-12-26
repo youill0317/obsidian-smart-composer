@@ -41,14 +41,23 @@ export type IndexProgress = {
 
 export type QueryProgressProps = {
   state: QueryProgressState
+  onCancel?: () => void
   onOpenSettings?: () => void
   onRetry?: () => void
   onSendWithoutVaultSearch?: () => void
 }
 
+function formatSimilarityScore(similarity: number): string {
+  if (!Number.isFinite(similarity)) {
+    return '0.0%'
+  }
+  return `${(similarity * 100).toFixed(1)}%`
+}
+
 // TODO: Update style
 export default function QueryProgress({
   state,
+  onCancel,
   onOpenSettings,
   onRetry,
   onSendWithoutVaultSearch,
@@ -65,13 +74,25 @@ export default function QueryProgress({
           </p>
         </div>
       )
-    case 'indexing':
+    case 'indexing': {
+      const fileCount = state.indexProgress.totalFiles
       return (
         <div className="smtcmp-query-progress">
-          <p>
-            {`Indexing ${state.indexProgress.totalFiles} file`}
-            <DotLoader />
-          </p>
+          <div className="smtcmp-query-progress-header">
+            <p>
+              {`Indexing ${fileCount} ${fileCount === 1 ? 'file' : 'files'}`}
+              <DotLoader />
+            </p>
+            {onCancel && (
+              <button
+                type="button"
+                className="smtcmp-query-progress-cancel"
+                onClick={onCancel}
+              >
+                Cancel
+              </button>
+            )}
+          </div>
           <p className="smtcmp-query-progress-detail">{`${state.indexProgress.completedChunks}/${state.indexProgress.totalChunks} chunks indexed`}</p>
           {state.indexProgress.waitingForRateLimit && (
             <p className="smtcmp-query-progress-detail">
@@ -80,6 +101,7 @@ export default function QueryProgress({
           )}
         </div>
       )
+    }
     case 'querying':
       return (
         <div className="smtcmp-query-progress">
@@ -97,9 +119,9 @@ export default function QueryProgress({
             <DotLoader />
           </p>
           {state.queryResult.map((result) => (
-            <div key={result.path}>
+            <div key={result.id}>
               <p>{result.path}</p>
-              <p>{result.similarity}</p>
+              <p>{formatSimilarityScore(result.similarity)}</p>
             </div>
           ))}
         </div>

@@ -5,9 +5,9 @@ import {
 } from '@tanstack/react-query'
 import { clsx } from 'clsx'
 import dayjs from 'dayjs'
-import { Loader2, PickaxeIcon, RefreshCw, Trash2 } from 'lucide-react'
+import { Loader2, PickaxeIcon, RefreshCw, Trash2, X } from 'lucide-react'
 import { App, Notice } from 'obsidian'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { AppProvider, useApp } from '../../../contexts/app-context'
 import {
@@ -18,11 +18,12 @@ import {
   SettingsProvider,
   useSettings,
 } from '../../../contexts/settings-context'
-import { getEmbeddingModelClient } from '../../../core/rag/embedding'
-import { classifyRAGError } from '../../../core/rag/ragErrors'
+import {
+  IndexingInProgressError,
+  ModelIndexingState,
+} from '../../../core/rag/indexingCoordinator'
 import SmartComposerPlugin from '../../../main'
 import { EmbeddingDbStats } from '../../../types/embedding'
-import { IndexProgress } from '../../chat-view/QueryProgress'
 import { ReactModal } from '../../common/ReactModal'
 import { ConfirmModal, ConfirmModalOptions } from '../../modals/ConfirmModal'
 
@@ -88,7 +89,7 @@ function EmbeddingDbManagerModalComponentWrapper({
       >
         <DatabaseProvider getVectorManager={() => plugin.getVectorManager()}>
           <QueryClientProvider client={queryClient}>
-            <EmbeddingDbManageModalComponent />
+            <EmbeddingDbManageModalComponent plugin={plugin} />
           </QueryClientProvider>
         </DatabaseProvider>
       </SettingsProvider>
@@ -96,13 +97,20 @@ function EmbeddingDbManagerModalComponentWrapper({
   )
 }
 
-function EmbeddingDbManageModalComponent() {
+function EmbeddingDbManageModalComponent({
+  plugin,
+}: {
+  plugin: SmartComposerPlugin
+}) {
   const app = useApp()
   const { getVectorManager } = useDatabase()
   const { settings } = useSettings()
-  const [indexProgressMap, setIndexProgressMap] = useState<
-    Map<string, IndexProgress>
-  >(new Map())
+  const [activeRuns, setActiveRuns] = useState<Map<string, ModelIndexingState>>(
+    () => plugin.indexingCoordinator.getAllStates(),
+  )
+  const previousActiveModelsRef = useRef<Set<string>>(
+    new Set(activeRuns.keys()),
+  )
 
   const {
     data: stats = [],
@@ -125,46 +133,38 @@ function EmbeddingDbManageModalComponent() {
     },
   })
 
-  const handleRebuildIndex = async (modelId: string) => {
-    try {
-      const embeddingModel = getEmbeddingModelClient({
-        settings,
-        embeddingModelId: modelId,
-      })
-
-      const result = await (
-        await getVectorManager()
-      ).updateVaultIndex(
-        embeddingModel,
-        {
-          chunkSize: settings.ragOptions.chunkSize,
-          excludePatterns: settings.ragOptions.excludePatterns,
-          includePatterns: settings.ragOptions.includePatterns,
-          reindexAll: true,
-        },
-        (progress) => {
-          setIndexProgressMap((prev) => {
-            const newMap = new Map(prev)
-            newMap.set(modelId, progress)
-            return newMap
-          })
-        },
-      )
-      if (result.errorSummary) {
-        new Notice(result.errorSummary.message)
+  useEffect(() => {
+    const syncState = () => {
+      const nextStates = plugin.indexingCoordinator.getAllStates()
+      setActiveRuns(nextStates)
+      let anyFinished = false
+      for (const modelId of previousActiveModelsRef.current) {
+        if (!nextStates.has(modelId)) {
+          anyFinished = true
+          break
+        }
       }
-    } catch (error) {
-      console.error(error)
-      const summary = classifyRAGError(error, { modelId })
-      new Notice(summary.message)
-    } finally {
-      setIndexProgressMap((prev) => {
-        const newMap = new Map(prev)
-        newMap.delete(modelId)
-        return newMap
-      })
-      await refetch()
+      previousActiveModelsRef.current = new Set(nextStates.keys())
+      if (anyFinished) {
+        void refetch()
+      }
     }
+    syncState()
+    return plugin.indexingCoordinator.subscribe(syncState)
+  }, [plugin, refetch])
+
+  const handleRebuildIndex = async (modelId: string) => {
+    const { error, cancelled, busy } = await plugin.runVaultIndex({
+      modelId,
+      reindexAll: true,
+      showNotice: false,
+    })
+    if (busy) {
+      new Notice('Vault indexing is already in progress for this model.')
+    } else if (error && !cancelled) {
+      new Notice(error.message)
+    }
+    await refetch()
   }
 
   const handleRemoveIndex = (stat: EmbeddingDbStats) => {
@@ -172,12 +172,14 @@ function EmbeddingDbManageModalComponent() {
       app,
       buildRemoveIndexConfirmOptions(stat, async () => {
         try {
-          const embeddingModel = getEmbeddingModelClient({
-            settings,
-            embeddingModelId: stat.model,
-          })
-          await (await getVectorManager()).clearAllVectors(embeddingModel)
+          await plugin.removeVaultIndex(stat.model)
         } catch (error) {
+          if (error instanceof IndexingInProgressError) {
+            new Notice(
+              'Indexing is in progress for this model. Cancel it before removing the index.',
+            )
+            return
+          }
           console.error(error)
           new Notice('Failed to remove index')
         } finally {
@@ -218,45 +220,70 @@ function EmbeddingDbManageModalComponent() {
             </tr>
           </thead>
           <tbody>
-            {stats.map((stat) => (
-              <tr key={stat.model}>
-                <td>{stat.model}</td>
-                <td>{stat.rowCount}</td>
-                <td>{(stat.totalDataBytes / 1000 / 1000).toFixed(2)}</td>
-                {indexProgressMap.get(stat.model) ? (
-                  <td className="smtcmp-settings-embedding-db-manage-actions-loading">
-                    <Loader2 className="spinner" size={14} />
-                    <div>
-                      {Math.round(
-                        ((indexProgressMap.get(stat.model)?.completedChunks ??
-                          0) /
-                          (indexProgressMap.get(stat.model)?.totalChunks ??
-                            1)) *
-                          100,
+            {stats.map((stat) => {
+              const activeRun = activeRuns.get(stat.model)
+              const progress = activeRun?.progress
+              const percent =
+                progress && progress.totalChunks > 0
+                  ? Math.min(
+                      100,
+                      Math.round(
+                        (progress.completedChunks / progress.totalChunks) * 100,
+                      ),
+                    )
+                  : null
+              return (
+                <tr key={stat.model}>
+                  <td>{stat.model}</td>
+                  <td>{stat.rowCount}</td>
+                  <td>{(stat.totalDataBytes / 1000 / 1000).toFixed(2)}</td>
+                  {activeRun ? (
+                    <td className="smtcmp-settings-embedding-db-manage-actions-loading">
+                      <Loader2 className="spinner" size={14} />
+                      <div>
+                        {activeRun.cancelling
+                          ? 'Cancelling...'
+                          : activeRun.mode === 'remove'
+                            ? 'Removing...'
+                            : percent !== null
+                              ? `${percent}%`
+                              : '...'}
+                      </div>
+                      {activeRun.mode !== 'remove' && (
+                        <button
+                          type="button"
+                          className="clickable-icon"
+                          aria-label="Cancel indexing"
+                          onClick={() => plugin.cancelVaultIndex(stat.model)}
+                          disabled={activeRun.cancelling}
+                        >
+                          <X size={14} />
+                        </button>
                       )}
-                      %
-                    </div>
-                  </td>
-                ) : (
-                  <td className="smtcmp-settings-embedding-db-manage-actions">
-                    <button
-                      className="clickable-icon"
-                      aria-label="Rebuild index"
-                      onClick={() => handleRebuildIndex(stat.model)}
-                    >
-                      <PickaxeIcon size={16} />
-                    </button>
-                    <button
-                      className="clickable-icon"
-                      aria-label="Remove index"
-                      onClick={() => handleRemoveIndex(stat)}
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  </td>
-                )}
-              </tr>
-            ))}
+                    </td>
+                  ) : (
+                    <td className="smtcmp-settings-embedding-db-manage-actions">
+                      <button
+                        type="button"
+                        className="clickable-icon"
+                        aria-label="Rebuild index"
+                        onClick={() => void handleRebuildIndex(stat.model)}
+                      >
+                        <PickaxeIcon size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className="clickable-icon"
+                        aria-label="Remove index"
+                        onClick={() => handleRemoveIndex(stat)}
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>
