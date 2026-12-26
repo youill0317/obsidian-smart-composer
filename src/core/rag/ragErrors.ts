@@ -65,18 +65,7 @@ export function extractHttpStatus(error: unknown): number | undefined {
   if (typeof status === 'number' && Number.isFinite(status)) {
     return status
   }
-  const message =
-    error instanceof Error
-      ? error.message
-      : typeof (error as { message?: unknown }).message === 'string'
-        ? (error as { message: string }).message
-        : (() => {
-            try {
-              return JSON.stringify(error) ?? ''
-            } catch {
-              return ''
-            }
-          })()
+  const message = error instanceof Error ? error.message : ''
   const match = message.match(/\bstatus\s+(\d{3})\b/i)
   if (match) {
     return Number(match[1])
@@ -151,17 +140,11 @@ export function classifyRAGError(
       ? error.message
       : typeof error === 'string'
         ? error
-        : typeof error === 'number' || typeof error === 'boolean'
+        : typeof error === 'number' ||
+            typeof error === 'boolean' ||
+            typeof error === 'bigint'
           ? String(error)
-          : error != null
-            ? (() => {
-                try {
-                  return JSON.stringify(error) ?? 'Unknown error'
-                } catch {
-                  return 'Unknown error'
-                }
-              })()
-            : 'Unknown error'
+          : 'Unknown error'
   const httpStatus = extractHttpStatus(error)
 
   if (error instanceof LLMAPIKeyNotSetException) {

@@ -52,17 +52,11 @@ export function reportChatError({
           ? error.message
           : typeof error === 'string'
             ? error
-            : typeof error === 'number' || typeof error === 'boolean'
+            : typeof error === 'number' ||
+                typeof error === 'boolean' ||
+                typeof error === 'bigint'
               ? String(error)
-              : error != null
-                ? (() => {
-                    try {
-                      return JSON.stringify(error) ?? 'Unknown'
-                    } catch {
-                      return 'Unknown'
-                    }
-                  })()
-                : 'Unknown',
+              : 'Unknown',
     },
     collectKnownSecrets(settings),
   )

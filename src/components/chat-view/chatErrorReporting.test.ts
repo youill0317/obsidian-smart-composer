@@ -218,13 +218,24 @@ describe('reportChatError', () => {
       onNonAuthError,
     })
 
+    reportChatError({
+      app,
+      settings,
+      error: { payload: 'sensitive-request-body', status: 500 },
+      source: 'chat',
+      modelId: settings.chatModelId,
+      logMessage: 'Failed to compile message',
+      onNonAuthError,
+    })
+
     expect(ErrorModal).not.toHaveBeenCalled()
-    expect(onNonAuthError).toHaveBeenCalledTimes(3)
-    expect(consoleErrorSpy).toHaveBeenCalledTimes(3)
+    expect(onNonAuthError).toHaveBeenCalledTimes(4)
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(4)
 
     const entries = diagnosticsBuffer.getEntries()
     expect(entries.map((entry) => entry.message)).toEqual([
       'string rejection',
+      'Unknown',
       'Unknown',
       'Unknown',
     ])
