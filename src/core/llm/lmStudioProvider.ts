@@ -1,9 +1,8 @@
-import OpenAI from 'openai'
-
 import { LLMProvider } from '../../types/provider.types'
 
 import { BaseLLMProvider, ProviderModelInfo } from './base'
 import { fetchOpenAICompatibleModels } from './modelDiscovery'
+import { OpenAIClient } from './openaiClient'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 import { OpenAISdkEmbeddingProvider } from './openaiSdkProvider'
 
@@ -19,7 +18,7 @@ export class LmStudioProvider extends OpenAISdkEmbeddingProvider<
   constructor(provider: Extract<LLMProvider, { type: 'lm-studio' }>) {
     super(
       provider,
-      new OpenAI({
+      new OpenAIClient({
         apiKey: provider.apiKey ?? '',
         baseURL: `${provider.baseUrl ? provider.baseUrl.replace(/\/+$/, '') : DEFAULT_LM_STUDIO_BASE_URL}/v1`,
         dangerouslyAllowBrowser: true,

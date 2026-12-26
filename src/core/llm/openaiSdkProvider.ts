@@ -1,5 +1,3 @@
-import OpenAI from 'openai'
-
 import { ChatModel } from '../../types/chat-model.types'
 import {
   LLMOptions,
@@ -14,9 +12,12 @@ import { LLMProvider } from '../../types/provider.types'
 
 import { BaseLLMProvider, ProviderEmbeddingOptions } from './base'
 import { LLMAPIKeyNotSetException } from './exception'
+import { OpenAIClient } from './openaiClient'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 
-export type OpenAISdkMessageAdapter<TClient extends OpenAI = OpenAI> = {
+export type OpenAISdkMessageAdapter<
+  TClient extends OpenAIClient = OpenAIClient,
+> = {
   generateResponse(
     client: TClient,
     request: LLMRequestNonStreaming,
@@ -31,7 +32,7 @@ export type OpenAISdkMessageAdapter<TClient extends OpenAI = OpenAI> = {
 
 export abstract class OpenAISdkProvider<
   P extends LLMProvider,
-  TClient extends OpenAI = OpenAI,
+  TClient extends OpenAIClient = OpenAIClient,
   TAdapter extends
     OpenAISdkMessageAdapter<TClient> = OpenAISdkMessageAdapter<TClient>,
 > extends BaseLLMProvider<P> {
@@ -91,7 +92,7 @@ export abstract class OpenAISdkProvider<
 
 export abstract class OpenAISdkEmbeddingProvider<
   P extends LLMProvider,
-  TClient extends OpenAI = OpenAI,
+  TClient extends OpenAIClient = OpenAIClient,
 > extends OpenAISdkProvider<P, TClient, OpenAIMessageAdapter> {
   protected abstract readonly embeddingRateLimitMessage: string
 

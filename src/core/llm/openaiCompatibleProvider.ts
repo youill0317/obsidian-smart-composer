@@ -1,5 +1,3 @@
-import OpenAI from 'openai'
-
 import { ChatModel } from '../../types/chat-model.types'
 import {
   LLMRequestNonStreaming,
@@ -12,6 +10,7 @@ import { BaseLLMProvider, ProviderModelInfo } from './base'
 import { LLMBaseUrlNotSetException } from './exception'
 import { fetchOpenAICompatibleModels } from './modelDiscovery'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
+import { OpenAIClient } from './openaiClient'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 import { OpenAISdkEmbeddingProvider } from './openaiSdkProvider'
 
@@ -27,7 +26,7 @@ export class OpenAICompatibleProvider extends OpenAISdkEmbeddingProvider<
       provider,
       new (provider.additionalSettings?.noStainless
         ? NoStainlessOpenAI
-        : OpenAI)({
+        : OpenAIClient)({
         apiKey: provider.apiKey ?? '',
         baseURL: provider.baseUrl ? provider.baseUrl?.replace(/\/+$/, '') : '',
         dangerouslyAllowBrowser: true,

@@ -1,8 +1,11 @@
 // These types are based on the OpenRouter API specification
 // https://openrouter.ai/docs/api-reference/overview#requests
 
-import { ChatCompletionCreateParams, ReasoningEffort } from 'openai/resources'
-import { Reasoning } from 'openai/resources/shared'
+import type {
+  ChatCompletionCreateParams,
+  ReasoningEffort,
+} from 'openai/resources'
+import type { Reasoning } from 'openai/resources/shared'
 
 import { ToolCallRequest } from '../tool-call.types'
 

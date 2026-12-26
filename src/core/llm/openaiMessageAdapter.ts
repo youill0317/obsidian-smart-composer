@@ -1,5 +1,4 @@
-import OpenAI from 'openai'
-import {
+import type {
   ChatCompletion,
   ChatCompletionChunk,
   ChatCompletionContentPart,
@@ -9,7 +8,7 @@ import {
   ChatCompletionMessageParam,
   ChatCompletionMessageToolCall,
 } from 'openai/resources/chat/completions'
-import { CompletionUsage } from 'openai/resources/completions'
+import type { CompletionUsage } from 'openai/resources/completions'
 
 import {
   LLMOptions,
@@ -27,6 +26,7 @@ import {
 
 import { ProviderEmbeddingOptions } from './base'
 import { LLMRateLimitExceededException } from './exception'
+import type { OpenAIClient } from './openaiClient'
 
 // prompt_tokens already includes the cached tokens. DeepSeek reports its
 // cache hits as prompt_cache_hit_tokens.
@@ -78,7 +78,7 @@ export class OpenAIMessageAdapter {
   }
 
   async generateResponse(
-    client: OpenAI,
+    client: OpenAIClient,
     request: LLMRequestNonStreaming,
     options?: LLMOptions,
   ): Promise<LLMResponseNonStreaming> {
@@ -95,7 +95,7 @@ export class OpenAIMessageAdapter {
   }
 
   async streamResponse(
-    client: OpenAI,
+    client: OpenAIClient,
     request: LLMRequestStreaming,
     options?: LLMOptions,
   ): Promise<AsyncIterable<LLMResponseStreaming>> {
@@ -113,7 +113,7 @@ export class OpenAIMessageAdapter {
   }
 
   async getEmbedding(
-    client: OpenAI,
+    client: OpenAIClient,
     model: string,
     text: string,
     options?: ProviderEmbeddingOptions,
@@ -128,7 +128,7 @@ export class OpenAIMessageAdapter {
   }
 
   async getEmbeddings(
-    client: OpenAI,
+    client: OpenAIClient,
     model: string,
     texts: string[],
     options?: ProviderEmbeddingOptions,

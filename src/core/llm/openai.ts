@@ -1,5 +1,4 @@
-import OpenAI from 'openai'
-import { ReasoningEffort } from 'openai/resources/shared'
+import type { ReasoningEffort } from 'openai/resources/shared'
 
 import { ChatModel } from '../../types/chat-model.types'
 import {
@@ -21,17 +20,18 @@ import {
   LLMRateLimitExceededException,
 } from './exception'
 import { REASONING_EFFORTS } from './modelCompatibility'
+import { AuthenticationError, OpenAIClient } from './openaiClient'
 import { fetchWithOpenAIError } from './openaiFetch'
 
 export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
   Extract<LLMProvider, { type: 'openai' }>
 > {
-  private client: OpenAI
+  private client: OpenAIClient
   private responsesAdapter: CodexMessageAdapter
 
   constructor(provider: Extract<LLMProvider, { type: 'openai' }>) {
     super(provider)
-    this.client = new OpenAI({
+    this.client = new OpenAIClient({
       apiKey: provider.apiKey ?? '',
       baseURL: provider.baseUrl
         ? provider.baseUrl.replace(/\/+$/, '')
@@ -120,7 +120,7 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
     error: unknown,
   ): never {
     console.error(`Error in ${methodName}:`, error)
-    if (error instanceof OpenAI.AuthenticationError) {
+    if (error instanceof AuthenticationError) {
       throw new LLMAPIKeyInvalidException(
         'OpenAI API key is invalid. Please update it in settings menu.',
         error,

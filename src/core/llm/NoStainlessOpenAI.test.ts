@@ -1,6 +1,5 @@
-import OpenAI from 'openai'
-
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
+import { OpenAIClient } from './openaiClient'
 
 const getHeaderKeys = (headers: Headers): string[] => {
   const keys: string[] = []
@@ -12,7 +11,7 @@ const getHeaderKeys = (headers: Headers): string[] => {
 
 describe('NoStainlessOpenAI.buildRequest', () => {
   it('removes all x-stainless-* headers while preserving standard and custom headers', async () => {
-    const baseClient = new OpenAI({ apiKey: 'test-api-key' })
+    const baseClient = new OpenAIClient({ apiKey: 'test-api-key' })
     const client = new NoStainlessOpenAI({ apiKey: 'test-api-key' })
 
     const requestOptions = {
@@ -28,11 +27,17 @@ describe('NoStainlessOpenAI.buildRequest', () => {
       },
     }
 
-    const baseResult = await baseClient.buildRequest(requestOptions)
-    const baseHeaderKeys = getHeaderKeys(baseResult.req.headers)
-    expect(baseHeaderKeys.some((key) => key.startsWith('x-stainless'))).toBe(
-      true,
-    )
+    // OpenAIClient never injects x-stainless-* headers itself, while preserving caller-supplied headers
+    const baseDefaultResult = await baseClient.buildRequest({
+      method: 'post',
+      path: '/chat/completions',
+      body: requestOptions.body,
+    })
+    expect(
+      getHeaderKeys(baseDefaultResult.req.headers).filter((key) =>
+        key.startsWith('x-stainless'),
+      ),
+    ).toEqual([])
 
     const result = await client.buildRequest(requestOptions)
     const headers = result.req.headers

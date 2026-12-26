@@ -1,5 +1,4 @@
-import OpenAI from 'openai'
-
+import { APIError, AuthenticationError } from './openaiClient'
 import { fetchWithOpenAIError } from './openaiFetch'
 
 describe('fetchWithOpenAIError', () => {
@@ -26,7 +25,7 @@ describe('fetchWithOpenAIError', () => {
     })
   })
 
-  it('maps non-OK responses to OpenAI.APIError with status, text body, and headers', async () => {
+  it('maps non-OK responses to APIError with status, text body, and headers', async () => {
     const headers = new Headers({
       'x-request-id': 'req-123',
       'content-type': 'text/plain',
@@ -44,10 +43,11 @@ describe('fetchWithOpenAIError', () => {
       caught = error
     }
 
-    expect(caught).toBeInstanceOf(OpenAI.APIError)
-    expect(caught).toBeInstanceOf(OpenAI.AuthenticationError)
-    const apiError = caught as InstanceType<typeof OpenAI.APIError>
+    expect(caught).toBeInstanceOf(APIError)
+    expect(caught).toBeInstanceOf(AuthenticationError)
+    const apiError = caught as APIError
     expect(apiError.status).toBe(401)
+    expect(apiError.requestID).toBe('req-123')
     expect(apiError.message).toContain('Invalid API key')
     expect(apiError.headers?.get('x-request-id')).toBe('req-123')
   })

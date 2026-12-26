@@ -1,5 +1,4 @@
-import OpenAI from 'openai'
-import { ReasoningEffort } from 'openai/resources/shared'
+import type { ReasoningEffort } from 'openai/resources/shared'
 
 import { ChatModel } from '../../types/chat-model.types'
 import {
@@ -29,6 +28,7 @@ import {
   XAI_REASONING_EFFORTS,
   getXaiContextWindow,
 } from './modelCompatibility'
+import { AuthenticationError } from './openaiClient'
 import { fetchWithOpenAIError } from './openaiFetch'
 
 // Images are not counted from their base64 size.
@@ -382,7 +382,7 @@ function getReasoningEffort(
 }
 
 function mapAuthError(error: unknown): unknown {
-  if (error instanceof OpenAI.AuthenticationError) {
+  if (error instanceof AuthenticationError) {
     return new LLMAPIKeyInvalidException(
       'xAI API key is invalid. Please update it in settings menu.',
       error,

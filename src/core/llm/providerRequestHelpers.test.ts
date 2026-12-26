@@ -1,5 +1,4 @@
 import Anthropic from '@anthropic-ai/sdk'
-import OpenAI from 'openai'
 
 import { ChatModel } from '../../types/chat-model.types'
 import {
@@ -20,6 +19,7 @@ import {
 } from './exception'
 import { GeminiProvider } from './gemini'
 import { OpenAIAuthenticatedProvider } from './openai'
+import { AuthenticationError } from './openaiClient'
 import { OpenAICompatibleProvider } from './openaiCompatibleProvider'
 import { PerplexityProvider } from './perplexityProvider'
 
@@ -475,9 +475,9 @@ describe('OpenAIAuthenticatedProvider', () => {
     )
   })
 
-  it('logs distinct method labels before mapping OpenAI.AuthenticationError', async () => {
+  it('logs distinct method labels before mapping AuthenticationError', async () => {
     const provider = createProvider('sk-bad')
-    const authError = new OpenAI.AuthenticationError(
+    const authError = new AuthenticationError(
       401,
       { error: { message: 'Incorrect API key' } },
       'Incorrect API key',

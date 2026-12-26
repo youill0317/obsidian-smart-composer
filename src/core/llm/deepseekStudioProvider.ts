@@ -1,5 +1,4 @@
-import OpenAI from 'openai'
-import { ReasoningEffort } from 'openai/resources/shared'
+import type { ReasoningEffort } from 'openai/resources/shared'
 
 import { ChatModel } from '../../types/chat-model.types'
 import {
@@ -12,12 +11,13 @@ import { formatMessages } from '../../utils/llm/request'
 import { BaseLLMProvider } from './base'
 import { DeepSeekMessageAdapter } from './deepseekMessageAdapter'
 import { DEEPSEEK_REASONING_EFFORTS } from './modelCompatibility'
+import { OpenAIClient } from './openaiClient'
 import { OpenAISdkProvider } from './openaiSdkProvider'
 
 // deepseek doesn't support image
 export class DeepSeekStudioProvider extends OpenAISdkProvider<
   Extract<LLMProvider, { type: 'deepseek' }>,
-  OpenAI,
+  OpenAIClient,
   DeepSeekMessageAdapter
 > {
   protected readonly modelLabel = 'a DeepSeek model'
@@ -25,7 +25,7 @@ export class DeepSeekStudioProvider extends OpenAISdkProvider<
   constructor(provider: Extract<LLMProvider, { type: 'deepseek' }>) {
     super(
       provider,
-      new OpenAI({
+      new OpenAIClient({
         apiKey: provider.apiKey ?? '',
         baseURL: provider.baseUrl
           ? provider.baseUrl.replace(/\/+$/, '')

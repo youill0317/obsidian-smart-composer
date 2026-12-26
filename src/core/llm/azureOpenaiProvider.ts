@@ -1,13 +1,12 @@
-import OpenAI, { AzureOpenAI } from 'openai'
-
 import { LLMProvider } from '../../types/provider.types'
 
+import { AzureOpenAIClient } from './openaiClient'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 import { OpenAISdkProvider } from './openaiSdkProvider'
 
 export class AzureOpenAIProvider extends OpenAISdkProvider<
   Extract<LLMProvider, { type: 'azure-openai' }>,
-  OpenAI,
+  AzureOpenAIClient,
   OpenAIMessageAdapter
 > {
   protected readonly modelLabel = 'an Azure OpenAI model'
@@ -15,7 +14,7 @@ export class AzureOpenAIProvider extends OpenAISdkProvider<
   constructor(provider: Extract<LLMProvider, { type: 'azure-openai' }>) {
     super(
       provider,
-      new AzureOpenAI({
+      new AzureOpenAIClient({
         apiKey: provider.apiKey ?? '',
         endpoint: provider.baseUrl ?? '',
         apiVersion: provider.additionalSettings.apiVersion,

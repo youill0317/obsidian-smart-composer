@@ -1,4 +1,4 @@
-import { ReasoningEffort } from 'openai/resources/shared'
+import type { ReasoningEffort } from 'openai/resources/shared'
 
 import { CODEX_USAGE_URL } from '../../constants'
 import { ChatModel } from '../../types/chat-model.types'

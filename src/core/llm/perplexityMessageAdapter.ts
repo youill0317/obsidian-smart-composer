@@ -1,4 +1,3 @@
-import OpenAI from 'openai'
 import type {
   Response,
   ResponseCreateParamsBase,
@@ -19,6 +18,8 @@ import {
   LLMResponseStreaming,
 } from '../../types/llm/response'
 import { isHttpUrl } from '../../utils/fetch-utils'
+
+import type { OpenAIClient } from './openaiClient'
 
 type SearchResult = { url: string; title?: string }
 type AgentOutput =
@@ -155,7 +156,7 @@ export class PerplexityMessageAdapter {
   }
 
   async generateResponse(
-    client: OpenAI,
+    client: OpenAIClient,
     request: LLMRequestNonStreaming,
     options?: LLMOptions,
   ): Promise<LLMResponseNonStreaming> {
@@ -167,12 +168,12 @@ export class PerplexityMessageAdapter {
   }
 
   async streamResponse(
-    client: OpenAI,
+    client: OpenAIClient,
     request: LLMRequestStreaming,
     options?: LLMOptions,
   ): Promise<AsyncIterable<LLMResponseStreaming>> {
     // /v1/responses is the documented OpenAI-compatible alias of /v1/agent.
-    // Reuse the SDK's SSE parser, retries, errors and abort handling.
+    // Reuse the client's SSE parser, retries, errors and abort handling.
     const stream = await client.responses.create(
       { ...this.buildRequest(request), stream: true },
       { signal: options?.signal },

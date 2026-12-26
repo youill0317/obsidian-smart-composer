@@ -1,26 +1,21 @@
-import OpenAI from 'openai'
+import {
+  OpenAIClient,
+  OpenAIClientOptions,
+  stripStainlessHeaders,
+} from './openaiClient'
 
-type BuildRequestOptions = Parameters<OpenAI['buildRequest']>[0]
-type BuildRequestReturn = ReturnType<OpenAI['buildRequest']>
+export class NoStainlessOpenAI extends OpenAIClient {
+  constructor(options: OpenAIClientOptions = {}) {
+    super({
+      ...options,
+      stripStainlessHeaders: true,
+    })
+  }
 
-const stripStainlessHeaders = (headers: Headers) => {
-  const keysToDelete: string[] = []
-  headers.forEach((_value, key) => {
-    if (key.startsWith('x-stainless')) {
-      keysToDelete.push(key)
-    }
-  })
-  keysToDelete.forEach((key) => {
-    headers.delete(key)
-  })
-}
-
-export class NoStainlessOpenAI extends OpenAI {
   override async buildRequest(
-    options: BuildRequestOptions,
-    { retryCount = 0 }: { retryCount?: number } = {},
-  ): BuildRequestReturn {
-    const req = await super.buildRequest(options, { retryCount })
+    options: Parameters<OpenAIClient['buildRequest']>[0],
+  ): ReturnType<OpenAIClient['buildRequest']> {
+    const req = await super.buildRequest(options)
     stripStainlessHeaders(req.req.headers)
     return req
   }

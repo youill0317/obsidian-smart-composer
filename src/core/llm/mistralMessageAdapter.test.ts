@@ -1,6 +1,5 @@
-import OpenAI from 'openai'
-
 import { MistralMessageAdapter } from './mistralMessageAdapter'
+import type { OpenAIClient } from './openaiClient'
 
 function createMockClient() {
   const create = jest.fn().mockResolvedValue({
@@ -20,7 +19,7 @@ function createMockClient() {
         create,
       },
     },
-  } as unknown as OpenAI
+  } as unknown as OpenAIClient
 
   return { client, create }
 }
@@ -37,7 +36,7 @@ describe('MistralMessageAdapter', () => {
           create,
         },
       },
-    } as unknown as OpenAI
+    } as unknown as OpenAIClient
 
     await adapter.streamResponse(client, {
       model: 'mistral-large-latest',

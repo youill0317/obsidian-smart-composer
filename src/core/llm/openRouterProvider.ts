@@ -1,10 +1,9 @@
-import OpenAI from 'openai'
-
 import { LLMRequest } from '../../types/llm/request'
 import { LLMProvider } from '../../types/provider.types'
 
 import { BaseLLMProvider, ProviderModelInfo } from './base'
 import { fetchOpenAICompatibleModels } from './modelDiscovery'
+import { OpenAIClient } from './openaiClient'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 import { OpenAISdkProvider } from './openaiSdkProvider'
 
@@ -28,7 +27,7 @@ class OpenRouterMessageAdapter extends OpenAIMessageAdapter {
 
 export class OpenRouterProvider extends OpenAISdkProvider<
   Extract<LLMProvider, { type: 'openrouter' }>,
-  OpenAI,
+  OpenAIClient,
   OpenRouterMessageAdapter
 > {
   protected readonly modelLabel = 'an OpenRouter model'
@@ -36,7 +35,7 @@ export class OpenRouterProvider extends OpenAISdkProvider<
   constructor(provider: Extract<LLMProvider, { type: 'openrouter' }>) {
     super(
       provider,
-      new OpenAI({
+      new OpenAIClient({
         apiKey: provider.apiKey ?? '',
         baseURL: provider.baseUrl
           ? provider.baseUrl?.replace(/\/+$/, '')

@@ -1,6 +1,5 @@
-import OpenAI from 'openai'
-
 import { LLMRateLimitExceededException } from './exception'
+import type { OpenAIClient } from './openaiClient'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 
 function createMockClient(embedding: number[]) {
@@ -11,7 +10,7 @@ function createMockClient(embedding: number[]) {
     embeddings: {
       create,
     },
-  } as unknown as OpenAI
+  } as unknown as OpenAIClient
 
   return { client, create }
 }
@@ -103,7 +102,7 @@ describe('OpenAIMessageAdapter.getEmbeddings', () => {
       embeddings: {
         create,
       },
-    } as unknown as OpenAI
+    } as unknown as OpenAIClient
     const adapter = new OpenAIMessageAdapter()
 
     const result = await adapter.getEmbeddings(
@@ -135,7 +134,7 @@ describe('OpenAIMessageAdapter.getEmbeddings', () => {
       embeddings: {
         create,
       },
-    } as unknown as OpenAI
+    } as unknown as OpenAIClient
     const adapter = new OpenAIMessageAdapter()
 
     await adapter.getEmbeddings(client, 'embed-model', ['zero'], {
@@ -163,7 +162,7 @@ describe('OpenAIMessageAdapter.getEmbeddings', () => {
       embeddings: {
         create,
       },
-    } as unknown as OpenAI
+    } as unknown as OpenAIClient
     const adapter = new OpenAIMessageAdapter()
 
     await expect(
@@ -190,7 +189,7 @@ describe('OpenAIMessageAdapter.getEmbeddings', () => {
       embeddings: {
         create,
       },
-    } as unknown as OpenAI
+    } as unknown as OpenAIClient
     const adapter = new OpenAIMessageAdapter()
 
     await expect(

@@ -1,5 +1,4 @@
-import OpenAI from 'openai'
-
+import type { OpenAIClient } from './openaiClient'
 import { PerplexityMessageAdapter } from './perplexityMessageAdapter'
 
 describe('PerplexityMessageAdapter citation URL filtering', () => {
@@ -46,7 +45,7 @@ describe('PerplexityMessageAdapter citation URL filtering', () => {
           ],
         }),
       },
-    } as unknown as OpenAI
+    } as unknown as OpenAIClient
 
     const response = await adapter.generateResponse(client, {
       model: 'sonar',
@@ -136,7 +135,7 @@ describe('PerplexityMessageAdapter citation URL filtering', () => {
       responses: {
         create: jest.fn().mockResolvedValue(fakeStream()),
       },
-    } as unknown as OpenAI
+    } as unknown as OpenAIClient
 
     const stream = await adapter.streamResponse(client, {
       model: 'sonar',
