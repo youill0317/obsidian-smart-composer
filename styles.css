@@ -2994,3 +2994,184 @@ button.clickable-icon.smtcmp-live-panel__btn--end {
   font-weight: var(--font-semibold);
   color: var(--text-muted);
 }
+
+.smtcmp-system-prompt-popover {
+  width: min(280px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  display: flex;
+  flex-direction: column;
+}
+
+.smtcmp-system-prompt-popover-header {
+  padding: var(--size-4-2) var(--size-4-3);
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+}
+
+.smtcmp-system-prompt-popover-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-4-2);
+  padding: var(--size-4-2) var(--size-4-3);
+  background-color: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-warning);
+  line-height: var(--line-height-tight);
+}
+
+.smtcmp-system-prompt-popover-notice svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.smtcmp-system-prompt-popover-notice-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.smtcmp-system-prompt-popover-reset {
+  flex-shrink: 0;
+  padding: 2px var(--size-4-2);
+  font-size: var(--font-ui-smaller);
+  height: auto;
+  line-height: var(--line-height-tight);
+  background-color: var(--background-primary);
+  color: var(--text-normal);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.smtcmp-system-prompt-popover-reset:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.smtcmp-system-prompt-popover-options {
+  display: flex;
+  flex-direction: column;
+  padding: var(--size-4-1) 0;
+}
+
+.smtcmp-system-prompt-popover-section {
+  display: flex;
+  flex-direction: column;
+  margin: var(--size-2-1) 0;
+  padding: var(--size-2-1) 0;
+  border-top: 1px solid var(--background-modifier-border);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.smtcmp-system-prompt-popover-section-label {
+  padding: var(--size-2-1) var(--size-4-3);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.smtcmp-system-prompt-popover-presets {
+  display: flex;
+  flex-direction: column;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.smtcmp-system-prompt-popover-option {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  width: 100%;
+  padding: var(--size-2-3) var(--size-4-3);
+  margin: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  line-height: var(--line-height-tight);
+  text-align: left;
+  cursor: pointer;
+}
+
+.smtcmp-system-prompt-popover-option:hover,
+.smtcmp-system-prompt-popover-option:focus-visible {
+  background-color: var(--background-modifier-hover);
+}
+
+.smtcmp-system-prompt-popover-option.is-selected {
+  font-weight: var(--font-medium);
+}
+
+.smtcmp-system-prompt-popover-option-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--interactive-accent);
+}
+
+.smtcmp-system-prompt-popover-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smtcmp-system-prompt-popover-custom {
+  padding: var(--size-2-2) var(--size-4-3) var(--size-4-2);
+}
+
+.smtcmp-system-prompt-popover-textarea {
+  width: 100%;
+  min-height: 76px;
+  resize: vertical;
+  font-family: inherit;
+  font-size: var(--font-ui-smaller);
+  line-height: var(--line-height-normal);
+  padding: var(--size-4-1) var(--size-4-2);
+  background-color: var(--background-modifier-form-field);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  color: var(--text-normal);
+  box-sizing: border-box;
+}
+
+.smtcmp-system-prompt-popover-footer {
+  padding: var(--size-4-2) var(--size-4-3);
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.smtcmp-system-prompt-popover-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-4-2);
+  cursor: pointer;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-normal);
+  line-height: var(--line-height-tight);
+}
+
+.smtcmp-system-prompt-popover-toggle input[type='checkbox'] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.smtcmp-system-prompt-popover-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.smtcmp-system-prompt-popover-toggle-desc {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}

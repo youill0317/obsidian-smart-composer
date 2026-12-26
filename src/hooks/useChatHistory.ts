@@ -8,6 +8,7 @@ import { useApp } from '../contexts/app-context'
 import {
   ChatConversation,
   ChatConversationMetadata,
+  ChatSystemPromptConfig,
 } from '../database/json/chat/types'
 import {
   ChatMessage,
@@ -33,14 +34,29 @@ export type ExportConversationOptions = {
   includeThinking?: boolean
 }
 
+export type LoadedConversation = {
+  messages: ChatMessage[]
+  systemPromptConfig?: ChatSystemPromptConfig
+}
+
 type UseChatHistory = {
   createOrUpdateConversation: (
     id: string,
     messages: ChatMessage[],
+    systemPromptConfig?: ChatSystemPromptConfig,
   ) => Promise<void> | undefined
-  saveConversation: (id: string, messages: ChatMessage[]) => Promise<void>
+  saveConversation: (
+    id: string,
+    messages: ChatMessage[],
+    systemPromptConfig?: ChatSystemPromptConfig,
+  ) => Promise<void>
   deleteConversation: (id: string) => Promise<void>
   getChatMessagesById: (id: string) => Promise<ChatMessage[] | null>
+  getConversationById: (id: string) => Promise<LoadedConversation | null>
+  updateConversationSystemPromptConfig: (
+    id: string,
+    systemPromptConfig?: ChatSystemPromptConfig,
+  ) => Promise<void>
   updateConversationTitle: (id: string, title: string) => Promise<void>
   togglePinConversation: (id: string) => Promise<void>
   toggleArchiveConversation: (id: string) => Promise<void>
@@ -90,7 +106,11 @@ export function useChatHistory(): UseChatHistory {
   // Queues its write before the first await, so a load started after it reads
   // what it writes.
   const save = useCallback(
-    async (id: string, messages: ChatMessage[]): Promise<void> => {
+    async (
+      id: string,
+      messages: ChatMessage[],
+      systemPromptConfig?: ChatSystemPromptConfig,
+    ): Promise<void> => {
       const serialized = messages.map(serializeChatMessage)
       const pending = pendingSaves.current.get(id)
       const snapshot = snapshotRef.current
@@ -118,6 +138,7 @@ export function useChatHistory(): UseChatHistory {
           id,
           title: title || 'New chat',
           messages: serialized,
+          ...(systemPromptConfig !== undefined ? { systemPromptConfig } : {}),
         })
       }
       pendingSaves.current.set(id, { serialized, write })
@@ -139,8 +160,12 @@ export function useChatHistory(): UseChatHistory {
   const createOrUpdateConversation = useMemo(
     () =>
       debounce(
-        (id: string, messages: ChatMessage[]): Promise<void> =>
-          save(id, messages).catch((error) => {
+        (
+          id: string,
+          messages: ChatMessage[],
+          systemPromptConfig?: ChatSystemPromptConfig,
+        ): Promise<void> =>
+          save(id, messages, systemPromptConfig).catch((error) => {
             console.error('Failed to save chat history', error)
           }),
         300,
@@ -152,10 +177,14 @@ export function useChatHistory(): UseChatHistory {
   )
 
   const saveConversation = useCallback(
-    (id: string, messages: ChatMessage[]): Promise<void> => {
+    (
+      id: string,
+      messages: ChatMessage[],
+      systemPromptConfig?: ChatSystemPromptConfig,
+    ): Promise<void> => {
       // The pending call has older messages of the same chat.
       createOrUpdateConversation.cancel()
-      return save(id, messages)
+      return save(id, messages, systemPromptConfig)
     },
     [createOrUpdateConversation, save],
   )
@@ -168,8 +197,8 @@ export function useChatHistory(): UseChatHistory {
     [chatManager, fetchChatList],
   )
 
-  const getChatMessagesById = useCallback(
-    async (id: string): Promise<ChatMessage[] | null> => {
+  const getConversationById = useCallback(
+    async (id: string): Promise<LoadedConversation | null> => {
       const conversation = await chatManager.findById(id)
       if (!conversation) {
         return null
@@ -183,9 +212,33 @@ export function useChatHistory(): UseChatHistory {
         id,
         serialized: messages.map(serializeChatMessage),
       }
-      return messages
+      return {
+        messages,
+        systemPromptConfig: conversation.systemPromptConfig,
+      }
     },
     [chatManager, app],
+  )
+
+  const getChatMessagesById = useCallback(
+    async (id: string): Promise<ChatMessage[] | null> => {
+      const conversation = await getConversationById(id)
+      return conversation ? conversation.messages : null
+    },
+    [getConversationById],
+  )
+
+  const updateConversationSystemPromptConfig = useCallback(
+    async (
+      id: string,
+      systemPromptConfig?: ChatSystemPromptConfig,
+    ): Promise<void> => {
+      if (!storedIdsRef.current.has(id) && !pendingSaves.current.has(id)) {
+        return
+      }
+      await chatManager.updateChat(id, { systemPromptConfig })
+    },
+    [chatManager],
   )
 
   const updateConversationTitle = useCallback(
@@ -257,6 +310,8 @@ export function useChatHistory(): UseChatHistory {
     saveConversation,
     deleteConversation,
     getChatMessagesById,
+    getConversationById,
+    updateConversationSystemPromptConfig,
     updateConversationTitle,
     togglePinConversation,
     toggleArchiveConversation,

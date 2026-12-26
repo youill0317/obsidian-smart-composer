@@ -81,6 +81,43 @@ export function ChatSection() {
       </ObsidianSetting>
 
       <ObsidianSetting
+        name="System prompts folder"
+        desc="Vault folder containing reusable Markdown system prompt presets."
+      >
+        <ObsidianTextInput
+          value={settings.chatOptions.systemPromptsFolder}
+          placeholder="e.g. Prompts/System"
+          onChange={async (value) => {
+            await setSettings((current) => ({
+              ...current,
+              chatOptions: {
+                ...current.chatOptions,
+                systemPromptsFolder: value.trim(),
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
+        name="Use vault AGENTS.md"
+        desc="Automatically load instructions from AGENTS.md at the vault root for chats using the default system prompt."
+      >
+        <ObsidianToggle
+          value={settings.chatOptions.useVaultAgentsFile}
+          onChange={async (value) => {
+            await setSettings((current) => ({
+              ...current,
+              chatOptions: {
+                ...current.chatOptions,
+                useVaultAgentsFile: value,
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
         name="Include current file"
         desc="Automatically include the content of your current file in chats."
       >

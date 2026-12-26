@@ -13,6 +13,7 @@ import { useSettings } from '../../contexts/settings-context'
 import { useTools } from '../../contexts/tools-context'
 import { LLMModelNotFoundException } from '../../core/llm/exception'
 import { getChatModelClient } from '../../core/llm/manager'
+import { ChatSystemPromptConfig } from '../../database/json/chat/types'
 import { ChatMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
 import {
@@ -32,6 +33,7 @@ import { reportChatError } from './chatErrorReporting'
 export type SubmitChatVariables = {
   chatMessages: ChatMessage[]
   conversationId: string
+  systemPromptConfig?: ChatSystemPromptConfig
 }
 
 type UseChatStreamManagerParams = {
@@ -197,6 +199,7 @@ export function useChatStreamManager({
     mutationFn: async ({
       chatMessages,
       conversationId,
+      systemPromptConfig,
     }: SubmitChatVariables): Promise<ChatMessage[]> => {
       if (chatMessages.length === 0) return []
 
@@ -219,6 +222,7 @@ export function useChatStreamManager({
             maxAutoIterations: settings.chatOptions.maxAutoIterations,
             promptGenerator,
             toolManager,
+            systemPromptConfig,
             abortSignal: abortController.signal,
           })
 

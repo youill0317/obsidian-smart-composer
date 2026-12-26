@@ -2,6 +2,15 @@ import { SerializedChatMessage } from '../../../types/chat'
 
 export const CHAT_SCHEMA_VERSION = 1
 
+export type ChatSystemPromptMode = 'default' | 'preset' | 'custom' | 'off'
+
+export type ChatSystemPromptConfig = {
+  mode: ChatSystemPromptMode
+  presetPath?: string
+  customPrompt?: string
+  disableBuiltInPrompt?: boolean
+}
+
 export type ChatConversation = {
   id: string
   title: string
@@ -11,6 +20,7 @@ export type ChatConversation = {
   schemaVersion: number
   pinned?: boolean
   archived?: boolean
+  systemPromptConfig?: ChatSystemPromptConfig
 }
 
 export type ChatConversationMetadata = {

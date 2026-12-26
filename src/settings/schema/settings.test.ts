@@ -60,3 +60,21 @@ it('keeps selected custom models when upgrades introduce the same ids', () => {
     settings.embeddingModels.find((m) => m.id === settings.embeddingModelId),
   ).toMatchObject(embedding)
 })
+
+it('defaults systemPromptsFolder to empty and useVaultAgentsFile to true, and preserves custom values', () => {
+  const defaults = parseSmartComposerSettings({
+    version: SETTINGS_SCHEMA_VERSION,
+  })
+  expect(defaults.chatOptions.systemPromptsFolder).toBe('')
+  expect(defaults.chatOptions.useVaultAgentsFile).toBe(true)
+
+  const custom = parseSmartComposerSettings({
+    version: SETTINGS_SCHEMA_VERSION,
+    chatOptions: {
+      systemPromptsFolder: 'Prompts/System',
+      useVaultAgentsFile: false,
+    },
+  })
+  expect(custom.chatOptions.systemPromptsFolder).toBe('Prompts/System')
+  expect(custom.chatOptions.useVaultAgentsFile).toBe(false)
+})

@@ -171,3 +171,67 @@ describe('ResponseGenerator citation URL filtering', () => {
     expect(fetchTitlesSpy).not.toHaveBeenCalled()
   })
 })
+
+describe('ResponseGenerator systemPromptConfig forwarding', () => {
+  it('forwards per-chat systemPromptConfig to promptGenerator.generateRequestMessages', async () => {
+    const providerClient = {
+      streamResponse: jest.fn().mockResolvedValue(
+        (async function* () {
+          yield {
+            id: 'chunk-1',
+            model: 'gpt-4o',
+            object: 'chat.completion.chunk',
+            choices: [{ finish_reason: 'stop', delta: { content: 'Done' } }],
+          } as LLMResponseStreaming
+        })(),
+      ),
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const generateRequestMessages = jest.fn().mockResolvedValue({
+      requestMessages: [],
+      requestStartId: 'msg-1',
+      requestChars: 10,
+    })
+    const promptGenerator = {
+      generateRequestMessages,
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+
+    const model = {
+      id: 'test-model',
+      providerId: 'openai',
+      providerType: 'openai',
+      model: 'gpt-4o',
+    } as ChatModel
+
+    const systemPromptConfig = {
+      mode: 'preset' as const,
+      presetPath: 'Prompts/Editor.md',
+      disableBuiltInPrompt: true,
+    }
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [],
+      conversationId: 'conv-1',
+      enableTools: false,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+      systemPromptConfig,
+    })
+
+    await generator.run()
+
+    expect(generateRequestMessages).toHaveBeenCalledWith(
+      expect.objectContaining({
+        systemPromptConfig,
+      }),
+    )
+  })
+})

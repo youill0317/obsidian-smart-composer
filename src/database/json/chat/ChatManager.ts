@@ -93,6 +93,9 @@ export class ChatManager extends AbstractJsonRepository<
         const updatedChat: ChatConversation = {
           ...chat,
           messages: newChat.messages,
+          ...(initialData.systemPromptConfig !== undefined
+            ? { systemPromptConfig: initialData.systemPromptConfig }
+            : {}),
           updatedAt: Date.now(),
         }
         await this.update(chat, updatedChat)

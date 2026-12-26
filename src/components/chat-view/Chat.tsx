@@ -20,6 +20,7 @@ import { useRAG } from '../../contexts/rag-context'
 import { useSettings } from '../../contexts/settings-context'
 import { getChatModelClient } from '../../core/llm/manager'
 import { RAGException, classifyRAGError } from '../../core/rag/ragErrors'
+import { ChatSystemPromptConfig } from '../../database/json/chat/types'
 import { useChatHistory } from '../../hooks/useChatHistory'
 import {
   AssistantToolMessageGroup,
@@ -81,6 +82,7 @@ import { reportChatError } from './chatErrorReporting'
 import { ChatListDropdown } from './ChatListDropdown'
 import { LiveVoicePanel } from './LiveVoicePanel'
 import QueryProgress, { QueryProgressState } from './QueryProgress'
+import { SystemPromptPopover } from './SystemPromptPopover'
 import { ToolCallUpdateHandler } from './ToolMessage'
 import { useAutoScroll } from './useAutoScroll'
 import {
@@ -148,6 +150,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     saveConversation,
     deleteConversation,
     getChatMessagesById,
+    getConversationById,
+    updateConversationSystemPromptConfig,
     updateConversationTitle,
     togglePinConversation,
     toggleArchiveConversation,
@@ -185,6 +189,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [currentConversationId, setCurrentConversationId] =
     useState<string>(uuidv4())
+  const [currentSystemPromptConfig, setCurrentSystemPromptConfig] = useState<
+    ChatSystemPromptConfig | undefined
+  >(undefined)
   const [queryProgress, setQueryProgress] = useState<QueryProgressState>({
     type: 'idle',
   })
@@ -197,6 +204,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const latestChatMessagesRef = useRef(chatMessages)
   const latestInputMessageRef = useRef(inputMessage)
   const currentConversationIdRef = useRef(currentConversationId)
+  const currentSystemPromptConfigRef = useRef(currentSystemPromptConfig)
   const draftsByConversationIdRef = useRef<Map<string, ChatUserMessage>>(
     new Map(),
   )
@@ -314,6 +322,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   const liveVoice = useLiveVoice({
     conversationId: currentConversationId,
+    systemPromptConfig: currentSystemPromptConfig,
     chatMessages,
     latestChatMessagesRef,
     updateChatMessages,
@@ -339,9 +348,22 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       await saveConversation(
         currentConversationIdRef.current,
         latestChatMessagesRef.current,
+        currentSystemPromptConfigRef.current,
       )
     }
   }, [saveConversation])
+
+  const handleSystemPromptConfigChange = useCallback(
+    (nextConfig?: ChatSystemPromptConfig) => {
+      currentSystemPromptConfigRef.current = nextConfig
+      setCurrentSystemPromptConfig(nextConfig)
+      updateConversationSystemPromptConfig?.(
+        currentConversationIdRef.current,
+        nextConfig,
+      ).catch(notifySaveError)
+    },
+    [updateConversationSystemPromptConfig],
+  )
 
   const handleExportConversation = useCallback(async () => {
     if (latestChatMessagesRef.current.length === 0) {
@@ -428,9 +450,14 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         return
       }
       if (conversationLoadRef.current !== load) return
-      const conversation = await getChatMessagesById(conversationId)
+      const loadedConversation = getConversationById
+        ? await getConversationById(conversationId)
+        : null
+      const loadedMessages = loadedConversation
+        ? loadedConversation.messages
+        : await getChatMessagesById(conversationId)
       if (conversationLoadRef.current !== load) return
-      if (!conversation) {
+      if (!loadedMessages) {
         throw new Error('Conversation not found')
       }
       // Drop anything started for the previous conversation during the load.
@@ -445,8 +472,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       }
       currentConversationIdRef.current = conversationId
       setCurrentConversationId(conversationId)
+      currentSystemPromptConfigRef.current =
+        loadedConversation?.systemPromptConfig
+      setCurrentSystemPromptConfig(loadedConversation?.systemPromptConfig)
       setEditingMessageId(null)
-      updateChatMessages(() => conversation)
+      updateChatMessages(() => loadedMessages)
       const restoredInputMessage = restoreConversationDraft(
         draftsByConversationIdRef.current,
         conversationId,
@@ -487,6 +517,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     const newConversationId = uuidv4()
     currentConversationIdRef.current = newConversationId
     setCurrentConversationId(newConversationId)
+    currentSystemPromptConfigRef.current = undefined
+    setCurrentSystemPromptConfig(undefined)
     setEditingMessageId(null)
     updateChatMessages(() => [])
     const newInputMessage = getNewInputMessage(app)
@@ -628,6 +660,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     submitChatMutation.mutate({
       chatMessages: requestMessages,
       conversationId: currentConversationIdRef.current,
+      systemPromptConfig: currentSystemPromptConfigRef.current,
     })
   }
 
@@ -764,7 +797,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       return
     }
     if (currentError.retryPayload) {
-      submitChatMutation.mutate(currentError.retryPayload)
+      submitChatMutation.mutate({
+        ...currentError.retryPayload,
+        systemPromptConfig: currentSystemPromptConfigRef.current,
+      })
       return
     }
     if (currentError.retryUserMessage) {
@@ -878,6 +914,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       submitChatMutateRef.current({
         chatMessages: continuation,
         conversationId: currentConversationIdRef.current,
+        systemPromptConfig: currentSystemPromptConfigRef.current,
       })
       requestAnimationFrame(() => {
         forceScrollToBottom()
@@ -919,6 +956,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         chatMessages.indexOf(lastRequestMessage) + 1,
       ),
       conversationId: currentConversationId,
+      systemPromptConfig: currentSystemPromptConfigRef.current,
     })
   }, [
     submitChatMutation,
@@ -931,7 +969,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     const updateConversationAsync = async () => {
       try {
         if (chatMessages.length > 0) {
-          createOrUpdateConversation(currentConversationId, chatMessages)
+          createOrUpdateConversation(
+            currentConversationId,
+            chatMessages,
+            currentSystemPromptConfigRef.current,
+          )
         }
       } catch (error) {
         new Notice('Failed to save chat history')
@@ -1077,6 +1119,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           >
             <History size={18} />
           </ChatListDropdown>
+          <SystemPromptPopover
+            value={currentSystemPromptConfig}
+            onChange={handleSystemPromptConfigChange}
+          />
           <button
             onClick={() => {
               new TemplateSectionModal(app).open()

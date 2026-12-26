@@ -24,6 +24,7 @@ import {
   LLMAPIKeyNotSetException,
   LLMBaseUrlNotSetException,
 } from '../../core/llm/exception'
+import { ChatSystemPromptConfig } from '../../database/json/chat/types'
 import { ChatMessage, ChatToolMessage, ChatUserMessage } from '../../types/chat'
 import { Mentionable } from '../../types/mentionable'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
@@ -71,6 +72,7 @@ type LiveDelegation = {
 
 type UseLiveVoiceParams = {
   conversationId: string
+  systemPromptConfig?: ChatSystemPromptConfig
   chatMessages: ChatMessage[]
   latestChatMessagesRef: MutableRefObject<ChatMessage[]>
   updateChatMessages: (
@@ -194,12 +196,14 @@ export function useLiveVoice(params: UseLiveVoiceParams) {
     delegation: LiveDelegation,
     messages: ChatMessage[],
   ): Promise<void> => {
-    const { submitChatMutation, conversationId } = latestRef.current
+    const { submitChatMutation, conversationId, systemPromptConfig } =
+      latestRef.current
     let response: ChatMessage[]
     try {
       response = await submitChatMutation.mutateAsync({
         chatMessages: messages,
         conversationId,
+        systemPromptConfig,
       })
     } catch (error) {
       if (delegationRef.current !== delegation) return

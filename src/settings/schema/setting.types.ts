@@ -119,6 +119,8 @@ export const smartComposerSettingsSchema = z.object({
       maxAutoIterations: z.number().catch(1),
       exportFolder: z.string().catch(''),
       includeThinkingInExport: z.boolean().catch(false),
+      systemPromptsFolder: z.string().catch(''),
+      useVaultAgentsFile: z.boolean().catch(true),
     })
     .catch({
       includeCurrentFileContent: true,
@@ -126,6 +128,8 @@ export const smartComposerSettingsSchema = z.object({
       maxAutoIterations: 1,
       exportFolder: '',
       includeThinkingInExport: false,
+      systemPromptsFolder: '',
+      useVaultAgentsFile: true,
     }),
 
   // Document OCR options

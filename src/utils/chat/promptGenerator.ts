@@ -4,6 +4,7 @@ import { editorStateToPlainText } from '../../components/chat-view/chat-input/ut
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
 import { getClientHistoryLimit } from '../../core/llm/modelCompatibility'
 import { RAGEngine } from '../../core/rag/ragEngine'
+import { ChatSystemPromptConfig } from '../../database/json/chat/types'
 import { SelectEmbedding } from '../../database/schema'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
 import {
@@ -37,6 +38,7 @@ import {
   readTFileContent,
 } from '../obsidian'
 
+import { resolveCustomInstruction } from './systemPrompt'
 import { YoutubeTranscript, isYoutubeUrl } from './youtube-transcript'
 
 export class PromptGenerator {
@@ -58,11 +60,13 @@ export class PromptGenerator {
     messages,
     model,
     contextWindow,
+    systemPromptConfig,
   }: {
     messages: ChatMessage[]
     model: Pick<ChatModel, 'providerType' | 'model'>
     // The model's context window, when the provider reported one
     contextWindow?: number
+    systemPromptConfig?: ChatSystemPromptConfig
   }): Promise<{
     requestMessages: RequestMessage[]
     // Characters of the request as the provider's adapter sends it
@@ -99,9 +103,10 @@ export class PromptGenerator {
 
     // Everything before the newest message must stay byte-identical between
     // requests so provider prompt caches can match the prefix
-    const systemMessage = this.getSystemMessage()
+    const systemMessage = this.getSystemMessage(systemPromptConfig)
 
-    const customInstructionMessage = this.getCustomInstructionMessage()
+    const customInstructionMessage =
+      await this.getCustomInstructionMessage(systemPromptConfig)
 
     // Only the latest current-file capture is rendered
     const capturingMessage = compiledMessages
@@ -141,7 +146,7 @@ export class PromptGenerator {
   }: {
     messages: ChatMessage[]
     model: Pick<ChatModel, 'providerType' | 'model'>
-    systemMessage: RequestMessage
+    systemMessage: RequestMessage | null
     customInstructionMessage: RequestMessage | null
     capturingMessage?: ChatUserMessage
   }): { requestMessages: RequestMessage[]; requestChars: number } {
@@ -183,12 +188,12 @@ export class PromptGenerator {
 
     return {
       requestMessages: [
-        systemMessage,
+        ...(systemMessage ? [systemMessage] : []),
         ...(cut > 0 ? history(messages.slice(0, cut)) : []),
         ...sent,
       ],
       requestChars:
-        [systemMessage, ...sent].reduce(
+        [...(systemMessage ? [systemMessage] : []), ...sent].reduce(
           (sum, message) => sum + getRequestMessageChars(message),
           0,
         ) +
@@ -606,7 +611,12 @@ ${await this.getWebsiteContent(url)}
     }
   }
 
-  private getSystemMessage(): RequestMessage {
+  private getSystemMessage(
+    systemPromptConfig?: ChatSystemPromptConfig,
+  ): RequestMessage | null {
+    if (systemPromptConfig?.disableBuiltInPrompt) {
+      return null
+    }
     const modelPromptLevel = this.getModelPromptLevel()
     const systemPrompt = `You are an intelligent assistant to help answer any questions that the user has${modelPromptLevel == PromptLevel.Default ? `, particularly about editing and organizing markdown files in Obsidian` : ''}.
 
@@ -652,8 +662,14 @@ The user has full access to the file, so they prefer seeing only the changes in 
     }
   }
 
-  private getCustomInstructionMessage(): RequestMessage | null {
-    const customInstruction = this.settings.systemPrompt.trim()
+  private async getCustomInstructionMessage(
+    systemPromptConfig?: ChatSystemPromptConfig,
+  ): Promise<RequestMessage | null> {
+    const customInstruction = await resolveCustomInstruction({
+      app: this.app,
+      settings: this.settings,
+      systemPromptConfig,
+    })
     if (!customInstruction) {
       return null
     }

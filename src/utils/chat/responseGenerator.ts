@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { BaseLLMProvider } from '../../core/llm/base'
 import { needsContextWindowLookup } from '../../core/llm/modelCompatibility'
 import { ToolManager } from '../../core/tools/toolManager'
+import { ChatSystemPromptConfig } from '../../database/json/chat/types'
 import { ChatMessage, ChatToolMessage } from '../../types/chat'
 import { ChatModel } from '../../types/chat-model.types'
 import { RequestTool } from '../../types/llm/request'
@@ -32,6 +33,7 @@ export type ResponseGeneratorParams = {
   maxAutoIterations: number
   promptGenerator: PromptGenerator
   toolManager: ToolManager
+  systemPromptConfig?: ChatSystemPromptConfig
   abortSignal?: AbortSignal
 }
 
@@ -42,6 +44,7 @@ export class ResponseGenerator {
   private readonly enableTools: boolean
   private readonly promptGenerator: PromptGenerator
   private readonly toolManager: ToolManager
+  private readonly systemPromptConfig?: ChatSystemPromptConfig
   private readonly abortSignal?: AbortSignal
   private readonly receivedMessages: ChatMessage[]
   private readonly maxAutoIterations: number
@@ -58,6 +61,7 @@ export class ResponseGenerator {
     this.receivedMessages = params.messages
     this.promptGenerator = params.promptGenerator
     this.toolManager = params.toolManager
+    this.systemPromptConfig = params.systemPromptConfig
     this.abortSignal = params.abortSignal
   }
 
@@ -197,6 +201,7 @@ export class ResponseGenerator {
       await this.promptGenerator.generateRequestMessages({
         messages: [...this.receivedMessages, ...this.responseMessages],
         model: this.model,
+        systemPromptConfig: this.systemPromptConfig,
         contextWindow: needsContextWindowLookup(this.model)
           ? ((await this.providerClient.getContextWindow(this.model.model)) ??
             ('contextWindow' in this.model

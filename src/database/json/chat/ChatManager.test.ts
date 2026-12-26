@@ -124,3 +124,37 @@ it('preserves v1 filenames for legacy chats and round-trips pinned/archived flag
   })
   expect((await manager.findById(legacyId))?.archived).toBe(true)
 })
+
+it('persists systemPromptConfig without mutating title or updatedAt', async () => {
+  const { app } = createMemoryApp()
+  const manager = new ChatManager(app)
+  const created = await manager.createChat({
+    title: 'Research Chat',
+    systemPromptConfig: {
+      mode: 'preset',
+      presetPath: 'Prompts/Researcher.md',
+    },
+  })
+
+  expect((await manager.findById(created.id))?.systemPromptConfig).toEqual({
+    mode: 'preset',
+    presetPath: 'Prompts/Researcher.md',
+  })
+
+  const originalUpdatedAt = created.updatedAt
+  const updated = await manager.updateChat(created.id, {
+    systemPromptConfig: {
+      mode: 'custom',
+      customPrompt: 'Write in bullet points',
+      disableBuiltInPrompt: true,
+    },
+  })
+
+  expect(updated?.title).toBe('Research Chat')
+  expect(updated?.updatedAt).toBe(originalUpdatedAt)
+  expect((await manager.findById(created.id))?.systemPromptConfig).toEqual({
+    mode: 'custom',
+    customPrompt: 'Write in bullet points',
+    disableBuiltInPrompt: true,
+  })
+})
