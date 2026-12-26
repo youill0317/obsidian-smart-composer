@@ -62,7 +62,10 @@ export function MentionableContentPreview({
       ) {
         if (!displayedMentionable.file) return null
         const content = await readTFileContent(displayedMentionable.file, app)
-        if (isCanvasFile(displayedMentionable.file)) {
+        if (
+          displayedMentionable.type === 'file' &&
+          isCanvasFile(displayedMentionable.file)
+        ) {
           return parseCanvasToMarkdown(content, {
             maxLength: MAX_PREVIEW_LENGTH,
             filePath: displayedMentionable.file.path,

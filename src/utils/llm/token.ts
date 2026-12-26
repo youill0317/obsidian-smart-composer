@@ -18,3 +18,35 @@ export async function tokenCount(text: string): Promise<number> {
   // Special tokens in the text are counted as plain text
   return encoder.encode(text, [], []).length
 }
+
+export async function truncateToTokenBudget(
+  text: string,
+  maxTokens: number,
+  truncationNotice = '',
+): Promise<string> {
+  if (maxTokens <= 0) {
+    return ''
+  }
+  encoder ??= new Tiktoken(cl100kBase)
+  const tokens = encoder.encode(text, [], [])
+  if (tokens.length <= maxTokens) {
+    return text
+  }
+
+  const noticeTokens = truncationNotice
+    ? encoder.encode(truncationNotice, [], [])
+    : []
+  const useNotice =
+    truncationNotice.length > 0 && noticeTokens.length < maxTokens
+  let keepCount = useNotice ? maxTokens - noticeTokens.length : maxTokens
+  let decoded = encoder.decode(tokens.slice(0, keepCount))
+  while (
+    keepCount > 0 &&
+    decoded.endsWith('\uFFFD') &&
+    !text.endsWith('\uFFFD')
+  ) {
+    keepCount -= 1
+    decoded = encoder.decode(tokens.slice(0, keepCount))
+  }
+  return useNotice ? `${decoded}${truncationNotice}` : decoded
+}

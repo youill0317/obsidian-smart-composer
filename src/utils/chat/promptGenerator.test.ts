@@ -1,10 +1,11 @@
-import { App, Platform, TFile, requestUrl } from 'obsidian'
+import { App, Platform, TFile, TFolder, requestUrl } from 'obsidian'
 
 import { plainTextToEditorState } from '../../components/chat-view/chat-input/utils/plain-text-to-editor-state'
 import { smartComposerSettingsSchema } from '../../settings/schema/setting.types'
 import { ChatMessage, ChatUserMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
 import * as fetchUtils from '../fetch-utils'
+import { tokenCount } from '../llm/token'
 
 import { PromptGenerator } from './promptGenerator'
 import { YoutubeTranscript } from './youtube-transcript'
@@ -1043,5 +1044,298 @@ describe('PromptGenerator Canvas and heading mentions', () => {
     expect(text).toContain(
       '[Heading "#Missing Section" was not found in notes/plan.md]',
     )
+  })
+
+  it('does not include .canvas files discovered inside mentioned folders', async () => {
+    const mdFile = Object.assign(Object.create(TFile.prototype) as TFile, {
+      path: 'workspace/note.md',
+      name: 'note.md',
+      extension: 'md',
+    })
+    const nestedCanvas = Object.assign(
+      Object.create(TFile.prototype) as TFile,
+      {
+        path: 'workspace/board.canvas',
+        name: 'board.canvas',
+        extension: 'canvas',
+      },
+    )
+    const folder = Object.assign(Object.create(TFolder.prototype) as TFolder, {
+      path: 'workspace',
+      name: 'workspace',
+      children: [mdFile, nestedCanvas],
+    })
+
+    const cachedRead = jest.fn(async (file: TFile) => {
+      if (file.path === 'workspace/note.md') return 'Markdown folder note.'
+      if (file.path === 'workspace/board.canvas') {
+        return JSON.stringify({
+          nodes: [{ id: 'n1', type: 'text', text: 'Hidden Folder Canvas' }],
+          edges: [],
+        })
+      }
+      return ''
+    })
+    const app = {
+      vault: { cachedRead },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'folder-canvas-msg',
+      content: plainTextToEditorState('Summarize this folder'),
+      promptContent: null,
+      mentionables: [{ type: 'folder', folder }],
+    }
+
+    const compiled = await generator.compileUserMessagePrompt({ message })
+    const text = JSON.stringify(compiled.promptContent)
+
+    expect(text).toContain('Markdown folder note.')
+    expect(text).not.toContain('Hidden Folder Canvas')
+    expect(text).not.toContain('workspace/board.canvas')
+    expect(cachedRead).toHaveBeenCalledTimes(1)
+    expect(cachedRead).toHaveBeenCalledWith(mdFile)
+  })
+
+  it('keeps captureCurrentFile unchanged for active files', async () => {
+    const rawCanvas = JSON.stringify({
+      nodes: [{ id: 'n1', type: 'text', text: 'Active Canvas' }],
+      edges: [],
+    })
+    const app = {
+      vault: { cachedRead: jest.fn(async () => rawCanvas) },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const capture = await generator.captureCurrentFile({
+      message: {
+        role: 'user',
+        id: 'current-canvas-msg',
+        content: plainTextToEditorState('Look at current file'),
+        promptContent: null,
+        mentionables: [
+          {
+            type: 'current-file',
+            file: {
+              path: 'boards/active.canvas',
+              name: 'active.canvas',
+              extension: 'canvas',
+            } as TFile,
+          },
+        ],
+      },
+      previousMessages: [],
+    })
+
+    expect(capture).toEqual({
+      path: 'boards/active.canvas',
+      content: rawCanvas,
+    })
+  })
+
+  it('counts Canvas and heading tokens toward the aggregate thresholdTokens budget and triggers RAG when combined context exceeds it', async () => {
+    const mdContent = 'markdown '.repeat(60)
+    const canvasContent = JSON.stringify({
+      nodes: [{ id: 'n1', type: 'text', text: 'canvas '.repeat(60) }],
+      edges: [],
+    })
+    const contents: Record<string, string> = {
+      'notes/doc.md': mdContent,
+      'boards/plan.canvas': canvasContent,
+    }
+
+    const processQuery = jest.fn(async () => [
+      {
+        id: 1,
+        path: 'notes/doc.md',
+        mtime: 0,
+        content: 'Relevant snippet from doc.',
+        model: 'test',
+        dimension: 3,
+        metadata: { startLine: 1, endLine: 1 },
+        similarity: 0.9,
+      },
+    ])
+    const app = {
+      vault: {
+        cachedRead: jest.fn(async (file: TFile) => contents[file.path] ?? ''),
+      },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const settings = smartComposerSettingsSchema.parse({})
+    // Markdown alone (~60 tokens) is under threshold, but Markdown + Canvas (~130 tokens) exceeds it.
+    settings.ragOptions.thresholdTokens = 100
+
+    const generator = new PromptGenerator(
+      async () => ({ processQuery }) as unknown as never,
+      app,
+      settings,
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'combined-budget-msg',
+      content: plainTextToEditorState('Compare both'),
+      promptContent: null,
+      mentionables: [
+        {
+          type: 'file',
+          file: {
+            path: 'notes/doc.md',
+            name: 'doc.md',
+            extension: 'md',
+          } as TFile,
+        },
+        {
+          type: 'file',
+          file: {
+            path: 'boards/plan.canvas',
+            name: 'plan.canvas',
+            extension: 'canvas',
+          } as TFile,
+        },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessagePrompt({ message })
+    const textPart = Array.isArray(compiled.promptContent)
+      ? compiled.promptContent.find((part) => part.type === 'text')
+      : null
+    const text = textPart && textPart.type === 'text' ? textPart.text : ''
+
+    expect(compiled.shouldUseRAG).toBe(true)
+    expect(processQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: {
+          files: ['notes/doc.md'],
+          folders: [],
+        },
+      }),
+    )
+    expect(text).toContain('Relevant snippet from doc.')
+    expect(text).toContain('boards/plan.canvas')
+  })
+
+  it('enforces one aggregate token budget across multiple explicit Canvas and heading mentions without calling RAG on an empty scope', async () => {
+    const canvas1 = JSON.stringify({
+      nodes: [{ id: 'n1', type: 'text', text: 'alpha '.repeat(80) }],
+      edges: [],
+    })
+    const canvas2 = JSON.stringify({
+      nodes: [{ id: 'n2', type: 'text', text: 'beta '.repeat(80) }],
+      edges: [],
+    })
+    const noteContent = [
+      '# Intro',
+      '## Huge Heading',
+      'gamma '.repeat(80),
+    ].join('\n')
+    const noteFile = {
+      path: 'notes/spec.md',
+      name: 'spec.md',
+      extension: 'md',
+    } as TFile
+
+    const contents: Record<string, string> = {
+      'boards/one.canvas': canvas1,
+      'boards/two.canvas': canvas2,
+      'notes/spec.md': noteContent,
+    }
+    const getRagEngine = jest.fn()
+    const app = {
+      vault: {
+        cachedRead: jest.fn(async (file: TFile) => contents[file.path] ?? ''),
+      },
+      workspace: { getLeavesOfType: () => [] },
+      metadataCache: {
+        getFileCache: jest.fn(() => ({
+          headings: [
+            {
+              heading: 'Intro',
+              level: 1,
+              position: {
+                start: { line: 0, col: 0, offset: 0 },
+                end: { line: 0, col: 7, offset: 7 },
+              },
+            },
+            {
+              heading: 'Huge Heading',
+              level: 2,
+              position: {
+                start: { line: 1, col: 0, offset: 8 },
+                end: { line: 1, col: 15, offset: 23 },
+              },
+            },
+          ],
+        })),
+      },
+    } as unknown as App
+
+    const settings = smartComposerSettingsSchema.parse({})
+    settings.ragOptions.thresholdTokens = 100
+
+    const generator = new PromptGenerator(getRagEngine, app, settings)
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'multi-canvas-heading-budget',
+      content: plainTextToEditorState('Summarize'),
+      promptContent: null,
+      mentionables: [
+        {
+          type: 'file',
+          file: {
+            path: 'boards/one.canvas',
+            name: 'one.canvas',
+            extension: 'canvas',
+          } as TFile,
+        },
+        {
+          type: 'file',
+          file: {
+            path: 'boards/two.canvas',
+            name: 'two.canvas',
+            extension: 'canvas',
+          } as TFile,
+        },
+        {
+          type: 'heading',
+          file: noteFile,
+          heading: 'Huge Heading',
+          level: 2,
+          startLine: 2,
+        },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessagePrompt({ message })
+    const textPart = Array.isArray(compiled.promptContent)
+      ? compiled.promptContent.find((part) => part.type === 'text')
+      : null
+    const text = textPart && textPart.type === 'text' ? textPart.text : ''
+
+    expect(compiled.shouldUseRAG).toBe(false)
+    expect(getRagEngine).not.toHaveBeenCalled()
+    expect(text).toContain('boards/one.canvas')
+    expect(text).toContain('[Content truncated due to context token budget]')
+    // Aggregate budget exhausted before the third entry
+    expect(text).not.toContain('notes/spec.md#Huge Heading')
+    // Total prompt text (including fences + query) stays strictly bounded near the 100-token budget
+    expect(await tokenCount(text)).toBeLessThanOrEqual(130)
   })
 })

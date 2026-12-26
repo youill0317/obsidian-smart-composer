@@ -20,7 +20,7 @@ export const getMentionableIcon = (mentionable: Mentionable) => {
     case 'vault':
       return FoldersIcon
     case 'current-file':
-      return isCanvasFile(mentionable.file) ? LayoutDashboardIcon : FileIcon
+      return FileIcon
     case 'block':
       return FileIcon
     case 'heading':
