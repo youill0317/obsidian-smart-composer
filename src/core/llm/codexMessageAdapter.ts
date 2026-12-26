@@ -657,7 +657,7 @@ function buildResponsesInput(
             name: toolCall.name,
             arguments: toolCall.arguments ?? '{}',
             ...(toolNamespace && { namespace: toolNamespace }),
-          } as ResponseInputItem)
+          })
         }
       }
       continue

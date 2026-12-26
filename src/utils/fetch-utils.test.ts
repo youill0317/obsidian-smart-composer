@@ -276,13 +276,13 @@ describe('desktop requestPublicUrl SSRF protections', () => {
       .mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as never)
 
     const destroyMock = jest.fn()
-    jest.spyOn(http, 'request').mockImplementation((() => {
+    jest.spyOn(http, 'request').mockImplementation(() => {
       const req = new EventEmitter() as http.ClientRequest
       req.write = jest.fn(() => true)
       req.end = jest.fn(() => req)
       req.destroy = destroyMock.mockImplementation(() => req)
       return req
-    }) as typeof http.request)
+    })
 
     const pending = requestPublicUrl({ url: 'http://slow.example.test/' })
     const assertion = expect(pending).rejects.toThrow(/Request timed out/)

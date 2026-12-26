@@ -268,7 +268,7 @@ describe('VoyageProvider.getEmbeddings', () => {
         ],
       }),
     })
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new VoyageProvider({
       id: 'voyage',
@@ -302,7 +302,7 @@ describe('VoyageProvider.getEmbeddings', () => {
 
   it('handles empty input cleanly without calling fetch', async () => {
     const fetchMock = jest.fn()
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new VoyageProvider({
       id: 'voyage',
@@ -324,7 +324,7 @@ describe('VoyageProvider.getEmbeddings', () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: false,
       status: 429,
-    }) as unknown as typeof fetch
+    })
     await expect(
       provider.getEmbeddings('voyage-3', ['one']),
     ).rejects.toBeInstanceOf(LLMRateLimitExceededException)
@@ -332,7 +332,7 @@ describe('VoyageProvider.getEmbeddings', () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: false,
       status: 401,
-    }) as unknown as typeof fetch
+    })
     await expect(
       provider.getEmbeddings('voyage-3', ['one']),
     ).rejects.toBeInstanceOf(LLMAPIKeyInvalidException)

@@ -65,7 +65,18 @@ export function extractHttpStatus(error: unknown): number | undefined {
   if (typeof status === 'number' && Number.isFinite(status)) {
     return status
   }
-  const message = error instanceof Error ? error.message : String(error)
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message
+        : (() => {
+            try {
+              return JSON.stringify(error) ?? ''
+            } catch {
+              return ''
+            }
+          })()
   const match = message.match(/\bstatus\s+(\d{3})\b/i)
   if (match) {
     return Number(match[1])
@@ -136,7 +147,21 @@ export function classifyRAGError(
       ? uniqueFailedFiles.length
       : undefined
   const rawMessage =
-    error instanceof Error ? error.message : String(error ?? 'Unknown error')
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : typeof error === 'number' || typeof error === 'boolean'
+          ? String(error)
+          : error != null
+            ? (() => {
+                try {
+                  return JSON.stringify(error) ?? 'Unknown error'
+                } catch {
+                  return 'Unknown error'
+                }
+              })()
+            : 'Unknown error'
   const httpStatus = extractHttpStatus(error)
 
   if (error instanceof LLMAPIKeyNotSetException) {
