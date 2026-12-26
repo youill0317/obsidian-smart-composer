@@ -1,11 +1,12 @@
 import { SerializedEditorState } from 'lexical'
-import { TFile } from 'obsidian'
+import { TFile, TFolder } from 'obsidian'
 import {
   Dispatch,
   ReactNode,
   Ref,
   SetStateAction,
   act,
+  createRef,
   forwardRef,
   memo,
 } from 'react'
@@ -29,7 +30,7 @@ import {
 } from '../../utils/chat/apply'
 import { readTFileContent } from '../../utils/obsidian'
 
-import Chat from './Chat'
+import Chat, { ChatRef } from './Chat'
 import { plainTextToEditorState } from './chat-input/utils/plain-text-to-editor-state'
 import { ToolCallUpdateHandler } from './ToolMessage'
 
@@ -1717,6 +1718,65 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
         (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
       ),
     ).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('merges initialMentionables and deduplicates addMentionablesToChat calls', () => {
+    const container = document.createElement('div') as unknown as HTMLElement
+    const root = createRoot(container)
+    const chatRef = createRef<ChatRef>()
+
+    const noteA = Object.assign(Object.create(TFile.prototype) as TFile, {
+      path: 'Notes/A.md',
+      name: 'A.md',
+      extension: 'md',
+    })
+    const noteB = Object.assign(Object.create(TFile.prototype) as TFile, {
+      path: 'Notes/B.md',
+      name: 'B.md',
+      extension: 'md',
+    })
+    const folder = Object.assign(Object.create(TFolder.prototype) as TFolder, {
+      path: 'Projects',
+      name: 'Projects',
+      children: [],
+    })
+
+    act(() => {
+      root.render(
+        <Chat
+          ref={chatRef}
+          initialMentionables={[
+            { type: 'file', file: noteA },
+            { type: 'file', file: noteA },
+          ]}
+        />,
+      )
+    })
+
+    expect(composerMentionables).toEqual([
+      { type: 'current-file', file: null },
+      { type: 'file', file: noteA },
+    ])
+
+    act(() => {
+      chatRef.current?.addMentionablesToChat([
+        { type: 'file', file: noteA },
+        { type: 'folder', folder },
+        { type: 'file', file: noteB },
+        { type: 'folder', folder },
+      ])
+    })
+
+    expect(composerMentionables).toEqual([
+      { type: 'current-file', file: null },
+      { type: 'file', file: noteA },
+      { type: 'folder', folder },
+      { type: 'file', file: noteB },
+    ])
 
     act(() => {
       root.unmount()

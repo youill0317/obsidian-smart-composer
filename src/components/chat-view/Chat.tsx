@@ -43,6 +43,8 @@ import {
   MentionableBlock,
   MentionableBlockData,
   MentionableCurrentFile,
+  MentionableFile,
+  MentionableFolder,
 } from '../../types/mentionable'
 import {
   applyChangesToFile,
@@ -57,6 +59,7 @@ import {
 } from '../../utils/chat/compaction'
 import {
   getMentionableKey,
+  mergeUniqueMentionables,
   serializeMentionable,
 } from '../../utils/chat/mentionable'
 import {
@@ -149,11 +152,15 @@ const getNewInputMessage = (app: App): ChatUserMessage => {
 export type ChatRef = {
   openNewChat: (selectedBlock?: MentionableBlockData) => void
   addSelectionToChat: (selectedBlock: MentionableBlockData) => void
+  addMentionablesToChat: (
+    mentionables: (MentionableFile | MentionableFolder)[],
+  ) => void
   focusMessage: () => void
 }
 
 export type ChatProps = {
   selectedBlock?: MentionableBlockData
+  initialMentionables?: (MentionableFile | MentionableFolder)[]
 }
 
 const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
@@ -187,6 +194,12 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           ...props.selectedBlock,
         },
       ]
+    }
+    if (props.initialMentionables?.length) {
+      newMessage.mentionables = mergeUniqueMentionables(
+        newMessage.mentionables,
+        props.initialMentionables,
+      )
     }
     return newMessage
   })
@@ -1293,6 +1306,27 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         return {
           ...prevInputMessage,
           mentionables: [...prevInputMessage.mentionables, mentionable],
+        }
+      })
+    },
+    addMentionablesToChat: (
+      mentionables: (MentionableFile | MentionableFolder)[],
+    ) => {
+      if (mentionables.length === 0) return
+
+      updateInputMessage((prevInputMessage) => {
+        const mergedMentionables = mergeUniqueMentionables(
+          prevInputMessage.mentionables,
+          mentionables,
+        )
+        if (
+          mergedMentionables.length === prevInputMessage.mentionables.length
+        ) {
+          return prevInputMessage
+        }
+        return {
+          ...prevInputMessage,
+          mentionables: mergedMentionables,
         }
       })
     },
