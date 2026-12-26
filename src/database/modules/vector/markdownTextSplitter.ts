@@ -1,4 +1,5 @@
 const MARKDOWN_SEPARATORS = [
+  '\n# ',
   '\n## ',
   '\n### ',
   '\n#### ',
@@ -24,6 +25,91 @@ export type MarkdownChunk = {
   content: string
   startLine: number
   endLine: number
+  headings: string[]
+}
+
+type HeadingSnapshot = {
+  line: number
+  headings: readonly string[]
+}
+
+type FenceState = {
+  char: '`' | '~'
+  length: number
+}
+
+function findFrontmatterEndLine(lines: string[]): number {
+  if (lines.length === 0 || !/^---\s*$/.test(lines[0])) {
+    return -1
+  }
+  for (let i = 1; i < lines.length; i += 1) {
+    if (/^(?:---|\.\.\.)\s*$/.test(lines[i])) {
+      return i
+    }
+  }
+  return -1
+}
+
+function extractHeadingSnapshots(text: string): HeadingSnapshot[] {
+  const snapshots: HeadingSnapshot[] = [{ line: 0, headings: [] }]
+  if (text.length === 0) {
+    return snapshots
+  }
+
+  const lines = text.split('\n').map((line) => line.replace(/\r$/, ''))
+  const frontmatterEnd = findFrontmatterEndLine(lines)
+  const startIndex = frontmatterEnd >= 0 ? frontmatterEnd + 1 : 0
+
+  const stack: { level: number; text: string }[] = []
+  let activeFence: FenceState | null = null
+
+  for (let i = startIndex; i < lines.length; i += 1) {
+    const line = lines[i]
+
+    if (activeFence !== null) {
+      const closeMatch = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)
+      if (
+        closeMatch?.[1].startsWith(activeFence.char) &&
+        closeMatch[1].length >= activeFence.length
+      ) {
+        activeFence = null
+      }
+      continue
+    }
+
+    const openFenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (openFenceMatch) {
+      const fenceChar = openFenceMatch[1][0] as '`' | '~'
+      const infoString = openFenceMatch[2]
+      if (fenceChar !== '`' || !infoString.includes('`')) {
+        activeFence = { char: fenceChar, length: openFenceMatch[1].length }
+        continue
+      }
+    }
+
+    const headingMatch = /^ {0,3}(#{1,6})[ \t]+(.*)$/.exec(line)
+    if (!headingMatch) {
+      continue
+    }
+
+    const level = headingMatch[1].length
+    const headingText = headingMatch[2].replace(/[ \t]+#+[ \t]*$/, '').trim()
+    if (headingText.length === 0) {
+      continue
+    }
+
+    while (stack.length > 0 && stack[stack.length - 1].level >= level) {
+      stack.pop()
+    }
+    stack.push({ level, text: headingText })
+
+    snapshots.push({
+      line: i + 1,
+      headings: stack.map((entry) => entry.text),
+    })
+  }
+
+  return snapshots
 }
 
 function countNewLines(text: string, start?: number, end?: number): number {
@@ -79,6 +165,8 @@ export class MarkdownTextSplitter {
 
   splitWithLines(text: string): MarkdownChunk[] {
     const chunks: MarkdownChunk[] = []
+    const headingSnapshots = extractHeadingSnapshots(text)
+    let snapshotIndex = 0
     let lineCounterIndex = 1
     let prevChunk: string | null = null
     let indexPrevChunk = -1
@@ -108,11 +196,19 @@ export class MarkdownTextSplitter {
         }
       }
 
+      while (
+        snapshotIndex + 1 < headingSnapshots.length &&
+        headingSnapshots[snapshotIndex + 1].line <= lineCounterIndex
+      ) {
+        snapshotIndex += 1
+      }
+
       const newLinesCount = countNewLines(chunk)
       chunks.push({
         content: chunk,
         startLine: lineCounterIndex,
         endLine: lineCounterIndex + newLinesCount,
+        headings: [...headingSnapshots[snapshotIndex].headings],
       })
 
       lineCounterIndex += newLinesCount

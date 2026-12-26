@@ -34,6 +34,7 @@ const customVector = customType<{ data: number[] }>({
 export type VectorMetaData = {
   startLine: number
   endLine: number
+  headings?: string[]
 }
 
 // important: dimensions must be less than 2000!

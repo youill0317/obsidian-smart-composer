@@ -12,9 +12,9 @@ import { SelectEmbedding, VectorMetaData } from '../../schema'
 //   u32 magic | u32 version | u32 header byte length | header JSON (UTF-8)
 //   | zero padding to a 4-byte boundary | float32 vectors in header order
 const SHARD_MAGIC = 0x53435653
-// Bump when the layout or SHARD_COUNT changes; older shards are then
-// discarded and their notes re-indexed.
-const SHARD_VERSION = 1
+// Bump when the layout, SHARD_COUNT, or embedding input format changes;
+// older shards are then discarded and their notes re-indexed.
+const SHARD_VERSION = 2
 const SHARD_COUNT = 64
 const PREAMBLE_BYTES = 12
 

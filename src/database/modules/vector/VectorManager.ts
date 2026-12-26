@@ -42,6 +42,7 @@ type ContentChunk = {
   path: string
   mtime: number
   content: string
+  embeddingInput: string
   metadata: VectorMetaData
 }
 
@@ -62,6 +63,40 @@ type FailedChunkRecord = {
 const EMBEDDING_BATCH_SIZE = 100
 const MAX_CONCURRENT_BATCHES = 3
 const FALLBACK_EMBEDDING_CONCURRENCY = 4
+export const MAX_BREADCRUMB_LENGTH = 256
+
+export function formatBreadcrumb(
+  filePath: string,
+  headings: readonly string[] = [],
+  maxLength = MAX_BREADCRUMB_LENGTH,
+): string {
+  if (maxLength <= 0) {
+    return ''
+  }
+  const pathSegments = filePath
+    .replace(/\.md$/i, '')
+    .split(/[\\/]+/)
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0)
+  const headingSegments = headings
+    .map((heading) => heading.trim())
+    .filter((heading) => heading.length > 0)
+  const breadcrumb = [...pathSegments, ...headingSegments].join(' > ')
+  if (breadcrumb.length <= maxLength) {
+    return breadcrumb
+  }
+  return breadcrumb.slice(0, maxLength).trimEnd()
+}
+
+export function formatEmbeddingInput(
+  filePath: string,
+  headings: readonly string[] | undefined,
+  content: string,
+  maxBreadcrumbLength = MAX_BREADCRUMB_LENGTH,
+): string {
+  const breadcrumb = formatBreadcrumb(filePath, headings, maxBreadcrumbLength)
+  return breadcrumb.length > 0 ? `${breadcrumb}\n${content}` : content
+}
 
 function isFatalEmbeddingError(error: unknown): boolean {
   return (
@@ -201,9 +236,17 @@ export class VectorManager {
                 path: file.path,
                 mtime: file.stat.mtime,
                 content: chunk.content,
+                embeddingInput: formatEmbeddingInput(
+                  file.path,
+                  chunk.headings,
+                  chunk.content,
+                ),
                 metadata: {
                   startLine: chunk.startLine,
                   endLine: chunk.endLine,
+                  ...(chunk.headings.length > 0
+                    ? { headings: chunk.headings }
+                    : {}),
                 },
               }
             })
@@ -338,9 +381,12 @@ export class VectorManager {
     ): Promise<EmbeddedPositionedChunk | null> => {
       try {
         return await backOff(async () => {
-          const embedding = await embeddingModel.getEmbedding(chunk.content, {
-            purpose: 'document',
-          })
+          const embedding = await embeddingModel.getEmbedding(
+            chunk.embeddingInput,
+            {
+              purpose: 'document',
+            },
+          )
           if (embedding.length !== embeddingModel.dimension) {
             throw new Error(
               `Embedding has ${embedding.length} dimensions, but model ${embeddingModel.id} is configured for ${embeddingModel.dimension}`,
@@ -392,7 +438,7 @@ export class VectorManager {
         try {
           const embeddings = await backOff(async () => {
             const result = await getEmbeddings(
-              batchChunk.map((chunk) => chunk.content),
+              batchChunk.map((chunk) => chunk.embeddingInput),
               { purpose: 'document' },
             )
             if (result.length !== batchChunk.length) {

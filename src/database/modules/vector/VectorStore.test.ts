@@ -329,3 +329,91 @@ describe('ModelVectorIndex.flush', () => {
     expect(reloaded.chunkCount).toBe(20)
   })
 })
+
+describe('VectorStore shard versioning and metadata.headings round-trip', () => {
+  it('round-trips metadata.headings in v2 shards', async () => {
+    const { adapter, files } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+    index.setFile('projects/alpha/spec.md', 42, [
+      {
+        content: 'Caching layer details.',
+        metadata: {
+          startLine: 10,
+          endLine: 12,
+          headings: ['Architecture', 'Storage', 'Caching'],
+        },
+        embedding: [1, 0, 0],
+      },
+      {
+        content: 'Top-level intro without headings.',
+        metadata: { startLine: 1, endLine: 2 },
+        embedding: [0, 1, 0],
+      },
+    ])
+    await index.flush()
+
+    // Confirm written shard header records SHARD_VERSION = 2
+    expect(files.size).toBe(1)
+    const [shardBytes] = [...files.values()]
+    expect(new DataView(shardBytes).getUint32(4, true)).toBe(2)
+
+    const reloaded = await new VectorStore(adapter).getIndex(model)
+    const headingMatch = reloaded.search([1, 0, 0], {
+      minSimilarity: 0.5,
+      limit: 5,
+    })
+    expect(headingMatch).toMatchObject([
+      {
+        path: 'projects/alpha/spec.md',
+        content: 'Caching layer details.',
+        metadata: {
+          startLine: 10,
+          endLine: 12,
+          headings: ['Architecture', 'Storage', 'Caching'],
+        },
+      },
+    ])
+
+    const plainMatch = reloaded.search([0, 1, 0], {
+      minSimilarity: 0.5,
+      limit: 5,
+    })
+    expect(plainMatch).toMatchObject([
+      {
+        path: 'projects/alpha/spec.md',
+        content: 'Top-level intro without headings.',
+        metadata: { startLine: 1, endLine: 2 },
+      },
+    ])
+    expect(plainMatch[0].metadata.headings).toBeUndefined()
+  })
+
+  it('cleanly discards legacy v1 shards on load and removes them on flush', async () => {
+    const { adapter, files } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+    index.setFile('notes/legacy.md', 100, [chunk('legacy content', [1, 0, 0])])
+    await index.flush()
+
+    // Rewrite the shard version preamble from 2 back to legacy v1
+    expect(files.size).toBe(1)
+    for (const [path, buffer] of files.entries()) {
+      const legacyCopy = buffer.slice(0)
+      new DataView(legacyCopy).setUint32(4, 1, true)
+      files.set(path, legacyCopy)
+    }
+
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const reloaded = await new VectorStore(adapter).getIndex(model)
+      expect(reloaded.chunkCount).toBe(0)
+      expect(reloaded.paths()).toEqual([])
+      expect(reloaded.getMtime('notes/legacy.md')).toBeUndefined()
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+
+      await reloaded.flush()
+      expect(files.size).toBe(0)
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+})

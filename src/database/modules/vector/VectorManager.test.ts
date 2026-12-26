@@ -9,7 +9,12 @@ import {
 import { RAGException, RAGSetupException } from '../../../core/rag/ragErrors'
 import { EmbeddingModelClient } from '../../../types/embedding'
 
-import { VectorManager } from './VectorManager'
+import {
+  MAX_BREADCRUMB_LENGTH,
+  VectorManager,
+  formatBreadcrumb,
+  formatEmbeddingInput,
+} from './VectorManager'
 import { VectorStorageAdapter, VectorStore } from './VectorStore'
 
 jest.mock('exponential-backoff', () => ({
@@ -583,5 +588,180 @@ describe('VectorManager empty-file handling in getFilesToIndex', () => {
     expect(cachedRead).toHaveBeenCalledWith(
       expect.objectContaining({ path: 'notes/empty-without-size.md' }),
     )
+  })
+})
+
+describe('VectorManager contextual breadcrumb embeddings', () => {
+  it('passes <breadcrumb>\\n<content> to single getEmbedding while storing raw content and metadata.headings', async () => {
+    const introPadding = 'Overview context for the roadmap document. '.repeat(8)
+    const noteContent = [
+      '# Roadmap',
+      introPadding,
+      '## Backend',
+      'Backend service boundaries and storage architecture notes. '.repeat(5),
+      '### Caching Layer',
+      'Use an in-memory LRU cache with TTL eviction.',
+    ].join('\n')
+
+    const app = createMockApp({
+      'Projects/Alpha/Design Spec.md': noteContent,
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    const getEmbeddingMock = jest.fn(async (_text: string) => [1, 0, 0])
+    const model = createModel({
+      getEmbedding: getEmbeddingMock,
+      getEmbeddings: undefined,
+    })
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 250,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    const embeddedInputs = getEmbeddingMock.mock.calls.map(([text]) => text)
+    expect(embeddedInputs).toContain(
+      'Projects > Alpha > Design Spec > Roadmap > Backend > Caching Layer\n### Caching Layer\nUse an in-memory LRU cache with TTL eviction.',
+    )
+
+    const index = await store.getIndex(model)
+    const results = index.search([1, 0, 0], { minSimilarity: 0, limit: 10 })
+    const cachingChunk = results.find((r) =>
+      r.content.includes('Use an in-memory LRU cache'),
+    )
+    expect(cachingChunk).toBeDefined()
+    expect(cachingChunk?.content).toBe(
+      '### Caching Layer\nUse an in-memory LRU cache with TTL eviction.',
+    )
+    expect(cachingChunk?.metadata).toEqual({
+      startLine: 5,
+      endLine: 6,
+      headings: ['Roadmap', 'Backend', 'Caching Layer'],
+    })
+  })
+
+  it('passes contextualized inputs to batch getEmbeddings while storing raw content and metadata.headings', async () => {
+    const noteContent = [
+      '# Release Plan',
+      'High-level release milestones and sign-off criteria for Q4. '.repeat(5),
+      '## Rollout',
+      'Enable feature flag for 10% of users first.',
+    ].join('\n')
+
+    const app = createMockApp({
+      'Engineering/Q4/Launch.md': noteContent,
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    const getEmbeddingMock = jest.fn()
+    const getEmbeddingsMock = jest.fn(async (texts: string[]) =>
+      texts.map(() => [0, 1, 0]),
+    )
+    const model = createModel({
+      getEmbedding: getEmbeddingMock,
+      getEmbeddings: getEmbeddingsMock,
+    })
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 250,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    expect(getEmbeddingMock).not.toHaveBeenCalled()
+    expect(getEmbeddingsMock).toHaveBeenCalledTimes(1)
+    const batchInputs = getEmbeddingsMock.mock.calls[0][0]
+    expect(batchInputs).toContain(
+      'Engineering > Q4 > Launch > Release Plan > Rollout\n## Rollout\nEnable feature flag for 10% of users first.',
+    )
+
+    const index = await store.getIndex(model)
+    const results = index.search([0, 1, 0], { minSimilarity: 0, limit: 10 })
+    const rolloutChunk = results.find((r) =>
+      r.content.includes('Enable feature flag'),
+    )
+    expect(rolloutChunk?.content).toBe(
+      '## Rollout\nEnable feature flag for 10% of users first.',
+    )
+    expect(rolloutChunk?.metadata).toEqual({
+      startLine: 3,
+      endLine: 4,
+      headings: ['Release Plan', 'Rollout'],
+    })
+  })
+
+  it('truncates overly long breadcrumbs to a bounded character budget', () => {
+    const deepPath = `${'very-long-folder-name/'.repeat(10)}note-title.md`
+    const deepHeadings = [
+      'First Section Heading With Extra Words',
+      'Second Section Heading With Extra Words',
+      'Third Section Heading With Extra Words',
+    ]
+
+    const breadcrumb = formatBreadcrumb(deepPath, deepHeadings)
+    expect(breadcrumb.length).toBeLessThanOrEqual(MAX_BREADCRUMB_LENGTH)
+    expect(breadcrumb.startsWith('very-long-folder-name > ')).toBe(true)
+
+    const input = formatEmbeddingInput(deepPath, deepHeadings, 'Chunk body')
+    const [prefix, body] = input.split('\n')
+    expect(prefix.length).toBeLessThanOrEqual(MAX_BREADCRUMB_LENGTH)
+    expect(body).toBe('Chunk body')
+  })
+
+  it('ranks nested section chunks higher when queries reference folder, note, or parent heading terms', async () => {
+    const app = createMockApp({
+      'Projects/Apollo/Architecture.md': [
+        '# Storage',
+        'Storage overview and capacity planning details for the cluster. '.repeat(
+          5,
+        ),
+        '## Migration',
+        'Run the backfill script during off-peak hours.',
+      ].join('\n'),
+      'Personal/Journal.md': [
+        '# Daily Log',
+        'Daily notes and general reminders for the week ahead. '.repeat(5),
+        '## Chores',
+        'Run the backfill script during off-peak hours.',
+      ].join('\n'),
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    const bagOfWordsEmbed = (text: string): number[] => {
+      const lower = text.toLowerCase()
+      return [
+        lower.includes('apollo') || lower.includes('architecture') ? 1 : 0,
+        lower.includes('storage') || lower.includes('migration') ? 1 : 0,
+        lower.includes('backfill') ? 1 : 0,
+      ]
+    }
+
+    const model = createModel({
+      getEmbedding: async (text) => bagOfWordsEmbed(text),
+      getEmbeddings: async (texts) => texts.map(bagOfWordsEmbed),
+    })
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 250,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    const queryVector = bagOfWordsEmbed('Apollo storage migration backfill')
+    const results = await manager.performSimilaritySearch(queryVector, model, {
+      minSimilarity: 0.1,
+      limit: 20,
+    })
+
+    const bodyResults = results.filter((r) =>
+      r.content.includes('Run the backfill script'),
+    )
+    expect(bodyResults).toHaveLength(2)
+    expect(bodyResults[0].path).toBe('Projects/Apollo/Architecture.md')
+    expect(bodyResults[0].similarity).toBeGreaterThan(bodyResults[1].similarity)
   })
 })
