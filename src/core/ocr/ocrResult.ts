@@ -1,4 +1,4 @@
-import { neutralizeExecutableMarkdown } from '../../utils/common/neutralize-executable-markdown'
+import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralize-executable-blocks'
 
 import { OCR_ASSET_FOLDER } from './ocrPaths'
 import { MistralOcrPage } from './ocrTypes'
@@ -84,7 +84,7 @@ export function combineOcrPages(
       )
     }
 
-    return neutralizeExecutableMarkdown(page.markdown ?? '').replace(
+    const withImageLinks = (page.markdown ?? '').replace(
       IMAGE_REF_PATTERN,
       (match, alt: string, rawTarget: string) => {
         const target = rawTarget.trim()
@@ -97,6 +97,8 @@ export function combineOcrPages(
         return match
       },
     )
+
+    return neutralizeExecutableCodeBlocks(withImageLinks)
   })
 
   const trimmedPages = pageMarkdowns.map((page) => page.trim())

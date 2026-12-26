@@ -11,7 +11,6 @@ import {
   $applyNodeReplacement,
   DOMExportOutput,
   type EditorConfig,
-  type LexicalNode,
   type NodeKey,
   type SerializedTextNode,
   type Spread,
@@ -21,9 +20,9 @@ import {
 import { SerializedMentionable } from '../../../../../types/mentionable'
 
 export const MENTION_NODE_TYPE = 'mention'
-export const MENTION_NODE_ATTRIBUTE = 'data-lexical-mention'
-export const MENTION_NODE_MENTION_NAME_ATTRIBUTE = 'data-lexical-mention-name'
-export const MENTION_NODE_MENTIONABLE_ATTRIBUTE = 'data-lexical-mentionable'
+const MENTION_NODE_ATTRIBUTE = 'data-lexical-mention'
+const MENTION_NODE_MENTION_NAME_ATTRIBUTE = 'data-lexical-mention-name'
+const MENTION_NODE_MENTIONABLE_ATTRIBUTE = 'data-lexical-mentionable'
 
 export type SerializedMentionNode = Spread<
   {
@@ -125,10 +124,4 @@ export function $createMentionNode(
   const mentionNode = new MentionNode(mentionName, mentionable)
   mentionNode.setMode('token').toggleDirectionless()
   return $applyNodeReplacement(mentionNode)
-}
-
-export function $isMentionNode(
-  node: LexicalNode | null | undefined,
-): node is MentionNode {
-  return node instanceof MentionNode
 }

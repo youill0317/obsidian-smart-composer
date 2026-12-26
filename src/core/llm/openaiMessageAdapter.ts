@@ -26,6 +26,7 @@ import {
 } from '../../types/llm/response'
 
 import { ProviderEmbeddingOptions } from './base'
+import { LLMRateLimitExceededException } from './exception'
 
 // prompt_tokens already includes the cached tokens. DeepSeek reports its
 // cache hits as prompt_cache_hit_tokens.
@@ -124,6 +125,40 @@ export class OpenAIMessageAdapter {
       ...(options?.dimensions && { dimensions: options.dimensions }),
     })
     return embedding.data[0].embedding
+  }
+
+  async getEmbeddings(
+    client: OpenAI,
+    model: string,
+    texts: string[],
+    options?: ProviderEmbeddingOptions,
+    rateLimitMessage?: string,
+  ): Promise<number[][]> {
+    if (texts.length === 0) {
+      return []
+    }
+    try {
+      const embedding = await client.embeddings.create({
+        model,
+        input: texts,
+        encoding_format: 'float',
+        ...(options?.dimensions && { dimensions: options.dimensions }),
+      })
+      return [...embedding.data]
+        .sort((a, b) => a.index - b.index)
+        .map((item) => item.embedding)
+    } catch (error) {
+      if (
+        rateLimitMessage &&
+        typeof error === 'object' &&
+        error !== null &&
+        'status' in error &&
+        (error as { status?: unknown }).status === 429
+      ) {
+        throw new LLMRateLimitExceededException(rateLimitMessage)
+      }
+      throw error
+    }
   }
 
   private async *streamResponseGenerator(
