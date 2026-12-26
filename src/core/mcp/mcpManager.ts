@@ -27,10 +27,11 @@ export class McpManager {
   public readonly disabled = !Platform.isDesktop // MCP should be disabled on mobile since it doesn't support node.js
 
   private settings: SmartComposerSettings
-  private unsubscribeFromSettings: () => void
+  private unsubscribeFromSettings: (() => void) | null
   private defaultEnv: Readonly<Record<string, string>> | null = null
   private defaultEnvPromise: Promise<Readonly<Record<string, string>>> | null =
     null
+  private lifecycleController: AbortController = new AbortController()
 
   private servers: McpServerState[] = [] // IMPORTANT: Always use this.updateServers() to update this array
   private activeToolCalls: Map<string, AbortController> = new Map()
@@ -54,40 +55,81 @@ export class McpManager {
     })
   }
 
-  public async initialize() {
+  public async initialize(signal?: AbortSignal) {
     if (this.disabled) {
       return
     }
 
-    // Create MCP servers
-    const servers = await Promise.all(
-      this.settings.mcp.servers.map((serverConfig) =>
-        this.connectServer(serverConfig),
-      ),
-    )
-    this.updateServers(servers)
+    if (signal?.aborted) {
+      this.cleanup()
+      return
+    }
+
+    if (this.lifecycleController.signal.aborted) {
+      this.lifecycleController = new AbortController()
+    }
+
+    const lifecycleSignal = this.lifecycleController.signal
+    const onExternalAbort = () => {
+      this.cleanup()
+    }
+    signal?.addEventListener('abort', onExternalAbort, { once: true })
+
+    try {
+      // Create MCP servers
+      const servers = await Promise.all(
+        this.settings.mcp.servers.map((serverConfig) =>
+          this.connectServer(serverConfig, lifecycleSignal),
+        ),
+      )
+
+      if (lifecycleSignal.aborted || signal?.aborted) {
+        void Promise.all(
+          servers
+            .filter((s) => s.status === McpServerStatus.Connected)
+            .map((s) => s.client.close().catch(() => {})),
+        )
+        return
+      }
+
+      this.updateServers(servers)
+    } finally {
+      signal?.removeEventListener('abort', onExternalAbort)
+    }
   }
 
   public cleanup() {
+    if (!this.lifecycleController.signal.aborted) {
+      this.lifecycleController.abort()
+    }
+
     // Disconnect all clients
     void Promise.all(
       this.servers
         .filter((s) => s.status === McpServerStatus.Connected)
-        .map((s) => s.client.close()),
+        .map((s) => s.client.close().catch(() => {})),
     )
 
     if (this.unsubscribeFromSettings) {
       this.unsubscribeFromSettings()
+      this.unsubscribeFromSettings = null
+    }
+
+    for (const controller of this.activeToolCalls.values()) {
+      controller.abort()
     }
 
     this.servers = []
     this.subscribers.clear()
     this.activeToolCalls.clear()
+    this.availableToolsCache = null
     this.defaultEnv = null
     this.defaultEnvPromise = null
   }
 
-  private async getDefaultEnv(): Promise<Readonly<Record<string, string>>> {
+  private async getDefaultEnv(
+    signal?: AbortSignal,
+  ): Promise<Readonly<Record<string, string>>> {
     if (this.defaultEnv) {
       return this.defaultEnv
     }
@@ -98,7 +140,7 @@ export class McpManager {
         try {
           const { shellEnv } = await import('shell-env')
           const env = await shellEnv()
-          if (this.defaultEnvPromise === envPromise) {
+          if (this.defaultEnvPromise === envPromise && !signal?.aborted) {
             this.defaultEnv = env
           }
           return env
@@ -112,7 +154,31 @@ export class McpManager {
       this.defaultEnvPromise = envPromise
     }
 
-    return this.defaultEnvPromise
+    if (!signal) {
+      return this.defaultEnvPromise
+    }
+
+    if (signal.aborted) {
+      throw new Error('MCP initialization aborted')
+    }
+
+    const pendingEnvPromise = this.defaultEnvPromise
+    return new Promise<Readonly<Record<string, string>>>((resolve, reject) => {
+      const onAbort = () => {
+        reject(new Error('MCP initialization aborted'))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      pendingEnvPromise.then(
+        (env) => {
+          signal.removeEventListener('abort', onAbort)
+          resolve(env)
+        },
+        (error) => {
+          signal.removeEventListener('abort', onAbort)
+          reject(error)
+        },
+      )
+    })
   }
 
   public getServers() {
@@ -125,6 +191,11 @@ export class McpManager {
   }
 
   public async handleSettingsUpdate(settings: SmartComposerSettings) {
+    const lifecycleSignal = this.lifecycleController.signal
+    if (lifecycleSignal.aborted) {
+      return
+    }
+
     this.settings = settings
     const updatedServers = settings.mcp.servers.map(
       (serverConfig: McpServerConfig): McpServerState => {
@@ -156,12 +227,26 @@ export class McpManager {
       updatedServers
         .filter((s) => s.status === McpServerStatus.Connecting)
         .map(async (s) => {
-          const server = await this.connectServer(s.config)
+          const server = await this.connectServer(s.config, lifecycleSignal)
+          if (lifecycleSignal.aborted) {
+            if (server.status === McpServerStatus.Connected) {
+              void server.client.close().catch(() => {})
+            }
+            return
+          }
+          let attached = false
           this.updateServers((prevServers) =>
-            prevServers.map((prevServer) =>
-              prevServer.name === server.name ? server : prevServer,
-            ),
+            prevServers.map((prevServer) => {
+              if (prevServer.name === server.name) {
+                attached = true
+                return server
+              }
+              return prevServer
+            }),
           )
+          if (!attached && server.status === McpServerStatus.Connected) {
+            void server.client.close().catch(() => {})
+          }
         }),
     )
   }
@@ -206,6 +291,7 @@ export class McpManager {
 
   private async connectServer(
     serverConfig: McpServerConfig,
+    signal: AbortSignal = this.lifecycleController.signal,
   ): Promise<McpServerState> {
     if (this.disabled) {
       throw new McpNotAvailableException()
@@ -213,7 +299,7 @@ export class McpManager {
 
     const { id: name, parameters: serverParams, enabled } = serverConfig
 
-    if (!enabled) {
+    if (!enabled || signal.aborted) {
       return {
         name,
         config: serverConfig,
@@ -236,46 +322,129 @@ export class McpManager {
     const { StdioClientTransport } = await import(
       '@modelcontextprotocol/sdk/client/stdio.js'
     )
+    if (signal.aborted) {
+      return {
+        name,
+        config: serverConfig,
+        status: McpServerStatus.Disconnected,
+      }
+    }
+
     const client = new Client({ name, version: '1.0.0' })
+    let clientClosed = false
+    const closeClient = () => {
+      if (!clientClosed) {
+        clientClosed = true
+        void client.close().catch(() => {})
+      }
+    }
 
     try {
-      const defaultEnv = await this.getDefaultEnv()
-      await client.connect(
-        new StdioClientTransport({
-          ...serverParams,
-          env: {
-            ...defaultEnv,
-            ...(serverParams.env ?? {}),
-          },
-        }),
-      )
+      const defaultEnv = await this.getDefaultEnv(signal)
+      if (signal.aborted) {
+        return {
+          name,
+          config: serverConfig,
+          status: McpServerStatus.Disconnected,
+        }
+      }
+
+      const onAbort = () => {
+        closeClient()
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+
+      try {
+        try {
+          await client.connect(
+            new StdioClientTransport({
+              ...serverParams,
+              env: {
+                ...defaultEnv,
+                ...(serverParams.env ?? {}),
+              },
+            }),
+          )
+        } catch (error) {
+          if (signal.aborted) {
+            closeClient()
+            return {
+              name,
+              config: serverConfig,
+              status: McpServerStatus.Disconnected,
+            }
+          }
+          return {
+            name,
+            config: serverConfig,
+            status: McpServerStatus.Error,
+            error: new Error(
+              `Failed to connect to MCP server ${name}: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          }
+        }
+
+        if (signal.aborted) {
+          closeClient()
+          return {
+            name,
+            config: serverConfig,
+            status: McpServerStatus.Disconnected,
+          }
+        }
+
+        try {
+          const toolList = await client.listTools()
+          if (signal.aborted) {
+            closeClient()
+            return {
+              name,
+              config: serverConfig,
+              status: McpServerStatus.Disconnected,
+            }
+          }
+          return {
+            name,
+            config: serverConfig,
+            status: McpServerStatus.Connected,
+            client,
+            tools: toolList.tools,
+          }
+        } catch (error) {
+          closeClient()
+          if (signal.aborted) {
+            return {
+              name,
+              config: serverConfig,
+              status: McpServerStatus.Disconnected,
+            }
+          }
+          return {
+            name,
+            config: serverConfig,
+            status: McpServerStatus.Error,
+            error: new Error(
+              `Failed to list tools for MCP server ${name}: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          }
+        }
+      } finally {
+        signal.removeEventListener('abort', onAbort)
+      }
     } catch (error) {
+      if (signal.aborted) {
+        return {
+          name,
+          config: serverConfig,
+          status: McpServerStatus.Disconnected,
+        }
+      }
       return {
         name,
         config: serverConfig,
         status: McpServerStatus.Error,
         error: new Error(
           `Failed to connect to MCP server ${name}: ${error instanceof Error ? error.message : String(error)}`,
-        ),
-      }
-    }
-
-    try {
-      const toolList = await client.listTools()
-      return {
-        name,
-        config: serverConfig,
-        status: McpServerStatus.Connected,
-        client,
-        tools: toolList.tools,
-      }
-    } catch (error) {
-      return {
-        name,
-        config: serverConfig,
-        status: McpServerStatus.Error,
-        error: new Error(
-          `Failed to list tools for MCP server ${name}: ${error instanceof Error ? error.message : String(error)}`,
         ),
       }
     }

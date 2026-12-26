@@ -60,6 +60,8 @@ export default class SmartComposerPlugin extends Plugin {
   vectorManager: VectorManager | null = null
   ragEngine: RAGEngine | null = null
   private mcpManagerInitPromise: Promise<McpManager> | null = null
+  private mcpManagerAbortController: AbortController | null = null
+  private pendingMcpManager: McpManager | null = null
   private dbManagerInitPromise: Promise<DatabaseManager | null> | null = null
   private vectorManagerInitPromise: Promise<VectorManager> | null = null
   private ragEngineInitPromise: Promise<RAGEngine> | null = null
@@ -154,6 +156,8 @@ export default class SmartComposerPlugin extends Plugin {
     this.ragEngine = null
 
     // Promise cleanup
+    this.mcpManagerAbortController?.abort()
+    this.mcpManagerAbortController = null
     this.mcpManagerInitPromise = null
     this.dbManagerInitPromise = null
     this.vectorManagerInitPromise = null
@@ -167,6 +171,8 @@ export default class SmartComposerPlugin extends Plugin {
     this.toolManager?.cli.cleanup()
 
     // McpManager cleanup
+    this.pendingMcpManager?.cleanup()
+    this.pendingMcpManager = null
     this.mcpManager?.cleanup()
     this.mcpManager = null
   }
@@ -565,24 +571,49 @@ export default class SmartComposerPlugin extends Plugin {
     }
 
     if (!this.mcpManagerInitPromise) {
-      this.mcpManagerInitPromise = (async () => {
+      const abortController = new AbortController()
+      this.mcpManagerAbortController = abortController
+      let initPromise: Promise<McpManager> | null = null
+      initPromise = (async () => {
         const manager = new McpManager({
           settings: this.settings,
           registerSettingsListener: (
             listener: (settings: SmartComposerSettings) => void,
           ) => this.addSettingsChangeListener(listener),
         })
+        this.pendingMcpManager = manager
         try {
-          await manager.initialize()
+          await manager.initialize(abortController.signal)
+          if (
+            abortController.signal.aborted ||
+            this.mcpManagerInitPromise !== initPromise
+          ) {
+            throw new Error('MCP manager initialization aborted')
+          }
           this.mcpManager = manager
-          return this.mcpManager
+          this.pendingMcpManager = null
+          if (this.mcpManagerAbortController === abortController) {
+            this.mcpManagerAbortController = null
+          }
+          return manager
         } catch (error) {
-          manager.cleanup()
-          this.mcpManager = null
-          this.mcpManagerInitPromise = null
+          if (this.pendingMcpManager === manager) {
+            this.pendingMcpManager = null
+            manager.cleanup()
+          }
+          if (this.mcpManager === manager) {
+            this.mcpManager = null
+          }
+          if (this.mcpManagerInitPromise === initPromise) {
+            this.mcpManagerInitPromise = null
+          }
+          if (this.mcpManagerAbortController === abortController) {
+            this.mcpManagerAbortController = null
+          }
           throw error
         }
       })()
+      this.mcpManagerInitPromise = initPromise
     }
 
     return this.mcpManagerInitPromise

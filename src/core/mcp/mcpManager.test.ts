@@ -276,4 +276,132 @@ describe('McpManager', () => {
     )
     manager.cleanup()
   })
+
+  it('cancels in-flight initialize() during shellEnv() when external signal aborts without connecting any server', async () => {
+    let resolveEnv!: (env: Record<string, string>) => void
+    mockShellEnv.mockImplementation(
+      () =>
+        new Promise<Record<string, string>>((resolve) => {
+          resolveEnv = resolve
+        }),
+    )
+    const unsubscribe = jest.fn()
+
+    const manager = new McpManager({
+      settings: createSettings([createServerConfig('slow-env-server')]),
+      registerSettingsListener: () => unsubscribe,
+    })
+
+    const abortController = new AbortController()
+    const initPromise = manager.initialize(abortController.signal)
+
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(mockShellEnv).toHaveBeenCalledTimes(1)
+
+    abortController.abort()
+    await initPromise
+
+    // Resolving shellEnv() after abort must not connect or populate servers
+    resolveEnv({ PATH: '/usr/bin' })
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+    expect(mockStdioClientTransport).not.toHaveBeenCalled()
+    expect(mockConnect).not.toHaveBeenCalled()
+    expect(manager.getServers()).toEqual([])
+  })
+
+  it('closes client and leaves no active connection if aborted while client.connect() is in flight', async () => {
+    mockShellEnv.mockResolvedValue({ PATH: '/usr/bin' })
+    let resolveConnect!: () => void
+    mockConnect.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveConnect = resolve
+        }),
+    )
+
+    const manager = new McpManager({
+      settings: createSettings([createServerConfig('slow-connect-server')]),
+      registerSettingsListener: () => () => {},
+    })
+
+    const abortController = new AbortController()
+    const initPromise = manager.initialize(abortController.signal)
+
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(mockConnect).toHaveBeenCalledTimes(1)
+
+    abortController.abort()
+    expect(mockClose).toHaveBeenCalledTimes(1)
+
+    resolveConnect()
+    await initPromise
+
+    expect(mockListTools).not.toHaveBeenCalled()
+    expect(manager.getServers()).toEqual([])
+  })
+
+  it('closes client and leaves no active connection if cleanup() runs while client.listTools() is in flight', async () => {
+    mockShellEnv.mockResolvedValue({ PATH: '/usr/bin' })
+    let resolveListTools!: (result: { tools: never[] }) => void
+    mockListTools.mockImplementation(
+      () =>
+        new Promise<{ tools: never[] }>((resolve) => {
+          resolveListTools = resolve
+        }),
+    )
+
+    const manager = new McpManager({
+      settings: createSettings([createServerConfig('slow-tools-server')]),
+      registerSettingsListener: () => () => {},
+    })
+
+    const initPromise = manager.initialize()
+
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(mockListTools).toHaveBeenCalledTimes(1)
+
+    manager.cleanup()
+    expect(mockClose).toHaveBeenCalledTimes(1)
+
+    resolveListTools({ tools: [] })
+    await initPromise
+
+    expect(manager.getServers()).toEqual([])
+  })
+
+  it('closes client and leaves no active connection if cleanup() runs during handleSettingsUpdate()', async () => {
+    mockShellEnv.mockResolvedValue({ PATH: '/usr/bin' })
+    let resolveConnect!: () => void
+    mockConnect.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveConnect = resolve
+        }),
+    )
+
+    const manager = new McpManager({
+      settings: createSettings([]),
+      registerSettingsListener: () => () => {},
+    })
+
+    await manager.initialize()
+
+    const updatePromise = manager.handleSettingsUpdate(
+      createSettings([createServerConfig('late-connect-server')]),
+    )
+
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(mockConnect).toHaveBeenCalledTimes(1)
+
+    manager.cleanup()
+    expect(mockClose).toHaveBeenCalledTimes(1)
+
+    resolveConnect()
+    await updatePromise
+
+    expect(mockListTools).not.toHaveBeenCalled()
+    expect(manager.getServers()).toEqual([])
+  })
 })

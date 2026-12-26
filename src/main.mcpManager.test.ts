@@ -82,6 +82,8 @@ function createPlugin(): SmartComposerPlugin {
   // Initialize private fields used by onunload / getMcpManager
   Object.assign(plugin as unknown as Record<string, unknown>, {
     mcpManagerInitPromise: null,
+    mcpManagerAbortController: null,
+    pendingMcpManager: null,
     dbManagerInitPromise: null,
     vectorManagerInitPromise: null,
     ragEngineInitPromise: null,
@@ -177,5 +179,66 @@ describe('SmartComposerPlugin.getMcpManager', () => {
     const secondManager = await plugin.getMcpManager()
     expect(secondManager).not.toBe(firstManager)
     expect(mockMcpManagerCtor).toHaveBeenCalledTimes(2)
+  })
+
+  it('aborts and cleans up in-flight initialization on onunload() so late completion never leaves an active manager', async () => {
+    let resolveInit!: () => void
+    let receivedSignal: AbortSignal | undefined
+    mockInitialize.mockImplementation(
+      (signal?: AbortSignal) =>
+        new Promise<void>((resolve) => {
+          receivedSignal = signal
+          resolveInit = resolve
+        }),
+    )
+
+    const plugin = createPlugin()
+    const initPromise = plugin.getMcpManager()
+
+    expect(plugin.mcpManager).toBeNull()
+    expect(receivedSignal).toBeDefined()
+    expect(receivedSignal?.aborted).toBe(false)
+
+    plugin.onunload()
+
+    expect(receivedSignal?.aborted).toBe(true)
+    expect(mockCleanup).toHaveBeenCalledTimes(1)
+    expect(plugin.mcpManager).toBeNull()
+
+    // Even if initialize() resolves after unload, plugin.mcpManager must stay null
+    resolveInit()
+    await expect(initPromise).rejects.toThrow(
+      'MCP manager initialization aborted',
+    )
+    expect(plugin.mcpManager).toBeNull()
+    expect(mockCleanup).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not let a late-settling aborted initialization clobber a subsequent getMcpManager() call', async () => {
+    let resolveFirstInit!: () => void
+    mockInitialize
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirstInit = resolve
+          }),
+      )
+      .mockResolvedValueOnce(undefined)
+
+    const plugin = createPlugin()
+    const firstInitPromise = plugin.getMcpManager()
+
+    plugin.onunload()
+
+    const secondManager = await plugin.getMcpManager()
+    expect(plugin.mcpManager).toBe(secondManager)
+
+    resolveFirstInit()
+    await expect(firstInitPromise).rejects.toThrow(
+      'MCP manager initialization aborted',
+    )
+
+    expect(plugin.mcpManager).toBe(secondManager)
+    expect(mockCleanup).toHaveBeenCalledTimes(1)
   })
 })
