@@ -21,6 +21,7 @@ import {
   LLMRateLimitExceededException,
 } from './exception'
 import { REASONING_EFFORTS } from './modelCompatibility'
+import { fetchWithOpenAIError } from './openaiFetch'
 
 export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
   Extract<LLMProvider, { type: 'openai' }>
@@ -40,18 +41,7 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
     this.responsesAdapter = new CodexMessageAdapter({
       endpoint: `${this.client.baseURL.replace(/\/+$/, '')}/responses`,
       includeMaxOutputTokens: true,
-      fetchFn: async (input, init) => {
-        const response = await fetch(input, init)
-        if (!response.ok) {
-          throw OpenAI.APIError.generate(
-            response.status,
-            undefined,
-            await response.text(),
-            response.headers,
-          )
-        }
-        return response
-      },
+      fetchFn: fetchWithOpenAIError,
     })
   }
 
