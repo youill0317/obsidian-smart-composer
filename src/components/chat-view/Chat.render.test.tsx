@@ -1,4 +1,14 @@
-import { ReactNode, Ref, act, forwardRef } from 'react'
+import { SerializedEditorState } from 'lexical'
+import { TFile } from 'obsidian'
+import {
+  Dispatch,
+  ReactNode,
+  Ref,
+  SetStateAction,
+  act,
+  forwardRef,
+  memo,
+} from 'react'
 import { createRoot } from 'react-dom/client'
 
 import {
@@ -11,6 +21,7 @@ import {
   ChatToolMessage,
   ChatUserMessage,
 } from '../../types/chat'
+import { Mentionable } from '../../types/mentionable'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
 import {
   applyChangesToFile,
@@ -19,6 +30,7 @@ import {
 import { readTFileContent } from '../../utils/obsidian'
 
 import Chat from './Chat'
+import { plainTextToEditorState } from './chat-input/utils/plain-text-to-editor-state'
 import { ToolCallUpdateHandler } from './ToolMessage'
 
 // Minimal DOM shim so React 18 createRoot can run in Jest's node environment.
@@ -178,6 +190,8 @@ function installDomShim() {
 }
 
 const renderCounts = {
+  chatListDropdown: 0,
+  chatUserInput: 0,
   userMessageItems: 0,
   historicalUserMessageItems: 0,
   assistantGroups: 0,
@@ -190,10 +204,19 @@ let activeAssistantId = ''
 let streamSetChatMessages:
   | ((updater: (messages: ChatMessage[]) => ChatMessage[]) => void)
   | null = null
-let composerOnChange: ((content: unknown) => void) | null = null
+let composerInitialState: SerializedEditorState | null = null
+let composerMentionables: Mentionable[] = []
+let composerOnChange: ((content: SerializedEditorState) => void) | null = null
+let composerOnSubmit:
+  | ((content: SerializedEditorState, useVaultSearch?: boolean) => void)
+  | null = null
+let composerSetMentionables: Dispatch<SetStateAction<Mentionable[]>> | null =
+  null
 let isStreamPending = false
 let chatDropdownOnSelect: ((conversationId: string) => Promise<void>) | null =
   null
+const regenerateHandlersByFirstMessageId = new Map<string, () => void>()
+const mockGenerateResponse = jest.fn<Promise<unknown>, unknown[]>()
 const applyHandlersByCode = new Map<
   string,
   (blockToApply: string, filename?: string) => void
@@ -242,12 +265,20 @@ jest.mock('../../contexts/settings-context', () => {
       chatModelId: 'test-model',
       applyModelId: 'test-model',
       embeddingModelId: 'test-embed',
+      systemPrompt: '',
       chatModels: [],
       embeddingModels: [],
       providers: [],
       chatOptions: {
         exportFolder: '',
         includeThinkingInExport: false,
+        includeCurrentFileContent: false,
+      },
+      ragOptions: {
+        thresholdTokens: 8192,
+      },
+      mcp: {
+        servers: [],
       },
     },
     setSettings: jest.fn(),
@@ -257,8 +288,10 @@ jest.mock('../../contexts/settings-context', () => {
 
 jest.mock('../../core/llm/manager', () => ({
   getChatModelClient: jest.fn(() => ({
-    providerClient: {},
-    model: { id: 'test-model', providerType: 'openai' },
+    providerClient: {
+      generateResponse: (...args: unknown[]) => mockGenerateResponse(...args),
+    },
+    model: { id: 'test-model', providerType: 'openai', model: 'gpt-4o' },
   })),
 }))
 
@@ -274,6 +307,8 @@ jest.mock('../../utils/chat/apply', () => ({
 jest.mock('../../utils/obsidian', () => ({
   openMarkdownFile: jest.fn(),
   readTFileContent: jest.fn().mockResolvedValue('original content'),
+  readMultipleTFiles: jest.fn().mockResolvedValue(['note content']),
+  getNestedFiles: jest.fn().mockReturnValue([]),
 }))
 
 jest.mock('../../hooks/useChatHistory', () => {
@@ -334,10 +369,14 @@ jest.mock('./useLiveVoice', () => {
   }
 })
 
-jest.mock('clsx', () => ({
-  __esModule: true,
-  default: (...args: unknown[]) => args.filter(Boolean).join(' '),
-}))
+jest.mock('clsx', () => {
+  const clsx = (...args: unknown[]) => args.filter(Boolean).join(' ')
+  return {
+    __esModule: true,
+    default: clsx,
+    clsx,
+  }
+})
 
 jest.mock('../common/ReactModal', () => ({
   ReactModal: class {},
@@ -362,18 +401,22 @@ jest.mock('../modals/TemplateSectionModal', () => ({
     .mockImplementation(() => ({ open: jest.fn() })),
 }))
 
-jest.mock('./ChatListDropdown', () => ({
-  ChatListDropdown: ({
+jest.mock('./ChatListDropdown', () => {
+  const MockChatListDropdown = memo(function MockChatListDropdown({
     children,
     onSelect,
   }: {
     children: ReactNode
     onSelect: (conversationId: string) => Promise<void>
-  }) => {
+  }) {
+    renderCounts.chatListDropdown++
     chatDropdownOnSelect = onSelect
     return <div>{children}</div>
-  },
-}))
+  })
+  return {
+    ChatListDropdown: MockChatListDropdown,
+  }
+})
 
 jest.mock('./QueryProgress', () => ({
   __esModule: true,
@@ -390,11 +433,30 @@ jest.mock('./LiveVoicePanel', () => ({
 }))
 
 jest.mock('./chat-input/ChatUserInput', () => {
-  const MockChatUserInput = forwardRef(
-    (props: { onChange: (content: unknown) => void }, _ref: Ref<unknown>) => {
-      composerOnChange = props.onChange
-      return <div />
-    },
+  const MockChatUserInput = memo(
+    forwardRef(
+      (
+        props: {
+          initialSerializedEditorState: SerializedEditorState | null
+          onChange: (content: SerializedEditorState) => void
+          onSubmit: (
+            content: SerializedEditorState,
+            useVaultSearch?: boolean,
+          ) => void
+          mentionables: Mentionable[]
+          setMentionables: Dispatch<SetStateAction<Mentionable[]>>
+        },
+        _ref: Ref<unknown>,
+      ) => {
+        renderCounts.chatUserInput++
+        composerInitialState = props.initialSerializedEditorState
+        composerMentionables = props.mentionables
+        composerOnChange = props.onChange
+        composerOnSubmit = props.onSubmit
+        composerSetMentionables = props.setMentionables
+        return <div />
+      },
+    ),
   )
   MockChatUserInput.displayName = 'MockChatUserInput'
   return {
@@ -413,10 +475,19 @@ jest.mock('./chat-input/MentionableContentPreview', () => ({
 
 jest.mock('./AssistantToolMessageGroupActions', () => ({
   __esModule: true,
-  default: ({ messages }: { messages: { id: string }[] }) => {
+  default: ({
+    messages,
+    onRegenerate,
+  }: {
+    messages: { id: string }[]
+    onRegenerate?: () => void
+  }) => {
     renderCounts.assistantGroups++
     if (!messages.some((m) => m.id === activeAssistantId)) {
       renderCounts.historicalAssistantGroups++
+    }
+    if (messages[0] && onRegenerate) {
+      regenerateHandlersByFirstMessageId.set(messages[0].id, onRegenerate)
     }
     return null
   },
@@ -506,12 +577,46 @@ function buildConversation(turns: number): ChatMessage[] {
 }
 
 function resetRenderCounts() {
+  renderCounts.chatListDropdown = 0
+  renderCounts.chatUserInput = 0
   renderCounts.userMessageItems = 0
   renderCounts.historicalUserMessageItems = 0
   renderCounts.assistantGroups = 0
   renderCounts.historicalAssistantGroups = 0
   renderCounts.assistantTextRenderers = 0
   renderCounts.historicalAssistantTextRenderers = 0
+}
+
+function makeEditorState(text: string): SerializedEditorState {
+  return {
+    root: {
+      children: [
+        {
+          children: [
+            {
+              detail: 0,
+              format: 0,
+              mode: 'normal',
+              style: '',
+              text,
+              type: 'text',
+              version: 1,
+            },
+          ],
+          direction: 'ltr',
+          format: '',
+          indent: 0,
+          type: 'paragraph',
+          version: 1,
+        },
+      ],
+      direction: 'ltr',
+      format: '',
+      indent: 0,
+      type: 'root',
+      version: 1,
+    },
+  } as unknown as SerializedEditorState
 }
 
 function runStreamingAndTypingSimulation(turns: number) {
@@ -609,12 +714,188 @@ describe('Chat memoization and callback stability', () => {
       expect(streamingCounts.historicalAssistantTextRenderers).toBe(0)
       expect(streamingCounts.assistantGroups).toBe(200)
       expect(streamingCounts.assistantTextRenderers).toBe(200)
+      expect(streamingCounts.chatListDropdown).toBe(0)
+      expect(streamingCounts.chatUserInput).toBe(0)
 
+      expect(typingCounts.chatListDropdown).toBe(0)
+      expect(typingCounts.chatUserInput).toBe(0)
+      expect(typingCounts.userMessageItems).toBe(0)
+      expect(typingCounts.assistantGroups).toBe(0)
       expect(typingCounts.historicalUserMessageItems).toBe(0)
       expect(typingCounts.historicalAssistantGroups).toBe(0)
       expect(typingCounts.historicalAssistantTextRenderers).toBe(0)
     },
   )
+
+  it('keeps onChange and setMentionables stable across streaming chunks and triggers zero Chat re-renders on keystrokes', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const initialMessages = buildConversation(3)
+    activeAssistantId = 'assistant-2'
+    isStreamPending = true
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const initialOnChange = composerOnChange
+    const initialSetMentionables = composerSetMentionables
+    expect(initialOnChange).toBeDefined()
+    expect(initialSetMentionables).toBeDefined()
+
+    act(() => {
+      streamSetChatMessages?.(() => initialMessages)
+    })
+
+    for (let chunk = 1; chunk <= 5; chunk++) {
+      act(() => {
+        streamSetChatMessages?.((prev) => {
+          const next = prev.slice()
+          const last = next[next.length - 1] as ChatAssistantMessage
+          next[next.length - 1] = {
+            ...last,
+            content: `active-turn-2-chunk-${chunk}`,
+          }
+          return next
+        })
+      })
+      expect(composerOnChange).toBe(initialOnChange)
+      expect(composerSetMentionables).toBe(initialSetMentionables)
+    }
+
+    resetRenderCounts()
+
+    for (let i = 0; i < 20; i++) {
+      act(() => {
+        composerOnChange?.(makeEditorState(`draft text ${i}`))
+      })
+    }
+
+    expect(renderCounts.chatListDropdown).toBe(0)
+    expect(renderCounts.chatUserInput).toBe(0)
+    expect(renderCounts.userMessageItems).toBe(0)
+    expect(renderCounts.assistantGroups).toBe(0)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('persists and restores both ref-backed draft text and mentionables across conversation switches', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const conv1Messages = buildConversation(1)
+    const conv2Messages = buildConversation(1)
+    mockGetChatMessagesById.mockImplementation((id: string) =>
+      Promise.resolve(id === 'conv-1' ? conv1Messages : conv2Messages),
+    )
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-1')
+    })
+
+    const draftState = makeEditorState('unsent draft in conv-1')
+    const addedFileMentionable: Mentionable = {
+      type: 'file',
+      file: { name: 'spec.md', path: 'docs/spec.md' } as TFile,
+    }
+
+    // Type draft text (ref-only update, no Chat re-render)
+    resetRenderCounts()
+    act(() => {
+      composerOnChange?.(draftState)
+    })
+    expect(renderCounts.chatListDropdown).toBe(0)
+
+    // Add a mentionable after typing -> must preserve typed draft content
+    act(() => {
+      composerSetMentionables?.((prev) => [...prev, addedFileMentionable])
+    })
+    expect(composerInitialState).toBe(draftState)
+    expect(composerMentionables).toContainEqual(addedFileMentionable)
+
+    // Type more text after adding mentionable
+    const updatedDraftState = makeEditorState('unsent draft in conv-1 updated')
+    act(() => {
+      composerOnChange?.(updatedDraftState)
+    })
+
+    // Switch to conv-2 -> composer should be clean
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-2')
+    })
+    expect(composerInitialState).toBeNull()
+    expect(composerMentionables).not.toContainEqual(addedFileMentionable)
+
+    // Switch back to conv-1 -> both latest draft text and mentionables restored
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-1')
+    })
+    expect(composerInitialState).toEqual(updatedDraftState)
+    expect(composerMentionables).toContainEqual(addedFileMentionable)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('submits the current editor content and mentionables and clears the composer', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const addedFileMentionable: Mentionable = {
+      type: 'file',
+      file: { name: 'notes.md', path: 'notes.md' } as TFile,
+    }
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const submittedContent = makeEditorState('hello from composer')
+    act(() => {
+      composerOnChange?.(submittedContent)
+      composerSetMentionables?.((prev) => [...prev, addedFileMentionable])
+    })
+
+    expect(composerMentionables).toContainEqual(addedFileMentionable)
+
+    await act(async () => {
+      composerOnSubmit?.(submittedContent, false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Composer is cleared after submission
+    expect(composerInitialState).toBeNull()
+    expect(composerMentionables).not.toContainEqual(addedFileMentionable)
+
+    // Submitted message includes both editor content and mentionables
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    const mutateArg = mockMutate.mock.calls[0][0] as {
+      chatMessages: ChatMessage[]
+    }
+    const submittedUserMsg = mutateArg.chatMessages.find(
+      (m): m is ChatUserMessage => m.role === 'user',
+    )
+    expect(submittedUserMsg?.content).toEqual(submittedContent)
+    expect(submittedUserMsg?.mentionables).toContainEqual(addedFileMentionable)
+
+    act(() => {
+      root.unmount()
+    })
+  })
 
   it('lazily slices the exact message prefix when Apply is clicked on a historical or active block', async () => {
     const doc = installDomShim()
@@ -784,6 +1065,539 @@ describe('Chat memoization and callback stability', () => {
 
     expect(seenValues.length).toBeGreaterThanOrEqual(2)
     expect(seenValues[0]).toBe(seenValues[seenValues.length - 1])
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('renders minimal inline dividers for manual compaction, auto compaction, and requestStartId fallback', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: null,
+        promptContent: 'First question',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'First answer',
+        clientCompaction: {
+          summary: 'Summary after turn 1',
+          mode: 'manual',
+        },
+      },
+      {
+        role: 'user',
+        id: 'u2',
+        content: null,
+        promptContent: 'Second question',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a2',
+        content: 'Second answer',
+        clientCompaction: {
+          summary: 'Summary after turn 2',
+          mode: 'auto',
+        },
+      },
+      {
+        role: 'user',
+        id: 'u3',
+        content: null,
+        promptContent: 'Third question',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a3',
+        content: 'Third answer',
+      },
+      {
+        role: 'user',
+        id: 'u4',
+        content: null,
+        promptContent: 'Fourth question',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a4',
+        content: 'Fourth answer',
+        requestStartId: 'u4',
+      },
+    ]
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => messages)
+    })
+
+    const text = container.textContent
+    expect(text).toContain('Conversation compacted')
+    expect(text).toContain('Earlier messages compacted')
+    expect(text).toContain('Earlier messages trimmed from context')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('intercepts /compact submissions, persists anchor on success, and preserves draft on error', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const history: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: plainTextToEditorState('Earlier question'),
+        promptContent: 'Earlier question',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'Earlier answer',
+      },
+    ]
+
+    isStreamPending = false
+    mockMutate.mockClear()
+    mockGenerateResponse.mockReset()
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => history)
+    })
+
+    // First test error: draft should remain intact and chat history unchanged
+    const draftState = plainTextToEditorState('/compact focus on citations')
+    act(() => {
+      composerOnChange?.(draftState)
+    })
+    mockGenerateResponse.mockRejectedValueOnce(new Error('Provider error'))
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+
+    await act(async () => {
+      composerOnSubmit?.(draftState, false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    consoleErrorSpy.mockRestore()
+    expect(mockMutate).not.toHaveBeenCalled()
+    act(() => {
+      composerSetMentionables?.((prev) => [...prev])
+    })
+    expect(composerInitialState).toBe(draftState)
+    expect(container.textContent).not.toContain('Conversation compacted')
+
+    // Now test success: anchor is persisted and composer clears
+    mockGenerateResponse.mockResolvedValueOnce({
+      id: 'compact-1',
+      model: 'gpt-4o',
+      object: 'chat.completion',
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: { role: 'assistant', content: 'Compacted citation summary' },
+        },
+      ],
+    })
+
+    await act(async () => {
+      composerOnSubmit?.(draftState, false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockMutate).not.toHaveBeenCalled()
+    expect(composerInitialState).toBeNull()
+    expect(container.textContent).toContain('Conversation compacted')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('regenerates the preceding user turn cleanly after a compaction boundary', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const u1: ChatUserMessage = {
+      role: 'user',
+      id: 'u1',
+      content: plainTextToEditorState('Turn 1'),
+      promptContent: 'Turn 1',
+      mentionables: [],
+    }
+    const a1: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a1',
+      content: 'Reply 1',
+      clientCompaction: {
+        summary: 'Summary of turn 1',
+        mode: 'manual',
+      },
+    }
+    const u2: ChatUserMessage = {
+      role: 'user',
+      id: 'u2',
+      content: plainTextToEditorState('Turn 2'),
+      promptContent: 'Turn 2',
+      mentionables: [],
+    }
+    const a2: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a2',
+      content: 'Reply 2',
+    }
+
+    isStreamPending = false
+    mockMutate.mockClear()
+    regenerateHandlersByFirstMessageId.clear()
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => [u1, a1, u2, a2])
+    })
+
+    const regenerateA2 = regenerateHandlersByFirstMessageId.get('a2')
+    expect(regenerateA2).toBeDefined()
+
+    await act(async () => {
+      regenerateA2?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    const submittedMessages = mockMutate.mock.calls[0][0]
+      .chatMessages as ChatMessage[]
+    expect(submittedMessages.map((m) => m.id)).toEqual(['u1', 'a1', 'u2'])
+    expect(
+      submittedMessages[1].role === 'assistant'
+        ? submittedMessages[1].clientCompaction?.summary
+        : undefined,
+    ).toBe('Summary of turn 1')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('wraps actual ChatListDropdown and ChatUserInput exports with React.memo', () => {
+    const actualDropdownModule = jest.requireActual<{
+      ChatListDropdown: { $$typeof?: symbol }
+    }>('./ChatListDropdown')
+    const actualUserInputModule = jest.requireActual<{
+      default: { $$typeof?: symbol }
+    }>('./chat-input/ChatUserInput')
+
+    expect(actualDropdownModule.ChatListDropdown.$$typeof).toBe(
+      Symbol.for('react.memo'),
+    )
+    expect(actualUserInputModule.default.$$typeof).toBe(
+      Symbol.for('react.memo'),
+    )
+  })
+})
+
+function getClassName(node: NodeShim): string {
+  return node.attributes.get('class') ?? node.className
+}
+
+function findNode(
+  root: NodeShim,
+  predicate: (node: NodeShim) => boolean,
+): NodeShim | null {
+  if (predicate(root)) return root
+  for (const child of root.childNodes) {
+    const match = findNode(child, predicate)
+    if (match) return match
+  }
+  return null
+}
+
+function dispatchScroll(node: NodeShim) {
+  for (const fn of [...(node._listeners.scroll ?? [])]) {
+    fn({ type: 'scroll', target: node })
+  }
+}
+
+function triggerReactClick(node: NodeShim) {
+  const propsKey = Object.keys(node).find((k) => k.startsWith('__reactProps$'))
+  if (!propsKey) {
+    throw new Error('React props not found on node')
+  }
+  const props = (node as unknown as Record<string, Record<string, unknown>>)[
+    propsKey
+  ]
+  if (typeof props.onClick !== 'function') {
+    throw new Error('onClick handler not found on node')
+  }
+  ;(props.onClick as () => void)()
+}
+
+describe('Chat scroll behavior and jump-to-bottom control', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    isStreamPending = false
+  })
+
+  it('shows the jump-to-bottom button only when scrolled away and jumps to bottom on click', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const messagesEl = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-messages',
+    )
+    expect(messagesEl).not.toBeNull()
+    if (!messagesEl) return
+
+    // Initially hidden
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    // Simulate a scrollable conversation at the bottom, then scroll up
+    messagesEl.clientHeight = 400
+    messagesEl.scrollHeight = 1200
+    messagesEl.scrollTop = 800
+    act(() => {
+      dispatchScroll(messagesEl)
+    })
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    messagesEl.scrollTop = 300
+    act(() => {
+      dispatchScroll(messagesEl)
+    })
+
+    const jumpBtn = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+    )
+    expect(jumpBtn).not.toBeNull()
+    expect(jumpBtn?.attributes.get('aria-label')).toBe('Scroll to bottom')
+
+    // Clicking the button scrolls to maxScrollTop and hides the button
+    act(() => {
+      if (jumpBtn) triggerReactClick(jumpBtn)
+    })
+
+    expect(messagesEl.scrollTop).toBe(800)
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('scrolls to bottom on handleLoadConversation and hides jump button on handleNewChat', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const savedConversation: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'saved-u1',
+        content: null,
+        promptContent: 'hello',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'saved-a1',
+        content: 'saved response',
+      },
+    ]
+    mockGetChatMessagesById.mockResolvedValue(savedConversation)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const messagesEl = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-messages',
+    )
+    expect(messagesEl).not.toBeNull()
+    if (!messagesEl) return
+
+    // Scroll away in the current thread
+    messagesEl.clientHeight = 400
+    messagesEl.scrollHeight = 1400
+    messagesEl.scrollTop = 200
+    act(() => {
+      dispatchScroll(messagesEl)
+    })
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).not.toBeNull()
+
+    // Loading a saved conversation scrolls to the bottom and clears scrolled-away state
+    await act(async () => {
+      await chatDropdownOnSelect?.('saved-conv-1')
+    })
+    expect(messagesEl.scrollTop).toBe(1000)
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    // Scroll away again, then start a new chat via the New Chat header button
+    messagesEl.scrollTop = 250
+    act(() => {
+      dispatchScroll(messagesEl)
+    })
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).not.toBeNull()
+
+    const newChatBtn = findNode(
+      container,
+      (n) => n.attributes.get('aria-label') === 'New Chat',
+    )
+    expect(newChatBtn).not.toBeNull()
+
+    act(() => {
+      if (newChatBtn) triggerReactClick(newChatBtn)
+    })
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('scrolls to bottom and hides jump button on handleContinueResponse', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const messagesWithFinishedTool: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u-tool',
+        content: null,
+        promptContent: 'run tool',
+        mentionables: [],
+      },
+      {
+        role: 'tool',
+        id: 'tool-1',
+        toolCalls: [
+          {
+            request: { id: 'tc-1', name: 'fs__read', arguments: '{}' },
+            response: {
+              status: ToolCallResponseStatus.Success,
+              data: { type: 'text', text: 'done' },
+            },
+          },
+        ],
+      },
+    ]
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => messagesWithFinishedTool)
+    })
+
+    const messagesEl = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-messages',
+    )
+    expect(messagesEl).not.toBeNull()
+    if (!messagesEl) return
+
+    // Scroll away to inspect tool output
+    messagesEl.clientHeight = 400
+    messagesEl.scrollHeight = 1300
+    messagesEl.scrollTop = 100
+    act(() => {
+      dispatchScroll(messagesEl)
+    })
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).not.toBeNull()
+
+    const continueBtn = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-continue-response-button',
+    )
+    expect(continueBtn).not.toBeNull()
+
+    act(() => {
+      if (continueBtn) triggerReactClick(continueBtn)
+    })
+
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    expect(messagesEl.scrollTop).toBe(900)
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
 
     act(() => {
       root.unmount()

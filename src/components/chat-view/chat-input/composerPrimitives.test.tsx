@@ -115,4 +115,16 @@ describe('Composer accessible primitives', () => {
     expect(buttonClosings).toHaveLength(3)
     expect(html).not.toMatch(/<button\b[^>]*>(?:(?!<\/button>).)*<button\b/)
   })
+
+  it('passes primaryTitle as a native title tooltip on ComposerBadge primary button', () => {
+    const html = renderToStaticMarkup(
+      <ComposerBadge onClick={() => {}} primaryTitle="projects/alpha/README.md">
+        <span>README.md</span>
+      </ComposerBadge>,
+    )
+
+    expect(html).toContain(
+      'class="smtcmp-chat-user-input-file-badge-main" title="projects/alpha/README.md"',
+    )
+  })
 })

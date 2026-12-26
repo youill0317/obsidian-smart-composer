@@ -3,7 +3,6 @@ import { Eye } from 'lucide-react'
 import { PropsWithChildren, useEffect, useMemo, useState } from 'react'
 
 import { useApp } from '../../contexts/app-context'
-import { useDarkModeContext } from '../../contexts/dark-mode-context'
 import { readTFileContent } from '../../utils/obsidian'
 import { FileLinkButton } from '../common/FileLinkButton'
 
@@ -22,7 +21,6 @@ export default function MarkdownReferenceBlock({
   language?: string
 }>) {
   const app = useApp()
-  const { isDarkMode } = useDarkModeContext()
 
   const [isPreviewMode, setIsPreviewMode] = useState(true)
   const [blockContent, setBlockContent] = useState<string | null>(null)
@@ -80,7 +78,6 @@ export default function MarkdownReferenceBlock({
           </div>
         ) : (
           <MemoizedSyntaxHighlighterWrapper
-            isDarkMode={isDarkMode}
             language={language}
             hasFilename={!!filename}
             wrapLines={wrapLines}

@@ -1,7 +1,9 @@
 import { App, Notice } from 'obsidian'
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { DEFAULT_PROVIDERS, PROVIDER_TYPES_INFO } from '../../../constants'
+import { ProviderModelInfo, supportsListModels } from '../../../core/llm/base'
+import { getProviderClient } from '../../../core/llm/manager'
 import { MANUAL_CONTEXT_WINDOW_PROVIDERS } from '../../../core/llm/modelCompatibility'
 import SmartComposerPlugin from '../../../main'
 import { ChatModel, chatModelSchema } from '../../../types/chat-model.types'
@@ -34,7 +36,7 @@ export class AddChatModelModal extends ReactModal<AddChatModelModalComponentProp
   }
 }
 
-function AddChatModelModalComponent({
+export function AddChatModelModalComponent({
   plugin,
   onClose,
 }: AddChatModelModalComponentProps) {
@@ -46,9 +48,151 @@ function AddChatModelModalComponent({
     promptLevel: PromptLevel.Default,
   })
   const [contextWindow, setContextWindow] = useState('')
+  const [hasDiscoveredContextWindow, setHasDiscoveredContextWindow] =
+    useState(false)
+  const [discoveredModels, setDiscoveredModels] = useState<ProviderModelInfo[]>(
+    [],
+  )
+  const [selectedDiscoveredModel, setSelectedDiscoveredModel] = useState('')
+  const [isFetchingModels, setIsFetchingModels] = useState(false)
+
+  const isMountedRef = useRef(true)
+  const fetchRequestIdRef = useRef(0)
+  const contextLookupRequestIdRef = useRef(0)
+  const contextWindowDirtyRef = useRef(false)
+  const lastSuggestedIdRef = useRef('')
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
+
   const entersContextWindow = MANUAL_CONTEXT_WINDOW_PROVIDERS.includes(
     formData.providerType,
   )
+  const showContextWindow = entersContextWindow || hasDiscoveredContextWindow
+
+  const providerClient = useMemo(() => {
+    try {
+      return getProviderClient({
+        settings: plugin.settings,
+        providerId: formData.providerId,
+      })
+    } catch {
+      return null
+    }
+  }, [plugin.settings, formData.providerId])
+
+  const supportsModelDiscovery = supportsListModels(providerClient)
+
+  const discoveredModelOptions = useMemo(() => {
+    const options: Record<string, string> = {
+      '': 'Select a discovered model...',
+    }
+    for (const model of discoveredModels) {
+      options[model.id] =
+        model.contextWindow !== undefined
+          ? `${model.id} (${model.contextWindow.toLocaleString()} ctx)`
+          : model.id
+    }
+    return options
+  }, [discoveredModels])
+
+  const handleFetchModels = async () => {
+    if (!supportsListModels(providerClient) || isFetchingModels) {
+      return
+    }
+
+    const requestId = ++fetchRequestIdRef.current
+    setIsFetchingModels(true)
+
+    try {
+      const models = await providerClient.listModels()
+      if (requestId !== fetchRequestIdRef.current || !isMountedRef.current) {
+        return
+      }
+
+      setDiscoveredModels(models)
+      setSelectedDiscoveredModel('')
+
+      if (models.length === 0) {
+        new Notice(
+          'No models found from this provider. You can still enter the model name manually.',
+        )
+      } else {
+        new Notice(
+          `Found ${models.length} model${models.length === 1 ? '' : 's'}.`,
+        )
+      }
+    } catch (error) {
+      if (requestId !== fetchRequestIdRef.current || !isMountedRef.current) {
+        return
+      }
+
+      setDiscoveredModels([])
+      setSelectedDiscoveredModel('')
+      new Notice(
+        error instanceof Error ? error.message : 'Failed to fetch models.',
+      )
+    } finally {
+      if (requestId === fetchRequestIdRef.current && isMountedRef.current) {
+        setIsFetchingModels(false)
+      }
+    }
+  }
+
+  const handleSelectDiscoveredModel = (modelId: string) => {
+    setSelectedDiscoveredModel(modelId)
+    if (!modelId) {
+      return
+    }
+
+    const selectedModel = discoveredModels.find((m) => m.id === modelId)
+
+    setFormData((prev) => {
+      const shouldSuggestId =
+        prev.id.trim() === '' || prev.id === lastSuggestedIdRef.current
+      if (shouldSuggestId) {
+        lastSuggestedIdRef.current = modelId
+      }
+      return {
+        ...prev,
+        model: modelId,
+        id: shouldSuggestId ? modelId : prev.id,
+      }
+    })
+
+    const lookupId = ++contextLookupRequestIdRef.current
+    contextWindowDirtyRef.current = false
+
+    if (selectedModel?.contextWindow !== undefined) {
+      setContextWindow(String(selectedModel.contextWindow))
+      setHasDiscoveredContextWindow(true)
+      return
+    }
+
+    if (!providerClient) {
+      return
+    }
+
+    void providerClient.getContextWindow(modelId).then((lookedUpWindow) => {
+      if (
+        lookupId !== contextLookupRequestIdRef.current ||
+        !isMountedRef.current ||
+        contextWindowDirtyRef.current
+      ) {
+        return
+      }
+      if (typeof lookedUpWindow === 'number' && lookedUpWindow > 0) {
+        setContextWindow(String(lookedUpWindow))
+        if (!entersContextWindow) {
+          setHasDiscoveredContextWindow(true)
+        }
+      }
+    })
+  }
 
   const handleSubmit = async () => {
     if (plugin.settings.chatModels.some((p) => p.id === formData.id)) {
@@ -66,13 +210,18 @@ function AddChatModelModalComponent({
     }
 
     const parsedContextWindow = parseContextWindow(contextWindow)
-    if (entersContextWindow && !parsedContextWindow) {
+    if (
+      (entersContextWindow && !parsedContextWindow) ||
+      (!entersContextWindow &&
+        contextWindow.trim() !== '' &&
+        !parsedContextWindow)
+    ) {
       new Notice('Context window must be a positive integer')
       return
     }
 
     const validationResult = chatModelSchema.safeParse(
-      entersContextWindow
+      parsedContextWindow !== undefined
         ? { ...formData, contextWindow: parsedContextWindow }
         : formData,
     )
@@ -123,6 +272,16 @@ function AddChatModelModalComponent({
               new Notice(`Provider with ID ${value} not found`)
               return
             }
+            fetchRequestIdRef.current += 1
+            contextLookupRequestIdRef.current += 1
+            contextWindowDirtyRef.current = false
+            setIsFetchingModels(false)
+            setDiscoveredModels([])
+            setSelectedDiscoveredModel('')
+            setHasDiscoveredContextWindow(false)
+            if (!MANUAL_CONTEXT_WINDOW_PROVIDERS.includes(provider.type)) {
+              setContextWindow('')
+            }
             // Cast required because we're changing the discriminant field
             setFormData(
               (prev) =>
@@ -134,7 +293,27 @@ function AddChatModelModalComponent({
             )
           }}
         />
+        {supportsModelDiscovery && (
+          <ObsidianButton
+            text={isFetchingModels ? 'Fetching...' : 'Fetch models'}
+            disabled={isFetchingModels}
+            onClick={handleFetchModels}
+          />
+        )}
       </ObsidianSetting>
+
+      {supportsModelDiscovery && discoveredModels.length > 0 && (
+        <ObsidianSetting
+          name="Discovered Models"
+          desc="Select a model to fill the fields below, or edit them manually."
+        >
+          <ObsidianDropdown
+            value={selectedDiscoveredModel}
+            options={discoveredModelOptions}
+            onChange={handleSelectDiscoveredModel}
+          />
+        </ObsidianSetting>
+      )}
 
       <ObsidianSetting name="Model Name" required>
         <ObsidianTextInput
@@ -146,11 +325,14 @@ function AddChatModelModalComponent({
         />
       </ObsidianSetting>
 
-      {entersContextWindow && (
+      {showContextWindow && (
         <ContextWindowSetting
           value={contextWindow}
-          onChange={setContextWindow}
-          required
+          onChange={(value: string) => {
+            contextWindowDirtyRef.current = true
+            setContextWindow(value)
+          }}
+          required={entersContextWindow}
         />
       )}
 

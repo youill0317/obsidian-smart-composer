@@ -3,8 +3,12 @@ import OpenAI from 'openai'
 import { LLMRequest } from '../../types/llm/request'
 import { LLMProvider } from '../../types/provider.types'
 
+import { BaseLLMProvider, ProviderModelInfo } from './base'
+import { fetchOpenAICompatibleModels } from './modelDiscovery'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 import { OpenAISdkProvider } from './openaiSdkProvider'
+
+const DEFAULT_OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1'
 
 // OpenRouter's context-compression plugin shortens prompts that exceed the
 // model's context window instead of failing the request. Claude models only
@@ -36,10 +40,22 @@ export class OpenRouterProvider extends OpenAISdkProvider<
         apiKey: provider.apiKey ?? '',
         baseURL: provider.baseUrl
           ? provider.baseUrl?.replace(/\/+$/, '')
-          : 'https://openrouter.ai/api/v1',
+          : DEFAULT_OPENROUTER_BASE_URL,
         dangerouslyAllowBrowser: true,
       }),
       new OpenRouterMessageAdapter(),
     )
+  }
+
+  async listModels(): Promise<ProviderModelInfo[]> {
+    const baseUrl = this.provider.baseUrl
+      ? this.provider.baseUrl.replace(/\/+$/, '')
+      : DEFAULT_OPENROUTER_BASE_URL
+    return fetchOpenAICompatibleModels({
+      action: 'OpenRouter model discovery',
+      baseUrl,
+      apiKey: this.provider.apiKey,
+      timeoutMs: BaseLLMProvider.MODEL_DISCOVERY_TIMEOUT_MS,
+    })
   }
 }

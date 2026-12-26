@@ -1,16 +1,19 @@
 import path from 'path-browserify'
 
 import { SelectEmbedding } from '../../database/schema'
+import { getParentFolderPath } from '../../utils/chat/mentionable-path'
 import { Disclosure } from '../common/Disclosure'
 import { FileLinkButton } from '../common/FileLinkButton'
 
-function SimiliartySearchItem({
+export function SimiliartySearchItem({
   chunk,
 }: {
   chunk: Omit<SelectEmbedding, 'embedding'> & {
     similarity: number
   }
 }) {
+  const parentFolderPath = getParentFolderPath(chunk.path)
+
   return (
     <FileLinkButton
       path={chunk.path}
@@ -22,7 +25,14 @@ function SimiliartySearchItem({
         {Number(chunk.similarity).toFixed(3)}
       </span>
       <span className="smtcmp-similarity-search-item__path">
-        {path.basename(chunk.path)}
+        <span className="smtcmp-similarity-search-item__filename">
+          {path.basename(chunk.path)}
+        </span>
+        {parentFolderPath && (
+          <span className="smtcmp-similarity-search-item__folder">
+            {parentFolderPath}
+          </span>
+        )}
       </span>
       <span className="smtcmp-similarity-search-item__line-numbers">
         {`${chunk.metadata.startLine} - ${chunk.metadata.endLine}`}

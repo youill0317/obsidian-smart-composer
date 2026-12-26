@@ -174,6 +174,24 @@ export function ChatSection() {
           }}
         />
       </ObsidianSetting>
+
+      <ObsidianSetting
+        name="Auto-compact conversation history"
+        desc="When a conversation reaches the context limit on providers without built-in compaction, automatically send a separate bounded summarization request to the currently selected chat model instead of dropping older turns. This may resend previously attached vault context from active turns to the selected provider and incurs an extra request. Manual /compact is always available separately."
+      >
+        <ObsidianToggle
+          value={settings.chatOptions.enableAutoCompaction}
+          onChange={async (value) => {
+            await setSettings((current) => ({
+              ...current,
+              chatOptions: {
+                ...current.chatOptions,
+                enableAutoCompaction: value,
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
     </div>
   )
 }
