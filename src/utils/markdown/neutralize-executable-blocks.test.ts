@@ -2,7 +2,7 @@ import {
   decodeCommonMarkInfoString,
   isExecutableCodeBlockLanguage,
   neutralizeExecutableMarkdown,
-} from './neutralize-executable-markdown'
+} from './neutralize-executable-blocks'
 
 describe('decodeCommonMarkInfoString', () => {
   it('decodes backslash escapes and HTML numeric and named character references', () => {

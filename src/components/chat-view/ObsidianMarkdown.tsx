@@ -6,7 +6,7 @@ import { useChatView } from '../../contexts/chat-view-context'
 import {
   isExecutableCodeBlockLanguage,
   neutralizeExecutableMarkdown,
-} from '../../utils/common/neutralize-executable-markdown'
+} from '../../utils/markdown/neutralize-executable-blocks'
 
 type ObsidianMarkdownProps = {
   content: string
