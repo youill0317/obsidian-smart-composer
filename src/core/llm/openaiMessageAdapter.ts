@@ -169,23 +169,15 @@ export class OpenAIMessageAdapter {
     }
   }
 
-  protected buildChatCompletionCreateParams(params: {
-    request: LLMRequest
-    stream: false
-  }): ChatCompletionCreateParamsNonStreaming
-  protected buildChatCompletionCreateParams(params: {
-    request: LLMRequest
-    stream: true
-  }): ChatCompletionCreateParamsStreaming
-  protected buildChatCompletionCreateParams({
+  protected buildChatCompletionCreateParams<TStream extends boolean>({
     request,
     stream,
   }: {
     request: LLMRequest
-    stream: boolean
-  }):
-    | ChatCompletionCreateParamsStreaming
-    | ChatCompletionCreateParamsNonStreaming {
+    stream: TStream
+  }): TStream extends true
+    ? ChatCompletionCreateParamsStreaming
+    : ChatCompletionCreateParamsNonStreaming {
     return {
       model: request.model,
       tools: request.tools,
@@ -210,7 +202,9 @@ export class OpenAIMessageAdapter {
           include_usage: true,
         },
       }),
-    }
+    } as TStream extends true
+      ? ChatCompletionCreateParamsStreaming
+      : ChatCompletionCreateParamsNonStreaming
   }
 
   protected parseRequestMessage(
