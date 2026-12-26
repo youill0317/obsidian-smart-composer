@@ -1,6 +1,6 @@
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
+import { SelectEmbedding } from '../../database/embeddingTypes'
 import { VectorManager } from '../../database/modules/vector/VectorManager'
-import { SelectEmbedding } from '../../database/schema'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
 import {
   EmbeddingModelClient,

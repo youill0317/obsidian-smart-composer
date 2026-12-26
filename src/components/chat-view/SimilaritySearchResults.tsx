@@ -1,6 +1,6 @@
 import path from 'path-browserify'
 
-import { SelectEmbedding } from '../../database/schema'
+import { SelectEmbedding } from '../../database/embeddingTypes'
 import { Disclosure } from '../common/Disclosure'
 import { FileLinkButton } from '../common/FileLinkButton'
 

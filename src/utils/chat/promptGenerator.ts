@@ -4,7 +4,7 @@ import { editorStateToPlainText } from '../../components/chat-view/chat-input/ut
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
 import { getClientHistoryLimit } from '../../core/llm/modelCompatibility'
 import { RAGEngine } from '../../core/rag/ragEngine'
-import { SelectEmbedding } from '../../database/schema'
+import { SelectEmbedding } from '../../database/embeddingTypes'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
 import {
   ChatAssistantMessage,

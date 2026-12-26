@@ -19,7 +19,7 @@ import {
   formatProviderDisplayName,
   isRateLimitError,
 } from '../../../core/rag/ragErrors'
-import { VectorMetaData } from '../../../database/schema'
+import { VectorMetaData } from '../../../database/embeddingTypes'
 import {
   EmbeddingDbStats,
   EmbeddingModelClient,

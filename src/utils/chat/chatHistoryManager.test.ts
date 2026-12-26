@@ -260,7 +260,6 @@ describe('migrateToJsonDatabase legacy chat ID validation', () => {
     )
 
     const { app, adapter } = createFsVaultApp(vaultRoot)
-    const getDbManager = jest.fn(async () => null)
     const consoleErrorSpy = jest
       .spyOn(console, 'error')
       .mockImplementation(() => {})
@@ -269,7 +268,7 @@ describe('migrateToJsonDatabase legacy chat ID validation', () => {
       .mockImplementation(() => {})
 
     try {
-      await migrateToJsonDatabase(app, getDbManager)
+      await migrateToJsonDatabase(app)
     } finally {
       consoleErrorSpy.mockRestore()
       consoleLogSpy.mockRestore()

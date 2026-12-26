@@ -3,7 +3,7 @@ import { useState } from 'react'
 
 import { DEFAULT_PROVIDERS, PROVIDER_TYPES_INFO } from '../../../constants'
 import { getProviderClient } from '../../../core/llm/manager'
-import { supportedDimensionsForIndex } from '../../../database/schema'
+import { supportedDimensionsForIndex } from '../../../database/embeddingTypes'
 import SmartComposerPlugin from '../../../main'
 import {
   EmbeddingModel,

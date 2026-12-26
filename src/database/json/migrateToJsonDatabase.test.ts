@@ -1,11 +1,12 @@
-import { App, requestUrl } from 'obsidian'
+import { App, Notice } from 'obsidian'
 
-import { PGLITE_DB_PATH } from '../../constants'
-import { DatabaseManager } from '../DatabaseManager'
-import { DatabaseException } from '../exception'
+import { PGLITE_DB_PATH, VECTOR_STORE_DIR } from '../../constants'
 
-import { INITIAL_MIGRATION_MARKER, ROOT_DIR, TEMPLATE_DIR } from './constants'
-import { migrateToJsonDatabase } from './migrateToJsonDatabase'
+import { INITIAL_MIGRATION_MARKER, ROOT_DIR } from './constants'
+import {
+  LEGACY_PGLITE_NOTICE_MESSAGE,
+  migrateToJsonDatabase,
+} from './migrateToJsonDatabase'
 
 jest.mock('path-browserify', () => ({
   __esModule: true,
@@ -86,17 +87,13 @@ describe('migrateToJsonDatabase', () => {
     jest.clearAllMocks()
   })
 
-  it('skips DatabaseManager on a fresh vault and writes the completion marker', async () => {
+  it('writes the completion marker on a fresh vault without showing a notice', async () => {
     const vault = createMockVault()
-    const getDbManager = jest.fn(async () => DatabaseManager.create(vault.app))
-    const createSpy = jest.spyOn(DatabaseManager, 'create')
     const onComplete = jest.fn()
 
-    await migrateToJsonDatabase(vault.app, getDbManager, onComplete)
+    await migrateToJsonDatabase(vault.app, onComplete)
 
-    expect(getDbManager).not.toHaveBeenCalled()
-    expect(createSpy).not.toHaveBeenCalled()
-    expect(requestUrl).not.toHaveBeenCalled()
+    expect(Notice).not.toHaveBeenCalled()
     expect(vault.dirs.has(ROOT_DIR)).toBe(true)
     expect(vault.files.has(`${ROOT_DIR}/${INITIAL_MIGRATION_MARKER}`)).toBe(
       true,
@@ -104,96 +101,12 @@ describe('migrateToJsonDatabase', () => {
     expect(onComplete).toHaveBeenCalledTimes(1)
 
     // Subsequent launch is a no-op
-    await migrateToJsonDatabase(vault.app, getDbManager, onComplete)
-    expect(getDbManager).not.toHaveBeenCalled()
+    await migrateToJsonDatabase(vault.app, onComplete)
+    expect(Notice).not.toHaveBeenCalled()
     expect(onComplete).toHaveBeenCalledTimes(1)
-
-    createSpy.mockRestore()
   })
 
-  it('completes offline on a fresh vault without network requests or errors', async () => {
-    const vault = createMockVault()
-    ;(requestUrl as jest.Mock).mockRejectedValue(
-      new Error('net::ERR_INTERNET_DISCONNECTED'),
-    )
-    const getDbManager = jest.fn(async () => DatabaseManager.create(vault.app))
-
-    await expect(
-      migrateToJsonDatabase(vault.app, getDbManager),
-    ).resolves.toBeUndefined()
-
-    expect(getDbManager).not.toHaveBeenCalled()
-    expect(requestUrl).not.toHaveBeenCalled()
-    expect(vault.files.has(`${ROOT_DIR}/${INITIAL_MIGRATION_MARKER}`)).toBe(
-      true,
-    )
-  })
-
-  it('migrates legacy templates into .smtcmp_json_db/templates when the legacy archive exists', async () => {
-    const archiveBytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00])
-    const vault = createMockVault({ legacyArchiveBytes: archiveBytes })
-    vault.dirs.add(`${ROOT_DIR}/${TEMPLATE_DIR}`)
-
-    const deleteTemplate = jest.fn(async () => true)
-    const fakeDbManager = {
-      getTemplateManager: () => ({
-        findAllTemplates: jest.fn(async () => [
-          {
-            id: 'tpl-1',
-            name: 'Summarize',
-            content: { nodes: [] },
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          },
-        ]),
-        deleteTemplate,
-      }),
-    } as unknown as DatabaseManager
-
-    const getDbManager = jest.fn(async () => fakeDbManager)
-
-    await migrateToJsonDatabase(vault.app, getDbManager)
-
-    expect(getDbManager).toHaveBeenCalledTimes(1)
-    expect(deleteTemplate).toHaveBeenCalledWith('tpl-1')
-    const migratedTemplates = [...vault.files.keys()].filter((p) =>
-      p.startsWith(`${ROOT_DIR}/${TEMPLATE_DIR}/`),
-    )
-    expect(migratedTemplates).toHaveLength(1)
-    expect(vault.files.has(`${ROOT_DIR}/${INITIAL_MIGRATION_MARKER}`)).toBe(
-      true,
-    )
-    expect(vault.binaryFiles.has(PGLITE_DB_PATH)).toBe(true)
-    const storedArchive = vault.binaryFiles.get(PGLITE_DB_PATH)
-    expect(new Uint8Array(storedArchive ?? new ArrayBuffer(0))).toEqual(
-      archiveBytes,
-    )
-  })
-
-  it('propagates errors and skips completion marker when the legacy archive is unreadable', async () => {
-    const corruptBytes = new Uint8Array([0x00, 0x01, 0x02, 0x03])
-    const vault = createMockVault({ legacyArchiveBytes: corruptBytes })
-    const getDbManager = jest.fn(async () => {
-      throw new DatabaseException(
-        `Failed to open legacy database archive "${PGLITE_DB_PATH}": invalid gzip header`,
-      )
-    })
-
-    await expect(
-      migrateToJsonDatabase(vault.app, getDbManager),
-    ).rejects.toThrow(DatabaseException)
-
-    expect(getDbManager).toHaveBeenCalledTimes(1)
-    expect(vault.files.has(`${ROOT_DIR}/${INITIAL_MIGRATION_MARKER}`)).toBe(
-      false,
-    )
-    const storedArchive = vault.binaryFiles.get(PGLITE_DB_PATH)
-    expect(new Uint8Array(storedArchive ?? new ArrayBuffer(0))).toEqual(
-      corruptBytes,
-    )
-  })
-
-  it('still migrates legacy chat history when the PGlite archive is absent', async () => {
+  it('migrates legacy JSON chat history when the PGlite archive is absent', async () => {
     const legacyChat = {
       schemaVersion: 3,
       id: '11111111-1111-1111-1111-111111111111',
@@ -220,17 +133,77 @@ describe('migrateToJsonDatabase', () => {
     vault.dirs.add('.smtcmp_chat_histories')
     vault.dirs.add(`${ROOT_DIR}/chats`)
 
-    const getDbManager = jest.fn(async () => null)
+    await migrateToJsonDatabase(vault.app)
 
-    await migrateToJsonDatabase(vault.app, getDbManager)
-
-    expect(getDbManager).not.toHaveBeenCalled()
+    expect(Notice).not.toHaveBeenCalled()
     const migratedChats = [...vault.files.keys()].filter((p) =>
       p.startsWith(`${ROOT_DIR}/chats/`),
     )
     expect(migratedChats).toHaveLength(1)
     expect(vault.files.has(`${ROOT_DIR}/${INITIAL_MIGRATION_MARKER}`)).toBe(
       true,
+    )
+  })
+
+  it('shows a fallback notice and preserves the archive when an unmigrated PGlite archive exists', async () => {
+    const archiveBytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00])
+    const vault = createMockVault({ legacyArchiveBytes: archiveBytes })
+    const onComplete = jest.fn()
+
+    await migrateToJsonDatabase(vault.app, onComplete)
+
+    expect(Notice).toHaveBeenCalledTimes(1)
+    expect(Notice).toHaveBeenCalledWith(LEGACY_PGLITE_NOTICE_MESSAGE)
+    expect(vault.files.has(`${ROOT_DIR}/${INITIAL_MIGRATION_MARKER}`)).toBe(
+      true,
+    )
+    expect(onComplete).toHaveBeenCalledTimes(1)
+    expect(vault.binaryFiles.has(PGLITE_DB_PATH)).toBe(true)
+    const storedArchive = vault.binaryFiles.get(PGLITE_DB_PATH)
+    expect(new Uint8Array(storedArchive ?? new ArrayBuffer(0))).toEqual(
+      archiveBytes,
+    )
+  })
+
+  it('shows a fallback notice when JSON migration is done but vector migration marker is missing', async () => {
+    const archiveBytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00])
+    const vault = createMockVault({
+      legacyArchiveBytes: archiveBytes,
+      textFiles: {
+        [`${ROOT_DIR}/${INITIAL_MIGRATION_MARKER}`]: 'completed',
+      },
+    })
+    const onComplete = jest.fn()
+
+    await migrateToJsonDatabase(vault.app, onComplete)
+
+    expect(Notice).toHaveBeenCalledTimes(1)
+    expect(Notice).toHaveBeenCalledWith(LEGACY_PGLITE_NOTICE_MESSAGE)
+    expect(onComplete).not.toHaveBeenCalled()
+    const storedArchive = vault.binaryFiles.get(PGLITE_DB_PATH)
+    expect(new Uint8Array(storedArchive ?? new ArrayBuffer(0))).toEqual(
+      archiveBytes,
+    )
+  })
+
+  it('does not show a notice on an already migrated vault that still has the legacy archive on disk', async () => {
+    const archiveBytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00])
+    const vault = createMockVault({
+      legacyArchiveBytes: archiveBytes,
+      textFiles: {
+        [`${ROOT_DIR}/${INITIAL_MIGRATION_MARKER}`]: 'completed',
+        [`${VECTOR_STORE_DIR}/.migrated_from_pglite`]: 'migrated',
+      },
+    })
+    const onComplete = jest.fn()
+
+    await migrateToJsonDatabase(vault.app, onComplete)
+
+    expect(Notice).not.toHaveBeenCalled()
+    expect(onComplete).not.toHaveBeenCalled()
+    const storedArchive = vault.binaryFiles.get(PGLITE_DB_PATH)
+    expect(new Uint8Array(storedArchive ?? new ArrayBuffer(0))).toEqual(
+      archiveBytes,
     )
   })
 })

@@ -1,6 +1,6 @@
 import { SerializedEditorState } from 'lexical'
 
-import { SelectEmbedding } from '../database/schema'
+import { SelectEmbedding } from '../database/embeddingTypes'
 
 import { ChatModel } from './chat-model.types'
 import { ContentPart, RequestProviderMetadata } from './llm/request'

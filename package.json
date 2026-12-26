@@ -11,7 +11,6 @@
     "lint:fix": "(prettier --write --cache --cache-strategy content --cache-location node_modules/.cache/.prettiercache .) && (eslint --fix .)",
     "type:check": "tsc --noEmit",
     "test": "jest",
-    "migrate:compile": "node compile-migration.js",
     "prepare": "node -e \"if (!process.env.CI) { const r = require('child_process').spawnSync('husky', { stdio: 'inherit', shell: true }); process.exit(r.status ?? 0); }\""
   },
   "lint-staged": {
@@ -34,7 +33,6 @@
     "@typescript-eslint/eslint-plugin": "5.29.0",
     "@typescript-eslint/parser": "5.29.0",
     "builtin-modules": "3.3.0",
-    "drizzle-kit": "^0.30.3",
     "esbuild": "0.17.3",
     "eslint": "^8.57.1",
     "eslint-config-prettier": "^9.1.0",
@@ -52,7 +50,6 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
-    "@electric-sql/pglite": "0.2.12",
     "@google/genai": "^1.35.0",
     "@langchain/textsplitters": "^0.1.0",
     "@lexical/clipboard": "^0.17.1",
@@ -65,7 +62,6 @@
     "clsx": "^2.1.1",
     "cross-spawn": "7.0.6",
     "dayjs": "^1.11.13",
-    "drizzle-orm": "^0.39.0",
     "exponential-backoff": "^3.1.1",
     "fuzzysort": "^3.1.0",
     "js-tiktoken": "^1.0.15",

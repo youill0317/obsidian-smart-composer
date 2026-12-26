@@ -22,5 +22,5 @@
       ]
     }
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "drizzle.config.ts", "__mocks__"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "__mocks__"]
 }

@@ -4,7 +4,7 @@ import {
   RAGErrorSummary,
   formatProviderDisplayName,
 } from '../../core/rag/ragErrors'
-import { SelectEmbedding } from '../../database/schema'
+import { SelectEmbedding } from '../../database/embeddingTypes'
 import DotLoader from '../common/DotLoader'
 
 export type QueryProgressState =

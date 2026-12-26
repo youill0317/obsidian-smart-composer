@@ -2,7 +2,7 @@ import { DataAdapter, normalizePath } from 'obsidian'
 
 import { VECTOR_STORE_DIR } from '../../../constants'
 import { EmbeddingDbStats } from '../../../types/embedding'
-import { SelectEmbedding, VectorMetaData } from '../../schema'
+import { SelectEmbedding, VectorMetaData } from '../../embeddingTypes'
 
 // Embeddings live in per-model directories, split into a fixed number of
 // shard files by path hash, so an update rewrites only the shards that hold
