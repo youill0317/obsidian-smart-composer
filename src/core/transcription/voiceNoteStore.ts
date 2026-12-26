@@ -2,8 +2,10 @@ import { DataAdapter, normalizePath } from 'obsidian'
 import { z } from 'zod'
 
 import { ROOT_DIR } from '../../database/json/constants'
-
-import { clampConcurrency, mapWithConcurrency } from './boundedConcurrency'
+import {
+  clampConcurrency,
+  mapWithConcurrency,
+} from '../../utils/common/bounded-concurrency'
 
 const VOICE_NOTE_DIR = `${ROOT_DIR}/voice_notes`
 const NOTE_FILE_NAME = 'voice_note.json'

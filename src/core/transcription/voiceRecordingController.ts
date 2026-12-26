@@ -5,6 +5,10 @@ import { v4 as uuidv4 } from 'uuid'
 
 import { confirmAsync } from '../../components/modals/ConfirmModal'
 import { ErrorModal } from '../../components/modals/ErrorModal'
+import {
+  clampConcurrency,
+  mapWithConcurrency,
+} from '../../utils/common/bounded-concurrency'
 import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralize-executable-blocks'
 import {
   insertTextIntoFileContent,
@@ -17,7 +21,6 @@ import {
 } from '../llm/exception'
 
 import { AudioRecorder } from './audioUtils'
-import { clampConcurrency, mapWithConcurrency } from './boundedConcurrency'
 import { SEGMENT_LIMIT, TranscriptionService } from './transcriptionService'
 import { VoiceNoteGenerator } from './voiceNoteGenerator'
 import {
