@@ -47,7 +47,7 @@ describe('MistralOcrClient', () => {
     jest.restoreAllMocks()
   })
 
-  it('resolves immediately after runOcr completes even while background deleteFile is still pending', async () => {
+  it('awaits deleteFile before resolving process on the upload path', async () => {
     const deleteDeferred = createDeferred<RequestUrlResponse>()
     const ocrResult = { pages: [{ index: 0, markdown: 'Page 1', images: [] }] }
 
@@ -78,10 +78,18 @@ describe('MistralOcrClient', () => {
     })
 
     const client = new MistralOcrClient({ apiKey: 'test-key' })
-    const result = await client.process(createLargePdfBuffer(), 'large.pdf')
+    let settled = false
+    const processPromise = client
+      .process(createLargePdfBuffer(), 'large.pdf')
+      .then((res) => {
+        settled = true
+        return res
+      })
 
-    // process resolved before DELETE finished
-    expect(result).toEqual(ocrResult)
+    await new Promise((resolve) => setImmediate(resolve))
+
+    // process must wait for DELETE confirmation before resolving
+    expect(settled).toBe(false)
     expect(requestUrl).toHaveBeenCalledWith(
       expect.objectContaining({
         method: 'DELETE',
@@ -89,13 +97,15 @@ describe('MistralOcrClient', () => {
       }),
     )
 
-    // Cleanly settle the pending delete request so its timeout timer clears.
     deleteDeferred.resolve(jsonResponse(200, { deleted: true }))
-    await new Promise((resolve) => setImmediate(resolve))
+    const result = await processPromise
+
+    expect(settled).toBe(true)
+    expect(result).toEqual(ocrResult)
     expect(Notice).not.toHaveBeenCalled()
   })
 
-  it('logs a warning and shows leftover notice when background deleteFile fails without rejecting process', async () => {
+  it('logs a warning and shows leftover notice before resolving when deleteFile fails', async () => {
     const deleteDeferred = createDeferred<RequestUrlResponse>()
     const ocrResult = { pages: [{ index: 0, markdown: 'Page 1', images: [] }] }
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
@@ -127,12 +137,13 @@ describe('MistralOcrClient', () => {
     })
 
     const client = new MistralOcrClient({ apiKey: 'test-key' })
-    const result = await client.process(createLargePdfBuffer(), 'large.pdf')
-    expect(result).toEqual(ocrResult)
+    const processPromise = client.process(createLargePdfBuffer(), 'large.pdf')
 
-    deleteDeferred.reject(new Error('network error'))
     await new Promise((resolve) => setImmediate(resolve))
+    deleteDeferred.reject(new Error('network error'))
 
+    const result = await processPromise
+    expect(result).toEqual(ocrResult)
     expect(warnSpy).toHaveBeenCalledWith(
       'Failed to delete uploaded file from Mistral',
       expect.any(Error),
