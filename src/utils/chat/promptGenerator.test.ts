@@ -153,6 +153,378 @@ describe('PromptGenerator mobile URL handling', () => {
   })
 })
 
+describe('PromptGenerator tool-call pairing and history trimming', () => {
+  const createGenerator = () => {
+    const app = {
+      vault: { cachedRead: async () => '' },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    return new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+  }
+
+  const userMsg = (id: string, text: string): ChatUserMessage => ({
+    role: 'user',
+    id,
+    content: null,
+    promptContent: text,
+    mentionables: [],
+  })
+
+  it('pairs matching tool calls and drops orphaned tool calls and unmatched tool responses', async () => {
+    const generator = createGenerator()
+    const messages: ChatMessage[] = [
+      userMsg('u1', 'Run tools'),
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'Calling two tools',
+        toolCallRequests: [
+          { id: 'tc-matched', name: 'read_file', arguments: '{"path":"a.md"}' },
+          {
+            id: 'tc-orphan',
+            name: 'read_file',
+            arguments: '{"path":"missing.md"}',
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        id: 't1',
+        toolCalls: [
+          {
+            request: {
+              id: 'tc-matched',
+              name: 'read_file',
+              arguments: '{"path":"a.md"}',
+            },
+            response: {
+              status: ToolCallResponseStatus.Success,
+              data: { type: 'text', text: 'content of a.md' },
+            },
+          },
+          {
+            request: {
+              id: 'tc-unmatched-result',
+              name: 'search',
+              arguments: '{"q":"orphan"}',
+            },
+            response: {
+              status: ToolCallResponseStatus.Success,
+              data: { type: 'text', text: 'should be dropped' },
+            },
+          },
+        ],
+      },
+      {
+        role: 'assistant',
+        id: 'a2',
+        content: 'All tool calls here are orphaned',
+        toolCallRequests: [
+          { id: 'tc-all-orphan', name: 'search', arguments: '{}' },
+        ],
+      },
+      userMsg('u2', 'Thanks'),
+    ]
+
+    const { requestMessages } = await generator.generateRequestMessages({
+      messages,
+      model: { providerType: 'ollama', model: 'qwen2.5:14b' },
+    })
+
+    const assistantMessages = requestMessages.filter(
+      (m) => m.role === 'assistant',
+    )
+    const toolMessages = requestMessages.filter((m) => m.role === 'tool')
+
+    expect(assistantMessages).toHaveLength(2)
+    expect(assistantMessages[0].tool_calls).toEqual([
+      { id: 'tc-matched', name: 'read_file', arguments: '{"path":"a.md"}' },
+    ])
+    // Keep tool_calls as undefined when all tool calls on an assistant message are filtered out
+    expect(assistantMessages[1].tool_calls).toBeUndefined()
+
+    expect(toolMessages).toHaveLength(1)
+    expect(toolMessages[0].tool_call.id).toBe('tc-matched')
+    expect(toolMessages[0].content).toBe('content of a.md')
+  })
+
+  it('selects the exact earliest user turn fitting historyLimit.target using binary search without trailing rebuild', async () => {
+    const generator = createGenerator()
+    const buildRequestSpy = jest.spyOn(
+      generator as unknown as { buildRequest: (...args: unknown[]) => unknown },
+      'buildRequest',
+    )
+
+    // 16 turns, each with a 100-char user message and a 100-char assistant reply.
+    // tokensPerChar = 1.0 (prompt_tokens === requestChars).
+    const messages: ChatMessage[] = []
+    for (let i = 0; i < 16; i++) {
+      messages.push(userMsg(`u-${i}`, `U${i}:` + 'a'.repeat(100)))
+      if (i < 15) {
+        messages.push({
+          role: 'assistant',
+          id: `a-${i}`,
+          content: `A${i}:` + 'b'.repeat(100),
+          requestChars: 1000,
+          metadata: {
+            usage: {
+              prompt_tokens: 1000,
+              completion_tokens: 10,
+              total_tokens: 1010,
+            },
+          },
+        })
+      }
+    }
+
+    // Measure exact requestChars for suffix starting at u-10 (index 20) and u-9 (index 18)
+    const atU10 = await generator.generateRequestMessages({
+      messages: messages.slice(20),
+      model: { providerType: 'ollama', model: 'qwen2.5:14b' },
+      contextWindow: 100_000,
+    })
+    const atU9 = await generator.generateRequestMessages({
+      messages: messages.slice(18),
+      model: { providerType: 'ollama', model: 'qwen2.5:14b' },
+      contextWindow: 100_000,
+    })
+
+    // Choose contextWindow so that target = 0.7 * contextWindow equals atU10.requestChars exactly.
+    // Since tokensPerChar === 1, u-10 fits (<= target) while u-9 exceeds target.
+    const contextWindow = atU10.requestChars / 0.7
+    expect(atU9.requestChars).toBeGreaterThan(contextWindow * 0.7)
+
+    buildRequestSpy.mockClear()
+    const result = await generator.generateRequestMessages({
+      messages,
+      model: { providerType: 'ollama', model: 'qwen2.5:14b' },
+      contextWindow,
+    })
+
+    expect(result.requestStartId).toBe('u-10')
+    expect(result.requestChars).toBe(atU10.requestChars)
+    expect(result.requestMessages).toEqual(atU10.requestMessages)
+    // 1 initial build + ceil(log2(14)) = 4 binary search probes = 5 calls (no trailing rebuild)
+    expect(buildRequestSpy).toHaveBeenCalledTimes(5)
+  })
+
+  it('reuses the initial build when start === currentTurn and falls back to currentTurn on single-turn overflow', async () => {
+    const generator = createGenerator()
+    const buildRequestSpy = jest.spyOn(
+      generator as unknown as { buildRequest: (...args: unknown[]) => unknown },
+      'buildRequest',
+    )
+
+    // Case 1: start === currentTurn because prior assistant already cut to currentTurn (u-1)
+    const messagesAtCurrentTurn: ChatMessage[] = [
+      userMsg('u-0', 'x'.repeat(500)),
+      {
+        role: 'assistant',
+        id: 'a-0',
+        content: 'y'.repeat(500),
+        requestChars: 1000,
+        requestStartId: 'u-1',
+        metadata: {
+          usage: {
+            prompt_tokens: 1000,
+            completion_tokens: 10,
+            total_tokens: 1010,
+          },
+        },
+      },
+      userMsg('u-1', 'z'.repeat(500)),
+    ]
+
+    buildRequestSpy.mockClear()
+    const reused = await generator.generateRequestMessages({
+      messages: messagesAtCurrentTurn,
+      model: { providerType: 'ollama', model: 'qwen2.5:14b' },
+      contextWindow: 100, // forces overflow even for a single turn
+    })
+
+    expect(reused.requestStartId).toBe('u-1')
+    expect(buildRequestSpy).toHaveBeenCalledTimes(1)
+
+    // Case 2: Multiple turns, but even the latest turn alone exceeds historyLimit.target
+    const overflowMessages: ChatMessage[] = [
+      userMsg('u-0', 'x'.repeat(400)),
+      {
+        role: 'assistant',
+        id: 'a-0',
+        content: 'y'.repeat(400),
+      },
+      userMsg('u-1', 'x'.repeat(400)),
+      {
+        role: 'assistant',
+        id: 'a-1',
+        content: 'y'.repeat(400),
+        requestChars: 1000,
+        metadata: {
+          usage: {
+            prompt_tokens: 1000,
+            completion_tokens: 10,
+            total_tokens: 1010,
+          },
+        },
+      },
+      userMsg('u-2', 'z'.repeat(400)),
+    ]
+
+    buildRequestSpy.mockClear()
+    const fallback = await generator.generateRequestMessages({
+      messages: overflowMessages,
+      model: { providerType: 'ollama', model: 'qwen2.5:14b' },
+      contextWindow: 100,
+    })
+
+    expect(fallback.requestStartId).toBe('u-2')
+    // 1 initial build + 1 candidate probe (u-1) + 1 fallback build (currentTurn = u-2)
+    expect(buildRequestSpy).toHaveBeenCalledTimes(3)
+  })
+
+  it('ignores missing or non-user requestStartId and preserves first-match semantics for duplicate IDs', async () => {
+    const generator = createGenerator()
+
+    // Missing and non-user requestStartId should fall back to start = 0
+    const invalidCutMessages: ChatMessage[] = [
+      userMsg('u-0', 'first'),
+      {
+        role: 'assistant',
+        id: 'a-0',
+        content: 'reply 0',
+        requestStartId: 'non-existent-id',
+      },
+      userMsg('u-1', 'second'),
+      {
+        role: 'assistant',
+        id: 'a-1',
+        content: 'reply 1',
+        requestStartId: 'a-0', // points to an assistant message, not a user message
+        requestChars: 1000,
+        metadata: {
+          usage: {
+            prompt_tokens: 100,
+            completion_tokens: 10,
+            total_tokens: 110,
+          },
+        },
+      },
+      userMsg('u-2', 'third'),
+    ]
+
+    const invalidCutResult = await generator.generateRequestMessages({
+      messages: invalidCutMessages,
+      model: { providerType: 'ollama', model: 'qwen2.5:14b' },
+      contextWindow: 100_000,
+    })
+    expect(invalidCutResult.requestStartId).toBeUndefined()
+    expect(
+      invalidCutResult.requestMessages.some((m) => m.content === 'first'),
+    ).toBe(true)
+
+    // Duplicate ID: first occurrence is at index 2 (u-dup), second at index 4 (u-dup).
+    // First-match semantics must select index 2, keeping index 2's content.
+    const duplicateIdMessages: ChatMessage[] = [
+      userMsg('u-0', 'turn 0'),
+      {
+        role: 'assistant',
+        id: 'a-0',
+        content: 'reply 0',
+      },
+      userMsg('dup-id', 'first dup'),
+      {
+        role: 'assistant',
+        id: 'a-1',
+        content: 'reply 1',
+        requestStartId: 'dup-id',
+        requestChars: 1000,
+        metadata: {
+          usage: {
+            prompt_tokens: 100,
+            completion_tokens: 10,
+            total_tokens: 110,
+          },
+        },
+      },
+      userMsg('dup-id', 'second dup'),
+    ]
+
+    const duplicateResult = await generator.generateRequestMessages({
+      messages: duplicateIdMessages,
+      model: { providerType: 'ollama', model: 'qwen2.5:14b' },
+      contextWindow: 100_000,
+    })
+    expect(duplicateResult.requestStartId).toBe('dup-id')
+    expect(
+      duplicateResult.requestMessages.some((m) => m.content === 'first dup'),
+    ).toBe(true)
+    expect(
+      duplicateResult.requestMessages.some((m) => m.content === 'turn 0'),
+    ).toBe(false)
+  })
+
+  it('skips client-side trimming and builds once for provider-compacted histories', async () => {
+    const generator = createGenerator()
+    const buildRequestSpy = jest.spyOn(
+      generator as unknown as { buildRequest: (...args: unknown[]) => unknown },
+      'buildRequest',
+    )
+
+    const messages: ChatMessage[] = [
+      userMsg('u-0', 'old question ' + 'a'.repeat(500)),
+      {
+        role: 'assistant',
+        id: 'a-0',
+        content: 'compacted summary reply',
+        providerMetadata: {
+          anthropic: {
+            compaction: {
+              type: 'compaction',
+              content: 'compacted summary payload',
+            },
+          },
+        },
+        requestChars: 500,
+        metadata: {
+          usage: {
+            prompt_tokens: 500_000,
+            completion_tokens: 50,
+            total_tokens: 500_050,
+          },
+        },
+      },
+      userMsg('u-1', 'follow-up after compaction'),
+    ]
+
+    const result = await generator.generateRequestMessages({
+      messages,
+      model: { providerType: 'anthropic', model: 'claude-opus-4-6' },
+      contextWindow: 100,
+    })
+
+    expect(result.requestStartId).toBeUndefined()
+    expect(buildRequestSpy).toHaveBeenCalledTimes(1)
+    expect(
+      result.requestMessages.some(
+        (m) => m.content === 'follow-up after compaction',
+      ),
+    ).toBe(true)
+    // requestChars counts system + compacted assistant + follow-up + compaction payload, not pre-compaction u-0
+    expect(result.requestChars).toBeGreaterThan(
+      'compacted summary payload'.length,
+    )
+    expect(result.requestChars).toBeLessThan(
+      result.requestMessages
+        .map((m) => (typeof m.content === 'string' ? m.content.length : 0))
+        .reduce((a, b) => a + b, 0),
+    )
+  })
+})
+
 describe('PromptGenerator client compaction anchoring', () => {
   const createGenerator = (systemPrompt = '') => {
     const app = {
