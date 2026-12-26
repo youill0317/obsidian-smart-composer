@@ -25,16 +25,9 @@ import {
   getToolCallExecutionId,
   getToolMessageState,
 } from '../../utils/chat/tool-calls'
-import {
-  collectKnownSecrets,
-  diagnosticsBuffer,
-} from '../../utils/diagnostics/diagnostics'
-import {
-  ClassifiedError,
-  classifyError,
-  isAuthConfigException,
-} from '../../utils/diagnostics/error-classifier'
-import { ErrorModal } from '../modals/ErrorModal'
+import { ClassifiedError } from '../../utils/diagnostics/error-classifier'
+
+import { reportChatError } from './chatErrorReporting'
 
 export type SubmitChatVariables = {
   chatMessages: ChatMessage[]
@@ -287,37 +280,22 @@ export function useChatStreamManager({
       }
     },
     onError: (error, variables) => {
-      const classified = classifyError(error)
-      diagnosticsBuffer.recordError(
-        {
-          source: 'chat',
-          category: classified.category,
-          providerType: model.providerType,
-          modelId: model.id,
-          message: error.message,
+      reportChatError({
+        app,
+        settings,
+        error,
+        source: 'chat',
+        modelId: model.id,
+        providerType: model.providerType,
+        logMessage: 'Failed to generate response',
+        onNonAuthError: (classified) => {
+          if (onStreamError) {
+            onStreamError(classified, variables)
+          } else {
+            new Notice(error.message)
+          }
         },
-        collectKnownSecrets(settings),
-      )
-      if (isAuthConfigException(error)) {
-        new ErrorModal(
-          app,
-          'Error',
-          error.message,
-          'rawError' in error && error.rawError instanceof Error
-            ? error.rawError.message
-            : undefined,
-          {
-            showSettingsButton: true,
-          },
-        ).open()
-      } else {
-        console.error('Failed to generate response', error)
-        if (onStreamError) {
-          onStreamError(classified, variables)
-        } else {
-          new Notice(error.message)
-        }
-      }
+      })
     },
   })
 
