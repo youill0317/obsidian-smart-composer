@@ -1,5 +1,12 @@
 import { SerializedEditorState } from 'lexical'
-import { Book, CircleStop, Download, History, Plus } from 'lucide-react'
+import {
+  Book,
+  CircleStop,
+  Download,
+  History,
+  Plus,
+  Sparkles,
+} from 'lucide-react'
 import { App, Notice, apiVersion } from 'obsidian'
 import {
   forwardRef,
@@ -196,6 +203,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     useVaultSearch?: boolean
   } | null>(null)
   const [inlineError, setInlineError] = useState<InlineChatError | null>(null)
+  const [isRelatedNotesOpen, setIsRelatedNotesOpen] = useState(false)
   // The state React last rendered can lag behind these refs.
   const latestChatMessagesRef = useRef(chatMessages)
   const latestInputMessageRef = useRef(inputMessage)
@@ -1158,6 +1166,18 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             <History size={18} />
           </ChatListDropdown>
           <button
+            type="button"
+            onClick={() => setIsRelatedNotesOpen((prev) => !prev)}
+            className={
+              isRelatedNotesOpen ? 'clickable-icon is-active' : 'clickable-icon'
+            }
+            aria-label="Related Notes"
+            aria-pressed={isRelatedNotesOpen}
+            title="Related Notes"
+          >
+            <Sparkles size={18} />
+          </button>
+          <button
             onClick={() => {
               new TemplateSectionModal(app).open()
             }}
@@ -1168,7 +1188,12 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           </button>
         </div>
       </div>
-      <RelatedNotesPanel onAddResultToChat={handleAddSearchResultToChat} />
+      {isRelatedNotesOpen && (
+        <RelatedNotesPanel
+          onAddResultToChat={handleAddSearchResultToChat}
+          onClose={() => setIsRelatedNotesOpen(false)}
+        />
+      )}
       <div className="smtcmp-chat-messages-container">
         <div className="smtcmp-chat-messages" ref={chatMessagesRef}>
           {(() => {

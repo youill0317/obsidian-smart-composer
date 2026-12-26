@@ -185,56 +185,6 @@ export class VectorManager {
     }
   }
 
-  async getIndexStatus(
-    embeddingModel: { id: string; dimension: number },
-    options: {
-      excludePatterns: string[]
-      includePatterns: string[]
-      scope?: { files: string[]; folders: string[] }
-    },
-  ): Promise<{
-    indexedFileCount: number
-    indexedChunkCount: number
-    staleCount: number
-    unindexedCount: number
-  }> {
-    const index = await this.store.getIndex(embeddingModel)
-    const indexedFileCount = index.fileCount
-    const indexedChunkCount = index.chunkCount
-    const matchesScope = createScopeMatcher(options.scope)
-    const compiledPatterns: CompiledIndexPatterns = {
-      excludeMatchers: compileGlobPatterns(options.excludePatterns),
-      includeMatchers: compileGlobPatterns(options.includePatterns),
-    }
-    const candidateFiles = this.app.vault
-      .getMarkdownFiles()
-      .filter(
-        (file) =>
-          matchesScope(file.path) &&
-          matchesIndexPatterns(file.path, compiledPatterns),
-      )
-
-    let staleCount = 0
-    let unindexedCount = 0
-    for (const file of candidateFiles) {
-      const indexedMtime = index.getMtime(file.path)
-      if (indexedMtime === undefined) {
-        if (file.stat.size > 0) {
-          unindexedCount += 1
-        }
-      } else if (file.stat.mtime > indexedMtime) {
-        staleCount += 1
-      }
-    }
-
-    return {
-      indexedFileCount,
-      indexedChunkCount,
-      staleCount,
-      unindexedCount,
-    }
-  }
-
   async updateVaultIndex(
     embeddingModel: EmbeddingModelClient,
     options: {

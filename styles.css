@@ -2898,7 +2898,7 @@ button.clickable-icon.smtcmp-live-panel__btn--end {
   color: var(--text-muted);
 }
 
-/* Collapsible Related Notes & Semantic Search discovery panel in ChatView */
+/* On-demand Related Notes panel in ChatView */
 .smtcmp-discovery-panel {
   border: var(--border-width) solid var(--background-modifier-border);
   border-radius: var(--radius-s);
@@ -2917,29 +2917,14 @@ button.clickable-icon.smtcmp-live-panel__btn--end {
   min-height: 30px;
 }
 
-button.smtcmp-disclosure-trigger.smtcmp-discovery-toggle {
+.smtcmp-discovery-title {
   display: inline-flex;
   align-items: center;
   gap: var(--size-2-2);
-  flex: 1;
   min-width: 0;
   font-size: var(--font-ui-smaller);
   font-weight: var(--font-medium);
   color: var(--text-normal);
-  padding: 2px 0;
-}
-
-.smtcmp-discovery-toggle-label {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.smtcmp-discovery-toggle-hint {
-  margin-left: auto;
-  font-size: var(--font-ui-smallest);
-  font-weight: var(--font-normal);
-  color: var(--text-faint);
 }
 
 .smtcmp-discovery-bar-actions {
@@ -2947,41 +2932,6 @@ button.smtcmp-disclosure-trigger.smtcmp-discovery-toggle {
   align-items: center;
   gap: var(--size-2-1);
   flex-shrink: 0;
-}
-
-.smtcmp-discovery-mode-tabs {
-  display: inline-flex;
-  align-items: center;
-  background-color: var(--background-primary);
-  border: var(--border-width) solid var(--background-modifier-border);
-  border-radius: var(--radius-s);
-  padding: 1px;
-  gap: 1px;
-}
-
-button.smtcmp-discovery-mode-tab {
-  appearance: none;
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  border-radius: calc(var(--radius-s) - 1px);
-  padding: 2px 6px;
-  height: auto;
-  font-size: var(--font-ui-smallest);
-  line-height: 1.3;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-button.smtcmp-discovery-mode-tab:hover {
-  color: var(--text-normal);
-  background-color: var(--background-modifier-hover);
-  box-shadow: none;
-}
-
-button.smtcmp-discovery-mode-tab.is-active {
-  background-color: var(--interactive-accent);
-  color: var(--text-on-accent);
 }
 
 button.clickable-icon.smtcmp-discovery-icon-btn {
@@ -3002,56 +2952,6 @@ button.clickable-icon.smtcmp-discovery-icon-btn.is-active {
   gap: var(--size-2-2);
   padding: var(--size-2-2) var(--size-4-2) var(--size-4-2);
   border-top: var(--border-width) solid var(--background-modifier-border);
-}
-
-.smtcmp-discovery-search-form {
-  display: flex;
-  align-items: center;
-  gap: var(--size-2-1);
-}
-
-.smtcmp-discovery-search-input-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  flex: 1;
-  min-width: 0;
-}
-
-.smtcmp-discovery-search-icon {
-  position: absolute;
-  left: 7px;
-  color: var(--text-faint);
-  pointer-events: none;
-}
-
-.smtcmp-discovery-search-input {
-  width: 100%;
-  font-size: var(--font-ui-smaller);
-  padding: 4px 24px 4px 24px;
-  height: 28px;
-  border-radius: var(--radius-s);
-  border: var(--border-width) solid var(--background-modifier-border);
-  background-color: var(--background-primary);
-  color: var(--text-normal);
-}
-
-button.clickable-icon.smtcmp-discovery-clear-btn {
-  position: absolute;
-  right: 3px;
-  padding: 2px;
-  height: 18px;
-  width: 18px;
-  color: var(--text-muted);
-}
-
-button.smtcmp-discovery-search-submit {
-  flex-shrink: 0;
-  height: 28px;
-  padding: 0 var(--size-4-2);
-  font-size: var(--font-ui-smaller);
-  border-radius: var(--radius-s);
-  cursor: pointer;
 }
 
 .smtcmp-discovery-context-row {

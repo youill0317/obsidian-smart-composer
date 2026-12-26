@@ -13,14 +13,11 @@ import SmartComposerPlugin from '../../main'
 import { smartComposerSettingsSchema } from '../../settings/schema/setting.types'
 
 import {
-  DISCOVERY_PANEL_STORAGE_KEY,
   buildSearchScope,
   buildWikiLink,
   formatSimilarityPercent,
   getNoteTitle,
   getRelativeFolder,
-  loadDiscoveryPanelState,
-  saveDiscoveryPanelState,
   truncateSnippet,
 } from './discoveryPanelUtils'
 import { DiscoveryResultItem, RelatedNotesPanel } from './RelatedNotesPanel'
@@ -56,10 +53,7 @@ const sampleResult: EmbeddingSearchResult = {
   similarity: 0.846,
 }
 
-function renderPanel(initialState: {
-  isExpanded: boolean
-  mode: 'related' | 'lookup'
-}) {
+function renderPanel() {
   const workspaceOn = jest.fn()
   const mockApp = {
     workspace: {
@@ -92,38 +86,13 @@ function renderPanel(initialState: {
   ;(useRAG as jest.Mock).mockReturnValue({ getRAGEngine })
 
   const html = renderToStaticMarkup(
-    <RelatedNotesPanel
-      onAddResultToChat={jest.fn()}
-      initialState={initialState}
-    />,
+    <RelatedNotesPanel onAddResultToChat={jest.fn()} onClose={jest.fn()} />,
   )
 
   return { html, workspaceOn, getRAGEngine }
 }
 
 describe('discoveryPanelUtils', () => {
-  it('persists and restores panel expanded state and mode', () => {
-    const backing = new Map<string, string>()
-    const storage = {
-      getItem: (key: string) => backing.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        backing.set(key, value)
-      },
-    }
-
-    expect(loadDiscoveryPanelState(storage)).toEqual({
-      isExpanded: false,
-      mode: 'related',
-    })
-
-    saveDiscoveryPanelState({ isExpanded: true, mode: 'lookup' }, storage)
-    expect(backing.get(DISCOVERY_PANEL_STORAGE_KEY)).toBeDefined()
-    expect(loadDiscoveryPanelState(storage)).toEqual({
-      isExpanded: true,
-      mode: 'lookup',
-    })
-  })
-
   it('formats similarity percentages, wikilinks, titles, folders, snippets, and scopes', () => {
     expect(formatSimilarityPercent(0.846)).toBe('85%')
     expect(formatSimilarityPercent(1.2)).toBe('100%')
@@ -159,28 +128,15 @@ describe('RelatedNotesPanel and DiscoveryResultItem', () => {
     jest.clearAllMocks()
   })
 
-  it('renders a compact collapsed bar without mounting expanded search UI', () => {
-    const { html, workspaceOn } = renderPanel({
-      isExpanded: false,
-      mode: 'related',
-    })
+  it('renders on-demand related notes panel with refresh, filters, and close controls without lookup tabs', () => {
+    const { html } = renderPanel()
 
-    expect(html).toContain('aria-expanded="false"')
     expect(html).toContain('Related Notes')
-    expect(html).not.toContain('smtcmp-discovery-body')
-    expect(workspaceOn).not.toHaveBeenCalled()
-  })
-
-  it('renders mode switcher and Lookup search form when expanded in lookup mode', () => {
-    const { html } = renderPanel({
-      isExpanded: true,
-      mode: 'lookup',
-    })
-
-    expect(html).toContain('aria-expanded="true"')
-    expect(html).toContain('role="tablist"')
-    expect(html).toContain('aria-label="Semantic search query"')
-    expect(html).toContain('aria-label="Search filters"')
+    expect(html).toContain('aria-label="Refresh related notes"')
+    expect(html).toContain('aria-label="Related notes filters"')
+    expect(html).toContain('aria-label="Close related notes"')
+    expect(html).not.toContain('role="tablist"')
+    expect(html).not.toContain('Semantic Lookup')
   })
 
   it('renders compact draggable result card with similarity score, line range, snippet, and Add to Chat button', () => {
