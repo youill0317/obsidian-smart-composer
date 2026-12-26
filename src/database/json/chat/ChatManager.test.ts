@@ -117,10 +117,63 @@ it('preserves v1 filenames for legacy chats and round-trips pinned/archived flag
 
   await manager.updateChat(legacyId, { archived: true })
   const archivedList = await manager.listChats()
-  expect(archivedList[0]).toMatchObject({
+  expect(archivedList.map((c) => c.id)).toEqual([newer.id, legacyId])
+  expect(archivedList[1]).toMatchObject({
     id: legacyId,
     pinned: true,
     archived: true,
   })
   expect((await manager.findById(legacyId))?.archived).toBe(true)
+})
+
+it('sorts active chats ahead of archived chats while preserving pinned and updatedAt order within each group', async () => {
+  const { app, files } = createMemoryApp()
+  const seedChat = (
+    id: string,
+    title: string,
+    updatedAt: number,
+    flags: '' | 'p' | 'a' | 'pa' = '',
+  ) => {
+    const flagSegment = flags ? `_${flags}` : ''
+    const filePath = `.smtcmp_json_db/chats/v1_${encodeURIComponent(title)}_${updatedAt}${flagSegment}_${id}.json`
+    files.set(
+      filePath,
+      JSON.stringify({
+        id,
+        title,
+        messages: [],
+        createdAt: updatedAt,
+        updatedAt,
+        schemaVersion: 1,
+        ...(flags.includes('p') ? { pinned: true } : {}),
+        ...(flags.includes('a') ? { archived: true } : {}),
+      }),
+    )
+  }
+
+  seedChat('00000000-0000-0000-0000-000000000001', 'Active old', 100)
+  seedChat('00000000-0000-0000-0000-000000000002', 'Active new', 200)
+  seedChat('00000000-0000-0000-0000-000000000003', 'Active pinned old', 50, 'p')
+  seedChat(
+    '00000000-0000-0000-0000-000000000004',
+    'Active pinned new',
+    150,
+    'p',
+  )
+  seedChat('00000000-0000-0000-0000-000000000005', 'Archived new', 500, 'a')
+  seedChat('00000000-0000-0000-0000-000000000006', 'Archived old', 300, 'a')
+  seedChat('00000000-0000-0000-0000-000000000007', 'Archived pinned', 400, 'pa')
+
+  const manager = new ChatManager(app)
+  const list = await manager.listChats()
+
+  expect(list.map((chat) => chat.title)).toEqual([
+    'Active pinned new',
+    'Active pinned old',
+    'Active new',
+    'Active old',
+    'Archived pinned',
+    'Archived new',
+    'Archived old',
+  ])
 })

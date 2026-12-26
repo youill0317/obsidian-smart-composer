@@ -5,7 +5,10 @@ import { InvalidToolNameException } from '../../core/mcp/exception'
 import { parseToolName } from '../../core/mcp/tool-name-utils'
 import { ChatConversation } from '../../database/json/chat/types'
 import { SerializedChatToolMessage } from '../../types/chat'
+import { Annotation } from '../../types/llm/response'
+import { SerializedMentionable } from '../../types/mentionable'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
+import { toSafeHttpUrl } from '../fetch-utils'
 import {
   neutralizeExecutableCodeBlocks,
   sanitizeExecutableFenceLanguage,
@@ -164,12 +167,103 @@ async function resolveReferenceBlock(
   return `[[${block.filename}]] (lines ${block.startLine}-${block.endLine})`
 }
 
+function formatMarkdownLink(label: string, url: string): string {
+  const normalizedLabel = label.replace(/\r?\n/g, ' ').trim() || url
+  const safeUrl = toSafeHttpUrl(url)
+  if (!safeUrl) {
+    return normalizedLabel
+  }
+  const escapedLabel = normalizedLabel.replace(/[[\]]/g, '\\$&')
+  const escapedUrl = safeUrl.replace(/\)/g, '%29')
+  return `[${escapedLabel}](${escapedUrl})`
+}
+
+function formatAnnotationsForExport(annotations?: Annotation[]): string {
+  if (!annotations || annotations.length === 0) return ''
+
+  const urlCitations = annotations.filter(
+    (annotation) =>
+      annotation.type === 'url_citation' &&
+      Boolean(annotation.url_citation?.url),
+  )
+  if (urlCitations.length === 0) return ''
+
+  const lines = urlCitations.map((annotation, index) => {
+    const { url, title } = annotation.url_citation
+    const trimmedTitle = title?.trim()
+    const label = trimmedTitle ? trimmedTitle : url
+    return `${index + 1}. ${formatMarkdownLink(label, url)}`
+  })
+
+  return `### Sources\n\n${lines.join('\n')}`
+}
+
+function formatMentionableSummaryLine(
+  mentionable: SerializedMentionable,
+): string {
+  switch (mentionable.type) {
+    case 'file':
+      return `- File: [[${mentionable.file}]]`
+    case 'folder':
+      return `- Folder: ${mentionable.folder}`
+    case 'vault':
+      return '- Vault'
+    case 'current-file':
+      return mentionable.file
+        ? `- Current file: [[${mentionable.file}]]`
+        : '- Current file'
+    case 'block':
+      return `- Block: [[${mentionable.file}]] (lines ${mentionable.startLine}-${mentionable.endLine})`
+    case 'url':
+      return `- URL: ${formatMarkdownLink(mentionable.url, mentionable.url)}`
+    case 'image': {
+      const name = mentionable.name.trim() || 'Untitled image'
+      const mimeType = mentionable.mimeType.trim()
+      return mimeType ? `- Image: ${name} (${mimeType})` : `- Image: ${name}`
+    }
+  }
+}
+
+function formatUserMentionablesForExport(
+  mentionables?: SerializedMentionable[],
+): string {
+  if (!mentionables || mentionables.length === 0) return ''
+
+  const summaryLines = mentionables.map(formatMentionableSummaryLine)
+  const sections: string[] = []
+
+  const attachmentsCallout = formatCallout(
+    'info',
+    'Attachments',
+    summaryLines.join('\n'),
+  )
+  if (attachmentsCallout) {
+    sections.push(attachmentsCallout)
+  }
+
+  for (const mentionable of mentionables) {
+    if (mentionable.type === 'block' && mentionable.content.trim()) {
+      const quoteCallout = formatCallout(
+        'quote',
+        `[[${mentionable.file}]] (lines ${mentionable.startLine}-${mentionable.endLine})`,
+        mentionable.content,
+      )
+      if (quoteCallout) {
+        sections.push(quoteCallout)
+      }
+    }
+  }
+
+  return sections.join('\n\n')
+}
+
 export async function formatAssistantContentToMarkdown(
   content: string,
   options: {
     app: App
     includeThinking?: boolean
     reasoning?: string
+    annotations?: Annotation[]
   },
 ): Promise<string> {
   const parts: string[] = []
@@ -209,6 +303,11 @@ export async function formatAssistantContentToMarkdown(
     } else {
       parts.push(buildFencedCodeBlock(block.content, block.language))
     }
+  }
+
+  const formattedAnnotations = formatAnnotationsForExport(options.annotations)
+  if (formattedAnnotations) {
+    parts.push(formattedAnnotations)
   }
 
   return neutralizeExecutableCodeBlocks(parts.join('\n\n'))
@@ -260,11 +359,21 @@ export async function formatConversationToMarkdown(
 
   for (const message of conversation.messages) {
     if (message.role === 'user') {
+      const userParts: string[] = []
       const plainText = message.content
         ? editorStateToPlainText(message.content).trim()
         : ''
       if (plainText) {
-        bodySections.push(`## User\n\n${plainText}`)
+        userParts.push(plainText)
+      }
+      const formattedMentionables = formatUserMentionablesForExport(
+        message.mentionables,
+      )
+      if (formattedMentionables) {
+        userParts.push(formattedMentionables)
+      }
+      if (userParts.length > 0) {
+        bodySections.push(`## User\n\n${userParts.join('\n\n')}`)
       }
     } else if (message.role === 'assistant') {
       const formatted = await formatAssistantContentToMarkdown(
@@ -273,6 +382,7 @@ export async function formatConversationToMarkdown(
           app: options.app,
           includeThinking: options.includeThinking,
           reasoning: message.reasoning,
+          annotations: message.annotations,
         },
       )
       if (formatted) {

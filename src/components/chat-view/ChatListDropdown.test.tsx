@@ -1,5 +1,6 @@
 import { Notice } from 'obsidian'
-import React from 'react'
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { ChatConversationMetadata } from '../../database/json/chat/types'
@@ -12,6 +13,7 @@ import {
   finishConversationRename,
   formatChatTimestamp,
   getClampedIndexAfterDelete,
+  getEmptyChatListMessage,
   getNextFocusedIndexAfterKey,
   handleTitleInputKeyDown,
 } from './ChatListDropdown'
@@ -451,6 +453,262 @@ describe('ChatListDropdown accessibility', () => {
       expect(onCloseEdit).toHaveBeenCalledTimes(1)
       expect(noticeMock).toHaveBeenCalledWith('Failed to rename conversation')
     } finally {
+      consoleErrorSpy.mockRestore()
+    }
+  })
+
+  it('returns contextual empty-state text across all, pinned, archived, and search-filtered states', () => {
+    expect(getEmptyChatListMessage('all', '')).toBe('No conversations')
+    expect(getEmptyChatListMessage('all', '   ')).toBe('No conversations')
+    expect(getEmptyChatListMessage('pinned', '')).toBe(
+      'No pinned conversations',
+    )
+    expect(getEmptyChatListMessage('archived', '')).toBe(
+      'No archived conversations',
+    )
+    expect(getEmptyChatListMessage('all', 'roadmap')).toBe(
+      'No matching conversations',
+    )
+    expect(getEmptyChatListMessage('pinned', 'roadmap')).toBe(
+      'No matching conversations',
+    )
+    expect(getEmptyChatListMessage('archived', 'roadmap')).toBe(
+      'No matching conversations',
+    )
+
+    // When only archived chats exist, the default All tab with no search query shows "No conversations"
+    const archivedOnlyHtml = renderToStaticMarkup(
+      <ChatListDropdown
+        chatList={[
+          {
+            id: 'archived-1',
+            title: 'Archived chat',
+            updatedAt: 10,
+            schemaVersion: 1,
+            archived: true,
+          },
+        ]}
+        currentConversationId=""
+        onSelect={jest.fn()}
+        onDelete={jest.fn()}
+        onUpdateTitle={jest.fn()}
+      >
+        <span>History</span>
+      </ChatListDropdown>,
+    )
+    expect(archivedOnlyHtml).toContain(
+      '<li tabindex="-1" class="smtcmp-chat-list-dropdown-empty">No conversations</li>',
+    )
+  })
+
+  it('shows error notices with failure reasons when pin, archive, or delete actions reject', async () => {
+    const noticeMock = Notice as unknown as jest.Mock
+    noticeMock.mockClear()
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+
+    // Minimal DOM shim for React 18 createRoot in Jest's node environment
+    class MiniNode {
+      nodeType: number
+      nodeName: string
+      tagName?: string
+      nodeValue: string | null = null
+      childNodes: MiniNode[] = []
+      parentNode: MiniNode | null = null
+      ownerDocument: MiniDoc | null = null
+      style: Record<string, string> = {}
+      attributes = new Map<string, string>()
+      className = ''
+      constructor(nodeType: number, nodeName: string) {
+        this.nodeType = nodeType
+        this.nodeName = nodeName
+      }
+      get firstChild() {
+        return this.childNodes[0] ?? null
+      }
+      get nextSibling(): MiniNode | null {
+        if (!this.parentNode) return null
+        const i = this.parentNode.childNodes.indexOf(this)
+        return this.parentNode.childNodes[i + 1] ?? null
+      }
+      appendChild(child: MiniNode) {
+        if (child.parentNode) child.parentNode.removeChild(child)
+        child.parentNode = this
+        this.childNodes.push(child)
+        return child
+      }
+      insertBefore(child: MiniNode, before: MiniNode | null) {
+        if (child.parentNode) child.parentNode.removeChild(child)
+        child.parentNode = this
+        const idx = before ? this.childNodes.indexOf(before) : -1
+        if (idx === -1) this.childNodes.push(child)
+        else this.childNodes.splice(idx, 0, child)
+        return child
+      }
+      removeChild(child: MiniNode) {
+        const idx = this.childNodes.indexOf(child)
+        if (idx !== -1) this.childNodes.splice(idx, 1)
+        child.parentNode = null
+        return child
+      }
+      setAttribute(k: string, v: string) {
+        this.attributes.set(k, String(v))
+      }
+      setAttributeNS(_ns: string | null, k: string, v: string) {
+        this.attributes.set(k, String(v))
+      }
+      removeAttribute(k: string) {
+        this.attributes.delete(k)
+      }
+      addEventListener() {}
+      removeEventListener() {}
+    }
+
+    class MiniDoc extends MiniNode {
+      documentElement = new MiniNode(1, 'HTML')
+      body = new MiniNode(1, 'BODY')
+      activeElement = this.body
+      defaultView = globalThis
+      constructor() {
+        super(9, '#document')
+        this.documentElement.ownerDocument = this
+        this.body.ownerDocument = this
+      }
+      createElement(tag: string) {
+        const el = new MiniNode(1, tag.toUpperCase())
+        el.ownerDocument = this
+        el.tagName = tag.toUpperCase()
+        return el
+      }
+      createElementNS(_ns: string, tag: string) {
+        return this.createElement(tag)
+      }
+      createTextNode(text: string) {
+        const t = new MiniNode(3, '#text')
+        t.nodeValue = String(text)
+        t.ownerDocument = this
+        return t
+      }
+      createComment(text: string) {
+        const c = new MiniNode(8, '#comment')
+        c.nodeValue = String(text)
+        c.ownerDocument = this
+        return c
+      }
+    }
+
+    const doc = new MiniDoc()
+    const g = globalThis as Record<string, unknown>
+    const prevGlobals = {
+      window: g.window,
+      document: g.document,
+      HTMLElement: g.HTMLElement,
+      Element: g.Element,
+      Node: g.Node,
+      HTMLIFrameElement: g.HTMLIFrameElement,
+      IS_REACT_ACT_ENVIRONMENT: g.IS_REACT_ACT_ENVIRONMENT,
+    }
+    g.window = globalThis
+    g.document = doc
+    g.HTMLElement = MiniNode
+    g.Element = MiniNode
+    g.Node = MiniNode
+    g.HTMLIFrameElement = class HTMLIFrameElement extends MiniNode {}
+    g.IS_REACT_ACT_ENVIRONMENT = true
+
+    const findByAriaLabel = (
+      node: MiniNode,
+      label: string,
+    ): MiniNode | null => {
+      if (node.attributes.get('aria-label') === label) return node
+      for (const child of node.childNodes) {
+        const found = findByAriaLabel(child, label)
+        if (found) return found
+      }
+      return null
+    }
+
+    const getOnClick = (node: MiniNode) => {
+      const entry = Object.entries(node).find(([k]) =>
+        k.startsWith('__reactProps$'),
+      )
+      return (
+        entry?.[1] as
+          | { onClick?: (e: { stopPropagation: () => void }) => Promise<void> }
+          | undefined
+      )?.onClick
+    }
+
+    const container = doc.createElement('ul')
+    const root = createRoot(container as unknown as Element)
+
+    try {
+      act(() => {
+        root.render(
+          <ChatListItem
+            title="Project chat"
+            pinned={false}
+            archived={false}
+            isCurrent={false}
+            isFocused={false}
+            isEditing={false}
+            onMouseEnter={jest.fn()}
+            onFocus={jest.fn()}
+            onSelect={jest.fn()}
+            onDelete={jest
+              .fn()
+              .mockRejectedValue(new Error('Permission denied'))}
+            onStartEdit={jest.fn()}
+            onFinishEdit={jest.fn()}
+            onCancelEdit={jest.fn()}
+            onTogglePin={jest
+              .fn()
+              .mockRejectedValue(new Error('Pin write failed'))}
+            onToggleArchive={jest
+              .fn()
+              .mockRejectedValue(new Error('Archive write failed'))}
+          />,
+        )
+      })
+
+      const pinButton = findByAriaLabel(container, 'Pin Project chat')
+      const archiveButton = findByAriaLabel(container, 'Archive Project chat')
+      const deleteButton = findByAriaLabel(container, 'Delete Project chat')
+
+      expect(pinButton).not.toBeNull()
+      expect(archiveButton).not.toBeNull()
+      expect(deleteButton).not.toBeNull()
+      if (!pinButton || !archiveButton || !deleteButton) {
+        throw new Error('Expected pin, archive, and delete buttons')
+      }
+
+      const stopPropagation = jest.fn()
+      await act(async () => {
+        await getOnClick(pinButton)?.({ stopPropagation })
+      })
+      expect(noticeMock).toHaveBeenLastCalledWith(
+        'Failed to pin conversation: Pin write failed',
+      )
+
+      await act(async () => {
+        await getOnClick(archiveButton)?.({ stopPropagation })
+      })
+      expect(noticeMock).toHaveBeenLastCalledWith(
+        'Failed to archive conversation: Archive write failed',
+      )
+
+      await act(async () => {
+        await getOnClick(deleteButton)?.({ stopPropagation })
+      })
+      expect(noticeMock).toHaveBeenLastCalledWith(
+        'Failed to delete conversation: Permission denied',
+      )
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+      Object.assign(g, prevGlobals)
       consoleErrorSpy.mockRestore()
     }
   })

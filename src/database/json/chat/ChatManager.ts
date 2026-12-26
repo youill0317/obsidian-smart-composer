@@ -154,6 +154,7 @@ export class ChatManager extends AbstractJsonRepository<
       const metadata = await this.listMetadata()
       return metadata.sort(
         (a, b) =>
+          Number(Boolean(a.archived)) - Number(Boolean(b.archived)) ||
           Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
           b.updatedAt - a.updatedAt,
       )

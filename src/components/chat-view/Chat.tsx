@@ -343,11 +343,17 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     }
   }, [saveConversation])
 
+  const [isExporting, setIsExporting] = useState(false)
+  const isExportingRef = useRef(false)
+
   const handleExportConversation = useCallback(async () => {
+    if (isExportingRef.current) return
     if (latestChatMessagesRef.current.length === 0) {
       new Notice('No messages to export')
       return
     }
+    isExportingRef.current = true
+    setIsExporting(true)
     try {
       await saveCurrentConversation()
       const exportedFile = await exportConversationToMarkdown(
@@ -358,7 +364,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         },
       )
       if (!exportedFile) {
-        new Notice('Failed to export conversation')
+        new Notice('Failed to export conversation: Conversation not found')
         return
       }
 
@@ -374,8 +380,21 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       })
       new Notice(fragment, 6000)
     } catch (error) {
-      new Notice('Failed to export conversation')
+      const reason =
+        error instanceof Error
+          ? error.message.trim()
+          : typeof error === 'string'
+            ? error.trim()
+            : ''
+      new Notice(
+        reason
+          ? `Failed to export conversation: ${reason}`
+          : 'Failed to export conversation',
+      )
       console.error('Failed to export conversation', error)
+    } finally {
+      isExportingRef.current = false
+      setIsExporting(false)
     }
   }, [
     app,
@@ -1022,7 +1041,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             onClick={() => {
               void handleExportConversation()
             }}
-            disabled={chatMessages.length === 0}
+            disabled={chatMessages.length === 0 || isExporting}
             className="clickable-icon"
             aria-label="Export to Markdown"
           >
@@ -1053,7 +1072,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
               )
               if (conversationId === currentConversationIdRef.current) {
                 const nextConversation = chatList.find(
-                  (chat) => chat.id !== conversationId,
+                  (chat) => chat.id !== conversationId && !chat.archived,
                 )
                 if (nextConversation) {
                   void handleLoadConversation(nextConversation.id, {

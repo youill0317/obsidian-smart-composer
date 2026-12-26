@@ -80,6 +80,33 @@ export function filterChatList(
   })
 }
 
+export function getEmptyChatListMessage(
+  activeTab: ChatListFilterTab,
+  searchQuery: string,
+): string {
+  if (searchQuery.trim() !== '') {
+    return 'No matching conversations'
+  }
+  switch (activeTab) {
+    case 'pinned':
+      return 'No pinned conversations'
+    case 'archived':
+      return 'No archived conversations'
+    case 'all':
+      return 'No conversations'
+  }
+}
+
+function formatActionErrorNotice(baseMessage: string, error: unknown): string {
+  const reason =
+    error instanceof Error
+      ? error.message.trim()
+      : typeof error === 'string'
+        ? error.trim()
+        : ''
+  return reason ? `${baseMessage}: ${reason}` : baseMessage
+}
+
 export async function finishConversationRename({
   title,
   onUpdateTitle,
@@ -312,7 +339,19 @@ export function ChatListItem({
             aria-label={pinned ? `Unpin ${title}` : `Pin ${title}`}
             onClick={async (e) => {
               e.stopPropagation()
-              await onTogglePin()
+              try {
+                await onTogglePin()
+              } catch (error) {
+                console.error('Failed to update pin status', error)
+                new Notice(
+                  formatActionErrorNotice(
+                    pinned
+                      ? 'Failed to unpin conversation'
+                      : 'Failed to pin conversation',
+                    error,
+                  ),
+                )
+              }
             }}
             className={clsx(
               'clickable-icon smtcmp-chat-list-dropdown-item-icon',
@@ -332,7 +371,19 @@ export function ChatListItem({
             aria-label={archived ? `Unarchive ${title}` : `Archive ${title}`}
             onClick={async (e) => {
               e.stopPropagation()
-              await onToggleArchive()
+              try {
+                await onToggleArchive()
+              } catch (error) {
+                console.error('Failed to update archive status', error)
+                new Notice(
+                  formatActionErrorNotice(
+                    archived
+                      ? 'Failed to unarchive conversation'
+                      : 'Failed to archive conversation',
+                    error,
+                  ),
+                )
+              }
             }}
             className="clickable-icon smtcmp-chat-list-dropdown-item-icon"
           >
@@ -360,7 +411,14 @@ export function ChatListItem({
           aria-label={`Delete ${title}`}
           onClick={async (e) => {
             e.stopPropagation()
-            await onDelete()
+            try {
+              await onDelete()
+            } catch (error) {
+              console.error('Failed to delete conversation', error)
+              new Notice(
+                formatActionErrorNotice('Failed to delete conversation', error),
+              )
+            }
           }}
           className="clickable-icon smtcmp-chat-list-dropdown-item-icon"
         >
@@ -517,10 +575,7 @@ export function ChatListDropdown({
     [filteredChatList, editingId, focusedIndex, onSelect],
   )
 
-  const emptyMessage =
-    chatList.length === 0 && activeTab === 'all' && searchQuery.trim() === ''
-      ? 'No conversations'
-      : 'No matching conversations'
+  const emptyMessage = getEmptyChatListMessage(activeTab, searchQuery)
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>

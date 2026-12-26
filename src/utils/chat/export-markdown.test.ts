@@ -356,5 +356,125 @@ describe('export-markdown', () => {
       expect(markdown).toContain('> ```js\n> dv.paragraph("tool")\n> ```')
       expect(markdown).toContain('```js\nreturn "block"\n```')
     })
+
+    it('exports all seven SerializedMentionable types without base64 image payloads, keeps attachment-only turns, and exports sanitized assistant url_citation sources', async () => {
+      const app = createMockApp()
+      const rawBase64 = 'BASE64_IMAGE_PAYLOAD_SHOULD_NOT_APPEAR_IN_EXPORT'
+      const conversation: ChatConversation = {
+        id: 'conv-rich',
+        title: 'Research with attachments',
+        createdAt: Date.UTC(2026, 2, 1, 10, 0, 0),
+        updatedAt: Date.UTC(2026, 2, 1, 10, 15, 0),
+        schemaVersion: 1,
+        messages: [
+          {
+            role: 'user',
+            id: 'u-all-mentionables',
+            content: createLexicalState('Review these references'),
+            promptContent: null,
+            mentionables: [
+              { type: 'file', file: 'Notes/Spec.md' },
+              { type: 'folder', folder: 'Projects/Alpha' },
+              { type: 'vault' },
+              { type: 'current-file', file: 'Daily/2026-03-01.md' },
+              {
+                type: 'block',
+                file: 'Notes/Spec.md',
+                startLine: 10,
+                endLine: 12,
+                content: 'Block excerpt\n```dataviewjs\ndv.paragraph("x")\n```',
+              },
+              { type: 'url', url: 'https://example.com/docs(v1)' },
+              {
+                type: 'image',
+                name: 'diagram.png',
+                mimeType: 'image/png',
+                data: rawBase64,
+              },
+            ],
+          },
+          {
+            role: 'user',
+            id: 'u-attachment-only',
+            content: createLexicalState('   '),
+            promptContent: null,
+            mentionables: [
+              { type: 'current-file', file: null },
+              { type: 'url', url: 'javascript:alert(1)' },
+            ],
+          },
+          {
+            role: 'assistant',
+            id: 'a-cited',
+            content: 'Here are the findings.',
+            annotations: [
+              {
+                type: 'url_citation',
+                url_citation: {
+                  title: 'Obsidian [Docs] `$= dv.current()`',
+                  url: 'https://help.obsidian.md/home',
+                },
+              },
+              {
+                type: 'url_citation',
+                url_citation: {
+                  url: 'https://example.org/plain',
+                },
+              },
+              {
+                type: 'url_citation',
+                url_citation: {
+                  title: 'Unsafe Link',
+                  url: 'javascript:alert(1)',
+                },
+              },
+            ],
+          },
+        ],
+      }
+
+      const markdown = await formatConversationToMarkdown(conversation, { app })
+
+      expect(markdown).toContain('Review these references')
+      expect(markdown).toContain('> [!info] Attachments')
+      expect(markdown).toContain('> - File: [[Notes/Spec.md]]')
+      expect(markdown).toContain('> - Folder: Projects/Alpha')
+      expect(markdown).toContain('> - Vault')
+      expect(markdown).toContain('> - Current file: [[Daily/2026-03-01.md]]')
+      expect(markdown).toContain('> - Block: [[Notes/Spec.md]] (lines 10-12)')
+      expect(markdown).toContain(
+        '> - URL: [https://example.com/docs(v1)](https://example.com/docs(v1%29)',
+      )
+      expect(markdown).toContain('> - Image: diagram.png (image/png)')
+      expect(markdown).not.toContain(rawBase64)
+
+      // Block quote callout content included and neutralized
+      expect(markdown).toContain('> [!quote] [[Notes/Spec.md]] (lines 10-12)')
+      expect(markdown).toContain('> Block excerpt')
+      expect(markdown).toContain('> ```js\n> dv.paragraph("x")\n> ```')
+
+      // Attachment-only user turn is preserved and unsafe URL is not linked
+      expect(markdown).toContain('> - Current file')
+      expect(markdown).toContain('> - URL: javascript:alert(1)')
+      expect(markdown).not.toContain('(javascript:alert(1))')
+      expect(markdown.match(/## User/g)).toHaveLength(2)
+
+      // Assistant Sources section with safe URLs and neutralized inline DataviewJS
+      expect(markdown).toContain('### Sources')
+      expect(markdown).toContain(
+        '1. [Obsidian \\[Docs\\] `\\$= dv.current()`](https://help.obsidian.md/home)',
+      )
+      expect(markdown).toContain(
+        '2. [https://example.org/plain](https://example.org/plain)',
+      )
+      expect(markdown).toContain('3. Unsafe Link')
+      expect(markdown).not.toContain('[Unsafe Link](javascript:')
+
+      const executableFenceRegex =
+        /^((?:[ \t]*(?:>|(?:[-*+]|\d+[.)])(?=[ \t])(?:[ \t]+\[[ xX]\](?=[ \t]))?))*[ \t]*(?:`{3,}|~{3,})[ \t]*)(dataviewjs|js-engine)(?![\w-])/gim
+      const unescapedInlineDvjsRegex = /`[ \t]*\$=/g
+      expect([...markdown.matchAll(executableFenceRegex)]).toHaveLength(0)
+      expect([...markdown.matchAll(unescapedInlineDvjsRegex)]).toHaveLength(0)
+    })
   })
 })

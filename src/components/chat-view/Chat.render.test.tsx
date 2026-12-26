@@ -1,3 +1,4 @@
+import { Notice, TFile } from 'obsidian'
 import { ReactNode, Ref, act, forwardRef } from 'react'
 import { createRoot } from 'react-dom/client'
 
@@ -5,6 +6,7 @@ import {
   DarkModeProvider,
   useDarkModeContext,
 } from '../../contexts/dark-mode-context'
+import { ChatConversationMetadata } from '../../database/json/chat/types'
 import {
   ChatAssistantMessage,
   ChatMessage,
@@ -158,6 +160,28 @@ class DocumentShim extends NodeShim {
     c.ownerDocument = this
     return c
   }
+
+  createDocumentFragment() {
+    const frag = new NodeShim(11, '#document-fragment') as NodeShim & {
+      appendText: (text: string) => void
+      createEl: (
+        tag: string,
+        opts?: { text?: string; href?: string },
+      ) => NodeShim
+    }
+    frag.ownerDocument = this
+    frag.appendText = (text: string) => {
+      frag.appendChild(this.createTextNode(text))
+    }
+    frag.createEl = (tag: string, opts?: { text?: string; href?: string }) => {
+      const el = this.createElement(tag)
+      if (opts?.text) el.textContent = opts.text
+      if (opts?.href) el.setAttribute('href', opts.href)
+      frag.appendChild(el)
+      return el
+    }
+    return frag
+  }
 }
 
 function installDomShim() {
@@ -194,6 +218,10 @@ let composerOnChange: ((content: unknown) => void) | null = null
 let isStreamPending = false
 let chatDropdownOnSelect: ((conversationId: string) => Promise<void>) | null =
   null
+let chatDropdownOnDelete:
+  | ((conversationId: string) => Promise<boolean> | Promise<void>)
+  | null = null
+let mockChatList: ChatConversationMetadata[] = []
 const applyHandlersByCode = new Map<
   string,
   (blockToApply: string, filename?: string) => void
@@ -208,6 +236,12 @@ const mockGetChatMessagesById = jest.fn<
   Promise<ChatMessage[] | null>,
   [string]
 >()
+const mockExportConversationToMarkdown = jest.fn<
+  Promise<TFile | null>,
+  [string, unknown?]
+>()
+const mockDeleteConversation = jest.fn<Promise<void>, [string]>()
+const mockSaveConversation = jest.fn<Promise<void>, [string, ChatMessage[]]>()
 const mockHandleToolMessage = jest.fn(() => false)
 const mockSetViewState = jest.fn().mockResolvedValue(undefined)
 
@@ -277,18 +311,21 @@ jest.mock('../../utils/obsidian', () => ({
 }))
 
 jest.mock('../../hooks/useChatHistory', () => {
-  const history = {
-    createOrUpdateConversation: jest.fn(),
-    saveConversation: jest.fn().mockResolvedValue(undefined),
-    deleteConversation: jest.fn().mockResolvedValue(undefined),
-    getChatMessagesById: (id: string) => mockGetChatMessagesById(id),
-    updateConversationTitle: jest.fn().mockResolvedValue(undefined),
-    togglePinConversation: jest.fn().mockResolvedValue(undefined),
-    toggleArchiveConversation: jest.fn().mockResolvedValue(undefined),
-    exportConversationToMarkdown: jest.fn().mockResolvedValue(null),
-    chatList: [],
+  return {
+    useChatHistory: () => ({
+      createOrUpdateConversation: jest.fn(),
+      saveConversation: (id: string, messages: ChatMessage[]) =>
+        mockSaveConversation(id, messages),
+      deleteConversation: (id: string) => mockDeleteConversation(id),
+      getChatMessagesById: (id: string) => mockGetChatMessagesById(id),
+      updateConversationTitle: jest.fn().mockResolvedValue(undefined),
+      togglePinConversation: jest.fn().mockResolvedValue(undefined),
+      toggleArchiveConversation: jest.fn().mockResolvedValue(undefined),
+      exportConversationToMarkdown: (id: string, options?: unknown) =>
+        mockExportConversationToMarkdown(id, options),
+      chatList: mockChatList,
+    }),
   }
-  return { useChatHistory: () => history }
 })
 
 jest.mock('./useChatStreamManager', () => {
@@ -366,11 +403,14 @@ jest.mock('./ChatListDropdown', () => ({
   ChatListDropdown: ({
     children,
     onSelect,
+    onDelete,
   }: {
     children: ReactNode
     onSelect: (conversationId: string) => Promise<void>
+    onDelete: (conversationId: string) => Promise<boolean> | Promise<void>
   }) => {
     chatDropdownOnSelect = onSelect
+    chatDropdownOnDelete = onDelete
     return <div>{children}</div>
   },
 }))
@@ -596,6 +636,10 @@ describe('Chat memoization and callback stability', () => {
     applyHandlersByCode.clear()
     toolCallUpdateHandlersByMessageId.clear()
     resetRenderCounts()
+    mockChatList = []
+    mockSaveConversation.mockResolvedValue(undefined)
+    mockDeleteConversation.mockResolvedValue(undefined)
+    mockExportConversationToMarkdown.mockResolvedValue(null)
   })
 
   it.each([20, 50])(
@@ -784,6 +828,199 @@ describe('Chat memoization and callback stability', () => {
 
     expect(seenValues.length).toBeGreaterThanOrEqual(2)
     expect(seenValues[0]).toBe(seenValues[seenValues.length - 1])
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('guards rapid Export button clicks so exportConversationToMarkdown runs once and disables while in flight', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const findElementByAriaLabel = (
+      node: NodeShim,
+      label: string,
+    ): NodeShim | null => {
+      if (node.attributes.get('aria-label') === label) return node
+      for (const child of node.childNodes) {
+        const found = findElementByAriaLabel(child, label)
+        if (found) return found
+      }
+      return null
+    }
+
+    const getReactProps = (node: NodeShim): Record<string, unknown> => {
+      const entry = Object.entries(node).find(([k]) =>
+        k.startsWith('__reactProps$'),
+      )
+      return (entry?.[1] as Record<string, unknown>) ?? {}
+    }
+
+    let resolveExport: ((file: TFile | null) => void) | null = null
+    mockExportConversationToMarkdown.mockImplementation(
+      () =>
+        new Promise<TFile | null>((resolve) => {
+          resolveExport = resolve
+        }),
+    )
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => buildConversation(1))
+    })
+
+    const exportButton = findElementByAriaLabel(container, 'Export to Markdown')
+    expect(exportButton).not.toBeNull()
+    if (!exportButton) {
+      throw new Error('Expected Export to Markdown button')
+    }
+    expect(getReactProps(exportButton).disabled).toBe(false)
+
+    // Click twice in rapid succession before the first export resolves
+    await act(async () => {
+      const onClick = getReactProps(exportButton).onClick as () => void
+      onClick()
+      onClick()
+      await Promise.resolve()
+    })
+
+    expect(mockExportConversationToMarkdown).toHaveBeenCalledTimes(1)
+    expect(getReactProps(exportButton).disabled).toBe(true)
+
+    await act(async () => {
+      resolveExport?.({ path: 'Chats/Exported.md' } as TFile)
+      await Promise.resolve()
+    })
+
+    expect(getReactProps(exportButton).disabled).toBe(false)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('displays the underlying error message in Notice when export fails or returns null', async () => {
+    const noticeMock = Notice as unknown as jest.Mock
+    noticeMock.mockClear()
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const findElementByAriaLabel = (
+      node: NodeShim,
+      label: string,
+    ): NodeShim | null => {
+      if (node.attributes.get('aria-label') === label) return node
+      for (const child of node.childNodes) {
+        const found = findElementByAriaLabel(child, label)
+        if (found) return found
+      }
+      return null
+    }
+
+    const getReactProps = (node: NodeShim): Record<string, unknown> => {
+      const entry = Object.entries(node).find(([k]) =>
+        k.startsWith('__reactProps$'),
+      )
+      return (entry?.[1] as Record<string, unknown>) ?? {}
+    }
+
+    try {
+      isStreamPending = false
+      act(() => {
+        root.render(<Chat />)
+      })
+      act(() => {
+        streamSetChatMessages?.(() => buildConversation(1))
+      })
+
+      const exportButton = findElementByAriaLabel(
+        container,
+        'Export to Markdown',
+      )
+      expect(exportButton).not.toBeNull()
+      if (!exportButton) {
+        throw new Error('Expected Export to Markdown button')
+      }
+
+      mockExportConversationToMarkdown.mockRejectedValueOnce(
+        new Error('Vault folder is read-only'),
+      )
+      await act(async () => {
+        ;(getReactProps(exportButton).onClick as () => void)()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(noticeMock).toHaveBeenLastCalledWith(
+        'Failed to export conversation: Vault folder is read-only',
+      )
+
+      mockExportConversationToMarkdown.mockResolvedValueOnce(null)
+      await act(async () => {
+        ;(getReactProps(exportButton).onClick as () => void)()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(noticeMock).toHaveBeenLastCalledWith(
+        'Failed to export conversation: Conversation not found',
+      )
+    } finally {
+      consoleErrorSpy.mockRestore()
+      act(() => {
+        root.unmount()
+      })
+    }
+  })
+
+  it('starts a new empty chat instead of loading an archived chat when deleting the active conversation', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    mockChatList = [
+      {
+        id: 'archived-chat',
+        title: 'Archived chat',
+        updatedAt: 200,
+        schemaVersion: 1,
+        archived: true,
+      },
+      {
+        id: 'active-chat',
+        title: 'Active chat',
+        updatedAt: 100,
+        schemaVersion: 1,
+      },
+    ]
+    mockGetChatMessagesById.mockResolvedValue(buildConversation(1))
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    // Load active-chat so it becomes the current conversation
+    await act(async () => {
+      await chatDropdownOnSelect?.('active-chat')
+    })
+    mockGetChatMessagesById.mockClear()
+
+    // Delete active-chat when only archived-chat remains
+    await act(async () => {
+      await chatDropdownOnDelete?.('active-chat')
+    })
+
+    expect(mockDeleteConversation).toHaveBeenCalledWith('active-chat')
+    expect(mockGetChatMessagesById).not.toHaveBeenCalledWith('archived-chat')
 
     act(() => {
       root.unmount()
