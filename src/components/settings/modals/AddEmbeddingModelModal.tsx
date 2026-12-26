@@ -17,7 +17,7 @@ import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { ReactModal } from '../../common/ReactModal'
 import { ConfirmModal, confirmAsync } from '../../modals/ConfirmModal'
 
-import { shouldClearEmbeddingVectors } from './modelFormHelpers'
+import { saveEditedEmbeddingModel } from './modelFormHelpers'
 
 type EmbeddingModelFormComponentProps = {
   plugin: SmartComposerPlugin
@@ -161,38 +161,53 @@ function EmbeddingModelFormComponent({
       }
 
       if (isEditMode) {
-        if (shouldClearEmbeddingVectors(model, validationResult.data)) {
-          const vectorManager = await plugin.getVectorManager()
-          const embeddingStats = await vectorManager.getEmbeddingStats()
-          const embeddingStat = embeddingStats.find((v) => v.model === model.id)
+        let vectorManagerPromise: ReturnType<
+          SmartComposerPlugin['getVectorManager']
+        > | null = null
+        const getVectorManager = () => {
+          vectorManagerPromise ??= plugin.getVectorManager()
+          return vectorManagerPromise
+        }
 
-          if (embeddingStat?.rowCount && embeddingStat.rowCount > 0) {
-            const confirmed = await confirmAsync(plugin.app, {
+        const saved = await saveEditedEmbeddingModel({
+          originalModel: model,
+          updatedModel: validationResult.data,
+          getEmbeddingRowCount: async () => {
+            const vectorManager = await getVectorManager()
+            const embeddingStats = await vectorManager.getEmbeddingStats()
+            const embeddingStat = embeddingStats.find(
+              (v) => v.model === model.id,
+            )
+            return embeddingStat?.rowCount ?? 0
+          },
+          confirmClearVectors: (rowCount) =>
+            confirmAsync(plugin.app, {
               title: 'Clear Existing Embeddings',
               message:
-                `Changing the provider, model name, or dimension for "${model.id}" invalidates its existing indexed embeddings (${embeddingStat.rowCount} chunks).\n\n` +
+                `Changing the provider, model name, or dimension for "${model.id}" invalidates its existing indexed embeddings (${rowCount} chunks).\n\n` +
                 `Do you want to clear the existing embeddings and save these changes?`,
               ctaText: 'Clear and Save',
-            })
-
-            if (!confirmed) {
-              return
-            }
-
+            }),
+          saveSettings: () =>
+            plugin.setSettings((current) => ({
+              ...current,
+              embeddingModels: current.embeddingModels.map((m) =>
+                m.id === model.id ? validationResult.data : m,
+              ),
+            })),
+          clearVectors: async () => {
+            const vectorManager = await getVectorManager()
             const embeddingModelClient = getEmbeddingModelClient({
               settings: plugin.settings,
               embeddingModelId: model.id,
             })
             await vectorManager.clearAllVectors(embeddingModelClient)
-          }
-        }
+          },
+        })
 
-        await plugin.setSettings((current) => ({
-          ...current,
-          embeddingModels: current.embeddingModels.map((m) =>
-            m.id === model.id ? validationResult.data : m,
-          ),
-        }))
+        if (!saved) {
+          return
+        }
       } else {
         await plugin.setSettings((current) => ({
           ...current,

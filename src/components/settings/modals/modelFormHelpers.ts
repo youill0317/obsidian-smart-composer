@@ -108,6 +108,51 @@ export function shouldClearEmbeddingVectors(
   )
 }
 
+export async function saveEditedEmbeddingModel({
+  originalModel,
+  updatedModel,
+  getEmbeddingRowCount,
+  confirmClearVectors,
+  saveSettings,
+  clearVectors,
+}: {
+  originalModel: EmbeddingModel
+  updatedModel: EmbeddingModel
+  getEmbeddingRowCount: () => Promise<number>
+  confirmClearVectors: (rowCount: number) => Promise<boolean>
+  saveSettings: () => Promise<void>
+  clearVectors: () => Promise<void>
+}): Promise<boolean> {
+  let shouldClear = false
+
+  if (shouldClearEmbeddingVectors(originalModel, updatedModel)) {
+    const rowCount = await getEmbeddingRowCount()
+    if (rowCount > 0) {
+      const confirmed = await confirmClearVectors(rowCount)
+      if (!confirmed) {
+        return false
+      }
+      shouldClear = true
+    }
+  }
+
+  await saveSettings()
+
+  if (shouldClear) {
+    try {
+      await clearVectors()
+    } catch (error) {
+      const detail =
+        error instanceof Error ? error.message : 'An unknown error occurred'
+      throw new Error(
+        `Model settings were saved, but clearing existing embeddings failed: ${detail}`,
+      )
+    }
+  }
+
+  return true
+}
+
 export function parseSamplingSettings(
   inputs: SamplingSettingsInput,
 ):
