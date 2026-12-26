@@ -2,6 +2,16 @@ import { RequestUrlParam, RequestUrlResponse, requestUrl } from 'obsidian'
 
 const MAX_ERROR_BODY_LENGTH = 500
 
+export class RequestUrlError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'RequestUrlError'
+    this.status = status
+  }
+}
+
 export function isOkResponse(response: RequestUrlResponse): boolean {
   return response.status >= 200 && response.status < 300
 }
@@ -10,7 +20,7 @@ export function isOkResponse(response: RequestUrlResponse): boolean {
 export function createRequestError(
   action: string,
   response: RequestUrlResponse,
-): Error {
+): RequestUrlError {
   let body = ''
   try {
     body = response.text
@@ -18,8 +28,9 @@ export function createRequestError(
     // The body is not text.
   }
   const detail = body.trim().slice(0, MAX_ERROR_BODY_LENGTH)
-  return new Error(
+  return new RequestUrlError(
     `${action} failed (HTTP ${response.status})${detail ? `: ${detail}` : ''}`,
+    response.status,
   )
 }
 

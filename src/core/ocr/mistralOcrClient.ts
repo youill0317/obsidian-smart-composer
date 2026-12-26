@@ -1,7 +1,8 @@
-import { Notice, arrayBufferToBase64 } from 'obsidian'
+import { Notice, RequestUrlParam, arrayBufferToBase64 } from 'obsidian'
 import { v4 as uuidv4 } from 'uuid'
 
 import {
+  RequestUrlError,
   buildMultipartBody,
   createRequestError,
   isOkResponse,
@@ -9,6 +10,7 @@ import {
   requestUrlWithTimeout,
 } from '../../utils/request-url'
 
+import { OcrConfigurationError } from './ocrErrors'
 import {
   MAX_INLINE_PDF_BYTES,
   buildOcrRequestBody,
@@ -24,6 +26,31 @@ const SHORT_REQUEST_TIMEOUT_MS = 60 * 1000
 
 function leftoverUploadMessage(fileId: string) {
   return `Failed to delete the uploaded PDF (${fileId}) from Mistral.`
+}
+
+async function requestMistralJson<T>(
+  action: string,
+  params: Omit<RequestUrlParam, 'throw'>,
+  timeoutMs: number,
+): Promise<T> {
+  try {
+    return await requestJsonWithTimeout<T>(action, params, timeoutMs)
+  } catch (error) {
+    if (
+      error instanceof RequestUrlError &&
+      (error.status === 401 || error.status === 403)
+    ) {
+      throw new OcrConfigurationError(
+        'Mistral rejected your API key for OCR. Check your Mistral provider credentials in Settings > Providers.',
+        {
+          reason: 'authentication-failed',
+          status: error.status,
+          rawError: error,
+        },
+      )
+    }
+    throw error
+  }
 }
 
 /**
@@ -80,7 +107,7 @@ export class MistralOcrClient {
   }
 
   private async runOcr(documentUrl: string): Promise<MistralOcrResponse> {
-    const result = await requestJsonWithTimeout<MistralOcrResponse | null>(
+    const result = await requestMistralJson<MistralOcrResponse | null>(
       'Mistral OCR request',
       {
         url: `${this.baseUrl}/ocr`,
@@ -99,7 +126,7 @@ export class MistralOcrClient {
 
   private async uploadFile(pdf: ArrayBuffer, fileName: string) {
     const boundary = `----smtcmp-ocr-${uuidv4().replace(/-/g, '')}`
-    const result = await requestJsonWithTimeout<{ id?: unknown } | null>(
+    const result = await requestMistralJson<{ id?: unknown } | null>(
       'Mistral file upload',
       {
         url: `${this.baseUrl}/files`,
@@ -127,7 +154,7 @@ export class MistralOcrClient {
   }
 
   private async getSignedUrl(fileId: string) {
-    const result = await requestJsonWithTimeout<{ url?: unknown } | null>(
+    const result = await requestMistralJson<{ url?: unknown } | null>(
       'Mistral signed URL request',
       {
         url: `${this.baseUrl}/files/${encodeURIComponent(fileId)}/url?expiry=1`,
