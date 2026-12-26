@@ -223,7 +223,7 @@ describe('GeminiProvider.getEmbeddings', () => {
         embeddings: [{ values: [0.1, 0.2] }, { values: [0.3, 0.4] }],
       }),
     })
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new GeminiProvider({
       id: 'gemini',
@@ -269,7 +269,7 @@ describe('GeminiProvider.getEmbeddings', () => {
 
   it('handles empty input cleanly without making a request', async () => {
     const fetchMock = jest.fn()
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new GeminiProvider({
       id: 'gemini',
@@ -289,7 +289,7 @@ describe('GeminiProvider.getEmbeddings', () => {
       status: 429,
       text: async () =>
         JSON.stringify({ error: { message: 'Quota exceeded' } }),
-    }) as unknown as typeof fetch
+    })
 
     const provider = new GeminiProvider({
       id: 'gemini',
@@ -321,7 +321,7 @@ describe('VoyageProvider.getEmbeddings', () => {
         ],
       }),
     })
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new VoyageProvider({
       id: 'voyage',
@@ -355,7 +355,7 @@ describe('VoyageProvider.getEmbeddings', () => {
 
   it('handles empty input cleanly without calling fetch', async () => {
     const fetchMock = jest.fn()
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     const provider = new VoyageProvider({
       id: 'voyage',
@@ -377,7 +377,7 @@ describe('VoyageProvider.getEmbeddings', () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: false,
       status: 429,
-    }) as unknown as typeof fetch
+    })
     await expect(
       provider.getEmbeddings('voyage-3', ['one']),
     ).rejects.toBeInstanceOf(LLMRateLimitExceededException)
@@ -385,7 +385,7 @@ describe('VoyageProvider.getEmbeddings', () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: false,
       status: 401,
-    }) as unknown as typeof fetch
+    })
     await expect(
       provider.getEmbeddings('voyage-3', ['one']),
     ).rejects.toBeInstanceOf(LLMAPIKeyInvalidException)

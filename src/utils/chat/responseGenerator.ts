@@ -725,33 +725,14 @@ function raceWithAbort<T>(
     void promise.catch(() => {})
     return Promise.resolve({ aborted: true as const })
   }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      cleanup()
-      resolve({ aborted: true as const })
-    }
-    const cleanup = () => {
-      signal.removeEventListener('abort', onAbort)
-    }
+  const result = promise.then((value) => ({ aborted: false as const, value }))
+  let onAbort: () => void
+  const aborted = new Promise<{ aborted: true }>((resolve) => {
+    onAbort = () => resolve({ aborted: true })
     signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(
-      (value) => {
-        cleanup()
-        if (signal.aborted) {
-          resolve({ aborted: true as const })
-        } else {
-          resolve({ aborted: false as const, value })
-        }
-      },
-      (error) => {
-        cleanup()
-        if (signal.aborted) {
-          resolve({ aborted: true as const })
-        } else {
-          reject(error)
-        }
-      },
-    )
+  })
+  return Promise.race([result, aborted]).finally(() => {
+    signal.removeEventListener('abort', onAbort)
   })
 }
 

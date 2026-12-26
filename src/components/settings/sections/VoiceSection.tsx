@@ -33,6 +33,15 @@ function VoiceProviderSetting({
   providerId,
   onChange,
 }: VoiceProviderSettingProps) {
+  if (providers.length === 0) {
+    return (
+      <ObsidianSetting
+        name={name}
+        desc="No matching provider is configured. Add one in Settings > Providers."
+      />
+    )
+  }
+
   // Nothing to choose, unless the selected provider is not one of them.
   if (providers.every((p) => p.id === providerId)) return null
 

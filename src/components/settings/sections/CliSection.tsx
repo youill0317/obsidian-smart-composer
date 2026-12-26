@@ -118,7 +118,7 @@ export function CliSection({
           throw new Error('Obsidian CLI returned no output.')
         }
         if (args[0] === 'vault') {
-          // eslint-disable-next-line @typescript-eslint/no-var-requires
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
           const { win32 } = require('path') as typeof import('path')
           if (
             win32.normalize(result.stdout.trim()).toLowerCase() !==

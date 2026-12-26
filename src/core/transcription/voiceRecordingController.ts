@@ -144,6 +144,18 @@ export class VoiceRecordingController {
     return this.recording?.run.phase ?? null
   }
 
+  hasActiveRuns(): boolean {
+    return this.getRuns().length > 0
+  }
+
+  /** Resurfaces the mobile notice when active voice-note runs exist. */
+  showNotice(): void {
+    if (this.deps.statusBarEl || !this.hasActiveRuns()) return
+    this.notice?.hide()
+    this.notice = null
+    this.renderNotice()
+  }
+
   /** The failed run to retry: the one in the active note, else the latest. */
   getRunToRetry(): VoiceNoteRun | undefined {
     return this.pickRun(this.runs.filter((run) => run.phase === 'failed'))
@@ -686,12 +698,26 @@ export class VoiceRecordingController {
     this.refreshEditors()
   }
 
+  private isNoticeDetached(notice: Notice): boolean {
+    const containerEl = notice.containerEl as
+      | { isConnected?: boolean }
+      | undefined
+    const messageEl = notice.messageEl as { isConnected?: boolean } | undefined
+    return (
+      containerEl?.isConnected === false || messageEl?.isConnected === false
+    )
+  }
+
   private renderNotice(): void {
     const runs = this.getRuns()
     if (runs.length === 0) {
       this.notice?.hide()
       this.notice = null
       return
+    }
+    if (this.notice && this.isNoticeDetached(this.notice)) {
+      this.notice.hide()
+      this.notice = null
     }
     this.notice ??= new Notice('', 0)
     const doc =

@@ -178,4 +178,18 @@ describe('OcrSection', () => {
     expect(capturedToggles).toHaveLength(1)
     expect(capturedDropdowns).toHaveLength(0)
   })
+
+  it('renders an inline missing-provider message when zero Mistral providers exist', () => {
+    renderOcrSection({
+      providers: [{ id: 'openai', type: 'openai', apiKey: 'k1' }],
+      ocr: { enabled: true, providerId: 'mistral', moveOriginalPdf: true },
+    })
+
+    expect(capturedDropdowns).toHaveLength(0)
+    const providerSetting = capturedSettings.find(
+      (s) => s.name === 'Mistral provider',
+    )
+    expect(providerSetting).toBeDefined()
+    expect(providerSetting?.desc).toContain('Settings > Providers')
+  })
 })

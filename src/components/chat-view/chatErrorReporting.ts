@@ -48,7 +48,15 @@ export function reportChatError({
       providerType: resolvedProviderType,
       modelId,
       message:
-        error instanceof Error ? error.message : String(error ?? 'Unknown'),
+        error instanceof Error
+          ? error.message
+          : typeof error === 'string'
+            ? error
+            : typeof error === 'number' ||
+                typeof error === 'boolean' ||
+                typeof error === 'bigint'
+              ? String(error)
+              : 'Unknown',
     },
     collectKnownSecrets(settings),
   )

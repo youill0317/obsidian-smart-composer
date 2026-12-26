@@ -1,6 +1,6 @@
 import { createEditor } from 'lexical'
 
-import { MentionNode, SerializedMentionNode } from './MentionNode'
+import { MentionNode } from './MentionNode'
 
 it('discards inline styles from stored mentions', () => {
   const editor = createEditor({ nodes: [MentionNode] })
@@ -17,7 +17,7 @@ it('discards inline styles from stored mentions', () => {
         detail: 0,
         mode: 'token',
         style: 'position:fixed;inset:0',
-      } as SerializedMentionNode)
+      })
       style = node.getStyle()
     },
     { discrete: true },

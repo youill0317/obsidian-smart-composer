@@ -51,6 +51,7 @@ export function AddEmbeddingModelModalComponent({
     [],
   )
   const [selectedDiscoveredModel, setSelectedDiscoveredModel] = useState('')
+  const [modelFilter, setModelFilter] = useState('')
   const [isFetchingModels, setIsFetchingModels] = useState(false)
 
   const isMountedRef = useRef(true)
@@ -78,14 +79,29 @@ export function AddEmbeddingModelModalComponent({
   const supportsModelDiscovery = supportsListModels(providerClient)
 
   const discoveredModelOptions = useMemo(() => {
+    const sortedModels = [...discoveredModels].sort(
+      (a, b) =>
+        a.id.localeCompare(b.id, undefined, { sensitivity: 'base' }) ||
+        a.id.localeCompare(b.id),
+    )
+    const normalizedFilter = modelFilter.trim().toLowerCase()
+    const filteredModels = normalizedFilter
+      ? sortedModels.filter((model) =>
+          model.id.toLowerCase().includes(normalizedFilter),
+        )
+      : sortedModels
+
     const options: Record<string, string> = {
-      '': 'Select a discovered model...',
+      '':
+        filteredModels.length === 0
+          ? 'No matching models'
+          : 'Select a discovered model...',
     }
-    for (const model of discoveredModels) {
+    for (const model of filteredModels) {
       options[model.id] = model.id
     }
     return options
-  }, [discoveredModels])
+  }, [discoveredModels, modelFilter])
 
   const handleFetchModels = async () => {
     if (!supportsListModels(providerClient) || isFetchingModels) {
@@ -94,6 +110,7 @@ export function AddEmbeddingModelModalComponent({
 
     const requestId = ++fetchRequestIdRef.current
     setIsFetchingModels(true)
+    setModelFilter('')
 
     try {
       const models = await providerClient.listModels()
@@ -103,6 +120,7 @@ export function AddEmbeddingModelModalComponent({
 
       setDiscoveredModels(models)
       setSelectedDiscoveredModel('')
+      setModelFilter('')
 
       if (models.length === 0) {
         new Notice(
@@ -120,6 +138,7 @@ export function AddEmbeddingModelModalComponent({
 
       setDiscoveredModels([])
       setSelectedDiscoveredModel('')
+      setModelFilter('')
       new Notice(
         error instanceof Error ? error.message : 'Failed to fetch models.',
       )
@@ -277,6 +296,7 @@ export function AddEmbeddingModelModalComponent({
             setIsFetchingModels(false)
             setDiscoveredModels([])
             setSelectedDiscoveredModel('')
+            setModelFilter('')
             setFormData((prev) => ({
               ...prev,
               providerId: value,
@@ -298,8 +318,18 @@ export function AddEmbeddingModelModalComponent({
           name="Discovered Models"
           desc="Select a model to fill the fields below, or edit them manually."
         >
+          <ObsidianTextInput
+            value={modelFilter}
+            placeholder="Filter models..."
+            onChange={setModelFilter}
+          />
           <ObsidianDropdown
-            value={selectedDiscoveredModel}
+            value={
+              selectedDiscoveredModel &&
+              selectedDiscoveredModel in discoveredModelOptions
+                ? selectedDiscoveredModel
+                : ''
+            }
             options={discoveredModelOptions}
             onChange={handleSelectDiscoveredModel}
           />

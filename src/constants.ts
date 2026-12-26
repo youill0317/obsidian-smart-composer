@@ -2,6 +2,7 @@ import { ChatModel } from './types/chat-model.types'
 import { EmbeddingModel } from './types/embedding-model.types'
 import { LLMProvider, LLMProviderType } from './types/provider.types'
 
+export const PLUGIN_ID = 'smart-composer'
 export const CHAT_VIEW_TYPE = 'smtcmp-chat-view'
 export const APPLY_VIEW_TYPE = 'smtcmp-apply-view'
 
