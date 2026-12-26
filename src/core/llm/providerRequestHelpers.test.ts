@@ -800,6 +800,243 @@ describe('AnthropicProvider', () => {
       max_tokens: 16384,
     })
   })
+
+  it('retries transient connection errors, 429 rate limits, and 5xx server errors on generateResponse and streamResponse', async () => {
+    jest.useFakeTimers()
+    const provider = createProvider('sk-ant-retry')
+
+    const validMessageEvents = [
+      {
+        type: 'message_start',
+        message: {
+          id: 'msg-retry-1',
+          role: 'assistant',
+          model: 'claude-sonnet-4-5',
+          content: [],
+          stop_reason: null,
+          usage: { input_tokens: 5, output_tokens: 0 },
+        },
+      },
+      {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'text', text: '' },
+      },
+      {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'text_delta', text: 'Recovered' },
+      },
+      { type: 'content_block_stop', index: 0 },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage: { output_tokens: 2 },
+      },
+      { type: 'message_stop' },
+    ]
+
+    // generateResponse: connection error -> 429 rate limit -> 200 OK
+    const generateFetchMock = jest
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        headers: new Headers({ 'retry-after-ms': '200' }),
+        text: async () => '{"error":{"type":"rate_limit_error"}}',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        body: createAnthropicSseStream(validMessageEvents),
+      })
+    global.fetch = generateFetchMock as unknown as typeof fetch
+
+    const generatePromise = provider.generateResponse(
+      model,
+      nonStreamingRequest,
+    )
+    await jest.advanceTimersByTimeAsync(1000)
+    const generateResult = await generatePromise
+
+    expect(generateFetchMock).toHaveBeenCalledTimes(3)
+    expect(generateResult.choices[0].message.content).toBe('Recovered')
+
+    // streamResponse: 503 server error -> 529 overloaded -> 200 OK
+    const streamFetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        headers: new Headers({ 'retry-after': '1' }),
+        text: async () => '{"error":{"type":"api_error"}}',
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 529,
+        headers: new Headers(),
+        text: async () => '{"error":{"type":"overloaded_error"}}',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        body: createAnthropicSseStream(validMessageEvents),
+      })
+    global.fetch = streamFetchMock as unknown as typeof fetch
+
+    const streamPromise = provider.streamResponse(model, streamingRequest)
+    await jest.advanceTimersByTimeAsync(3000)
+    const stream = await streamPromise
+    const chunks: LLMResponseStreaming[] = []
+    for await (const chunk of stream) {
+      chunks.push(chunk)
+    }
+
+    expect(streamFetchMock).toHaveBeenCalledTimes(3)
+    expect(chunks[0].choices[0].delta.content).toBe('Recovered')
+  })
+
+  it('bounds retries to 2 (3 total attempts) and does not retry 400 or 401 errors', async () => {
+    jest.useFakeTimers()
+    const provider = createProvider('sk-ant-retry-bound')
+
+    const serverErrorFetchMock = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      headers: new Headers({ 'retry-after-ms': '50' }),
+      text: async () => '{"error":{"message":"Internal server error"}}',
+    })
+    global.fetch = serverErrorFetchMock as unknown as typeof fetch
+
+    const serverErrorPromise = provider
+      .streamResponse(model, streamingRequest)
+      .catch((error: unknown) => error)
+    await jest.advanceTimersByTimeAsync(500)
+    const serverError = await serverErrorPromise
+
+    expect(serverErrorFetchMock).toHaveBeenCalledTimes(3)
+    expect(serverError).toBeInstanceOf(Error)
+    expect((serverError as Error).message).toContain('Request failed: 500')
+
+    const badRequestFetchMock = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      headers: new Headers(),
+      text: async () => '{"error":{"message":"invalid_request_error"}}',
+    })
+    global.fetch = badRequestFetchMock as unknown as typeof fetch
+
+    await expect(
+      provider.generateResponse(model, nonStreamingRequest),
+    ).rejects.toThrow('Request failed: 400')
+    expect(badRequestFetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('aborts during retry backoff without issuing another Messages attempt', async () => {
+    jest.useFakeTimers()
+    const provider = createProvider('sk-ant-abort-backoff')
+    const controller = new AbortController()
+
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      headers: new Headers({ 'retry-after': '5' }),
+      text: async () => '{"error":{"message":"rate limited"}}',
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    const pending = provider
+      .streamResponse(model, streamingRequest, { signal: controller.signal })
+      .catch((error: unknown) => error)
+
+    await jest.advanceTimersByTimeAsync(100)
+    controller.abort(new Error('Cancelled by user'))
+    const error = await pending
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toBe('Cancelled by user')
+  })
+
+  it('does not restart an already-started stream on mid-stream read errors or SSE errors', async () => {
+    const provider = createProvider('sk-ant-midstream')
+    const encoder = new TextEncoder()
+
+    const createFailingMidStream = () => {
+      let step = 0
+      return new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (step === 0) {
+            step += 1
+            controller.enqueue(
+              encoder.encode(
+                `event: message_start\ndata: ${JSON.stringify({
+                  type: 'message_start',
+                  message: {
+                    id: 'msg-mid-1',
+                    role: 'assistant',
+                    model: 'claude-sonnet-4-5',
+                    content: [],
+                    stop_reason: null,
+                    usage: { input_tokens: 5, output_tokens: 0 },
+                  },
+                })}\n\n` +
+                  `event: content_block_start\ndata: ${JSON.stringify({
+                    type: 'content_block_start',
+                    index: 0,
+                    content_block: { type: 'text', text: '' },
+                  })}\n\n` +
+                  `event: content_block_delta\ndata: ${JSON.stringify({
+                    type: 'content_block_delta',
+                    index: 0,
+                    delta: { type: 'text_delta', text: 'Partial' },
+                  })}\n\n`,
+              ),
+            )
+            return
+          }
+          controller.error(new TypeError('network connection lost mid-stream'))
+        },
+      })
+    }
+
+    // streamResponse: once stream starts, mid-stream failure must not trigger another fetch
+    const streamFetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: createFailingMidStream(),
+    })
+    global.fetch = streamFetchMock as unknown as typeof fetch
+
+    const stream = await provider.streamResponse(model, streamingRequest)
+    const received: string[] = []
+    await expect(
+      (async () => {
+        for await (const chunk of stream) {
+          if (chunk.choices[0]?.delta.content) {
+            received.push(chunk.choices[0].delta.content)
+          }
+        }
+      })(),
+    ).rejects.toThrow('network connection lost mid-stream')
+
+    expect(received).toEqual(['Partial'])
+    expect(streamFetchMock).toHaveBeenCalledTimes(1)
+
+    // generateResponse: mid-stream read error must also not restart the stream
+    const generateFetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: createFailingMidStream(),
+    })
+    global.fetch = generateFetchMock as unknown as typeof fetch
+
+    await expect(
+      provider.generateResponse(model, nonStreamingRequest),
+    ).rejects.toThrow('network connection lost mid-stream')
+    expect(generateFetchMock).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('GeminiProvider', () => {

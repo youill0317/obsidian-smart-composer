@@ -247,6 +247,7 @@ export class AnthropicProvider extends BaseLLMProvider<
   private fetchFn?: typeof fetch
 
   private static readonly DEFAULT_MAX_TOKENS = 8192
+  private static readonly DEFAULT_MAX_RETRIES = 2
   private static readonly COMPACTION_BETA = 'compact-2026-01-12'
   private static readonly COMPACTION_INSTRUCTIONS =
     'Summarize the transcript inside <summary></summary> tags. Include relevant information in the summary for continuing the task in the next context window. Do not call any tools while writing this summary; respond with text only.'
@@ -287,6 +288,7 @@ export class AnthropicProvider extends BaseLLMProvider<
           headers: this.getRequestHeaders(headers),
           signal: options?.signal,
           fetchFn: this.getFetchFn(),
+          maxRetries: AnthropicProvider.DEFAULT_MAX_RETRIES,
         },
       )
       const response = await AnthropicProvider.accumulateStreamedMessage(
@@ -319,6 +321,7 @@ export class AnthropicProvider extends BaseLLMProvider<
           headers: this.getRequestHeaders(headers),
           signal: options?.signal,
           fetchFn: this.getFetchFn(),
+          maxRetries: AnthropicProvider.DEFAULT_MAX_RETRIES,
         },
       )
 
