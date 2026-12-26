@@ -191,25 +191,13 @@ function ObsidianCodeBlock({
   content,
   language,
   scale = 'sm',
-  wrapLines = false,
-  className,
 }: {
   content: string
   language?: string
   scale?: 'xs' | 'sm' | 'base'
-  wrapLines?: boolean
-  className?: string
 }) {
-  const containerClassName = [
-    'smtcmp-obsidian-code-block',
-    wrapLines ? 'smtcmp-obsidian-code-block-wrap' : '',
-    className ?? '',
-  ]
-    .filter(Boolean)
-    .join(' ')
-
   return (
-    <div className={containerClassName}>
+    <div className="smtcmp-obsidian-code-block">
       <ObsidianMarkdown
         content={formatCodeBlockMarkdown(content, language)}
         scale={scale}

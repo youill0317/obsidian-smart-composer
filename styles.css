@@ -2135,42 +2135,43 @@ button.smtcmp-chat-input-model-select {
   }
 }
 
-.smtcmp-obsidian-code-block.smtcmp-obsidian-code-block-wrap {
-  .smtcmp-markdown-rendered.markdown-rendered {
+.smtcmp-code-block-raw {
+  pre {
+    margin: 0;
+    padding: var(--size-4-2);
+    border-radius: var(--radius-s);
+    background-color: var(--code-background);
+    color: var(--code-normal);
+    font-family: var(--font-monospace);
+    font-size: var(--font-ui-small);
+    overflow-x: auto;
+    white-space: pre;
+  }
+
+  pre code {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+    background-color: transparent;
+    white-space: inherit;
+  }
+
+  &.smtcmp-code-block-raw-wrap {
     pre,
     pre code {
       white-space: pre-wrap;
       overflow-wrap: break-word;
     }
   }
-}
 
-.smtcmp-code-block-raw {
-  .smtcmp-markdown-rendered.markdown-rendered {
-    pre {
-      margin: 0;
-      padding: var(--size-4-2);
-      border-radius: var(--radius-s);
-      font-size: var(--font-ui-small);
-    }
-
-    pre code {
-      font-size: inherit;
-    }
-  }
-
-  &.smtcmp-code-block-raw-has-filename
-    .smtcmp-markdown-rendered.markdown-rendered
-    pre {
+  &.smtcmp-code-block-raw-has-filename pre {
     border-radius: 0 0 var(--radius-s) var(--radius-s);
   }
 
   &.smtcmp-code-block-raw-markdown {
-    .smtcmp-markdown-rendered.markdown-rendered {
-      pre,
-      pre code {
-        font-family: var(--font-interface);
-      }
+    pre,
+    pre code {
+      font-family: var(--font-interface);
     }
   }
 }

@@ -1,7 +1,6 @@
 import { App, Component, MarkdownRenderer } from 'obsidian'
 
 import { ObsidianCodeBlock, renderMarkdownContent } from './ObsidianMarkdown'
-import { MemoizedSyntaxHighlighterWrapper } from './SyntaxHighlighterWrapper'
 
 jest.mock('../../contexts/app-context', () => ({
   useApp: jest.fn(),
@@ -142,52 +141,6 @@ describe('ObsidianCodeBlock', () => {
       expect(markdown).toBe('```\nplain text\n```')
     },
   )
-
-  it('applies wrap class when wrapLines is true and forwards className', () => {
-    const defaultEl = ObsidianCodeBlock({ content: 'hello' })
-    expect(defaultEl.props.className).toBe('smtcmp-obsidian-code-block')
-
-    const wrappedEl = ObsidianCodeBlock({
-      content: 'hello',
-      wrapLines: true,
-      className: 'custom-class',
-    })
-    expect(wrappedEl.props.className).toBe(
-      'smtcmp-obsidian-code-block smtcmp-obsidian-code-block-wrap custom-class',
-    )
-  })
-})
-
-describe('MemoizedSyntaxHighlighterWrapper', () => {
-  const SyntaxHighlighterWrapper = MemoizedSyntaxHighlighterWrapper.type
-
-  it('renders raw code through ObsidianCodeBlock with filename and markdown classes', () => {
-    const markdownEl = SyntaxHighlighterWrapper({
-      language: 'markdown',
-      hasFilename: true,
-      wrapLines: true,
-      children: '# Title\n```ts\nconst x = 1\n```',
-    })
-
-    expect(markdownEl.type).toBe(ObsidianCodeBlock)
-    expect(markdownEl.props.content).toBe('# Title\n```ts\nconst x = 1\n```')
-    expect(markdownEl.props.language).toBe('markdown')
-    expect(markdownEl.props.wrapLines).toBe(true)
-    expect(markdownEl.props.className).toBe(
-      'smtcmp-code-block-raw smtcmp-code-block-raw-has-filename smtcmp-code-block-raw-markdown',
-    )
-
-    const tsEl = SyntaxHighlighterWrapper({
-      language: 'typescript',
-      hasFilename: false,
-      wrapLines: false,
-      children: 'const x = 1',
-    })
-
-    expect(tsEl.type).toBe(ObsidianCodeBlock)
-    expect(tsEl.props.wrapLines).toBe(false)
-    expect(tsEl.props.className).toBe('smtcmp-code-block-raw')
-  })
 })
 
 describe('renderMarkdownContent', () => {
