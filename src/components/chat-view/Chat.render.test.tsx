@@ -908,10 +908,20 @@ describe('Chat message delete and branching', () => {
     isStreamPending = false
   })
 
-  it('deletes a single user message and disables delete while streaming', () => {
+  it('deletes a user message with its paired assistant/tool replies, cancels active apply, and disables delete while streaming', async () => {
     const doc = installDomShim()
     const container = doc.createElement('div')
     const root = createRoot(container as unknown as Element)
+
+    let capturedSignal: AbortSignal | undefined
+    ;(applyChangesToFile as jest.Mock).mockImplementationOnce(
+      ({ signal }: { signal: AbortSignal }) => {
+        capturedSignal = signal
+        return new Promise(() => {
+          // Keep pending until aborted
+        })
+      },
+    )
 
     const u1: ChatUserMessage = {
       role: 'user',
@@ -932,10 +942,16 @@ describe('Chat message delete and branching', () => {
       promptContent: 'Second question',
       mentionables: [],
     }
+    const t2: ChatToolMessage = {
+      role: 'tool',
+      id: 't2',
+      toolCalls: [],
+    }
     const a2: ChatAssistantMessage = {
       role: 'assistant',
       id: 'a2',
-      content: 'Second answer',
+      content:
+        'Second answer <smtcmp_block filename="note.md">u2-apply</smtcmp_block>',
     }
 
     isStreamPending = true
@@ -943,7 +959,7 @@ describe('Chat message delete and branching', () => {
       root.render(<Chat />)
     })
     act(() => {
-      streamSetChatMessages?.(() => [u1, a1, u2, a2])
+      streamSetChatMessages?.(() => [u1, a1, u2, t2, a2])
     })
 
     const disabledDeleteButtons = findAllNodes(
@@ -956,11 +972,20 @@ describe('Chat message delete and branching', () => {
     expect(getReactProps(disabledDeleteButtons[0])?.disabled).toBe(true)
     expect(groupActionsByFirstMessageId.get('a1')?.isActionsDisabled).toBe(true)
 
-    // End streaming and delete u2
+    // End streaming, start an active apply on a2, then delete u2
     isStreamPending = false
     act(() => {
       streamSetChatMessages?.((prev) => prev.slice())
     })
+
+    const applyHandler = applyHandlersByCode.get('u2-apply')
+    expect(applyHandler).toBeDefined()
+    await act(async () => {
+      applyHandler?.('u2-apply', 'note.md')
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(capturedSignal?.aborted).toBe(false)
 
     const deleteButtons = findAllNodes(
       container,
@@ -982,8 +1007,11 @@ describe('Chat message delete and branching', () => {
         n.attributes.get('aria-label') === 'Delete message',
     )
     expect(remainingDeleteButtons).toHaveLength(1)
+    expect(capturedSignal?.aborted).toBe(true)
     expect(container.textContent).toContain('First question')
+    expect(container.textContent).toContain('First answer')
     expect(container.textContent).not.toContain('Second question')
+    expect(container.textContent).not.toContain('Second answer')
     expect(mockDeleteConversation).not.toHaveBeenCalled()
 
     act(() => {

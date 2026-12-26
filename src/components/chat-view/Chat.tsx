@@ -875,13 +875,25 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       const nextMessages = removeUserMessage(currentMessages, messageId)
       if (nextMessages === currentMessages) return
 
+      if (activeApplyRef.current) {
+        const remainingIds = new Set(nextMessages.map((message) => message.id))
+        const isActiveApplyRemoved = currentMessages.some(
+          (message) =>
+            !remainingIds.has(message.id) &&
+            activeApplyRef.current?.blockId.startsWith(`${message.id}:`),
+        )
+        if (isActiveApplyRemoved) {
+          cancelActiveApply()
+        }
+      }
+
       setEditingMessageId((prev) => (prev === messageId ? null : prev))
       updateChatMessages(() => nextMessages)
       if (nextMessages.length === 0) {
         resetEmptyConversation()
       }
     },
-    [resetEmptyConversation, updateChatMessages],
+    [cancelActiveApply, resetEmptyConversation, updateChatMessages],
   )
 
   const handleDeleteAssistantGroup = useCallback(

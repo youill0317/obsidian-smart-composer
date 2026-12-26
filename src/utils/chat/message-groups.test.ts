@@ -118,16 +118,28 @@ describe('message-groups', () => {
     expect(getContextMessagesForMessage(messages, 'a3')).toEqual(messages)
   })
 
-  it('removes a single user message without mutating the original list', () => {
+  it('removes a user message and its trailing assistant/tool replies without mutating the original list', () => {
     const u1 = makeUser('u1')
     const a1 = makeAssistant('a1', 'reply 1')
     const u2 = makeUser('u2')
     const a2 = makeAssistant('a2', 'reply 2')
-    const messages: ChatMessage[] = [u1, a1, u2, a2]
+    const t2 = makeTool('t2')
+    const a2b = makeAssistant('a2b', 'reply 2b')
+    const lv2 = makeAssistant('lv2', 'voice 2', true)
+    const u3 = makeUser('u3')
+    const a3 = makeAssistant('a3', 'reply 3')
+    const messages: ChatMessage[] = [u1, a1, u2, a2, t2, a2b, lv2, u3, a3]
 
     const next = removeUserMessage(messages, 'u2')
-    expect(next).toEqual([u1, a1, a2])
-    expect(messages).toHaveLength(4)
+    expect(next).toEqual([u1, a1, u3, a3])
+    expect(messages).toHaveLength(9)
+
+    // Deleting a user message with no trailing replies only removes that user message
+    const consecutiveUsers: ChatMessage[] = [u1, u2, a2]
+    expect(removeUserMessage(consecutiveUsers, 'u1')).toEqual([u2, a2])
+
+    // Deleting the only user turn removes its replies and empties the list
+    expect(removeUserMessage([u1, a1], 'u1')).toEqual([])
 
     // Non-existent or non-user ID returns the same reference
     expect(removeUserMessage(messages, 'missing')).toBe(messages)

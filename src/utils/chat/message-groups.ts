@@ -92,16 +92,19 @@ export function removeUserMessage(
   messages: ChatMessage[],
   messageId: string,
 ): ChatMessage[] {
-  if (
-    !messages.some(
-      (message) => message.role === 'user' && message.id === messageId,
-    )
-  ) {
+  const userIndex = messages.findIndex(
+    (message) => message.role === 'user' && message.id === messageId,
+  )
+  if (userIndex === -1) {
     return messages
   }
-  return messages.filter(
-    (message) => !(message.role === 'user' && message.id === messageId),
-  )
+
+  let endIndex = userIndex + 1
+  while (endIndex < messages.length && messages[endIndex].role !== 'user') {
+    endIndex++
+  }
+
+  return [...messages.slice(0, userIndex), ...messages.slice(endIndex)]
 }
 
 export function removeAssistantMessageGroup(
