@@ -614,4 +614,188 @@ describe('VectorStore.getStats', () => {
       warnSpy.mockRestore()
     }
   })
+
+  it('refreshes loaded stats from disk when { refresh: true } is passed after external vault sync', async () => {
+    const { adapter, files, folders, getStats, resetStats } =
+      delayedMemoryAdapter(0)
+    const store = new VectorStore(adapter)
+    const model = { id: 'provider/model-sync', dimension: 3 }
+
+    const index = await store.getIndex(model)
+    index.setFile('notes/a.md', 1, [chunk('a1', [1, 0, 0])])
+    index.setFile('notes/b.md', 1, [chunk('b1', [0, 1, 0])])
+    await index.flush()
+
+    // Simulate external vault sync via a separate writer sharing the adapter.
+    const externalStore = new VectorStore(adapter)
+    const externalIndex = await externalStore.getIndex(model)
+    externalIndex.deleteFiles(['notes/b.md'])
+    externalIndex.setFile('notes/c.md', 2, [
+      chunk('c1', [0, 0, 1]),
+      chunk('c2', [1, 1, 0]),
+    ])
+    await externalIndex.flush()
+
+    const expectedFromDisk = await new VectorStore(adapter).getStats()
+
+    // Explicit refresh re-reads from disk and reconciles cached stats.
+    resetStats()
+    const refreshedStats = await store.getStats({ refresh: true })
+    expect(refreshedStats).toEqual(expectedFromDisk)
+    expect(refreshedStats[0].rowCount).toBe(3)
+    expect(getStats().readBinaryCalls).toBeGreaterThan(0)
+
+    // Subsequent non-refresh call serves the reconciled stats from memory.
+    resetStats()
+    const cachedAfterRefresh = await store.getStats()
+    expect(cachedAfterRefresh).toEqual(expectedFromDisk)
+    expect(getStats().readBinaryCalls).toBe(0)
+
+    // External deletion of the model directory is reflected on refresh.
+    const modelDir = '.smtcmp_vector_store/provider%2Fmodel-sync'
+    for (const path of [...files.keys()]) {
+      if (path.startsWith(`${modelDir}/`)) {
+        files.delete(path)
+      }
+    }
+    folders.delete(modelDir)
+
+    expect(await store.getStats({ refresh: true })).toEqual([])
+    expect(await store.getStats()).toEqual([])
+  })
+
+  it('automatically detects external vault sync changes via adapter.stat without re-reading unchanged shards', async () => {
+    const files = new Map<string, { data: ArrayBuffer; mtime: number }>()
+    const folders = new Set<string>()
+    let clock = 1000
+    let readBinaryCalls = 0
+    let statCalls = 0
+
+    const adapter: VectorStorageAdapter = {
+      exists: async (path) => folders.has(path) || files.has(path),
+      mkdir: async (path) => {
+        const parts = path.split('/')
+        for (let i = 1; i <= parts.length; i++) {
+          folders.add(parts.slice(0, i).join('/'))
+        }
+      },
+      list: async (dir) => {
+        const prefix = `${dir}/`
+        const childFiles: string[] = []
+        const childFolders = new Set<string>()
+        for (const path of files.keys()) {
+          if (!path.startsWith(prefix)) continue
+          const rest = path.slice(prefix.length)
+          const slash = rest.indexOf('/')
+          if (slash === -1) {
+            childFiles.push(path)
+          } else {
+            childFolders.add(`${prefix}${rest.slice(0, slash)}`)
+          }
+        }
+        for (const folder of folders) {
+          if (!folder.startsWith(prefix)) continue
+          const rest = folder.slice(prefix.length)
+          if (rest && !rest.includes('/')) {
+            childFolders.add(folder)
+          }
+        }
+        return { files: childFiles, folders: [...childFolders] }
+      },
+      writeBinary: async (path, data) => {
+        clock += 10
+        files.set(path, { data: data.slice(0), mtime: clock })
+      },
+      readBinary: async (path) => {
+        readBinaryCalls += 1
+        const entry = files.get(path)
+        if (!entry) throw new Error(path)
+        return entry.data.slice(0)
+      },
+      remove: async (path) => {
+        files.delete(path)
+      },
+      stat: async (path) => {
+        statCalls += 1
+        const entry = files.get(path)
+        if (!entry) return null
+        return {
+          type: 'file',
+          ctime: entry.mtime,
+          mtime: entry.mtime,
+          size: entry.data.byteLength,
+        }
+      },
+    }
+
+    const store = new VectorStore(adapter)
+    const model = { id: 'provider/model-stat', dimension: 3 }
+    const index = await store.getIndex(model)
+    for (let i = 0; i < 20; i++) {
+      index.setFile(`notes/note-${i}.md`, 1, [chunk(`c-${i}`, [1, i * 0.1, 0])])
+    }
+    await index.flush()
+    const totalShards = files.size
+
+    // No external changes: stat validates all shards, zero readBinary calls.
+    readBinaryCalls = 0
+    statCalls = 0
+    const initialStats = await store.getStats()
+    expect(initialStats[0].rowCount).toBe(20)
+    expect(statCalls).toBe(totalShards)
+    expect(readBinaryCalls).toBe(0)
+
+    // External vault sync modifies one note and removes another.
+    const externalStore = new VectorStore(adapter)
+    const externalIndex = await externalStore.getIndex(model)
+    externalIndex.setFile('notes/note-0.md', 2, [
+      chunk('c-0-v1', [1, 0, 0]),
+      chunk('c-0-v2', [0, 1, 0]),
+    ])
+    externalIndex.deleteFiles(['notes/note-1.md'])
+    await externalIndex.flush()
+
+    const expectedFromDisk = await new VectorStore(adapter).getStats()
+
+    // Non-refresh getStats automatically detects the external sync changes
+    // and only re-reads the changed shard(s), not all shards.
+    readBinaryCalls = 0
+    const syncedStats = await store.getStats()
+    expect(syncedStats).toEqual(expectedFromDisk)
+    expect(syncedStats[0].rowCount).toBe(20)
+    expect(readBinaryCalls).toBeGreaterThan(0)
+    expect(readBinaryCalls).toBeLessThan(totalShards)
+
+    // Following getStats call has 0 readBinary calls again.
+    readBinaryCalls = 0
+    const cachedAgain = await store.getStats()
+    expect(cachedAgain).toEqual(expectedFromDisk)
+    expect(readBinaryCalls).toBe(0)
+  })
+
+  it('does not clobber newer flushed stats when a flush overlaps with getStats({ refresh: true })', async () => {
+    const { adapter } = delayedMemoryAdapter(5)
+    const store = new VectorStore(adapter)
+    const model = { id: 'provider/model-race', dimension: 3 }
+
+    const index = await store.getIndex(model)
+    index.setFile('notes/1.md', 1, [chunk('c1', [1, 0, 0])])
+    await index.flush()
+
+    // Trigger a refresh and a concurrent flush adding a second file.
+    const refreshPromise = store.getStats({ refresh: true })
+    index.setFile('notes/2.md', 2, [
+      chunk('c2', [0, 1, 0]),
+      chunk('c3', [0, 0, 1]),
+    ])
+    const flushPromise = index.flush()
+
+    await Promise.all([refreshPromise, flushPromise])
+
+    // After both complete, cached stats must reflect the newer flush (3 chunks).
+    const finalStats = await store.getStats()
+    const diskStats = await new VectorStore(adapter).getStats()
+    expect(finalStats).toEqual(diskStats)
+    expect(finalStats[0].rowCount).toBe(3)
+  })
 })

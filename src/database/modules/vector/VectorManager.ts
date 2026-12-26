@@ -33,6 +33,7 @@ import { compileGlobPatterns, matchesAnyGlob } from '../../../utils/glob-utils'
 import {
   EmbeddedChunk,
   EmbeddingSearchResult,
+  GetStatsOptions,
   ModelVectorIndex,
   VectorStore,
   createScopeMatcher,
@@ -671,8 +672,10 @@ export class VectorManager {
     return filesToIndex
   }
 
-  async getEmbeddingStats(): Promise<EmbeddingDbStats[]> {
-    return await this.store.getStats()
+  async getEmbeddingStats(
+    options?: GetStatsOptions,
+  ): Promise<EmbeddingDbStats[]> {
+    return await this.store.getStats(options)
   }
 }
 

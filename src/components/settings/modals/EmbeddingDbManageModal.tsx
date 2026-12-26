@@ -7,7 +7,7 @@ import { clsx } from 'clsx'
 import dayjs from 'dayjs'
 import { Loader2, PickaxeIcon, RefreshCw, Trash2 } from 'lucide-react'
 import { App, Notice } from 'obsidian'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { AppProvider, useApp } from '../../../contexts/app-context'
 import {
@@ -103,6 +103,7 @@ function EmbeddingDbManageModalComponent() {
   const [indexProgressMap, setIndexProgressMap] = useState<
     Map<string, IndexProgress>
   >(new Map())
+  const forceRefreshRef = useRef(false)
 
   const {
     data: stats = [],
@@ -113,7 +114,11 @@ function EmbeddingDbManageModalComponent() {
   } = useQuery<EmbeddingDbStats[]>({
     queryKey: ['embedding-db-stats'],
     queryFn: async () => {
-      const dbStats = await (await getVectorManager()).getEmbeddingStats()
+      const refresh = forceRefreshRef.current
+      forceRefreshRef.current = false
+      const dbStats = await (
+        await getVectorManager()
+      ).getEmbeddingStats({ refresh })
 
       const statsMap = new Map(dbStats.map((stat) => [stat.model, stat]))
 
@@ -197,7 +202,10 @@ function EmbeddingDbManageModalComponent() {
         <button
           className="clickable-icon"
           aria-label="Refresh"
-          onClick={() => refetch()}
+          onClick={() => {
+            forceRefreshRef.current = true
+            void refetch()
+          }}
           disabled={isFetching}
         >
           <RefreshCw size={16} className={clsx(isFetching && 'spinner')} />

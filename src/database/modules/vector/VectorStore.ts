@@ -22,7 +22,12 @@ const PREAMBLE_BYTES = 12
 export type VectorStorageAdapter = Pick<
   DataAdapter,
   'exists' | 'mkdir' | 'list' | 'readBinary' | 'writeBinary' | 'remove'
->
+> &
+  Partial<Pick<DataAdapter, 'stat'>>
+
+export type GetStatsOptions = {
+  refresh?: boolean
+}
 
 export type EmbeddingSearchResult = Omit<SelectEmbedding, 'embedding'> & {
   similarity: number
@@ -65,6 +70,7 @@ type SearchMatch = {
 type PersistedShardStats = {
   rowCount: number
   byteLength: number
+  mtime?: number
 }
 
 // Search results need an id that is unique within a session (React key).
@@ -148,6 +154,15 @@ function shardOf(path: string): number {
 
 function shardFileName(shard: number): string {
   return `${String(shard).padStart(2, '0')}.bin`
+}
+
+function parseStandardShardNumber(filePath: string): number | null {
+  const match = /(?:^|\/)(\d{2})\.bin$/.exec(filePath)
+  if (!match) {
+    return null
+  }
+  const shard = Number(match[1])
+  return shard < SHARD_COUNT ? shard : null
 }
 
 async function runWithConcurrency<T>(
@@ -342,6 +357,8 @@ export class ModelVectorIndex {
   private dirtyShards = new Set<number>()
   private persistedShardStats = new Map<number, PersistedShardStats>()
   private hasExternalStatsShards = false
+  private statsGeneration = 0
+  private isFlushing = false
   private flushQueue: Promise<void> = Promise.resolve()
 
   private constructor(
@@ -368,17 +385,20 @@ export class ModelVectorIndex {
     }
     const shardFiles: { filePath: string; shard: number }[] = []
     for (const filePath of (await adapter.list(index.dir)).files) {
-      const match = /(?:^|\/)(\d{2})\.bin$/.exec(filePath)
-      const shard = match ? Number(match[1]) : NaN
-      if (shard < SHARD_COUNT) {
+      const shard = parseStandardShardNumber(filePath)
+      if (shard !== null) {
         shardFiles.push({ filePath, shard })
       } else if (filePath.endsWith('.bin')) {
         index.hasExternalStatsShards = true
       }
     }
+    const statFn = adapter.stat?.bind(adapter)
     await Promise.all(
       shardFiles.map(async ({ filePath, shard }) => {
-        const buffer = await adapter.readBinary(filePath)
+        const [buffer, fileStat] = await Promise.all([
+          adapter.readBinary(filePath),
+          statFn ? statFn(filePath) : Promise.resolve(null),
+        ])
         const parsed = parseShard(buffer)
         if (!parsed) {
           // Rewrite or remove it on the next flush; its notes get re-indexed.
@@ -399,6 +419,10 @@ export class ModelVectorIndex {
         index.persistedShardStats.set(shard, {
           rowCount,
           byteLength: buffer.byteLength,
+          mtime:
+            fileStat && fileStat.size === buffer.byteLength
+              ? fileStat.mtime
+              : undefined,
         })
         if (parsed.header.dimension !== dimension) {
           // Rewrite or remove it on the next flush; its notes get re-indexed.
@@ -425,6 +449,26 @@ export class ModelVectorIndex {
 
   get canServeStatsFromMemory(): boolean {
     return !this.hasExternalStatsShards
+  }
+
+  getPersistedShardStat(shard: number): PersistedShardStats | undefined {
+    return this.persistedShardStats.get(shard)
+  }
+
+  getStatsSnapshotToken(): number {
+    return this.isFlushing ? -1 : this.statsGeneration
+  }
+
+  reconcilePersistedStats(
+    token: number,
+    nextStats: Map<number, PersistedShardStats>,
+    hasExternalShards: boolean,
+  ): void {
+    if (token === -1 || this.isFlushing || this.statsGeneration !== token) {
+      return
+    }
+    this.persistedShardStats = nextStats
+    this.hasExternalStatsShards = hasExternalShards
   }
 
   getPersistedStats(): EmbeddingDbStats | null {
@@ -623,6 +667,9 @@ export class ModelVectorIndex {
       (shard) => (filesByShard[shard]?.length ?? 0) > 0,
     )
 
+    const statFn = this.adapter.stat?.bind(this.adapter)
+    this.isFlushing = true
+    this.statsGeneration += 1
     try {
       if (hasWrites && !(await this.adapter.exists(this.dir))) {
         await this.adapter.mkdir(this.dir)
@@ -639,6 +686,7 @@ export class ModelVectorIndex {
         }
         const encoded = encodeShard(this.model, this.dimension, files)
         await this.adapter.writeBinary(filePath, encoded)
+        const fileStat = statFn ? await statFn(filePath) : null
         const rowCount = files.reduce(
           (acc, file) => acc + file.chunks.length,
           0,
@@ -646,11 +694,18 @@ export class ModelVectorIndex {
         this.persistedShardStats.set(shard, {
           rowCount,
           byteLength: encoded.byteLength,
+          mtime:
+            fileStat && fileStat.size === encoded.byteLength
+              ? fileStat.mtime
+              : undefined,
         })
       })
     } catch (error) {
       shards.forEach((shard) => this.dirtyShards.add(shard))
       throw error
+    } finally {
+      this.isFlushing = false
+      this.statsGeneration += 1
     }
   }
 }
@@ -712,10 +767,31 @@ export class VectorStore {
   }
 
   // Reads what is on disk, including models that are not loaded.
-  async getStats(): Promise<EmbeddingDbStats[]> {
+  // When adapter.stat is available, loaded models are validated against disk
+  // metadata (list + stat) so external vault sync changes are detected without
+  // re-reading unchanged shards. Pass { refresh: true } to force a full disk
+  // re-read for all models and reconcile loaded in-memory stats.
+  async getStats(options?: GetStatsOptions): Promise<EmbeddingDbStats[]> {
+    const forceRefresh = options?.refresh === true
+    const statFn = this.adapter.stat?.bind(this.adapter)
+
     if (!(await this.adapter.exists(this.rootDir))) {
+      if (forceRefresh || statFn) {
+        const loadedEntries = await Promise.all(
+          [...this.indexes.values()].map((promise) =>
+            promise.catch(() => undefined),
+          ),
+        )
+        for (const index of loadedEntries) {
+          if (index) {
+            const token = index.getStatsSnapshotToken()
+            index.reconcilePersistedStats(token, new Map(), false)
+          }
+        }
+      }
       return []
     }
+
     const loadedByDir = new Map<string, ModelVectorIndex>()
     const [loadedEntries, rootListing] = await Promise.all([
       Promise.all(
@@ -725,9 +801,15 @@ export class VectorStore {
       ),
       this.adapter.list(this.rootDir),
     ])
+    const rootFolderSet = new Set(
+      rootListing.folders.map((dir) => normalizePath(dir)),
+    )
     for (const index of loadedEntries) {
-      if (index) {
-        loadedByDir.set(index.dirPath, index)
+      if (!index) continue
+      loadedByDir.set(index.dirPath, index)
+      if ((forceRefresh || statFn) && !rootFolderSet.has(index.dirPath)) {
+        const token = index.getStatsSnapshotToken()
+        index.reconcilePersistedStats(token, new Map(), false)
       }
     }
 
@@ -742,48 +824,214 @@ export class VectorStore {
       }
     }
 
-    const unloadedDirs: string[] = []
+    type LoadedDirSync = {
+      dir: string
+      index: ModelVectorIndex
+      token: number
+      nextStats: Map<number, PersistedShardStats>
+      hasExternalShards: boolean
+    }
+
+    const fullScanDirs: { dir: string; sync?: LoadedDirSync }[] = []
+    const verifyLoadedDirs: LoadedDirSync[] = []
+
     for (const dir of rootListing.folders) {
       const loadedIndex = loadedByDir.get(normalizePath(dir))
-      if (loadedIndex?.canServeStatsFromMemory) {
-        const stats = loadedIndex.getPersistedStats()
-        if (stats) {
-          addStats(stats)
+      if (!loadedIndex) {
+        fullScanDirs.push({ dir })
+        continue
+      }
+      if (!forceRefresh && loadedIndex.canServeStatsFromMemory) {
+        if (!statFn) {
+          const stats = loadedIndex.getPersistedStats()
+          if (stats) {
+            addStats(stats)
+          }
+        } else {
+          verifyLoadedDirs.push({
+            dir,
+            index: loadedIndex,
+            token: loadedIndex.getStatsSnapshotToken(),
+            nextStats: new Map(),
+            hasExternalShards: false,
+          })
         }
       } else {
-        unloadedDirs.push(dir)
+        fullScanDirs.push({
+          dir,
+          sync: {
+            dir,
+            index: loadedIndex,
+            token: loadedIndex.getStatsSnapshotToken(),
+            nextStats: new Map(),
+            hasExternalShards: false,
+          },
+        })
       }
     }
 
-    const unloadedShardFiles: string[] = []
+    type ReadTask = {
+      filePath: string
+      shard: number | null
+      sync?: LoadedDirSync
+      prefetchedMtime?: number
+      prefetchedSize?: number
+    }
+
+    const readTasks: ReadTask[] = []
+
+    type StatTask = {
+      filePath: string
+      shard: number
+      sync: LoadedDirSync
+    }
+
+    const statTasks: StatTask[] = []
+
+    const dirsToList: {
+      dir: string
+      mode: 'full' | 'verify'
+      sync?: LoadedDirSync
+    }[] = [
+      ...fullScanDirs.map((entry) => ({
+        dir: entry.dir,
+        mode: 'full' as const,
+        sync: entry.sync,
+      })),
+      ...verifyLoadedDirs.map((sync) => ({
+        dir: sync.dir,
+        mode: 'verify' as const,
+        sync,
+      })),
+    ]
+
     await runWithConcurrency(
-      unloadedDirs,
+      dirsToList,
       SHARD_IO_CONCURRENCY,
-      async (dir) => {
-        const listing = await this.adapter.list(dir)
-        for (const filePath of listing.files) {
-          if (filePath.endsWith('.bin')) {
-            unloadedShardFiles.push(filePath)
+      async (entry) => {
+        const listing = await this.adapter.list(entry.dir)
+        const binFiles = listing.files.filter((filePath) =>
+          filePath.endsWith('.bin'),
+        )
+        if (entry.mode === 'full') {
+          for (const filePath of binFiles) {
+            const shard = parseStandardShardNumber(filePath)
+            if (shard === null && entry.sync) {
+              entry.sync.hasExternalShards = true
+            }
+            readTasks.push({ filePath, shard, sync: entry.sync })
+          }
+          return
+        }
+
+        const sync = entry.sync
+        if (!sync) return
+        for (const filePath of binFiles) {
+          const shard = parseStandardShardNumber(filePath)
+          if (shard === null) {
+            sync.hasExternalShards = true
+            readTasks.push({ filePath, shard: null, sync })
+          } else {
+            statTasks.push({ filePath, shard, sync })
           }
         }
       },
     )
 
+    if (statTasks.length > 0 && statFn) {
+      await runWithConcurrency(
+        statTasks,
+        SHARD_IO_CONCURRENCY,
+        async ({ filePath, shard, sync }) => {
+          const fileStat = await statFn(filePath)
+          if (!fileStat) {
+            return
+          }
+          const cached = sync.index.getPersistedShardStat(shard)
+          if (
+            cached?.mtime !== undefined &&
+            cached.mtime === fileStat.mtime &&
+            cached.byteLength === fileStat.size
+          ) {
+            sync.nextStats.set(shard, cached)
+            addStats({
+              model: sync.index.model,
+              rowCount: cached.rowCount,
+              totalDataBytes: cached.byteLength,
+            })
+            return
+          }
+          readTasks.push({
+            filePath,
+            shard,
+            sync,
+            prefetchedMtime: fileStat.mtime,
+            prefetchedSize: fileStat.size,
+          })
+        },
+      )
+    }
+
     await runWithConcurrency(
-      unloadedShardFiles,
+      readTasks,
       SHARD_IO_CONCURRENCY,
-      async (filePath) => {
-        const buffer = await this.adapter.readBinary(filePath)
+      async ({ filePath, shard, sync, prefetchedMtime, prefetchedSize }) => {
+        const [buffer, fileStat] = await Promise.all([
+          this.adapter.readBinary(filePath),
+          sync && shard !== null && prefetchedMtime === undefined && statFn
+            ? statFn(filePath)
+            : Promise.resolve(null),
+        ])
         const parsed = parseShard(buffer)
         if (!parsed) return
         const { model, files } = parsed.header
+        const rowCount = files.reduce(
+          (acc, file) => acc + file.chunks.length,
+          0,
+        )
         addStats({
           model,
-          rowCount: files.reduce((acc, file) => acc + file.chunks.length, 0),
+          rowCount,
           totalDataBytes: buffer.byteLength,
         })
+        if (sync) {
+          if (model !== sync.index.model) {
+            sync.hasExternalShards = true
+          } else if (shard !== null) {
+            const mtime =
+              prefetchedMtime !== undefined
+                ? prefetchedSize === buffer.byteLength
+                  ? prefetchedMtime
+                  : undefined
+                : fileStat && fileStat.size === buffer.byteLength
+                  ? fileStat.mtime
+                  : undefined
+            sync.nextStats.set(shard, {
+              rowCount,
+              byteLength: buffer.byteLength,
+              mtime,
+            })
+          }
+        }
       },
     )
+
+    for (const entry of fullScanDirs) {
+      if (entry.sync) {
+        entry.sync.index.reconcilePersistedStats(
+          entry.sync.token,
+          entry.sync.nextStats,
+          entry.sync.hasExternalShards,
+        )
+      }
+    }
+    for (const sync of verifyLoadedDirs) {
+      sync.index.reconcilePersistedStats(
+        sync.token,
+        sync.nextStats,
+        sync.hasExternalShards,
+      )
+    }
 
     return [...statsByModel.values()].sort((a, b) =>
       a.model.localeCompare(b.model),
