@@ -1,5 +1,3 @@
-import { v4 as uuidv4 } from 'uuid'
-
 import { BaseLLMProvider } from '../../core/llm/base'
 import { needsContextWindowLookup } from '../../core/llm/modelCompatibility'
 import { ToolManager } from '../../core/tools/toolManager'
@@ -102,7 +100,7 @@ export class ResponseGenerator {
 
       const toolMessage: ChatToolMessage = {
         role: 'tool' as const,
-        id: uuidv4(),
+        id: crypto.randomUUID(),
         toolCalls: await Promise.all(
           toolCallRequests.map(async (toolCall) => ({
             request: toolCall,
@@ -245,7 +243,7 @@ export class ResponseGenerator {
       this.responseMessages.push({
         role: 'assistant',
         content: '',
-        id: uuidv4(),
+        id: crypto.randomUUID(),
         metadata: {
           model: this.model,
         },
@@ -275,7 +273,7 @@ export class ResponseGenerator {
           return null
         }
         return {
-          id: toolCall.id ?? uuidv4(),
+          id: toolCall.id ?? crypto.randomUUID(),
           name: toolCall.function.name,
           arguments: toolCall.function.arguments,
         }

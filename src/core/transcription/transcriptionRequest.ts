@@ -1,5 +1,4 @@
 import { RequestUrlParam } from 'obsidian'
-import { v4 as uuidv4 } from 'uuid'
 
 import { MultipartField, buildMultipartBody } from '../../utils/request-url'
 
@@ -10,7 +9,7 @@ export function multipartRequest(
   fileFieldName: string,
   audio: AudioPayload,
 ): Pick<RequestUrlParam, 'contentType' | 'body'> {
-  const boundary = `----smtcmp-${uuidv4()}`
+  const boundary = `----smtcmp-${crypto.randomUUID()}`
   return {
     contentType: `multipart/form-data; boundary=${boundary}`,
     body: buildMultipartBody(boundary, fields, {

@@ -11,7 +11,6 @@ import {
   Tool,
   Type,
 } from '@google/genai'
-import { v4 as uuidv4 } from 'uuid'
 
 import { ChatModel } from '../../types/chat-model.types'
 import {
@@ -372,7 +371,7 @@ export class GeminiProvider extends BaseLLMProvider<
 
   private static parseFunctionCalls(functionCalls: FunctionCall[] | undefined) {
     return functionCalls?.map((f) => ({
-      id: f.id ?? uuidv4(),
+      id: f.id ?? crypto.randomUUID(),
       type: 'function' as const,
       function: {
         name: f.name ?? '',
@@ -386,7 +385,7 @@ export class GeminiProvider extends BaseLLMProvider<
   ) {
     return functionCalls?.map((f, index) => ({
       index,
-      id: f.id ?? uuidv4(),
+      id: f.id ?? crypto.randomUUID(),
       type: 'function' as const,
       function: {
         name: f.name ?? '',

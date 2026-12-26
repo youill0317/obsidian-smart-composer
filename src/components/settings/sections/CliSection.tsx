@@ -9,7 +9,6 @@ import {
 } from 'lucide-react'
 import { App, Notice } from 'obsidian'
 import { useState } from 'react'
-import { v4 as uuidv4 } from 'uuid'
 
 import { useSettings } from '../../../contexts/settings-context'
 import SmartComposerPlugin from '../../../main'
@@ -100,7 +99,7 @@ export function CliSection({
         const request = { cliId: connection.id, args }
         const execution = await plugin.toolManager.cli.prepare(request, true)
         const response = await plugin.toolManager.cli.execute(
-          uuidv4(),
+          crypto.randomUUID(),
           request,
           execution,
           undefined,
@@ -155,7 +154,7 @@ export function CliSection({
                     ? connections
                     : [
                         ...connections,
-                        { ...DEFAULT_OBSIDIAN_CLI, id: uuidv4() },
+                        { ...DEFAULT_OBSIDIAN_CLI, id: crypto.randomUUID() },
                       ],
                 )
               }}
@@ -302,7 +301,7 @@ function CliForm({
   const [draft, setDraft] = useState<CliConnection>(
     connection ?? {
       ...DEFAULT_OBSIDIAN_CLI,
-      id: uuidv4(),
+      id: crypto.randomUUID(),
       name: '',
       command: '',
       instructions: '',

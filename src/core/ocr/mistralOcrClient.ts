@@ -5,7 +5,6 @@ import {
   arrayBufferToBase64,
   requestUrl,
 } from 'obsidian'
-import { v4 as uuidv4 } from 'uuid'
 
 import { buildMultipartBody, createRequestError } from '../../utils/request-url'
 
@@ -144,7 +143,7 @@ export class MistralOcrClient {
   }
 
   private async uploadFile(pdf: ArrayBuffer, fileName: string) {
-    const boundary = `----smtcmp-ocr-${uuidv4().replace(/-/g, '')}`
+    const boundary = `----smtcmp-ocr-${crypto.randomUUID().replace(/-/g, '')}`
     const response = await requestWithTimeout(
       'Mistral file upload',
       {

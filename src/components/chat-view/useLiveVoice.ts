@@ -8,7 +8,6 @@ import {
   useRef,
   useState,
 } from 'react'
-import { v4 as uuidv4 } from 'uuid'
 
 import { useApp } from '../../contexts/app-context'
 import { useSettings } from '../../contexts/settings-context'
@@ -89,7 +88,7 @@ type UseLiveVoiceParams = {
 
 const createUserMessage = (text: string): ChatUserMessage => ({
   role: 'user',
-  id: uuidv4(),
+  id: crypto.randomUUID(),
   content: plainTextToEditorState(text),
   promptContent: text,
   mentionables: [],
@@ -489,7 +488,7 @@ export function useLiveVoice(params: UseLiveVoiceParams) {
     })
     addMessage({
       role: 'assistant',
-      id: uuidv4(),
+      id: crypto.randomUUID(),
       content: text,
       liveVoice: true,
     })

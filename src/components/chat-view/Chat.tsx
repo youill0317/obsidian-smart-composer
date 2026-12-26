@@ -10,7 +10,6 @@ import {
   useRef,
   useState,
 } from 'react'
-import { v4 as uuidv4 } from 'uuid'
 
 import { ApplyViewState } from '../../ApplyView'
 import { APPLY_VIEW_TYPE } from '../../constants'
@@ -118,7 +117,7 @@ const getNewInputMessage = (app: App): ChatUserMessage => {
     role: 'user',
     content: null,
     promptContent: null,
-    id: uuidv4(),
+    id: crypto.randomUUID(),
     mentionables: [
       {
         type: 'current-file',
@@ -184,8 +183,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   )
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
-  const [currentConversationId, setCurrentConversationId] =
-    useState<string>(uuidv4())
+  const [currentConversationId, setCurrentConversationId] = useState<string>(
+    crypto.randomUUID(),
+  )
   const [queryProgress, setQueryProgress] = useState<QueryProgressState>({
     type: 'idle',
   })
@@ -485,7 +485,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         latestInputMessageRef.current,
       )
     }
-    const newConversationId = uuidv4()
+    const newConversationId = crypto.randomUUID()
     currentConversationIdRef.current = newConversationId
     setCurrentConversationId(newConversationId)
     setEditingMessageId(null)

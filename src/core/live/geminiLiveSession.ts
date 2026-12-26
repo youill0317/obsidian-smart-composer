@@ -1,5 +1,3 @@
-import { v4 as uuidv4 } from 'uuid'
-
 import {
   HistoryEntry,
   buildLiveVoiceInstructions,
@@ -376,7 +374,11 @@ export class GeminiLiveSession
   }
 
   private getUtterance(): Utterance {
-    return (this.utterance ??= { id: uuidv4(), text: '', isFinal: false })
+    return (this.utterance ??= {
+      id: crypto.randomUUID(),
+      text: '',
+      isFinal: false,
+    })
   }
 
   /** Passes on what the user said in the turn so far as final. */

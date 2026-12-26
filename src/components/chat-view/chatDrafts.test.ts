@@ -140,4 +140,27 @@ describe('chatDrafts', () => {
     clearConversationDraft(drafts, 'conv-a')
     expect(drafts.has('conv-a')).toBe(false)
   })
+
+  it('generates a UUID with the default nextId generator when restoring a saved draft', () => {
+    const drafts = new Map<string, ChatUserMessage>()
+    const savedDraft = makeMessage({
+      id: 'draft-default-id',
+      content: makeEditorState('Draft needing a generated ID'),
+    })
+    saveConversationDraft(drafts, 'conv-default', savedDraft)
+
+    const createEmpty = jest.fn(() => makeMessage({ id: 'fresh-empty' }))
+    const restored = restoreConversationDraft(
+      drafts,
+      'conv-default',
+      createEmpty,
+    )
+
+    expect(createEmpty).not.toHaveBeenCalled()
+    expect(restored.id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    )
+    expect(restored.id).not.toBe(savedDraft.id)
+    expect(restored.content).toEqual(savedDraft.content)
+  })
 })
