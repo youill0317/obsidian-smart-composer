@@ -1,5 +1,6 @@
 import { App } from 'obsidian'
 
+import { openPluginSettings } from '../../utils/obsidian'
 import { ReactModal } from '../common/ReactModal'
 
 type ErrorModalOptions = {
@@ -70,10 +71,7 @@ function ErrorModalComponent({
             className="mod-cta"
             onClick={() => {
               onClose()
-              // @ts-expect-error: setting property exists in Obsidian's App but is not typed
-              app.setting.open()
-              // @ts-expect-error: setting property exists in Obsidian's App but is not typed
-              app.setting.openTabById('smart-composer')
+              openPluginSettings(app)
             }}
           >
             Open Settings

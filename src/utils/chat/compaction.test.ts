@@ -9,6 +9,7 @@ import {
   boundCompactionHistoryMessages,
   buildCompactionRequestMessages,
   formatClientCompactionSummary,
+  getRequestMessageChars,
   isClientCompactionOnlyMessage,
   parseCompactCommand,
   summarizeConversation,
@@ -356,5 +357,64 @@ describe('boundCompactionHistoryMessages', () => {
 
     expect(bounded.some((m) => m.role === 'tool')).toBe(false)
     expect(bounded).toEqual([{ role: 'user', content: 'Follow up' }])
+  })
+})
+
+describe('getRequestMessageChars', () => {
+  it('counts string content length', () => {
+    expect(
+      getRequestMessageChars({ role: 'user', content: 'Hello world' }),
+    ).toBe(11)
+    expect(
+      getRequestMessageChars({ role: 'system', content: 'System prompt' }),
+    ).toBe(13)
+  })
+
+  it('sums text parts and excludes image parts in multipart content', () => {
+    expect(
+      getRequestMessageChars({
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Describe ' },
+          {
+            type: 'image_url',
+            image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' },
+          },
+          { type: 'text', text: 'this image' },
+        ],
+      }),
+    ).toBe('Describe '.length + 'this image'.length)
+  })
+
+  it('includes DeepSeek reasoningContent for assistant messages', () => {
+    expect(
+      getRequestMessageChars({
+        role: 'assistant',
+        content: 'Answer',
+        providerMetadata: {
+          deepseek: {
+            reasoningContent: 'Step-by-step thought',
+          },
+        },
+      }),
+    ).toBe('Answer'.length + 'Step-by-step thought'.length)
+  })
+
+  it('includes assistant tool_calls names and optional arguments', () => {
+    expect(
+      getRequestMessageChars({
+        role: 'assistant',
+        content: 'Calling tools',
+        tool_calls: [
+          { id: 'tc1', name: 'search', arguments: '{"q":"notes"}' },
+          { id: 'tc2', name: 'ping' },
+        ],
+      }),
+    ).toBe(
+      'Calling tools'.length +
+        'search'.length +
+        '{"q":"notes"}'.length +
+        'ping'.length,
+    )
   })
 })

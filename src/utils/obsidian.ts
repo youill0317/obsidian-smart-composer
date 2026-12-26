@@ -8,6 +8,7 @@ import {
   Vault,
 } from 'obsidian'
 
+import { PLUGIN_ID } from '../constants'
 import { MentionableBlockData } from '../types/mentionable'
 
 // Includes edits in an open editor that are not saved yet.
@@ -188,4 +189,23 @@ export function insertTextIntoFileContent(
   const { offset, text } = resolveTextInsertion(lfContent, insertion)
   const next = `${lfContent.slice(0, offset)}${text}${lfContent.slice(offset)}`
   return crlf ? next.replace(/\n/g, '\r\n') : next
+}
+
+type ObsidianSettingManager = {
+  open: () => void
+  openTabById: (id: string) => void
+}
+
+type AppWithSetting = App & {
+  setting?: ObsidianSettingManager
+}
+
+export function openPluginSettings(
+  app: App,
+  pluginId: string = PLUGIN_ID,
+): void {
+  const setting = (app as AppWithSetting).setting
+  if (!setting) return
+  setting.open()
+  setting.openTabById(pluginId)
 }
