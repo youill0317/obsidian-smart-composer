@@ -29,6 +29,7 @@ const ObsidianMarkdown = memo(function ObsidianMarkdown({
   const containerRef = useRef<HTMLDivElement>(null)
   const isMountedRef = useRef(true)
   const latestRenderIdRef = useRef(0)
+  const lastCommittedRenderIdRef = useRef(0)
   const isRenderingRef = useRef(false)
   const pendingRenderRef = useRef<{
     renderId: number
@@ -67,7 +68,7 @@ const ObsidianMarkdown = memo(function ObsidianMarkdown({
 
         if (
           !isMountedRef.current ||
-          job.renderId !== latestRenderIdRef.current ||
+          job.renderId <= lastCommittedRenderIdRef.current ||
           containerRef.current !== container
         ) {
           continue
@@ -77,7 +78,7 @@ const ObsidianMarkdown = memo(function ObsidianMarkdown({
 
         if (
           !isMountedRef.current ||
-          job.renderId !== latestRenderIdRef.current ||
+          job.renderId <= lastCommittedRenderIdRef.current ||
           containerRef.current !== container
         ) {
           continue
@@ -94,6 +95,7 @@ const ObsidianMarkdown = memo(function ObsidianMarkdown({
             container.appendChild(node)
           }
         }
+        lastCommittedRenderIdRef.current = job.renderId
       }
     } finally {
       isRenderingRef.current = false
@@ -105,6 +107,7 @@ const ObsidianMarkdown = memo(function ObsidianMarkdown({
     return () => {
       isMountedRef.current = false
       latestRenderIdRef.current += 1
+      lastCommittedRenderIdRef.current = latestRenderIdRef.current
       pendingRenderRef.current = null
     }
   }, [])

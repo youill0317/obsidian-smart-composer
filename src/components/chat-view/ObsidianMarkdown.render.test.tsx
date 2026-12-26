@@ -331,7 +331,7 @@ describe('ObsidianMarkdown offscreen swap and async cancellation', () => {
     })
   })
 
-  it('serializes in-flight renders, coalesces intermediate updates, and discards stale offscreen DOM', async () => {
+  it('serializes in-flight renders, coalesces intermediate updates, and commits completed renders progressively', async () => {
     const doc = installDomShim()
     const host = doc.createElement('div')
     doc.body.appendChild(host)
@@ -380,15 +380,16 @@ describe('ObsidianMarkdown offscreen swap and async cancellation', () => {
     expect(maxInFlight).toBe(1)
     expect(renderSpy).toHaveBeenCalledTimes(1)
 
-    // Resolve stale chunk-1: its offscreen DOM must be discarded and chunk-4 starts immediately
+    // Resolve chunk-1: its completed DOM commits progressively and chunk-4 starts immediately
     await act(async () => {
       deferreds[0].deferred.resolve()
       await Promise.resolve()
       await Promise.resolve()
     })
 
-    expect(markdownContainer.replaceChildrenCalls).toBe(0)
-    expect(markdownContainer.childNodes).toHaveLength(0)
+    expect(markdownContainer.replaceChildrenCalls).toBe(1)
+    expect(markdownContainer.childNodes).toHaveLength(1)
+    expect(markdownContainer.textContent).toBe('chunk-1')
     expect(renderSpy).toHaveBeenCalledTimes(2)
     expect(deferreds[1].markdown).toBe('chunk-4')
 
@@ -399,9 +400,80 @@ describe('ObsidianMarkdown offscreen swap and async cancellation', () => {
     })
 
     expect(maxInFlight).toBe(1)
-    expect(markdownContainer.replaceChildrenCalls).toBe(1)
+    expect(markdownContainer.replaceChildrenCalls).toBe(2)
     expect(markdownContainer.childNodes).toHaveLength(1)
     expect(markdownContainer.textContent).toBe('chunk-4')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('keeps updating visible DOM during a sustained stream when newer tokens arrive before every render finishes', async () => {
+    const doc = installDomShim()
+    const host = doc.createElement('div')
+    doc.body.appendChild(host)
+    const root = createRoot(host as unknown as HTMLElement)
+
+    const deferreds: { markdown: string; deferred: Deferred }[] = []
+    renderSpy.mockImplementation(
+      async (_app, markdown: string, el: HTMLElement) => {
+        const deferred = createDeferred()
+        deferreds.push({ markdown, deferred })
+        await deferred.promise
+        appendRenderedParagraph(el, markdown)
+      },
+    )
+
+    await act(async () => {
+      root.render(<ObsidianMarkdown content="step-1" />)
+    })
+    const markdownContainer = host.childNodes[0]
+
+    // Newer tokens arrive while step-1 is still rendering
+    await act(async () => {
+      root.render(<ObsidianMarkdown content="step-2" />)
+    })
+    await act(async () => {
+      root.render(<ObsidianMarkdown content="step-3" />)
+    })
+
+    // step-1 finishes -> visible DOM updates to step-1 instead of staying blank
+    await act(async () => {
+      deferreds[0].deferred.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(markdownContainer.textContent).toBe('step-1')
+    expect(deferreds).toHaveLength(2)
+    expect(deferreds[1].markdown).toBe('step-3')
+
+    // More tokens arrive while step-3 is rendering
+    await act(async () => {
+      root.render(<ObsidianMarkdown content="step-4" />)
+    })
+    await act(async () => {
+      root.render(<ObsidianMarkdown content="step-5" />)
+    })
+
+    // step-3 finishes -> visible DOM advances to step-3 instead of staying stale on step-1
+    await act(async () => {
+      deferreds[1].deferred.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(markdownContainer.textContent).toBe('step-3')
+    expect(deferreds).toHaveLength(3)
+    expect(deferreds[2].markdown).toBe('step-5')
+
+    // Final step-5 finishes -> visible DOM matches final content
+    await act(async () => {
+      deferreds[2].deferred.resolve()
+      await deferreds[2].deferred.promise
+    })
+    expect(markdownContainer.textContent).toBe('step-5')
+    expect(markdownContainer.childNodes).toHaveLength(1)
+    expect(markdownContainer.innerHTMLWrites).toEqual([])
 
     act(() => {
       root.unmount()
