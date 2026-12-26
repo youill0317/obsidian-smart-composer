@@ -14,7 +14,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 명령어
 
-Node 버전은 `.nvmrc`(20.13)를 따른다.
+Node 버전은 `.nvmrc`(24)를 따른다.
 
 ```
 npm run dev          # esbuild watch 빌드 (main.js, inline sourcemap)
