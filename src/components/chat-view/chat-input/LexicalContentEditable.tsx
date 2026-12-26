@@ -42,6 +42,7 @@ export type LexicalContentEditableProps = {
   autoFocus?: boolean
   contentEditableClassName?: string
   ariaLabel?: string
+  enableCompactCommand?: boolean
   plugins?: {
     onEnter?: {
       onVaultChat: () => void
@@ -64,6 +65,7 @@ export default function LexicalContentEditable({
   autoFocus = false,
   contentEditableClassName = 'obsidian-default-textarea',
   ariaLabel,
+  enableCompactCommand = false,
   plugins,
 }: LexicalContentEditableProps) {
   const app = useApp()
@@ -162,7 +164,7 @@ export default function LexicalContentEditable({
       {Platform.isDesktop && <AutoLinkMentionPlugin />}
       <ImagePastePlugin onCreateImageMentionables={onCreateImageMentionables} />
       <DragDropPaste onCreateImageMentionables={onCreateImageMentionables} />
-      <TemplatePlugin />
+      <TemplatePlugin enableCompactCommand={enableCompactCommand} />
       {plugins?.templatePopover && (
         <CreateTemplatePopoverPlugin
           app={app}

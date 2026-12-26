@@ -80,14 +80,14 @@ export class CliManager {
       throw new Error('CLI requires a local vault.')
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const path = require('path') as typeof import('path')
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const fs = require('fs') as typeof import('fs')
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fs = (require('fs') as typeof import('fs')).promises
     const vaultPath = this.app.vault.adapter.getBasePath()
     const cwd =
       connection.preset === 'obsidian' ? vaultPath : connection.cwd || vaultPath
-    if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) {
+    if (!path.isAbsolute(cwd) || !(await fs.stat(cwd)).isDirectory()) {
       throw new Error('Working folder must be an existing absolute directory.')
     }
 
@@ -97,13 +97,18 @@ export class CliManager {
       command.toLowerCase() === 'obsidian.com'
     ) {
       const bundled = path.join(path.dirname(process.execPath), 'Obsidian.com')
-      if (fs.existsSync(bundled)) command = bundled
+      try {
+        await fs.access(bundled)
+        command = bundled
+      } catch {
+        // Fall back to PATH lookup via which() when bundled Obsidian.com is absent.
+      }
     }
     // Resolve before approval, so the preview identifies the executable actually run.
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const which: (name: string) => Promise<string> = require('which')
     command = path.isAbsolute(command) ? command : await which(command)
-    command = fs.realpathSync(command)
+    command = await fs.realpath(command)
     if (!/\.(exe|com|cmd|bat)$/i.test(command)) {
       throw new Error('Choose an .exe, .com, .cmd or .bat file.')
     }
@@ -172,7 +177,7 @@ export class CliManager {
         ) {
           return { status: Status.PendingApproval, execution }
         }
-        if (!execution.automatic && !approved) {
+        if (!execution.automatic && !approved && !testing) {
           return { status: Status.PendingApproval, execution }
         }
         // From here on, even a failed or interrupted call may have written.

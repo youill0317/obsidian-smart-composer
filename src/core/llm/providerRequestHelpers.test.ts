@@ -116,23 +116,25 @@ describe('AnthropicProvider', () => {
       401,
       { error: { message: 'invalid x-api-key' } },
       'invalid x-api-key',
-      {},
+      new Headers(),
     )
 
     const client = (
       provider as unknown as {
         client: {
-          messages: {
-            stream: jest.Mock
-            create: jest.Mock
+          beta: {
+            messages: {
+              stream: jest.Mock
+              create: jest.Mock
+            }
           }
         }
       }
     ).client
-    client.messages.stream = jest.fn(() => ({
+    client.beta.messages.stream = jest.fn(() => ({
       finalMessage: jest.fn().mockRejectedValue(authError),
     }))
-    client.messages.create = jest.fn().mockRejectedValue(authError)
+    client.beta.messages.create = jest.fn().mockRejectedValue(authError)
 
     await expect(
       provider.generateResponse(model, nonStreamingRequest),
@@ -163,23 +165,25 @@ describe('AnthropicProvider', () => {
         },
       },
       'CORS requests are not allowed for this Organization',
-      {},
+      new Headers(),
     )
 
     const client = (
       provider as unknown as {
         client: {
-          messages: {
-            stream: jest.Mock
-            create: jest.Mock
+          beta: {
+            messages: {
+              stream: jest.Mock
+              create: jest.Mock
+            }
           }
         }
       }
     ).client
-    client.messages.stream = jest.fn(() => ({
+    client.beta.messages.stream = jest.fn(() => ({
       finalMessage: jest.fn().mockRejectedValue(corsError),
     }))
-    client.messages.create = jest.fn().mockRejectedValue(corsError)
+    client.beta.messages.create = jest.fn().mockRejectedValue(corsError)
 
     for (const run of [
       () => provider.generateResponse(model, nonStreamingRequest),
@@ -201,24 +205,33 @@ describe('AnthropicProvider', () => {
     const client = (
       provider as unknown as {
         client: {
-          messages: {
-            stream: jest.Mock
-            create: jest.Mock
+          beta: {
+            messages: {
+              stream: jest.Mock
+              create: jest.Mock
+            }
           }
         }
       }
     ).client
 
-    client.messages.stream = jest.fn(() => ({
+    client.beta.messages.stream = jest.fn(() => ({
       finalMessage: jest.fn().mockResolvedValue({
         id: 'msg-1',
         model: 'claude-sonnet-4-5',
-        content: [{ type: 'text', text: 'Hello!' }],
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Hello!', citations: null }],
         stop_reason: 'end_turn',
-        usage: { input_tokens: 10, output_tokens: 5 },
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          cache_creation_input_tokens: null,
+          cache_read_input_tokens: null,
+          iterations: null,
+        },
       }),
     }))
-    client.messages.create = jest.fn().mockResolvedValue(
+    client.beta.messages.create = jest.fn().mockResolvedValue(
       (async function* () {
         // empty SDK stream
       })(),
@@ -241,8 +254,328 @@ describe('AnthropicProvider', () => {
       expect.any(Number),
       true,
     )
+    expect(client.beta.messages.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stream: true,
+        context_management: {
+          edits: [{ type: 'compact_20260112' }],
+        },
+      }),
+      expect.objectContaining({
+        headers: { 'anthropic-beta': 'compact-2026-01-12' },
+      }),
+    )
 
     buildRequestSpy.mockRestore()
+  })
+
+  it('serializes compaction blocks with cache breakpoints and omits earlier messages', () => {
+    const anthropicModel: ChatModel & { providerType: 'anthropic' } = {
+      providerType: 'anthropic',
+      providerId: 'anthropic-test',
+      id: 'claude-test',
+      model: 'claude-sonnet-4-5',
+      adaptive_thinking: { effort: 'high' },
+    }
+
+    const { body, headers } = AnthropicProvider.buildRequest(
+      anthropicModel,
+      {
+        model: 'claude-sonnet-4-5',
+        messages: [
+          { role: 'user', content: 'Old turn before compaction' },
+          {
+            role: 'assistant',
+            content: 'Continued after summary',
+            providerMetadata: {
+              anthropic: {
+                compaction: {
+                  type: 'compaction',
+                  content: '<summary>Prior context</summary>',
+                },
+              },
+            },
+          },
+          { role: 'user', content: 'Follow-up question' },
+        ],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'lookup_note',
+              description: 'Read a note',
+              parameters: { type: 'object', properties: {} },
+            },
+          },
+        ],
+      },
+      4096,
+      true,
+    )
+
+    expect(headers).toEqual({ 'anthropic-beta': 'compact-2026-01-12' })
+    expect(body.thinking).toEqual({ type: 'adaptive', display: 'summarized' })
+    expect(body.output_config).toEqual({ effort: 'high' })
+    expect(body.context_management).toEqual({
+      edits: [
+        {
+          type: 'compact_20260112',
+          instructions: expect.stringContaining('<summary></summary>'),
+        },
+      ],
+    })
+    expect(body.messages).toEqual([
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'compaction',
+            content: '<summary>Prior context</summary>',
+            cache_control: { type: 'ephemeral' },
+          },
+          {
+            type: 'text',
+            text: 'Continued after summary',
+            cache_control: { type: 'ephemeral' },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: 'Follow-up question',
+            cache_control: { type: 'ephemeral' },
+          },
+        ],
+      },
+    ])
+  })
+
+  it('streams compaction deltas and aggregates BetaUsage.iterations', async () => {
+    const provider = createProvider('sk-ant-valid')
+    const client = (
+      provider as unknown as {
+        client: {
+          beta: {
+            messages: {
+              create: jest.Mock
+            }
+          }
+        }
+      }
+    ).client
+
+    client.beta.messages.create = jest.fn().mockResolvedValue(
+      (async function* () {
+        yield {
+          type: 'message_start',
+          message: {
+            id: 'msg-compact-1',
+            model: 'claude-sonnet-4-5',
+            role: 'assistant',
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            type: 'message',
+            usage: {
+              input_tokens: 100,
+              output_tokens: 1,
+              cache_creation_input_tokens: 20,
+              cache_read_input_tokens: 30,
+              iterations: null,
+            },
+          },
+        }
+        yield {
+          type: 'content_block_start',
+          index: 0,
+          content_block: {
+            type: 'compaction',
+            content: null,
+            encrypted_content: null,
+          },
+        }
+        yield {
+          type: 'content_block_delta',
+          index: 0,
+          delta: {
+            type: 'compaction_delta',
+            content: '<summary>Compacted history</summary>',
+            encrypted_content: null,
+          },
+        }
+        yield {
+          type: 'content_block_stop',
+          index: 0,
+        }
+        yield {
+          type: 'content_block_delta',
+          index: 1,
+          delta: {
+            type: 'text_delta',
+            text: 'Answer',
+          },
+        }
+        yield {
+          type: 'message_delta',
+          context_management: null,
+          delta: {
+            container: null,
+            stop_details: null,
+            stop_reason: 'end_turn',
+            stop_sequence: null,
+          },
+          usage: {
+            input_tokens: 100,
+            output_tokens: 15,
+            cache_creation_input_tokens: 20,
+            cache_read_input_tokens: 30,
+            fallback_credit: null,
+            output_tokens_details: null,
+            server_tool_use: null,
+            iterations: [
+              {
+                type: 'compaction',
+                input_tokens: 500,
+                output_tokens: 40,
+                cache_creation: null,
+                cache_creation_input_tokens: 50,
+                cache_read_input_tokens: 60,
+              },
+              {
+                type: 'message',
+                input_tokens: 100,
+                output_tokens: 15,
+                cache_creation: null,
+                cache_creation_input_tokens: 20,
+                cache_read_input_tokens: 30,
+                model: 'claude-sonnet-4-5',
+              },
+            ],
+          },
+        }
+      })(),
+    )
+
+    const stream = await provider.streamResponse(model, streamingRequest)
+    const chunks: LLMResponseStreaming[] = []
+    for await (const chunk of stream) {
+      chunks.push(chunk)
+    }
+
+    expect(chunks).toEqual([
+      {
+        id: 'msg-compact-1',
+        choices: [
+          {
+            finish_reason: null,
+            delta: {
+              providerMetadata: {
+                anthropic: {
+                  compaction: {
+                    type: 'compaction',
+                    content: '<summary>Compacted history</summary>',
+                  },
+                },
+              },
+            },
+          },
+        ],
+        object: 'chat.completion.chunk',
+        model: 'claude-sonnet-4-5',
+      },
+      {
+        id: 'msg-compact-1',
+        choices: [
+          {
+            finish_reason: null,
+            delta: {
+              content: 'Answer',
+            },
+          },
+        ],
+        object: 'chat.completion.chunk',
+        model: 'claude-sonnet-4-5',
+      },
+      {
+        id: 'msg-compact-1',
+        choices: [],
+        object: 'chat.completion.chunk',
+        model: 'claude-sonnet-4-5',
+        usage: {
+          prompt_tokens: 760,
+          completion_tokens: 55,
+          total_tokens: 815,
+          cache_read_tokens: 90,
+          cache_write_tokens: 70,
+        },
+      },
+    ])
+  })
+
+  it('reads ModelInfo.max_tokens via client.models.retrieve when max_tokens is omitted', async () => {
+    const provider = createProvider('sk-ant-valid')
+    const lookupModel: ChatModel = {
+      providerType: 'anthropic',
+      providerId: 'anthropic-test',
+      id: 'claude-lookup',
+      model: 'claude-custom-lookup-model',
+    }
+    const client = (
+      provider as unknown as {
+        client: {
+          models: {
+            retrieve: jest.Mock
+          }
+          beta: {
+            messages: {
+              stream: jest.Mock
+            }
+          }
+        }
+      }
+    ).client
+
+    client.models.retrieve = jest.fn().mockResolvedValue({
+      id: 'claude-custom-lookup-model',
+      max_tokens: 32768,
+    })
+    client.beta.messages.stream = jest.fn(() => ({
+      finalMessage: jest.fn().mockResolvedValue({
+        id: 'msg-2',
+        model: 'claude-custom-lookup-model',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'OK', citations: null }],
+        stop_reason: 'end_turn',
+        usage: {
+          input_tokens: 5,
+          output_tokens: 2,
+          cache_creation_input_tokens: null,
+          cache_read_input_tokens: null,
+          iterations: null,
+        },
+      }),
+    }))
+
+    await provider.generateResponse(lookupModel, {
+      model: 'claude-custom-lookup-model',
+      messages: [{ role: 'user', content: 'Hi' }],
+    })
+
+    expect(client.models.retrieve).toHaveBeenCalledWith(
+      'claude-custom-lookup-model',
+      undefined,
+      expect.objectContaining({
+        timeout: 3000,
+        maxRetries: 0,
+      }),
+    )
+    expect(client.beta.messages.stream).toHaveBeenCalledWith(
+      expect.objectContaining({ max_tokens: 32768 }),
+      expect.any(Object),
+    )
   })
 })
 
@@ -319,7 +652,7 @@ describe('GeminiProvider', () => {
           },
         }),
       })
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     await provider.generateResponse(model, nonStreamingRequest, {
       signal: controller.signal,
@@ -361,7 +694,7 @@ describe('GeminiProvider', () => {
         ok: false,
         status: 400,
         text: async () => rawMessage,
-      }) as unknown as typeof fetch
+      })
 
       for (const run of [
         () => provider.generateResponse(model, nonStreamingRequest),

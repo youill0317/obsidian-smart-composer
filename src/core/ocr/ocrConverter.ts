@@ -8,9 +8,11 @@ import {
 } from 'obsidian'
 
 import { confirmAsync } from '../../components/modals/ConfirmModal'
+import { ErrorModal } from '../../components/modals/ErrorModal'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
 
 import { MistralOcrClient, OcrProgressStage } from './mistralOcrClient'
+import { OcrConfigurationError } from './ocrErrors'
 import {
   OcrOutputPaths,
   getOcrOutputPaths,
@@ -32,6 +34,8 @@ export type OcrConvertFileOptions = {
   onStatus?: (message: string) => void
   /** Suppresses the per-file completion Notice (used during multi-PDF batches). */
   suppressCompletionNotice?: boolean
+  /** Suppresses opening ErrorModal for OcrConfigurationError (handled by batch caller). */
+  suppressConfigurationErrorModal?: boolean
 }
 
 /**
@@ -46,6 +50,31 @@ export class OcrConverter {
     private readonly app: App,
     private readonly getSettings: () => SmartComposerSettings,
   ) {}
+
+  /**
+   * Validates that the configured Mistral OCR provider exists and has a
+   * non-empty API key. Throws OcrConfigurationError if invalid.
+   */
+  validateConfiguration(): { apiKey: string; baseUrl?: string } {
+    const { ocr, providers } = this.getSettings()
+    const provider = providers.find((p) => p.id === ocr.providerId)
+    if (!provider || provider.type !== 'mistral') {
+      throw new OcrConfigurationError(
+        `OCR provider "${ocr.providerId}" was not found. Add a Mistral provider in Settings > Providers.`,
+        { reason: 'missing-provider' },
+      )
+    }
+    if (!provider.apiKey?.trim()) {
+      throw new OcrConfigurationError(
+        `No API key is set for the "${provider.id}" provider. Add it in Settings > Providers.`,
+        { reason: 'missing-api-key' },
+      )
+    }
+    return {
+      apiKey: provider.apiKey,
+      baseUrl: provider.baseUrl,
+    }
+  }
 
   /**
    * Converts a PDF and returns the markdown file. Asks before overwriting an
@@ -90,18 +119,8 @@ export class OcrConverter {
     }
 
     try {
-      const { ocr, providers } = this.getSettings()
-      const provider = providers.find((p) => p.id === ocr.providerId)
-      if (!provider || provider.type !== 'mistral') {
-        throw new Error(
-          `OCR provider "${ocr.providerId}" was not found. Add a Mistral provider in Settings > Providers.`,
-        )
-      }
-      if (!provider.apiKey) {
-        throw new Error(
-          `No API key is set for the "${provider.id}" provider. Add it in Settings > Providers.`,
-        )
-      }
+      const { ocr } = this.getSettings()
+      const provider = this.validateConfiguration()
 
       const paths = getOcrOutputPaths(pdf.path)
       this.checkOutputPaths(paths, ocr.moveOriginalPdf)
@@ -181,7 +200,19 @@ export class OcrConverter {
       }
       return md
     } catch (error) {
-      new Notice(`OCR failed for ${pdf.name}: ${errorMessage(error)}`, 10000)
+      if (error instanceof OcrConfigurationError) {
+        if (!options?.suppressConfigurationErrorModal) {
+          new ErrorModal(
+            this.app,
+            'Error',
+            error.message,
+            error.rawError?.message,
+            { showSettingsButton: true },
+          ).open()
+        }
+      } else {
+        new Notice(`OCR failed for ${pdf.name}: ${errorMessage(error)}`, 10000)
+      }
       throw error
     } finally {
       hideProgress()

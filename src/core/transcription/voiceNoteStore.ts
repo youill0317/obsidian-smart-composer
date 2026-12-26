@@ -2,8 +2,10 @@ import { DataAdapter, normalizePath } from 'obsidian'
 import { z } from 'zod'
 
 import { ROOT_DIR } from '../../database/json/constants'
-
-import { clampConcurrency, mapWithConcurrency } from './boundedConcurrency'
+import {
+  clampConcurrency,
+  mapWithConcurrency,
+} from '../../utils/common/bounded-concurrency'
 
 const VOICE_NOTE_DIR = `${ROOT_DIR}/voice_notes`
 const NOTE_FILE_NAME = 'voice_note.json'
@@ -11,7 +13,7 @@ const NOTE_FILE_NAME = 'voice_note.json'
 const PART_FILE_PATTERN = /\/(\d+)-(\d+)$/
 
 export const DEFAULT_STORE_READ_CONCURRENCY = 16
-export const MAX_STORE_READ_CONCURRENCY = 16
+const MAX_STORE_READ_CONCURRENCY = 16
 
 // Device and recording ids each name a single folder.
 export const voiceNoteIdSchema = z.string().regex(/^[\w-]+$/)

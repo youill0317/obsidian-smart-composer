@@ -189,15 +189,18 @@ export function TitleInput({
   )
 }
 
-export function ChatListItem({
+export const ChatListItem = memo(function ChatListItem({
+  id,
+  index,
   title,
   updatedAt,
+  referenceNow,
   pinned,
   archived,
   isCurrent,
   isFocused,
   isEditing,
-  titleButtonRef,
+  onTitleButtonRef,
   onMouseEnter,
   onFocus,
   onSelect,
@@ -208,23 +211,26 @@ export function ChatListItem({
   onTogglePin,
   onToggleArchive,
 }: {
+  id: string
+  index: number
   title: string
   updatedAt?: number
+  referenceNow?: number
   pinned?: boolean
   archived?: boolean
   isCurrent: boolean
   isFocused: boolean
   isEditing: boolean
-  titleButtonRef?: (el: HTMLButtonElement | null) => void
-  onMouseEnter: () => void
-  onFocus: () => void
-  onSelect: () => Promise<void>
-  onDelete: () => Promise<void>
-  onStartEdit: () => void
-  onFinishEdit: (title: string) => Promise<void>
+  onTitleButtonRef?: (id: string, el: HTMLButtonElement | null) => void
+  onMouseEnter: (index: number) => void
+  onFocus: (index: number) => void
+  onSelect: (id: string) => Promise<void>
+  onDelete: (id: string, index: number) => Promise<void>
+  onStartEdit: (id: string) => void
+  onFinishEdit: (id: string, title: string) => Promise<void>
   onCancelEdit: () => void
-  onTogglePin?: () => Promise<void>
-  onToggleArchive?: () => Promise<void>
+  onTogglePin?: (id: string) => Promise<void>
+  onToggleArchive?: (id: string) => Promise<void>
 }) {
   const itemRef = useRef<HTMLLIElement>(null)
   const renameButtonRef = useRef<HTMLButtonElement>(null)
@@ -255,19 +261,24 @@ export function ChatListItem({
   const setTitleButtonElement = useCallback(
     (el: HTMLButtonElement | null) => {
       localTitleButtonRef.current = el
-      titleButtonRef?.(el)
+      onTitleButtonRef?.(id, el)
     },
-    [titleButtonRef],
+    [id, onTitleButtonRef],
   )
 
-  const formattedTimestamp =
-    updatedAt !== undefined ? formatChatTimestamp(updatedAt) : ''
+  const formattedTimestamp = useMemo(
+    () =>
+      updatedAt !== undefined
+        ? formatChatTimestamp(updatedAt, referenceNow)
+        : '',
+    [updatedAt, referenceNow],
+  )
 
   return (
     <li
       ref={itemRef}
-      onMouseEnter={onMouseEnter}
-      onFocus={onFocus}
+      onMouseEnter={() => onMouseEnter(index)}
+      onFocus={() => onFocus(index)}
       className={clsx(isFocused && 'selected', pinned && 'pinned')}
     >
       {isEditing ? (
@@ -275,7 +286,7 @@ export function ChatListItem({
           title={title}
           onSubmit={async (newTitle) => {
             restoreFocusTargetRef.current = 'title'
-            await onFinishEdit(newTitle)
+            await onFinishEdit(id, newTitle)
           }}
           onCancel={() => {
             restoreFocusTargetRef.current = 'rename'
@@ -294,7 +305,9 @@ export function ChatListItem({
             type="button"
             className="smtcmp-chat-list-dropdown-item-title"
             aria-current={isCurrent ? 'true' : undefined}
-            onClick={onSelect}
+            onClick={async () => {
+              await onSelect(id)
+            }}
           >
             {title}
           </button>
@@ -312,7 +325,7 @@ export function ChatListItem({
             aria-label={pinned ? `Unpin ${title}` : `Pin ${title}`}
             onClick={async (e) => {
               e.stopPropagation()
-              await onTogglePin()
+              await onTogglePin(id)
             }}
             className={clsx(
               'clickable-icon smtcmp-chat-list-dropdown-item-icon',
@@ -332,7 +345,7 @@ export function ChatListItem({
             aria-label={archived ? `Unarchive ${title}` : `Archive ${title}`}
             onClick={async (e) => {
               e.stopPropagation()
-              await onToggleArchive()
+              await onToggleArchive(id)
             }}
             className="clickable-icon smtcmp-chat-list-dropdown-item-icon"
           >
@@ -349,7 +362,7 @@ export function ChatListItem({
           aria-label={`Rename ${title}`}
           onClick={(e) => {
             e.stopPropagation()
-            onStartEdit()
+            onStartEdit(id)
           }}
           className="clickable-icon smtcmp-chat-list-dropdown-item-icon"
         >
@@ -360,7 +373,7 @@ export function ChatListItem({
           aria-label={`Delete ${title}`}
           onClick={async (e) => {
             e.stopPropagation()
-            await onDelete()
+            await onDelete(id, index)
           }}
           className="clickable-icon smtcmp-chat-list-dropdown-item-icon"
         >
@@ -369,7 +382,7 @@ export function ChatListItem({
       </div>
     </li>
   )
-}
+})
 
 export function getNextFocusedIndexAfterKey(
   key: string,
@@ -420,6 +433,7 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   children: React.ReactNode
 }) {
   const [open, setOpen] = useState(false)
+  const [openTimestamp, setOpenTimestamp] = useState<number>(() => Date.now())
   const [searchQuery, setSearchQuery] = useState('')
   const [activeTab, setActiveTab] = useState<ChatListFilterTab>('all')
   const [focusedIndex, setFocusedIndex] = useState<number>(0)
@@ -437,6 +451,7 @@ export const ChatListDropdown = memo(function ChatListDropdown({
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
+      setOpenTimestamp(Date.now())
       setSearchQuery('')
       setActiveTab('all')
       const activeChats = filterChatList(chatList, { query: '', tab: 'all' })
@@ -516,6 +531,65 @@ export const ChatListDropdown = memo(function ChatListDropdown({
     },
     [filteredChatList, editingId, focusedIndex, onSelect],
   )
+
+  const handleTitleButtonRef = useCallback(
+    (id: string, el: HTMLButtonElement | null) => {
+      if (el) {
+        titleButtonRefs.current.set(id, el)
+      } else {
+        titleButtonRefs.current.delete(id)
+      }
+    },
+    [],
+  )
+
+  const handleFocusIndex = useCallback((index: number) => {
+    setFocusedIndex(index)
+  }, [])
+
+  const handleSelectChat = useCallback(
+    async (id: string) => {
+      await onSelect(id)
+      setOpen(false)
+    },
+    [onSelect],
+  )
+
+  const handleDeleteChat = useCallback(
+    async (id: string, index: number) => {
+      pendingDeleteRef.current = { id, index }
+      setEditingId((current) => (current === id ? null : current))
+      try {
+        const deleted = await onDelete(id)
+        if (deleted === false) {
+          pendingDeleteRef.current = null
+        }
+      } catch (error) {
+        pendingDeleteRef.current = null
+        throw error
+      }
+    },
+    [onDelete],
+  )
+
+  const handleStartEdit = useCallback((id: string) => {
+    setEditingId(id)
+  }, [])
+
+  const handleFinishEdit = useCallback(
+    async (id: string, title: string) => {
+      await finishConversationRename({
+        title,
+        onUpdateTitle: (trimmedTitle) => onUpdateTitle(id, trimmedTitle),
+        onCloseEdit: () => setEditingId(null),
+      })
+    },
+    [onUpdateTitle],
+  )
+
+  const handleCancelEdit = useCallback(() => {
+    setEditingId(null)
+  }, [])
 
   const emptyMessage =
     chatList.length === 0 && activeTab === 'all' && searchQuery.trim() === ''
@@ -621,73 +695,26 @@ export const ChatListDropdown = memo(function ChatListDropdown({
               filteredChatList.map((chat, index) => (
                 <ChatListItem
                   key={chat.id}
+                  id={chat.id}
+                  index={index}
                   title={chat.title}
                   updatedAt={chat.updatedAt}
+                  referenceNow={openTimestamp}
                   pinned={chat.pinned}
                   archived={chat.archived}
                   isCurrent={chat.id === currentConversationId}
                   isFocused={focusedIndex === index}
                   isEditing={editingId === chat.id}
-                  titleButtonRef={(el) => {
-                    if (el) {
-                      titleButtonRefs.current.set(chat.id, el)
-                    } else {
-                      titleButtonRefs.current.delete(chat.id)
-                    }
-                  }}
-                  onMouseEnter={() => {
-                    setFocusedIndex(index)
-                  }}
-                  onFocus={() => {
-                    setFocusedIndex(index)
-                  }}
-                  onSelect={async () => {
-                    await onSelect(chat.id)
-                    setOpen(false)
-                  }}
-                  onDelete={async () => {
-                    pendingDeleteRef.current = { id: chat.id, index }
-                    if (editingId === chat.id) {
-                      setEditingId(null)
-                    }
-                    try {
-                      const deleted = await onDelete(chat.id)
-                      if (deleted === false) {
-                        pendingDeleteRef.current = null
-                      }
-                    } catch (error) {
-                      pendingDeleteRef.current = null
-                      throw error
-                    }
-                  }}
-                  onStartEdit={() => {
-                    setEditingId(chat.id)
-                  }}
-                  onFinishEdit={async (title) => {
-                    await finishConversationRename({
-                      title,
-                      onUpdateTitle: (trimmedTitle) =>
-                        onUpdateTitle(chat.id, trimmedTitle),
-                      onCloseEdit: () => setEditingId(null),
-                    })
-                  }}
-                  onCancelEdit={() => {
-                    setEditingId(null)
-                  }}
-                  onTogglePin={
-                    onTogglePin
-                      ? async () => {
-                          await onTogglePin(chat.id)
-                        }
-                      : undefined
-                  }
-                  onToggleArchive={
-                    onToggleArchive
-                      ? async () => {
-                          await onToggleArchive(chat.id)
-                        }
-                      : undefined
-                  }
+                  onTitleButtonRef={handleTitleButtonRef}
+                  onMouseEnter={handleFocusIndex}
+                  onFocus={handleFocusIndex}
+                  onSelect={handleSelectChat}
+                  onDelete={handleDeleteChat}
+                  onStartEdit={handleStartEdit}
+                  onFinishEdit={handleFinishEdit}
+                  onCancelEdit={handleCancelEdit}
+                  onTogglePin={onTogglePin}
+                  onToggleArchive={onToggleArchive}
                 />
               ))
             )}

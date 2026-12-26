@@ -1,4 +1,3 @@
-import { App } from 'obsidian'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { useApp } from '../../contexts/app-context'
@@ -17,7 +16,7 @@ jest.mock('../../contexts/app-context', () => ({
 
 describe('SimiliartySearchItem', () => {
   beforeEach(() => {
-    ;(useApp as jest.Mock).mockReturnValue({} as App)
+    ;(useApp as jest.Mock).mockReturnValue({})
   })
 
   it('renders basename, muted parent folder path, and full-path tooltip for nested files while omitting folder path for root files', () => {

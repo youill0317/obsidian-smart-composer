@@ -293,9 +293,14 @@ jest.mock('./plugins/mention/AutoLinkMentionPlugin', () => ({
   default: () => null,
 }))
 
+let capturedTemplatePluginEnableCompactCommand: boolean | undefined
+
 jest.mock('./plugins/template/TemplatePlugin', () => ({
   __esModule: true,
-  default: () => null,
+  default: ({ enableCompactCommand }: { enableCompactCommand?: boolean }) => {
+    capturedTemplatePluginEnableCompactCommand = enableCompactCommand
+    return null
+  },
 }))
 
 jest.mock('./plugins/template/CreateTemplatePopoverPlugin', () => ({
@@ -637,5 +642,35 @@ describe('LexicalContentEditable and ChatUserInput plugin stability', () => {
 
     expect(mock.raw.registerMutationListener).toHaveBeenCalledTimes(1)
     expect(mock.unregisterMutation).not.toHaveBeenCalled()
+  })
+
+  it('defaults enableCompactCommand to false and forwards true to TemplatePlugin', () => {
+    const mock = createMockEditor(makeEditorState('compact'))
+    activeMockEditor = mock.editor
+
+    const editorRef = createRef<LexicalEditor>()
+    const contentEditableRef = createRef<HTMLDivElement>()
+
+    capturedTemplatePluginEnableCompactCommand = undefined
+    act(() => {
+      root.render(
+        <LexicalContentEditable
+          editorRef={editorRef}
+          contentEditableRef={contentEditableRef}
+        />,
+      )
+    })
+    expect(capturedTemplatePluginEnableCompactCommand).toBe(false)
+
+    act(() => {
+      root.render(
+        <LexicalContentEditable
+          editorRef={editorRef}
+          contentEditableRef={contentEditableRef}
+          enableCompactCommand
+        />,
+      )
+    })
+    expect(capturedTemplatePluginEnableCompactCommand).toBe(true)
   })
 })

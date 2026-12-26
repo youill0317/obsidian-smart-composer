@@ -256,7 +256,7 @@ async function resolvePublicAddresses(
     return [{ address: normalizedHost, family: 4 }]
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const dns = require('dns') as typeof import('dns')
 
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -321,7 +321,7 @@ function readBoundedResponseBody(
   remainingMs: number,
   originalUrl: string,
 ): Promise<Buffer> {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const zlib = require('zlib') as typeof import('zlib')
 
   return new Promise((resolve, reject) => {
@@ -412,9 +412,9 @@ async function sendPinnedDesktopRequest(
   remainingMs: number,
   originalUrl: string,
 ): Promise<{ response: IncomingMessage; req: ClientRequest }> {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const http = require('http') as typeof import('http')
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const https = require('https') as typeof import('https')
 
   const isHttps = targetUrl.protocol === 'https:'

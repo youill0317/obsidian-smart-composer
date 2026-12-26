@@ -1,6 +1,11 @@
-import { App } from 'obsidian'
+import { App, TAbstractFile, TFile, TFolder } from 'obsidian'
 
-import { Mentionable, SerializedMentionable } from '../../types/mentionable'
+import {
+  Mentionable,
+  MentionableFile,
+  MentionableFolder,
+  SerializedMentionable,
+} from '../../types/mentionable'
 
 export const serializeMentionable = (
   mentionable: Mentionable,
@@ -161,4 +166,65 @@ export function getMentionableName(mentionable: Mentionable): string {
     case 'image':
       return mentionable.name
   }
+}
+
+export function filterContextMenuMentionables(
+  files: readonly TAbstractFile[],
+): (MentionableFile | MentionableFolder)[] {
+  const seenKeys = new Set<string>()
+  const mentionables: (MentionableFile | MentionableFolder)[] = []
+
+  for (const item of files) {
+    let mentionable: MentionableFile | MentionableFolder | null = null
+    if (item instanceof TFile) {
+      if (item.extension.toLowerCase() === 'md') {
+        mentionable = {
+          type: 'file',
+          file: item,
+        }
+      }
+    } else if (item instanceof TFolder) {
+      mentionable = {
+        type: 'folder',
+        folder: item,
+      }
+    }
+
+    if (!mentionable) continue
+    const key = getMentionableKey(serializeMentionable(mentionable))
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    mentionables.push(mentionable)
+  }
+
+  return mentionables
+}
+
+export function mergeUniqueMentionables(
+  existing: readonly Mentionable[],
+  additions: readonly Mentionable[],
+): Mentionable[] {
+  if (additions.length === 0) {
+    return [...existing]
+  }
+
+  const seenKeys = new Set(
+    existing.map((mentionable) =>
+      getMentionableKey(serializeMentionable(mentionable)),
+    ),
+  )
+  const newItems: Mentionable[] = []
+
+  for (const mentionable of additions) {
+    const key = getMentionableKey(serializeMentionable(mentionable))
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    newItems.push(mentionable)
+  }
+
+  if (newItems.length === 0) {
+    return [...existing]
+  }
+
+  return [...existing, ...newItems]
 }

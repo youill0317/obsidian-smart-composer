@@ -1,11 +1,11 @@
 import { TFile, getIcon } from 'obsidian'
-import { act } from 'react'
+import { act, createRef } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import { ApplyViewState } from '../../ApplyView'
 import * as diffModule from '../../utils/chat/diff'
 
-import ApplyViewRoot from './ApplyViewRoot'
+import ApplyViewRoot, { ApplyViewActions } from './ApplyViewRoot'
 
 // Minimal DOM shim so React 18 createRoot can run in Jest's node environment.
 class NodeShim {
@@ -680,8 +680,12 @@ describe('ApplyViewRoot scroll throttling and diff block memoization', () => {
     const diffContainers = findNodes(container, (n) =>
       n.classList.contains('smtcmp-diff-block-container'),
     )
-    const diffBlocks = findNodes(container, (n) =>
-      n.classList.contains('smtcmp-diff-block'),
+    const unchangedBlocks = findNodes(
+      container,
+      (n) =>
+        n.classList.contains('smtcmp-diff-block') &&
+        !n.classList.contains('removed') &&
+        !n.classList.contains('added'),
     )
     const acceptButtons = findNodes(
       container,
@@ -689,12 +693,14 @@ describe('ApplyViewRoot scroll throttling and diff block memoization', () => {
     )
 
     expect(diffContainers.length).toBe(3)
-    expect(diffBlocks.length).toBeGreaterThan(3)
+    expect(unchangedBlocks.length).toBeGreaterThan(0)
     expect(acceptButtons.length).toBe(3)
 
-    const initialContainerProps = diffContainers.map((n) => getReactProps(n))
-    const initialBlockProps = diffBlocks.map((n) => getReactProps(n))
-    const initialButtonProps = acceptButtons.map((n) => getReactProps(n))
+    const initialUnchangedBlockProps = unchangedBlocks.map((n) =>
+      getReactProps(n),
+    )
+    const initialContainer2Props = getReactProps(diffContainers[2])
+    const initialButton2Props = getReactProps(acceptButtons[2])
 
     const scroller = findNodes(container, (n) =>
       n.classList.contains('cm-scroller'),
@@ -708,7 +714,11 @@ describe('ApplyViewRoot scroll throttling and diff block memoization', () => {
       return nav?.textContent ?? ''
     }
 
-    // Scroll to block 2, then block 3, then back to block 1
+    expect(diffContainers[0].classList.contains('is-active')).toBe(true)
+    expect(diffContainers[1].classList.contains('is-active')).toBe(false)
+    expect(diffContainers[2].classList.contains('is-active')).toBe(false)
+
+    // Scroll to block 2: only blocks 1 and 2 toggle isActive; block 3 skips re-render
     diffContainers[0].rectTop = -120
     diffContainers[1].rectTop = 5
     diffContainers[2].rectTop = 120
@@ -716,7 +726,15 @@ describe('ApplyViewRoot scroll throttling and diff block memoization', () => {
       scroller.dispatchListeners('scroll')
     })
     expect(getNavCounterText()).toContain('2 of 3')
+    expect(diffContainers[0].classList.contains('is-active')).toBe(false)
+    expect(diffContainers[1].classList.contains('is-active')).toBe(true)
+    expect(diffContainers[2].classList.contains('is-active')).toBe(false)
+    expect(getReactProps(diffContainers[2])).toBe(initialContainer2Props)
+    expect(getReactProps(acceptButtons[2])).toBe(initialButton2Props)
 
+    const container0PropsBeforeStep3 = getReactProps(diffContainers[0])
+
+    // Scroll to block 3: block 1 remains inactive and skips re-render
     diffContainers[0].rectTop = -240
     diffContainers[1].rectTop = -120
     diffContainers[2].rectTop = 0
@@ -724,7 +742,10 @@ describe('ApplyViewRoot scroll throttling and diff block memoization', () => {
       scroller.dispatchListeners('scroll')
     })
     expect(getNavCounterText()).toContain('3 of 3')
+    expect(diffContainers[2].classList.contains('is-active')).toBe(true)
+    expect(getReactProps(diffContainers[0])).toBe(container0PropsBeforeStep3)
 
+    // Scroll back to block 1
     diffContainers[0].rectTop = 0
     diffContainers[1].rectTop = 120
     diffContainers[2].rectTop = 240
@@ -732,19 +753,14 @@ describe('ApplyViewRoot scroll throttling and diff block memoization', () => {
       scroller.dispatchListeners('scroll')
     })
     expect(getNavCounterText()).toContain('1 of 3')
+    expect(diffContainers[0].classList.contains('is-active')).toBe(true)
 
     // Zero extra getIcon() calls across all scroll-driven re-renders
     expect(getIcon).toHaveBeenCalledTimes(2)
 
-    // React.memo skipped re-rendering all DiffBlockView children, so __reactProps$ references are unchanged
-    diffContainers.forEach((node, i) => {
-      expect(getReactProps(node)).toBe(initialContainerProps[i])
-    })
-    diffBlocks.forEach((node, i) => {
-      expect(getReactProps(node)).toBe(initialBlockProps[i])
-    })
-    acceptButtons.forEach((node, i) => {
-      expect(getReactProps(node)).toBe(initialButtonProps[i])
+    // React.memo skipped re-rendering all unchanged DiffBlockView children
+    unchangedBlocks.forEach((node, i) => {
+      expect(getReactProps(node)).toBe(initialUnchangedBlockProps[i])
     })
 
     act(() => {
@@ -945,6 +961,463 @@ describe('ApplyViewRoot scroll throttling and diff block memoization', () => {
 
     act(() => {
       root.unmount()
+    })
+  })
+})
+
+describe('ApplyViewRoot undo history, active hunk focus, and imperative actions', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    vaultListeners = {}
+    vaultFiles = {}
+    fileContents = {}
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  const buildThreeHunkFixture = () => {
+    const originalContent = [
+      '# Note',
+      'First original paragraph.',
+      'Middle unchanged section.',
+      'Second original paragraph.',
+      'Second unchanged section.',
+      'Third original paragraph.',
+    ].join('\n')
+
+    const newContent = [
+      '# Note',
+      'First incoming paragraph.',
+      'Middle unchanged section.',
+      'Second incoming paragraph.',
+      'Second unchanged section.',
+      'Third incoming paragraph.',
+    ].join('\n')
+
+    return { originalContent, newContent }
+  }
+
+  it('undoes Accept Incoming, Accept Current, and Accept Both in LIFO order and scrolls to restored hunk', async () => {
+    const { originalContent, newContent } = buildThreeHunkFixture()
+    const file = makeTFile('notes/undo.md')
+    vaultFiles = { 'notes/undo.md': file }
+    fileContents = { 'notes/undo.md': originalContent }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const actionsRef = createRef<ApplyViewActions>()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          ref={actionsRef}
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const getNavCounterText = () =>
+      findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-navigation'),
+      )[0]?.textContent ?? ''
+
+    const getUndoButton = () =>
+      findNodes(
+        container,
+        (n) =>
+          n.nodeName === 'BUTTON' &&
+          n.getAttribute('aria-label') === 'Undo last hunk decision',
+      )[0]
+
+    const getDiffContainers = () =>
+      findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-block-container'),
+      )
+
+    expect(getNavCounterText()).toContain('1 of 3')
+    expect(getReactProps(getUndoButton()).disabled).toBe(true)
+
+    // 1. Accept Incoming on hunk 1
+    act(() => {
+      const acceptIncomingButtons = findNodes(
+        container,
+        (n) => n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-accept'),
+      )
+      clickNode(acceptIncomingButtons[0])
+    })
+    expect(getNavCounterText()).toContain('1 of 2')
+    expect(getReactProps(getUndoButton()).disabled).toBe(false)
+    expect(container.textContent).toContain('First incoming paragraph.')
+    expect(container.textContent).not.toContain('First original paragraph.')
+
+    // 2. Accept Current on next hunk (hunk 2)
+    act(() => {
+      const acceptCurrentButtons = findNodes(
+        container,
+        (n) =>
+          n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-exclude'),
+      )
+      clickNode(acceptCurrentButtons[0])
+    })
+    expect(getNavCounterText()).toContain('1 of 1')
+    expect(container.textContent).toContain('Second original paragraph.')
+    expect(container.textContent).not.toContain('Second incoming paragraph.')
+
+    // 3. Accept Both on final hunk (hunk 3)
+    act(() => {
+      const acceptBothButtons = findNodes(
+        container,
+        (n) => n.nodeName === 'BUTTON' && n.textContent === 'Accept Both',
+      )
+      clickNode(acceptBothButtons[0])
+    })
+    expect(getNavCounterText()).toContain('0 of 0')
+    expect(getDiffContainers().length).toBe(0)
+    expect(container.textContent).toContain('Third original paragraph.')
+    expect(container.textContent).toContain('Third incoming paragraph.')
+
+    // Undo #1: restores hunk 3 (Accept Both)
+    act(() => {
+      clickNode(getUndoButton())
+    })
+    expect(getNavCounterText()).toContain('1 of 1')
+    expect(getDiffContainers().length).toBe(1)
+    expect(getDiffContainers()[0].classList.contains('is-active')).toBe(true)
+    expect(getDiffContainers()[0].scrollIntoView).toHaveBeenCalledWith({
+      block: 'start',
+    })
+
+    // Undo #2: restores hunk 2 (Accept Current) via imperative ref
+    act(() => {
+      actionsRef.current?.undo()
+    })
+    expect(getNavCounterText()).toContain('1 of 2')
+    expect(getDiffContainers().length).toBe(2)
+    expect(container.textContent).toContain('Second incoming paragraph.')
+
+    // Undo #3: restores hunk 1 (Accept Incoming)
+    act(() => {
+      actionsRef.current?.undo()
+    })
+    expect(getNavCounterText()).toContain('1 of 3')
+    expect(getDiffContainers().length).toBe(3)
+    expect(container.textContent).toContain('First original paragraph.')
+    expect(getReactProps(getUndoButton()).disabled).toBe(true)
+
+    // Extra undo when stack is empty is a no-op
+    act(() => {
+      actionsRef.current?.undo()
+    })
+    expect(getNavCounterText()).toContain('1 of 3')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('clears the undo stack when Reload diff runs', async () => {
+    const { originalContent, newContent } = buildThreeHunkFixture()
+    const file = makeTFile('notes/reload-undo.md')
+    vaultFiles = { 'notes/reload-undo.md': file }
+    fileContents = { 'notes/reload-undo.md': originalContent }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const actionsRef = createRef<ApplyViewActions>()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          ref={actionsRef}
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const getUndoButton = () =>
+      findNodes(
+        container,
+        (n) =>
+          n.nodeName === 'BUTTON' &&
+          n.getAttribute('aria-label') === 'Undo last hunk decision',
+      )[0]
+
+    // Resolve hunk 1 so undo stack is non-empty
+    act(() => {
+      actionsRef.current?.acceptIncoming()
+    })
+    expect(getReactProps(getUndoButton()).disabled).toBe(false)
+
+    // Simulate external file modification so Reload diff banner appears
+    fileContents['notes/reload-undo.md'] = [
+      '# Note',
+      'Disk edit paragraph.',
+      'Middle unchanged section.',
+      'Second original paragraph.',
+      'Second unchanged section.',
+      'Third original paragraph.',
+    ].join('\n')
+
+    await act(async () => {
+      for (const handler of vaultListeners.modify ?? []) {
+        handler(file)
+      }
+      await flushMicrotasks()
+    })
+
+    const reloadButton = findNodes(
+      container,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Reload diff',
+    )[0]
+    expect(reloadButton).toBeDefined()
+
+    await act(async () => {
+      await clickNode(reloadButton)
+      await flushMicrotasks()
+    })
+
+    // Undo stack must be cleared after Reload diff
+    expect(getReactProps(getUndoButton()).disabled).toBe(true)
+
+    const contentAfterReload = container.textContent
+    act(() => {
+      actionsRef.current?.undo()
+    })
+    expect(container.textContent).toBe(contentAfterReload)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('auto-advances and clamps active hunk index across resolutions and safely no-ops when zero hunks remain', async () => {
+    const { originalContent, newContent } = buildThreeHunkFixture()
+    const file = makeTFile('notes/clamp.md')
+    vaultFiles = { 'notes/clamp.md': file }
+    fileContents = { 'notes/clamp.md': originalContent }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const actionsRef = createRef<ApplyViewActions>()
+    const closeMock = jest.fn()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          ref={actionsRef}
+          state={{ file, originalContent, newContent }}
+          close={closeMock}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const getNavCounterText = () =>
+      findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-navigation'),
+      )[0]?.textContent ?? ''
+
+    const getDiffContainers = () =>
+      findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-block-container'),
+      )
+
+    // Navigate to last hunk (3 of 3) via imperative nextDiff
+    act(() => {
+      actionsRef.current?.nextDiff()
+    })
+    expect(getNavCounterText()).toContain('2 of 3')
+    act(() => {
+      actionsRef.current?.nextDiff()
+    })
+    expect(getNavCounterText()).toContain('3 of 3')
+    expect(getDiffContainers()[2].classList.contains('is-active')).toBe(true)
+
+    // Rejecting last hunk (3 of 3) clamps index to new last hunk (2 of 2)
+    act(() => {
+      actionsRef.current?.rejectIncoming()
+    })
+    expect(getNavCounterText()).toContain('2 of 2')
+    expect(getDiffContainers().length).toBe(2)
+    expect(getDiffContainers()[1].classList.contains('is-active')).toBe(true)
+
+    // Move to 1 of 2 via prevDiff
+    act(() => {
+      actionsRef.current?.prevDiff()
+    })
+    expect(getNavCounterText()).toContain('1 of 2')
+    expect(getDiffContainers()[0].classList.contains('is-active')).toBe(true)
+
+    // Accepting incoming on 1 of 2 advances to remaining hunk (1 of 1)
+    act(() => {
+      actionsRef.current?.acceptIncoming()
+    })
+    expect(getNavCounterText()).toContain('1 of 1')
+    expect(getDiffContainers()[0].classList.contains('is-active')).toBe(true)
+
+    // Accepting final hunk reaches 0 of 0
+    act(() => {
+      actionsRef.current?.acceptIncoming()
+    })
+    expect(getNavCounterText()).toContain('0 of 0')
+    expect(getDiffContainers().length).toBe(0)
+
+    // Calling hunk/nav actions with 0 modified hunks remaining is a safe no-op
+    act(() => {
+      actionsRef.current?.acceptIncoming()
+      actionsRef.current?.rejectIncoming()
+      actionsRef.current?.nextDiff()
+      actionsRef.current?.prevDiff()
+    })
+    expect(getNavCounterText()).toContain('0 of 0')
+
+    // Cancel invokes close
+    act(() => {
+      actionsRef.current?.cancel()
+    })
+    expect(closeMock).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('guards acceptAll, hunk actions, and undo while saving or when target file is deleted', async () => {
+    const { originalContent, newContent } = buildThreeHunkFixture()
+    const file = makeTFile('notes/guarded.md')
+    vaultFiles = { 'notes/guarded.md': file }
+    fileContents = { 'notes/guarded.md': originalContent }
+
+    let resolveModify: (() => void) | null = null
+    mockApp.vault.modify.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveModify = resolve
+        }),
+    )
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const actionsRef = createRef<ApplyViewActions>()
+    const closeMock = jest.fn()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          ref={actionsRef}
+          state={{ file, originalContent, newContent }}
+          close={closeMock}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const getNavCounterText = () =>
+      findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-navigation'),
+      )[0]?.textContent ?? ''
+
+    // Resolve one hunk so undo stack has an entry
+    act(() => {
+      actionsRef.current?.acceptIncoming()
+    })
+    expect(getNavCounterText()).toContain('1 of 2')
+
+    // Start saving via acceptAll; vault.modify stays pending
+    await act(async () => {
+      actionsRef.current?.acceptAll()
+      await flushMicrotasks()
+    })
+    expect(mockApp.vault.modify).toHaveBeenCalledTimes(1)
+
+    // While saving, hunk actions, undo, and duplicate acceptAll are no-ops
+    await act(async () => {
+      actionsRef.current?.acceptIncoming()
+      actionsRef.current?.rejectIncoming()
+      actionsRef.current?.undo()
+      actionsRef.current?.acceptAll()
+      await flushMicrotasks()
+    })
+    expect(mockApp.vault.modify).toHaveBeenCalledTimes(1)
+    expect(getNavCounterText()).toContain('1 of 2')
+
+    // Complete save
+    await act(async () => {
+      resolveModify?.()
+      await flushMicrotasks()
+    })
+    expect(closeMock).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.unmount()
+    })
+
+    // Now test externalStatus === 'deleted' guard
+    mockApp.vault.modify.mockClear()
+    const deletedFile = makeTFile('notes/deleted.md')
+    vaultFiles = { 'notes/deleted.md': deletedFile }
+    fileContents = { 'notes/deleted.md': originalContent }
+
+    const container2 = doc.createElement('div')
+    const root2 = createRoot(container2 as unknown as Element)
+    const actionsRef2 = createRef<ApplyViewActions>()
+
+    await act(async () => {
+      root2.render(
+        <ApplyViewRoot
+          ref={actionsRef2}
+          state={{ file: deletedFile, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    // Resolve one hunk before deletion so undo stack is non-empty
+    act(() => {
+      actionsRef2.current?.acceptIncoming()
+    })
+
+    // Trigger external delete event
+    await act(async () => {
+      for (const handler of vaultListeners.delete ?? []) {
+        handler(deletedFile)
+      }
+      await flushMicrotasks()
+    })
+
+    const getNav2 = () =>
+      findNodes(container2, (n) =>
+        n.classList.contains('smtcmp-diff-navigation'),
+      )[0]?.textContent ?? ''
+
+    expect(getNav2()).toContain('1 of 2')
+
+    // All hunk actions, undo, and acceptAll must no-op when deleted
+    await act(async () => {
+      actionsRef2.current?.acceptIncoming()
+      actionsRef2.current?.rejectIncoming()
+      actionsRef2.current?.undo()
+      actionsRef2.current?.acceptAll()
+      await flushMicrotasks()
+    })
+    expect(getNav2()).toContain('1 of 2')
+    expect(mockApp.vault.modify).not.toHaveBeenCalled()
+
+    act(() => {
+      root2.unmount()
     })
   })
 })

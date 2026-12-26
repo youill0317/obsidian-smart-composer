@@ -40,6 +40,7 @@ import {
 
 import {
   formatClientCompactionSummary,
+  getRequestMessageChars,
   isClientCompactionOnlyMessage,
 } from './compaction'
 import { YoutubeTranscript, isYoutubeUrl } from './youtube-transcript'
@@ -67,7 +68,7 @@ export class PromptGenerator {
     messages: ChatMessage[]
     model: Pick<ChatModel, 'providerType' | 'model'>
     // The model's context window, when the provider reported one
-    contextWindow?: number
+    contextWindow?: number | Promise<number | undefined>
   }): Promise<{
     requestMessages: RequestMessage[]
     // Characters of the request as the provider's adapter sends it
@@ -99,11 +100,12 @@ export class PromptGenerator {
     const capturingMessage = compiledMessages
       .filter((m): m is ChatUserMessage => m.role === 'user' && !!m.currentFile)
       .pop()
+    const resolvedContextWindow = await contextWindow
     const { start, previousStart, didAdvance, requestMessages, requestChars } =
       this.getHistoryStart({
         messages: compiledMessages,
         model,
-        contextWindow,
+        contextWindow: resolvedContextWindow,
         buildRequest: (from) =>
           this.buildRequest({
             messages: compiledMessages.slice(from),
@@ -238,37 +240,22 @@ export class PromptGenerator {
             : undefined,
       })
 
-    if (compactionAnchor?.kind === 'client') {
-      const sent: RequestMessage[] = [
-        {
-          role: 'user' as const,
-          content: formatClientCompactionSummary(
-            compactionAnchor.compaction.summary,
-          ),
-        },
-        ...(customInstructionMessage ? [customInstructionMessage] : []),
-        ...(capture && !sendsCapturingMessage
-          ? [
-              {
-                role: 'user' as const,
-                content: this.getCurrentFilePrompt(capture),
-              },
-            ]
-          : []),
-        ...history(messages.slice(anchor)),
-      ]
-
-      return {
-        requestMessages: [systemMessage, ...sent],
-        requestChars: [systemMessage, ...sent].reduce(
-          (sum, message) => sum + getRequestMessageChars(message),
-          0,
-        ),
-      }
-    }
+    const sentPrefix: RequestMessage[] =
+      compactionAnchor?.kind === 'client'
+        ? [
+            {
+              role: 'user' as const,
+              content: formatClientCompactionSummary(
+                compactionAnchor.compaction.summary,
+              ),
+            },
+          ]
+        : cut >= 0
+          ? history(messages.slice(cut, anchor))
+          : []
 
     const sent: RequestMessage[] = [
-      ...(cut >= 0 ? history(messages.slice(cut, anchor)) : []),
+      ...sentPrefix,
       ...(customInstructionMessage ? [customInstructionMessage] : []),
       ...(capture && !sendsCapturingMessage
         ? [
@@ -284,19 +271,22 @@ export class PromptGenerator {
       compactionAnchor?.kind === 'provider'
         ? compactionAnchor.compaction
         : undefined
+    const providerCompactionChars =
+      compaction && 'content' in compaction ? compaction.content.length : 0
 
     return {
       requestMessages: [
         systemMessage,
-        ...(cut > 0 ? history(messages.slice(0, cut)) : []),
+        ...(compactionAnchor?.kind !== 'client' && cut > 0
+          ? history(messages.slice(0, cut))
+          : []),
         ...sent,
       ],
       requestChars:
         [systemMessage, ...sent].reduce(
           (sum, message) => sum + getRequestMessageChars(message),
           0,
-        ) +
-        (compaction && 'content' in compaction ? compaction.content.length : 0),
+        ) + providerCompactionChars,
     }
   }
 
@@ -358,14 +348,7 @@ export class PromptGenerator {
     })
     const previousStart = this.getExistingHistoryStart(messages)
     const start = previousStart
-    let tokensPerChar = 0
-    for (const message of messages) {
-      if (message.role !== 'assistant') continue
-      const promptTokens = message.metadata?.usage?.prompt_tokens
-      if (promptTokens && message.requestChars) {
-        tokensPerChar = promptTokens / message.requestChars
-      }
-    }
+    const tokensPerChar = getHistoryTokensPerChar(messages)
 
     const historyLimit = getClientHistoryLimit(model, contextWindow)
     if (!historyLimit || tokensPerChar <= 0) {
@@ -658,7 +641,6 @@ ${message.annotations
       let similaritySearchResults = undefined
 
       useVaultSearch =
-        // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
         useVaultSearch ||
         message.mentionables.some(
           (m): m is MentionableVault => m.type === 'vault',
@@ -1013,20 +995,18 @@ function getProviderCompaction(
   }
 }
 
-// Characters of the text sent for a message; images are not counted
-function getRequestMessageChars(message: RequestMessage): number {
-  let chars =
-    typeof message.content === 'string'
-      ? message.content.length
-      : message.content.reduce(
-          (sum, part) => sum + (part.type === 'text' ? part.text.length : 0),
-          0,
-        )
-  if (message.role === 'assistant') {
-    chars += message.providerMetadata?.deepseek?.reasoningContent?.length ?? 0
-    for (const toolCall of message.tool_calls ?? []) {
-      chars += toolCall.name.length + (toolCall.arguments?.length ?? 0)
+export function getHistoryTokensPerChar(messages: ChatMessage[]): number {
+  let tokensPerChar = 0
+  for (const message of messages) {
+    if (message.role !== 'assistant') continue
+    const promptTokens = message.metadata?.usage?.prompt_tokens
+    if (promptTokens && message.requestChars) {
+      tokensPerChar = promptTokens / message.requestChars
     }
   }
-  return chars
+  return tokensPerChar
+}
+
+export function hasHistoryCalibration(messages: ChatMessage[]): boolean {
+  return getHistoryTokensPerChar(messages) > 0
 }

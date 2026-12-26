@@ -1,10 +1,16 @@
 import path from 'path'
 import esbuild from 'esbuild'
 import process from 'process'
-import builtins from 'builtin-modules'
+import { builtinModules } from 'node:module'
 import fs from 'fs'
 
-const nodeBuiltins = [...builtins, ...builtins.map((mod) => `node:${mod}`)]
+const normalizedBuiltins = [
+  ...new Set(builtinModules.map((mod) => mod.replace(/^node:/, ''))),
+]
+const nodeBuiltins = [
+  ...normalizedBuiltins,
+  ...normalizedBuiltins.map((mod) => `node:${mod}`),
+]
 
 /**
  * Plugin to make pglite's IN_NODE check evaluate to false.

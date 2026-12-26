@@ -8,6 +8,7 @@ import { LLMProvider } from '../../types/provider.types'
 
 import { MistralOcrClient } from './mistralOcrClient'
 import { OcrConverter } from './ocrConverter'
+import { OcrConfigurationError } from './ocrErrors'
 import { MistralOcrResponse } from './ocrTypes'
 
 jest.mock('obsidian', () => {
@@ -45,6 +46,18 @@ jest.mock('obsidian', () => {
 
 jest.mock('../../components/modals/ConfirmModal', () => ({
   confirmAsync: jest.fn().mockResolvedValue(true),
+}))
+
+const mockErrorModalOpen = jest.fn()
+const mockErrorModalCtor = jest.fn()
+
+jest.mock('../../components/modals/ErrorModal', () => ({
+  ErrorModal: jest.fn((...args: unknown[]) => {
+    mockErrorModalCtor(...args)
+    return {
+      open: mockErrorModalOpen,
+    }
+  }),
 }))
 
 const mockProcess = jest.fn<
@@ -266,5 +279,142 @@ describe('OcrConverter', () => {
       'Saving OCR result for report.pdf...',
     ])
     expect(Notice).not.toHaveBeenCalled()
+  })
+
+  it('validates configuration and throws OcrConfigurationError when provider or API key is missing', () => {
+    const { app } = createMockApp()
+    const missingProviderConverter = new OcrConverter(app, () =>
+      createSettings(
+        { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+        [],
+      ),
+    )
+
+    expect(() => missingProviderConverter.validateConfiguration()).toThrow(
+      OcrConfigurationError,
+    )
+
+    const missingKeyConverter = new OcrConverter(app, () =>
+      createSettings(
+        { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+        [{ id: 'mistral', type: 'mistral', apiKey: '   ' }],
+      ),
+    )
+
+    expect(() => missingKeyConverter.validateConfiguration()).toThrow(
+      OcrConfigurationError,
+    )
+  })
+
+  it('opens ErrorModal with Open Settings button instead of Notice on single-PDF missing credentials', async () => {
+    const { app } = createMockApp()
+    const pdf = createPdf('report.pdf')
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+      [{ id: 'mistral', type: 'mistral', apiKey: '' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    await expect(converter.convertFile(pdf)).rejects.toThrow(
+      OcrConfigurationError,
+    )
+
+    expect(MistralOcrClient).not.toHaveBeenCalled()
+    expect(Notice).not.toHaveBeenCalled()
+    expect(mockErrorModalCtor).toHaveBeenCalledTimes(1)
+    expect(mockErrorModalCtor).toHaveBeenCalledWith(
+      app,
+      'Error',
+      expect.stringContaining('No API key is set'),
+      undefined,
+      { showSettingsButton: true },
+    )
+    expect(mockErrorModalOpen).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens ErrorModal with Open Settings button on single-PDF HTTP 401/403 authentication failure', async () => {
+    const { app } = createMockApp()
+    const pdf = createPdf('report.pdf')
+    mockProcess.mockRejectedValueOnce(
+      new OcrConfigurationError('Mistral rejected your API key for OCR.', {
+        reason: 'authentication-failed',
+        status: 401,
+        rawError: new Error('Mistral OCR request failed (HTTP 401)'),
+      }),
+    )
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'revoked-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    await expect(converter.convertFile(pdf)).rejects.toThrow(
+      OcrConfigurationError,
+    )
+
+    // Only the progress notice was created; no 10-second error Notice.
+    const noticeMock = Notice as unknown as jest.Mock
+    const errorNoticeCalls = noticeMock.mock.calls.filter(
+      (call) => typeof call[0] === 'string' && call[0].startsWith('OCR failed'),
+    )
+    expect(errorNoticeCalls).toHaveLength(0)
+
+    expect(mockErrorModalCtor).toHaveBeenCalledWith(
+      app,
+      'Error',
+      'Mistral rejected your API key for OCR.',
+      'Mistral OCR request failed (HTTP 401)',
+      { showSettingsButton: true },
+    )
+    expect(mockErrorModalOpen).toHaveBeenCalledTimes(1)
+  })
+
+  it('suppresses ErrorModal when suppressConfigurationErrorModal is enabled for batch callers', async () => {
+    const { app } = createMockApp()
+    const pdf = createPdf('report.pdf')
+    mockProcess.mockRejectedValueOnce(
+      new OcrConfigurationError('Mistral rejected your API key for OCR.', {
+        reason: 'authentication-failed',
+        status: 403,
+      }),
+    )
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'revoked-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    await expect(
+      converter.convertFile(pdf, {
+        onStatus: jest.fn(),
+        suppressCompletionNotice: true,
+        suppressConfigurationErrorModal: true,
+      }),
+    ).rejects.toThrow(OcrConfigurationError)
+
+    expect(mockErrorModalCtor).not.toHaveBeenCalled()
+    expect(Notice).not.toHaveBeenCalled()
+  })
+
+  it('keeps showing a Notice and avoids ErrorModal for non-configuration errors', async () => {
+    const { app } = createMockApp()
+    const pdf = createPdf('corrupt.pdf')
+    mockProcess.mockRejectedValueOnce(new Error('Malformed PDF'))
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    await expect(converter.convertFile(pdf)).rejects.toThrow('Malformed PDF')
+
+    expect(mockErrorModalCtor).not.toHaveBeenCalled()
+    expect(Notice).toHaveBeenCalledWith(
+      'OCR failed for corrupt.pdf: Malformed PDF',
+      10000,
+    )
   })
 })

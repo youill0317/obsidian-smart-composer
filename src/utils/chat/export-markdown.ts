@@ -3,10 +3,10 @@ import { App, MarkdownView, TFile, normalizePath } from 'obsidian'
 import { editorStateToPlainText } from '../../components/chat-view/chat-input/utils/editor-state-to-plain-text'
 import { InvalidToolNameException } from '../../core/mcp/exception'
 import { parseToolName } from '../../core/mcp/tool-name-utils'
-import { mapWithConcurrency } from '../../core/transcription/boundedConcurrency'
 import { ChatConversation } from '../../database/json/chat/types'
 import { SerializedChatToolMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
+import { mapWithConcurrency } from '../common/bounded-concurrency'
 import {
   neutralizeExecutableCodeBlocks,
   sanitizeExecutableFenceLanguage,

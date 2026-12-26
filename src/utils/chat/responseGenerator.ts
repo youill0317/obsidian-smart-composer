@@ -31,7 +31,7 @@ import {
   summarizeConversation,
 } from './compaction'
 import { fetchAnnotationTitles } from './fetch-annotation-titles'
-import { PromptGenerator } from './promptGenerator'
+import { PromptGenerator, hasHistoryCalibration } from './promptGenerator'
 import { getToolCallExecutionId } from './tool-calls'
 
 export type AutoCompactionProgress = {
@@ -233,16 +233,53 @@ export class ResponseGenerator {
     toolCallRequests: ToolCallRequest[]
     availableToolNames: Set<string>
   }> {
-    const contextWindow = needsContextWindowLookup(this.model)
-      ? ((await this.providerClient.getContextWindow(this.model.model)) ??
-        ('contextWindow' in this.model ? this.model.contextWindow : undefined))
-      : undefined
+    if (this.abortSignal?.aborted) {
+      return {
+        toolCallRequests: [],
+        availableToolNames: new Set(),
+      }
+    }
 
-    let generatedRequest = await this.promptGenerator.generateRequestMessages({
-      messages: [...this.receivedMessages, ...this.responseMessages],
+    const allMessages = [...this.receivedMessages, ...this.responseMessages]
+    const needsLookup = needsContextWindowLookup(this.model)
+    const manualContextWindow =
+      'contextWindow' in this.model ? this.model.contextWindow : undefined
+    const shouldLookupContextWindow =
+      needsLookup && hasHistoryCalibration(allMessages)
+
+    const contextWindowInput: number | Promise<number | undefined> | undefined =
+      shouldLookupContextWindow
+        ? this.providerClient
+            .getContextWindow(this.model.model)
+            .then((found) => found ?? manualContextWindow)
+        : needsLookup
+          ? manualContextWindow
+          : undefined
+
+    const contextWindowPromise = Promise.resolve(contextWindowInput)
+    const promptPromise = this.promptGenerator.generateRequestMessages({
+      messages: allMessages,
       model: this.model,
-      contextWindow,
+      contextWindow: contextWindowInput,
     })
+    const toolsPromise = this.enableTools
+      ? this.toolManager.listAvailableTools()
+      : Promise.resolve([])
+
+    const preflightResult = await raceWithAbort(
+      Promise.all([contextWindowPromise, promptPromise, toolsPromise]),
+      this.abortSignal,
+    )
+    if (preflightResult.aborted) {
+      return {
+        toolCallRequests: [],
+        availableToolNames: new Set(),
+      }
+    }
+
+    const [contextWindow, initialGeneratedRequest, availableTools] =
+      preflightResult.value
+    let generatedRequest = initialGeneratedRequest
 
     const historyLimit = getClientHistoryLimit(this.model, contextWindow)
     if (
@@ -270,10 +307,6 @@ export class ResponseGenerator {
     }
 
     const { requestMessages, requestStartId, requestChars } = generatedRequest
-
-    const availableTools = this.enableTools
-      ? await this.toolManager.listAvailableTools()
-      : []
 
     // Set tools to undefined when no tools are available since some providers
     // reject empty tools arrays.
@@ -679,6 +712,28 @@ export class ResponseGenerator {
     }
     return mergedAnnotations
   }
+}
+
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<{ aborted: true } | { aborted: false; value: T }> {
+  if (!signal) {
+    return promise.then((value) => ({ aborted: false as const, value }))
+  }
+  if (signal.aborted) {
+    void promise.catch(() => {})
+    return Promise.resolve({ aborted: true as const })
+  }
+  const result = promise.then((value) => ({ aborted: false as const, value }))
+  let onAbort: () => void
+  const aborted = new Promise<{ aborted: true }>((resolve) => {
+    onAbort = () => resolve({ aborted: true })
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  return Promise.race([result, aborted]).finally(() => {
+    signal.removeEventListener('abort', onAbort)
+  })
 }
 
 // Keep the first entry received per provider (signatures are sent once), but
