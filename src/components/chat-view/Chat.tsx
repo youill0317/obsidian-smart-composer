@@ -1,5 +1,12 @@
 import { SerializedEditorState } from 'lexical'
-import { Book, CircleStop, Download, History, Plus } from 'lucide-react'
+import {
+  ArrowDown,
+  Book,
+  CircleStop,
+  Download,
+  History,
+  Plus,
+} from 'lucide-react'
 import { App, Notice, apiVersion } from 'obsidian'
 import {
   forwardRef,
@@ -229,7 +236,12 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const bottomComposerRef = useRef<ChatUserInputRef>(null)
   const chatMessagesRef = useRef<HTMLDivElement>(null)
 
-  const { autoScrollToBottom, forceScrollToBottom } = useAutoScroll({
+  const {
+    autoScrollToBottom,
+    forceScrollToBottom,
+    resetAutoScroll,
+    isScrolledAway,
+  } = useAutoScroll({
     scrollContainerRef: chatMessagesRef,
   })
 
@@ -458,6 +470,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       })
       setFailedSubmission(null)
       setInlineError(null)
+      requestAnimationFrame(() => {
+        forceScrollToBottom()
+      })
     } catch (error) {
       new Notice('Failed to load conversation')
       console.error('Failed to load conversation', error)
@@ -509,6 +524,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     })
     setFailedSubmission(null)
     setInlineError(null)
+    resetAutoScroll()
   }
 
   // A message that is already in the chat replaces itself and all after it.
@@ -920,11 +936,15 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       ),
       conversationId: currentConversationId,
     })
+    requestAnimationFrame(() => {
+      forceScrollToBottom()
+    })
   }, [
     submitChatMutation,
     chatMessages,
     lastRequestMessage,
     currentConversationId,
+    forceScrollToBottom,
   ])
 
   useEffect(() => {
@@ -1219,6 +1239,16 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           <button onClick={stopActiveStreams} className="smtcmp-stop-gen-btn">
             <CircleStop size={16} />
             <div>Stop Generation</div>
+          </button>
+        )}
+        {isScrolledAway && (
+          <button
+            type="button"
+            onClick={forceScrollToBottom}
+            className="smtcmp-scroll-to-bottom-btn"
+            aria-label="Scroll to bottom"
+          >
+            <ArrowDown size={16} />
           </button>
         )}
       </div>

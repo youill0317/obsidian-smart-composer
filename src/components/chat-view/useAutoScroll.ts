@@ -1,7 +1,39 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
-const PROGRAMMATIC_SCROLL_DEBOUNCE_MS = 50
-const SCROLL_AWAY_FROM_BOTTOM_THRESHOLD = 20
+export const SCROLL_AWAY_FROM_BOTTOM_THRESHOLD = 20
+
+const UPWARD_SCROLL_KEYS = new Set(['ArrowUp', 'PageUp', 'Home'])
+
+function getMaxScrollTop(scrollContainer: HTMLElement): number {
+  return Math.max(
+    0,
+    scrollContainer.scrollHeight - scrollContainer.clientHeight,
+  )
+}
+
+function getDistanceFromBottom(scrollContainer: HTMLElement): number {
+  return Math.max(
+    0,
+    scrollContainer.scrollHeight -
+      scrollContainer.scrollTop -
+      scrollContainer.clientHeight,
+  )
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false
+  const element = target as {
+    tagName?: string
+    isContentEditable?: boolean
+  }
+  const tagName = element.tagName?.toUpperCase()
+  return (
+    tagName === 'INPUT' ||
+    tagName === 'TEXTAREA' ||
+    tagName === 'SELECT' ||
+    Boolean(element.isContentEditable)
+  )
+}
 
 type UseAutoScrollProps = {
   scrollContainerRef: React.RefObject<HTMLElement>
@@ -9,57 +41,202 @@ type UseAutoScrollProps = {
 
 export function useAutoScroll({ scrollContainerRef }: UseAutoScrollProps) {
   const preventAutoScrollRef = useRef(false)
-  const lastProgrammaticScrollRef = useRef<number>(0)
+  const lastScrollTopRef = useRef(0)
+  const programmaticScrollTargetRef = useRef<number | null>(null)
+  const rafIdRef = useRef<number | null>(null)
+  const touchStartYRef = useRef<number | null>(null)
+  const isScrolledAwayRef = useRef(false)
+  const [isScrolledAway, setIsScrolledAway] = useState(false)
+
+  const updateIsScrolledAway = useCallback((nextValue: boolean) => {
+    if (isScrolledAwayRef.current !== nextValue) {
+      isScrolledAwayRef.current = nextValue
+      setIsScrolledAway(nextValue)
+    }
+  }, [])
+
+  const cancelScheduledScroll = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafIdRef.current)
+      }
+      rafIdRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     const scrollContainer = scrollContainerRef.current
     if (!scrollContainer) return
 
-    const handleScroll = () => {
-      // If the scroll event happened very close to our programmatic scroll, ignore it
+    lastScrollTopRef.current = scrollContainer.scrollTop
+
+    const pauseAutoScrollForUserIntent = () => {
+      if (getMaxScrollTop(scrollContainer) <= 0) return
+      cancelScheduledScroll()
+      programmaticScrollTargetRef.current = null
+      preventAutoScrollRef.current = true
+    }
+
+    const handleWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) {
+        pauseAutoScrollForUserIntent()
+      }
+    }
+
+    const handleTouchStart = (event: TouchEvent) => {
+      touchStartYRef.current = event.touches?.[0]?.clientY ?? null
+    }
+
+    const handleTouchMove = (event: TouchEvent) => {
+      const currentY = event.touches?.[0]?.clientY
+      if (currentY === undefined) return
       if (
-        Date.now() - lastProgrammaticScrollRef.current <
-        PROGRAMMATIC_SCROLL_DEBOUNCE_MS
+        touchStartYRef.current !== null &&
+        currentY > touchStartYRef.current
       ) {
+        pauseAutoScrollForUserIntent()
+      }
+      touchStartYRef.current = currentY
+    }
+
+    const handleTouchEnd = () => {
+      touchStartYRef.current = null
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (isEditableTarget(event.target)) return
+      if (
+        UPWARD_SCROLL_KEYS.has(event.key) ||
+        (event.key === ' ' && event.shiftKey)
+      ) {
+        pauseAutoScrollForUserIntent()
+      }
+    }
+
+    const handleScroll = () => {
+      const currentScrollTop = scrollContainer.scrollTop
+      const prevScrollTop = lastScrollTopRef.current
+      lastScrollTopRef.current = currentScrollTop
+
+      const scrolledUp = currentScrollTop < prevScrollTop
+      const isExpectedProgrammaticScroll =
+        programmaticScrollTargetRef.current !== null &&
+        !scrolledUp &&
+        Math.abs(currentScrollTop - programmaticScrollTargetRef.current) <= 1
+
+      if (isExpectedProgrammaticScroll) {
+        programmaticScrollTargetRef.current = null
         return
       }
 
-      preventAutoScrollRef.current =
-        scrollContainer.scrollHeight -
-          scrollContainer.scrollTop -
-          scrollContainer.clientHeight >
+      programmaticScrollTargetRef.current = null
+
+      const isAway =
+        getDistanceFromBottom(scrollContainer) >
         SCROLL_AWAY_FROM_BOTTOM_THRESHOLD
+
+      if (scrolledUp) {
+        cancelScheduledScroll()
+        preventAutoScrollRef.current = true
+        updateIsScrolledAway(isAway)
+        return
+      }
+
+      preventAutoScrollRef.current = isAway
+      updateIsScrolledAway(isAway)
     }
 
-    scrollContainer.addEventListener('scroll', handleScroll)
-    return () => scrollContainer.removeEventListener('scroll', handleScroll)
-  }, [scrollContainerRef])
+    scrollContainer.addEventListener('scroll', handleScroll, { passive: true })
+    scrollContainer.addEventListener('wheel', handleWheel, { passive: true })
+    scrollContainer.addEventListener('touchstart', handleTouchStart, {
+      passive: true,
+    })
+    scrollContainer.addEventListener('touchmove', handleTouchMove, {
+      passive: true,
+    })
+    scrollContainer.addEventListener('touchend', handleTouchEnd, {
+      passive: true,
+    })
+    scrollContainer.addEventListener('touchcancel', handleTouchEnd, {
+      passive: true,
+    })
+    scrollContainer.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      cancelScheduledScroll()
+      scrollContainer.removeEventListener('scroll', handleScroll)
+      scrollContainer.removeEventListener('wheel', handleWheel)
+      scrollContainer.removeEventListener('touchstart', handleTouchStart)
+      scrollContainer.removeEventListener('touchmove', handleTouchMove)
+      scrollContainer.removeEventListener('touchend', handleTouchEnd)
+      scrollContainer.removeEventListener('touchcancel', handleTouchEnd)
+      scrollContainer.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [cancelScheduledScroll, scrollContainerRef, updateIsScrolledAway])
 
   const scrollToBottom = useCallback(() => {
-    if (scrollContainerRef.current) {
-      const scrollContainer = scrollContainerRef.current
-      if (scrollContainer.scrollTop !== scrollContainer.scrollHeight) {
-        lastProgrammaticScrollRef.current = Date.now()
-        scrollContainer.scrollTop = scrollContainer.scrollHeight
-      }
+    const scrollContainer = scrollContainerRef.current
+    if (!scrollContainer) return
+
+    const targetScrollTop = getMaxScrollTop(scrollContainer)
+    if (scrollContainer.scrollTop !== targetScrollTop) {
+      programmaticScrollTargetRef.current = targetScrollTop
+      scrollContainer.scrollTop = targetScrollTop
+      lastScrollTopRef.current = scrollContainer.scrollTop
     }
   }, [scrollContainerRef])
 
-  // Auto-scrolls to bottom only if the scroll position is near the bottom
+  // Auto-scrolls to bottom only if the user has not scrolled away, coalesced per animation frame
   const autoScrollToBottom = useCallback(() => {
-    if (!preventAutoScrollRef.current) {
-      scrollToBottom()
+    if (preventAutoScrollRef.current) {
+      const scrollContainer = scrollContainerRef.current
+      if (scrollContainer) {
+        updateIsScrolledAway(
+          getDistanceFromBottom(scrollContainer) >
+            SCROLL_AWAY_FROM_BOTTOM_THRESHOLD,
+        )
+      }
+      return
     }
-  }, [scrollToBottom])
+
+    if (rafIdRef.current !== null) {
+      return
+    }
+
+    let didRun = false
+    const rafId = requestAnimationFrame(() => {
+      didRun = true
+      rafIdRef.current = null
+      if (!preventAutoScrollRef.current) {
+        scrollToBottom()
+      }
+    })
+    if (!didRun) {
+      rafIdRef.current = rafId
+    }
+  }, [scrollContainerRef, scrollToBottom, updateIsScrolledAway])
 
   // Forces scroll to bottom regardless of current position
   const forceScrollToBottom = useCallback(() => {
+    cancelScheduledScroll()
     preventAutoScrollRef.current = false
+    updateIsScrolledAway(false)
     scrollToBottom()
-  }, [scrollToBottom])
+  }, [cancelScheduledScroll, scrollToBottom, updateIsScrolledAway])
+
+  // Resets scroll state when clearing or starting a new conversation
+  const resetAutoScroll = useCallback(() => {
+    cancelScheduledScroll()
+    preventAutoScrollRef.current = false
+    programmaticScrollTargetRef.current = null
+    lastScrollTopRef.current = 0
+    updateIsScrolledAway(false)
+  }, [cancelScheduledScroll, updateIsScrolledAway])
 
   return {
     autoScrollToBottom,
     forceScrollToBottom,
+    resetAutoScroll,
+    isScrolledAway,
   }
 }

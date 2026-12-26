@@ -790,3 +790,285 @@ describe('Chat memoization and callback stability', () => {
     })
   })
 })
+
+function getClassName(node: NodeShim): string {
+  return node.attributes.get('class') ?? node.className
+}
+
+function findNode(
+  root: NodeShim,
+  predicate: (node: NodeShim) => boolean,
+): NodeShim | null {
+  if (predicate(root)) return root
+  for (const child of root.childNodes) {
+    const match = findNode(child, predicate)
+    if (match) return match
+  }
+  return null
+}
+
+function dispatchScroll(node: NodeShim) {
+  for (const fn of [...(node._listeners.scroll ?? [])]) {
+    fn({ type: 'scroll', target: node })
+  }
+}
+
+function triggerReactClick(node: NodeShim) {
+  const propsKey = Object.keys(node).find((k) => k.startsWith('__reactProps$'))
+  if (!propsKey) {
+    throw new Error('React props not found on node')
+  }
+  const props = (node as unknown as Record<string, Record<string, unknown>>)[
+    propsKey
+  ]
+  if (typeof props.onClick !== 'function') {
+    throw new Error('onClick handler not found on node')
+  }
+  ;(props.onClick as () => void)()
+}
+
+describe('Chat scroll behavior and jump-to-bottom control', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    isStreamPending = false
+  })
+
+  it('shows the jump-to-bottom button only when scrolled away and jumps to bottom on click', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const messagesEl = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-messages',
+    )
+    expect(messagesEl).not.toBeNull()
+    if (!messagesEl) return
+
+    // Initially hidden
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    // Simulate a scrollable conversation at the bottom, then scroll up
+    messagesEl.clientHeight = 400
+    messagesEl.scrollHeight = 1200
+    messagesEl.scrollTop = 800
+    act(() => {
+      dispatchScroll(messagesEl)
+    })
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    messagesEl.scrollTop = 300
+    act(() => {
+      dispatchScroll(messagesEl)
+    })
+
+    const jumpBtn = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+    )
+    expect(jumpBtn).not.toBeNull()
+    expect(jumpBtn?.attributes.get('aria-label')).toBe('Scroll to bottom')
+
+    // Clicking the button scrolls to maxScrollTop and hides the button
+    act(() => {
+      if (jumpBtn) triggerReactClick(jumpBtn)
+    })
+
+    expect(messagesEl.scrollTop).toBe(800)
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('scrolls to bottom on handleLoadConversation and hides jump button on handleNewChat', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const savedConversation: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'saved-u1',
+        content: null,
+        promptContent: 'hello',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'saved-a1',
+        content: 'saved response',
+      },
+    ]
+    mockGetChatMessagesById.mockResolvedValue(savedConversation)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const messagesEl = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-messages',
+    )
+    expect(messagesEl).not.toBeNull()
+    if (!messagesEl) return
+
+    // Scroll away in the current thread
+    messagesEl.clientHeight = 400
+    messagesEl.scrollHeight = 1400
+    messagesEl.scrollTop = 200
+    act(() => {
+      dispatchScroll(messagesEl)
+    })
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).not.toBeNull()
+
+    // Loading a saved conversation scrolls to the bottom and clears scrolled-away state
+    await act(async () => {
+      await chatDropdownOnSelect?.('saved-conv-1')
+    })
+    expect(messagesEl.scrollTop).toBe(1000)
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    // Scroll away again, then start a new chat via the New Chat header button
+    messagesEl.scrollTop = 250
+    act(() => {
+      dispatchScroll(messagesEl)
+    })
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).not.toBeNull()
+
+    const newChatBtn = findNode(
+      container,
+      (n) => n.attributes.get('aria-label') === 'New Chat',
+    )
+    expect(newChatBtn).not.toBeNull()
+
+    act(() => {
+      if (newChatBtn) triggerReactClick(newChatBtn)
+    })
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('scrolls to bottom and hides jump button on handleContinueResponse', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const messagesWithFinishedTool: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u-tool',
+        content: null,
+        promptContent: 'run tool',
+        mentionables: [],
+      },
+      {
+        role: 'tool',
+        id: 'tool-1',
+        toolCalls: [
+          {
+            request: { id: 'tc-1', name: 'fs__read', arguments: '{}' },
+            response: {
+              status: ToolCallResponseStatus.Success,
+              data: { type: 'text', text: 'done' },
+            },
+          },
+        ],
+      },
+    ]
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => messagesWithFinishedTool)
+    })
+
+    const messagesEl = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-messages',
+    )
+    expect(messagesEl).not.toBeNull()
+    if (!messagesEl) return
+
+    // Scroll away to inspect tool output
+    messagesEl.clientHeight = 400
+    messagesEl.scrollHeight = 1300
+    messagesEl.scrollTop = 100
+    act(() => {
+      dispatchScroll(messagesEl)
+    })
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).not.toBeNull()
+
+    const continueBtn = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-continue-response-button',
+    )
+    expect(continueBtn).not.toBeNull()
+
+    act(() => {
+      if (continueBtn) triggerReactClick(continueBtn)
+    })
+
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    expect(messagesEl.scrollTop).toBe(900)
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+})
