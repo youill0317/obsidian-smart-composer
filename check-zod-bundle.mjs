@@ -1,0 +1,107 @@
+import fs from 'fs'
+import path from 'path'
+import process from 'process'
+import { fileURLToPath } from 'url'
+
+const ZOD_PACKAGE_REGEX = /^(.*(?:^|\/)node_modules\/zod)\//
+
+/**
+ * Inspects an esbuild metafile and verifies that `main.js` only bundles a single
+ * root `node_modules/zod` package copy (no nested duplicate `zod` installations).
+ */
+export function inspectZodBundle(metafile) {
+  const mainOutput = metafile?.outputs?.['main.js']
+  if (!mainOutput || typeof mainOutput.inputs !== 'object') {
+    throw new Error('metafile is missing outputs["main.js"].inputs')
+  }
+
+  const packages = new Map()
+  let totalModules = 0
+  let totalBytes = 0
+
+  for (const [rawPath, info] of Object.entries(mainOutput.inputs)) {
+    const normalizedPath = rawPath.replace(/\\/g, '/').replace(/^\.\//, '')
+    const match = normalizedPath.match(ZOD_PACKAGE_REGEX)
+    if (!match) continue
+
+    const pkgPath = match[1]
+    const bytes =
+      typeof info?.bytesInOutput === 'number' ? info.bytesInOutput : 0
+    const existing = packages.get(pkgPath) ?? { modules: 0, bytes: 0 }
+    existing.modules += 1
+    existing.bytes += bytes
+    packages.set(pkgPath, existing)
+
+    totalModules += 1
+    totalBytes += bytes
+  }
+
+  const packagePaths = [...packages.keys()].sort()
+  const nestedPackages = packagePaths.filter(
+    (pkg) => pkg !== 'node_modules/zod',
+  )
+
+  return {
+    totalModules,
+    totalBytes,
+    packages: Object.fromEntries(
+      packagePaths.map((pkg) => [pkg, packages.get(pkg)]),
+    ),
+    packagePaths,
+    nestedPackages,
+    ok: packagePaths.length <= 1 && nestedPackages.length === 0,
+  }
+}
+
+function main() {
+  const metafilePath = path.resolve(process.argv[2] ?? 'meta.json')
+
+  if (!fs.existsSync(metafilePath)) {
+    console.error(
+      `Zod bundle check failed: metafile not found at ${metafilePath}`,
+    )
+    process.exit(1)
+  }
+
+  let metafile
+  try {
+    metafile = JSON.parse(fs.readFileSync(metafilePath, 'utf8'))
+  } catch (error) {
+    console.error(
+      `Zod bundle check failed: could not parse ${metafilePath}: ${error.message}`,
+    )
+    process.exit(1)
+  }
+
+  let result
+  try {
+    result = inspectZodBundle(metafile)
+  } catch (error) {
+    console.error(`Zod bundle check failed: ${error.message}`)
+    process.exit(1)
+  }
+
+  if (!result.ok) {
+    console.error(
+      `Zod bundle check failed: expected only root "node_modules/zod" in main.js, found ${result.packagePaths.length} Zod package path(s):`,
+    )
+    for (const pkgPath of result.packagePaths) {
+      const stats = result.packages[pkgPath]
+      console.error(
+        `  - ${pkgPath} (${stats.modules} modules, ${stats.bytes} bytes)`,
+      )
+    }
+    process.exit(1)
+  }
+
+  console.log(
+    `Zod bundle check passed: ${result.packagePaths.join(', ') || 'none'} (${result.totalModules} modules, ${result.totalBytes} bytes)`,
+  )
+}
+
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
+) {
+  main()
+}
