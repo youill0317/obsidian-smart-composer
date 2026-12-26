@@ -1,5 +1,6 @@
 import OpenAI from 'openai'
 
+import { LLMRateLimitExceededException } from './exception'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 
 function createMockClient(embedding: number[]) {
@@ -76,5 +77,134 @@ describe('OpenAIMessageAdapter.getEmbedding', () => {
       input: 'undef',
       encoding_format: 'float',
     })
+  })
+})
+
+describe('OpenAIMessageAdapter.getEmbeddings', () => {
+  it('returns an empty array without calling client for empty input', async () => {
+    const { client, create } = createMockClient([0.1])
+    const adapter = new OpenAIMessageAdapter()
+
+    await expect(
+      adapter.getEmbeddings(client, 'nomic-embed-text', []),
+    ).resolves.toEqual([])
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('requests float embeddings, forwards dimensions, and sorts results by index', async () => {
+    const create = jest.fn().mockResolvedValue({
+      data: [
+        { index: 2, embedding: [3, 3] },
+        { index: 0, embedding: [1, 1] },
+        { index: 1, embedding: [2, 2] },
+      ],
+    })
+    const client = {
+      embeddings: {
+        create,
+      },
+    } as unknown as OpenAI
+    const adapter = new OpenAIMessageAdapter()
+
+    const result = await adapter.getEmbeddings(
+      client,
+      'text-embedding-3-small',
+      ['first', 'second', 'third'],
+      { dimensions: 2 },
+    )
+
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(create).toHaveBeenCalledWith({
+      model: 'text-embedding-3-small',
+      input: ['first', 'second', 'third'],
+      encoding_format: 'float',
+      dimensions: 2,
+    })
+    expect(result).toEqual([
+      [1, 1],
+      [2, 2],
+      [3, 3],
+    ])
+  })
+
+  it('omits dimensions when dimensions is 0 or undefined', async () => {
+    const create = jest.fn().mockResolvedValue({
+      data: [{ index: 0, embedding: [0.6] }],
+    })
+    const client = {
+      embeddings: {
+        create,
+      },
+    } as unknown as OpenAI
+    const adapter = new OpenAIMessageAdapter()
+
+    await adapter.getEmbeddings(client, 'embed-model', ['zero'], {
+      dimensions: 0,
+    })
+    await adapter.getEmbeddings(client, 'embed-model', ['undef'], {
+      dimensions: undefined,
+    })
+
+    expect(create).toHaveBeenNthCalledWith(1, {
+      model: 'embed-model',
+      input: ['zero'],
+      encoding_format: 'float',
+    })
+    expect(create).toHaveBeenNthCalledWith(2, {
+      model: 'embed-model',
+      input: ['undef'],
+      encoding_format: 'float',
+    })
+  })
+
+  it('maps HTTP 429 to LLMRateLimitExceededException with caller-supplied message', async () => {
+    const create = jest.fn().mockRejectedValue({ status: 429 })
+    const client = {
+      embeddings: {
+        create,
+      },
+    } as unknown as OpenAI
+    const adapter = new OpenAIMessageAdapter()
+
+    await expect(
+      adapter.getEmbeddings(
+        client,
+        'embed-model',
+        ['hello'],
+        undefined,
+        'Custom rate limit message.',
+      ),
+    ).rejects.toEqual(
+      new LLMRateLimitExceededException('Custom rate limit message.'),
+    )
+  })
+
+  it('rethrows HTTP 429 when no rate-limit message is provided and rethrows non-429 errors', async () => {
+    const rateLimitError = { status: 429 }
+    const serverError = { status: 500 }
+    const create = jest
+      .fn()
+      .mockRejectedValueOnce(rateLimitError)
+      .mockRejectedValueOnce(serverError)
+    const client = {
+      embeddings: {
+        create,
+      },
+    } as unknown as OpenAI
+    const adapter = new OpenAIMessageAdapter()
+
+    await expect(
+      adapter.getEmbeddings(client, 'embed-model', ['hello']),
+    ).rejects.toBe(rateLimitError)
+
+    await expect(
+      adapter.getEmbeddings(
+        client,
+        'embed-model',
+        ['hello'],
+        undefined,
+        'Custom rate limit message.',
+      ),
+    ).rejects.toBe(serverError)
   })
 })
