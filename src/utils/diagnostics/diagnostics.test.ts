@@ -136,4 +136,85 @@ describe('redactText and buildDiagnosticsReport', () => {
     expect(report).not.toContain('/Users/alice')
     expect(report).not.toContain('arg-token-hidden')
   })
+
+  it('redacts remote MCP header secrets and reports transport type and header count', () => {
+    const baseSettings = smartComposerSettingsSchema.parse({})
+    const settings = {
+      ...baseSettings,
+      mcp: {
+        servers: [
+          {
+            id: 'local-stdio',
+            enabled: true,
+            parameters: {
+              command: 'npx',
+              env: {
+                LOCAL_TOKEN: 'local-env-secret-999',
+              },
+            },
+            toolOptions: {},
+          },
+          {
+            id: 'zapier-http',
+            enabled: true,
+            parameters: {
+              transport: 'streamable-http' as const,
+              url: 'https://mcp.zapier.com/api/mcp/s/private-path',
+              headers: {
+                Authorization: 'Bearer zapier-super-secret-token-42',
+                'X-Workspace-Key': 'workspace-secret-key-9876',
+              },
+            },
+            toolOptions: {},
+          },
+          {
+            id: 'legacy-sse',
+            enabled: false,
+            parameters: {
+              transport: 'sse' as const,
+              url: 'https://nas.example.com/sse',
+            },
+            toolOptions: {},
+          },
+        ],
+      },
+    }
+
+    const secrets = collectKnownSecrets(settings)
+    expect(secrets).toContain('local-env-secret-999')
+    expect(secrets).toContain('Bearer zapier-super-secret-token-42')
+    expect(secrets).toContain('workspace-secret-key-9876')
+
+    const report = buildDiagnosticsReport({
+      pluginVersion: '1.3.51',
+      obsidianVersion: '1.11.4',
+      settings,
+      generatedAt: '2026-12-25T12:00:00.000Z',
+      recentErrors: [
+        {
+          timestamp: '2026-12-25T11:59:00.000Z',
+          source: 'chat',
+          category: 'auth',
+          message:
+            'MCP request failed with workspace-secret-key-9876 and Bearer zapier-super-secret-token-42',
+        },
+      ],
+    })
+
+    expect(report).toContain(
+      '- local-stdio (enabled: yes, transport: stdio, envVars: 1)',
+    )
+    expect(report).toContain(
+      '- zapier-http (enabled: yes, transport: streamable-http, headers: 2)',
+    )
+    expect(report).toContain(
+      '- legacy-sse (enabled: no, transport: sse, headers: 0)',
+    )
+    expect(report).not.toContain('zapier-super-secret-token-42')
+    expect(report).not.toContain('workspace-secret-key-9876')
+    expect(report).not.toContain(
+      'https://mcp.zapier.com/api/mcp/s/private-path',
+    )
+    expect(report).not.toContain('https://nas.example.com/sse')
+  })
 })

@@ -1,5 +1,5 @@
-import { App, Notice } from 'obsidian'
-import { useCallback, useEffect, useState } from 'react'
+import { App, Notice, Platform } from 'obsidian'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import TextareaAutosize from 'react-textarea-autosize'
 import * as z from 'zod'
 
@@ -7,9 +7,14 @@ import { validateServerName } from '../../../core/mcp/tool-name-utils'
 import SmartComposerPlugin from '../../../main'
 import {
   McpServerParameters,
-  mcpServerParametersSchema,
+  McpTransportType,
+  getMcpTransportType,
+  isRemoteMcpServerParameters,
+  mcpRemoteServerParametersSchema,
+  mcpStdioServerParametersSchema,
 } from '../../../types/mcp.types'
 import { ObsidianButton } from '../../common/ObsidianButton'
+import { ObsidianDropdown } from '../../common/ObsidianDropdown'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { ReactModal } from '../../common/ReactModal'
@@ -19,6 +24,26 @@ type McpServerFormComponentProps = {
   onClose: () => void
   serverId?: string
 }
+
+const STDIO_PARAMETERS_PLACEHOLDER = JSON.stringify(
+  {
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-github'],
+    env: {
+      GITHUB_PERSONAL_ACCESS_TOKEN: '<YOUR_TOKEN>',
+    },
+  },
+  null,
+  2,
+)
+
+const REMOTE_HEADERS_PLACEHOLDER = JSON.stringify(
+  {
+    Authorization: 'Bearer <YOUR_TOKEN>',
+  },
+  null,
+  2,
+)
 
 export class AddMcpServerModal extends ReactModal<McpServerFormComponentProps> {
   constructor(app: App, plugin: SmartComposerPlugin) {
@@ -46,6 +71,15 @@ export class EditMcpServerModal extends ReactModal<McpServerFormComponentProps> 
   }
 }
 
+function formatZodError(error: z.ZodError): string {
+  return error.errors
+    .map((err) => {
+      const path = err.path.length > 0 ? `${err.path.join('.')}: ` : ''
+      return `${path}${err.message}`
+    })
+    .join('\n')
+}
+
 function McpServerFormComponent({
   plugin,
   onClose,
@@ -55,23 +89,87 @@ function McpServerFormComponent({
     ? plugin.settings.mcp.servers.find((server) => server.id === serverId)
     : undefined
 
+  const initialTransport: McpTransportType = existingServer
+    ? getMcpTransportType(existingServer.parameters)
+    : Platform.isDesktop
+      ? 'stdio'
+      : 'streamable-http'
+
   const [name, setName] = useState(existingServer?.id ?? '')
-  const [parameters, setParameters] = useState(
-    existingServer ? JSON.stringify(existingServer.parameters, null, 2) : '',
+  const [transport, setTransport] = useState<McpTransportType>(initialTransport)
+  const [stdioParameters, setStdioParameters] = useState(
+    existingServer && !isRemoteMcpServerParameters(existingServer.parameters)
+      ? JSON.stringify(existingServer.parameters, null, 2)
+      : '',
+  )
+  const [remoteUrl, setRemoteUrl] = useState(
+    existingServer && isRemoteMcpServerParameters(existingServer.parameters)
+      ? existingServer.parameters.url
+      : '',
+  )
+  const [remoteHeaders, setRemoteHeaders] = useState(
+    existingServer &&
+      isRemoteMcpServerParameters(existingServer.parameters) &&
+      existingServer.parameters.headers
+      ? JSON.stringify(existingServer.parameters.headers, null, 2)
+      : '',
   )
   const [validationError, setValidationError] = useState<string | null>(null)
 
-  const PARAMETERS_PLACEHOLDER = JSON.stringify(
-    {
-      command: 'npx',
-      args: ['-y', '@modelcontextprotocol/server-github'],
-      env: {
-        GITHUB_PERSONAL_ACCESS_TOKEN: '<YOUR_TOKEN>',
-      },
-    },
-    null,
-    2,
-  )
+  const transportOptions = useMemo<Record<string, string>>(() => {
+    const options: Record<string, string> = {
+      'streamable-http': 'Streamable HTTP',
+      sse: 'SSE (Legacy)',
+    }
+    if (Platform.isDesktop || initialTransport === 'stdio') {
+      options.stdio = 'Local (stdio)'
+    }
+    return options
+  }, [initialTransport])
+
+  const parseFormParameters = useCallback((): McpServerParameters => {
+    if (transport === 'stdio') {
+      if (stdioParameters.trim().length === 0) {
+        throw new Error('Parameters are required')
+      }
+      let parsedParameters: unknown
+      try {
+        parsedParameters = JSON.parse(stdioParameters)
+      } catch {
+        throw new Error('Parameters must be valid JSON')
+      }
+      return mcpStdioServerParametersSchema.strict().parse(parsedParameters)
+    }
+
+    const trimmedUrl = remoteUrl.trim()
+    if (trimmedUrl.length === 0) {
+      throw new Error('URL is required')
+    }
+
+    let parsedHeaders: unknown
+    if (remoteHeaders.trim().length > 0) {
+      try {
+        parsedHeaders = JSON.parse(remoteHeaders)
+      } catch {
+        throw new Error('Headers must be valid JSON')
+      }
+    }
+
+    const candidate: Record<string, unknown> = {
+      transport,
+      url: trimmedUrl,
+    }
+    if (parsedHeaders !== undefined) {
+      candidate.headers = parsedHeaders
+    }
+
+    const validated = mcpRemoteServerParametersSchema.strict().parse(candidate)
+    if (validated.headers && Object.keys(validated.headers).length === 0) {
+      const { headers: _headers, ...withoutEmptyHeaders } = validated
+      return withoutEmptyHeaders
+    }
+    return validated
+  }, [transport, stdioParameters, remoteUrl, remoteHeaders])
 
   const handleSubmit = async () => {
     try {
@@ -90,18 +188,7 @@ function McpServerFormComponent({
         throw new Error('Server with same name already exists')
       }
 
-      if (parameters.trim().length === 0) {
-        throw new Error('Parameters are required')
-      }
-      let parsedParameters: unknown
-      try {
-        parsedParameters = JSON.parse(parameters)
-      } catch {
-        throw new Error('Parameters must be valid JSON')
-      }
-      const validatedParameters: McpServerParameters = mcpServerParametersSchema
-        .strict()
-        .parse(parsedParameters)
+      const validatedParameters = parseFormParameters()
 
       await plugin.setSettings((current) => ({
         ...current,
@@ -131,7 +218,9 @@ function McpServerFormComponent({
 
       onClose()
     } catch (error) {
-      if (error instanceof Error) {
+      if (error instanceof z.ZodError) {
+        new Notice(formatZodError(error))
+      } else if (error instanceof Error) {
         new Notice(error.message)
       } else {
         console.error(error)
@@ -140,39 +229,20 @@ function McpServerFormComponent({
     }
   }
 
-  const validateParameters = useCallback((parameters: string) => {
+  useEffect(() => {
     try {
-      if (parameters.length === 0) {
-        setValidationError('Parameters are required')
-        return
-      }
-      const parsedParameters = JSON.parse(parameters)
-      mcpServerParametersSchema.strict().parse(parsedParameters)
+      parseFormParameters()
       setValidationError(null)
     } catch (error) {
-      if (error instanceof SyntaxError) {
-        // JSON parse error
-        setValidationError('Invalid JSON format')
-      } else if (error instanceof z.ZodError) {
-        // Zod error
-        const formattedErrors = error.errors
-          .map((err) => {
-            const path = err.path.length > 0 ? `${err.path.join('.')}: ` : ''
-            return `${path}${err.message}`
-          })
-          .join('\n')
-        setValidationError(formattedErrors)
+      if (error instanceof z.ZodError) {
+        setValidationError(formatZodError(error))
       } else {
         setValidationError(
           error instanceof Error ? error.message : 'Invalid parameters',
         )
       }
     }
-  }, [])
-
-  useEffect(() => {
-    validateParameters(parameters)
-  }, [parameters, validateParameters])
+  }, [parseFormParameters])
 
   return (
     <>
@@ -185,22 +255,71 @@ function McpServerFormComponent({
       </ObsidianSetting>
 
       <ObsidianSetting
-        name="Parameters"
-        desc={`JSON configuration that defines how to run the MCP server. Format must include:
+        name="Transport"
+        desc="Connection transport for the MCP server"
+        required
+      >
+        <ObsidianDropdown
+          value={transport}
+          options={transportOptions}
+          onChange={(value: string) => setTransport(value as McpTransportType)}
+        />
+      </ObsidianSetting>
+
+      {transport === 'stdio' ? (
+        <>
+          <ObsidianSetting
+            name="Parameters"
+            desc={`JSON configuration that defines how to run the MCP server. Format must include:
 - "command": The executable name (e.g., "npx", "node")
 - "args": (Optional) Array of command-line arguments
 - "env": (Optional) Key-value pairs of environment variables`}
-        className="smtcmp-settings-textarea-header smtcmp-settings-description-preserve-whitespace"
-        required
-      />
-      <TextareaAutosize
-        value={parameters}
-        placeholder={PARAMETERS_PLACEHOLDER}
-        onChange={(e) => setParameters(e.target.value)}
-        className="smtcmp-mcp-server-modal-textarea"
-        maxRows={20}
-        minRows={PARAMETERS_PLACEHOLDER.split('\n').length}
-      />
+            className="smtcmp-settings-textarea-header smtcmp-settings-description-preserve-whitespace"
+            required
+          />
+          <TextareaAutosize
+            value={stdioParameters}
+            placeholder={STDIO_PARAMETERS_PLACEHOLDER}
+            onChange={(e) => setStdioParameters(e.target.value)}
+            className="smtcmp-mcp-server-modal-textarea"
+            maxRows={20}
+            minRows={STDIO_PARAMETERS_PLACEHOLDER.split('\n').length}
+          />
+        </>
+      ) : (
+        <>
+          <ObsidianSetting
+            name="URL"
+            desc="Remote MCP server endpoint (http:// or https://)"
+            required
+          >
+            <ObsidianTextInput
+              value={remoteUrl}
+              onChange={(value: string) => setRemoteUrl(value)}
+              placeholder={
+                transport === 'streamable-http'
+                  ? 'https://example.com/mcp'
+                  : 'https://example.com/sse'
+              }
+            />
+          </ObsidianSetting>
+
+          <ObsidianSetting
+            name="Headers (JSON)"
+            desc="Optional HTTP headers sent with requests (e.g., Authorization)"
+            className="smtcmp-settings-textarea-header"
+          />
+          <TextareaAutosize
+            value={remoteHeaders}
+            placeholder={REMOTE_HEADERS_PLACEHOLDER}
+            onChange={(e) => setRemoteHeaders(e.target.value)}
+            className="smtcmp-mcp-server-modal-textarea"
+            maxRows={12}
+            minRows={REMOTE_HEADERS_PLACEHOLDER.split('\n').length}
+          />
+        </>
+      )}
+
       {validationError !== null ? (
         <div className="smtcmp-mcp-server-modal-validation smtcmp-mcp-server-modal-validation--error">
           {validationError}

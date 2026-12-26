@@ -1,4 +1,8 @@
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
+import {
+  getMcpTransportType,
+  isRemoteMcpServerParameters,
+} from '../../types/mcp.types'
 
 import { ErrorCategory } from './error-classifier'
 
@@ -72,7 +76,13 @@ export function collectKnownSecrets(
   }
 
   for (const server of settings.mcp.servers) {
-    if (server.parameters.env) {
+    if (isRemoteMcpServerParameters(server.parameters)) {
+      if (server.parameters.headers) {
+        for (const value of Object.values(server.parameters.headers)) {
+          addSecret(value)
+        }
+      }
+    } else if (server.parameters.env) {
       for (const value of Object.values(server.parameters.env)) {
         addSecret(value)
       }
@@ -179,10 +189,17 @@ export function buildDiagnosticsReport({
   })
 
   const mcpServers = settings.mcp.servers.map((server) => {
+    const transport = getMcpTransportType(server.parameters)
+    if (isRemoteMcpServerParameters(server.parameters)) {
+      const headerCount = server.parameters.headers
+        ? Object.keys(server.parameters.headers).length
+        : 0
+      return `- ${server.id} (enabled: ${server.enabled ? 'yes' : 'no'}, transport: ${transport}, headers: ${headerCount})`
+    }
     const envVarCount = server.parameters.env
       ? Object.keys(server.parameters.env).length
       : 0
-    return `- ${server.id} (enabled: ${server.enabled ? 'yes' : 'no'}, envVars: ${envVarCount})`
+    return `- ${server.id} (enabled: ${server.enabled ? 'yes' : 'no'}, transport: ${transport}, envVars: ${envVarCount})`
   })
 
   const errorLines =

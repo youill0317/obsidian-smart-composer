@@ -8,27 +8,27 @@ import {
   McpServerStatus,
   McpTool,
   McpToolCallResult,
+  isRemoteMcpServerParameters,
 } from '../../types/mcp.types'
 import {
   ToolCallResponse,
   ToolCallResponseStatus,
 } from '../../types/tool-call.types'
 
-import { InvalidToolNameException, McpNotAvailableException } from './exception'
+import { InvalidToolNameException } from './exception'
 import {
+  MCP_TOOL_NAME_DELIMITER,
   getToolName,
   parseToolName,
   validateServerName,
 } from './tool-name-utils'
 
 export class McpManager {
-  static readonly TOOL_NAME_DELIMITER = '__' // Delimiter for tool name construction (serverName__toolName)
-
-  public readonly disabled = !Platform.isDesktop // MCP should be disabled on mobile since it doesn't support node.js
+  static readonly TOOL_NAME_DELIMITER = MCP_TOOL_NAME_DELIMITER // Delimiter for tool name construction (serverName__toolName)
 
   private settings: SmartComposerSettings
   private unsubscribeFromSettings: () => void
-  private defaultEnv: Record<string, string>
+  private defaultEnv: Record<string, string> = {}
 
   private servers: McpServerState[] = [] // IMPORTANT: Always use this.updateServers() to update this array
   private activeToolCalls: Map<string, AbortController> = new Map()
@@ -53,13 +53,11 @@ export class McpManager {
   }
 
   public async initialize() {
-    if (this.disabled) {
-      return
+    if (Platform.isDesktop) {
+      // Get default environment variables
+      const { shellEnvSync } = await import('shell-env')
+      this.defaultEnv = shellEnvSync()
     }
-
-    // Get default environment variables
-    const { shellEnvSync } = await import('shell-env')
-    this.defaultEnv = shellEnvSync()
 
     // Create MCP servers
     const servers = await Promise.all(
@@ -179,10 +177,6 @@ export class McpManager {
   private async connectServer(
     serverConfig: McpServerConfig,
   ): Promise<McpServerState> {
-    if (this.disabled) {
-      throw new McpNotAvailableException()
-    }
-
     const { id: name, parameters: serverParams, enabled } = serverConfig
 
     if (!enabled) {
@@ -204,22 +198,67 @@ export class McpManager {
       }
     }
 
+    if (!isRemoteMcpServerParameters(serverParams) && !Platform.isDesktop) {
+      return {
+        name,
+        config: serverConfig,
+        status: McpServerStatus.Error,
+        error: new Error(
+          'Local stdio MCP servers are only supported on desktop.',
+        ),
+      }
+    }
+
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
-    const { StdioClientTransport } = await import(
-      '@modelcontextprotocol/sdk/client/stdio.js'
-    )
     const client = new Client({ name, version: '1.0.0' })
 
     try {
-      await client.connect(
-        new StdioClientTransport({
-          ...serverParams,
-          env: {
-            ...this.defaultEnv,
-            ...(serverParams.env ?? {}),
-          },
-        }),
-      )
+      if (isRemoteMcpServerParameters(serverParams)) {
+        const url = new URL(serverParams.url)
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+          throw new Error('URL must use http:// or https://')
+        }
+        const requestInit: RequestInit | undefined =
+          serverParams.headers && Object.keys(serverParams.headers).length > 0
+            ? { headers: serverParams.headers }
+            : undefined
+
+        if (serverParams.transport === 'streamable-http') {
+          const { StreamableHTTPClientTransport } = await import(
+            '@modelcontextprotocol/sdk/client/streamableHttp.js'
+          )
+          await client.connect(
+            new StreamableHTTPClientTransport(
+              url,
+              requestInit ? { requestInit } : undefined,
+            ),
+          )
+        } else {
+          const { SSEClientTransport } = await import(
+            '@modelcontextprotocol/sdk/client/sse.js'
+          )
+          await client.connect(
+            new SSEClientTransport(
+              url,
+              requestInit ? { requestInit } : undefined,
+            ),
+          )
+        }
+      } else {
+        const { StdioClientTransport } = await import(
+          '@modelcontextprotocol/sdk/client/stdio.js'
+        )
+        await client.connect(
+          new StdioClientTransport({
+            command: serverParams.command,
+            args: serverParams.args,
+            env: {
+              ...this.defaultEnv,
+              ...(serverParams.env ?? {}),
+            },
+          }),
+        )
+      }
     } catch (error) {
       return {
         name,
@@ -241,6 +280,7 @@ export class McpManager {
         tools: toolList.tools,
       }
     } catch (error) {
+      void client.close().catch(() => {})
       return {
         name,
         config: serverConfig,
@@ -253,10 +293,6 @@ export class McpManager {
   }
 
   public async listAvailableTools(): Promise<McpTool[]> {
-    if (this.disabled) {
-      return []
-    }
-
     if (this.availableToolsCache) {
       return this.availableToolsCache
     }
@@ -358,10 +394,6 @@ export class McpManager {
       }
     >
   > {
-    if (this.disabled) {
-      throw new McpNotAvailableException()
-    }
-
     if (signal?.aborted) return { status: ToolCallResponseStatus.Aborted }
 
     const toolAbortController = new AbortController()
@@ -446,9 +478,6 @@ export class McpManager {
   }
 
   public abortToolCall(id: string): boolean {
-    if (this.disabled) {
-      return false
-    }
     const toolAbortController = this.activeToolCalls.get(id)
     if (toolAbortController) {
       toolAbortController.abort()
