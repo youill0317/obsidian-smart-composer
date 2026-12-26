@@ -1007,3 +1007,325 @@ describe('ResponseGenerator frame batching and synchronous flushes', () => {
     await runPromise
   })
 })
+
+describe('ResponseGenerator pre-flight parallelization and context window lookup', () => {
+  const createStreamChunk = (content: string): LLMResponseStreaming => ({
+    id: 'chunk-1',
+    model: 'llama3',
+    object: 'chat.completion.chunk',
+    choices: [
+      {
+        finish_reason: 'stop',
+        delta: { content },
+      },
+    ],
+  })
+
+  const ollamaModel: ChatModel = {
+    id: 'ollama-llama3',
+    providerId: 'ollama',
+    providerType: 'ollama',
+    model: 'llama3',
+  }
+
+  it('skips getContextWindow on Turn 1 and uncalibrated turns while producing identical requestMessages', async () => {
+    const getContextWindow = jest.fn().mockResolvedValue(32768)
+    const streamResponse = jest.fn().mockResolvedValue(
+      (async function* () {
+        yield createStreamChunk('Hello')
+      })(),
+    )
+    const providerClient = {
+      getContextWindow,
+      streamResponse,
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const expectedRequestMessages = [
+      { role: 'system' as const, content: 'sys' },
+      { role: 'user' as const, content: 'Turn 1 message' },
+    ]
+    const generateRequestMessages = jest.fn().mockResolvedValue({
+      requestMessages: expectedRequestMessages,
+      requestChars: 100,
+      didAdvanceHistoryStart: false,
+    })
+    const promptGenerator = {
+      generateRequestMessages,
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+
+    const turn1Messages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: null,
+        promptContent: 'Turn 1 message',
+        mentionables: [],
+      },
+    ]
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model: ollamaModel,
+      messages: turn1Messages,
+      conversationId: 'conv-turn1',
+      enableTools: false,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+
+    await generator.run()
+
+    expect(getContextWindow).not.toHaveBeenCalled()
+    expect(generateRequestMessages).toHaveBeenCalledWith({
+      messages: turn1Messages,
+      model: ollamaModel,
+      contextWindow: undefined,
+    })
+    expect(streamResponse).toHaveBeenCalledWith(
+      ollamaModel,
+      expect.objectContaining({
+        messages: expectedRequestMessages,
+      }),
+      expect.any(Object),
+    )
+
+    // Uncalibrated multi-turn (assistant missing prompt_tokens or requestChars) also skips lookup
+    const uncalibratedMessages: ChatMessage[] = [
+      ...turn1Messages,
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'Reply without usage calibration',
+        requestChars: 100,
+      },
+      {
+        role: 'user',
+        id: 'u2',
+        content: null,
+        promptContent: 'Turn 2 message',
+        mentionables: [],
+      },
+    ]
+
+    const generator2 = new ResponseGenerator({
+      providerClient,
+      model: ollamaModel,
+      messages: uncalibratedMessages,
+      conversationId: 'conv-uncalibrated',
+      enableTools: false,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+
+    await generator2.run()
+    expect(getContextWindow).not.toHaveBeenCalled()
+  })
+
+  it('starts listAvailableTools concurrently with prompt preparation on calibrated turns', async () => {
+    const events: string[] = []
+    let resolvePrompt: (value: {
+      requestMessages: { role: 'user'; content: string }[]
+      requestChars: number
+      didAdvanceHistoryStart: boolean
+    }) => void = () => {}
+
+    const getContextWindow = jest.fn().mockImplementation(async () => {
+      events.push('getContextWindow:start')
+      return 32768
+    })
+    const streamResponse = jest.fn().mockResolvedValue(
+      (async function* () {
+        yield createStreamChunk('Done')
+      })(),
+    )
+    const providerClient = {
+      getContextWindow,
+      streamResponse,
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const generateRequestMessages = jest.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          events.push('generateRequestMessages:start')
+          resolvePrompt = resolve
+        }),
+    )
+    const promptGenerator = {
+      generateRequestMessages,
+    } as unknown as PromptGenerator
+
+    const listAvailableTools = jest.fn().mockImplementation(async () => {
+      events.push('listAvailableTools:start')
+      return [
+        {
+          name: 'read_note',
+          description: 'Read a note',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ]
+    })
+    const toolManager = {
+      listAvailableTools,
+    } as unknown as ToolManager
+
+    const calibratedMessages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: null,
+        promptContent: 'First turn',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'First reply',
+        requestChars: 200,
+        metadata: {
+          usage: {
+            prompt_tokens: 50,
+            completion_tokens: 20,
+            total_tokens: 70,
+          },
+        },
+      },
+      {
+        role: 'user',
+        id: 'u2',
+        content: null,
+        promptContent: 'Second turn',
+        mentionables: [],
+      },
+    ]
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model: ollamaModel,
+      messages: calibratedMessages,
+      conversationId: 'conv-parallel',
+      enableTools: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+
+    const runPromise = generator.run()
+    // Let microtasks flush so getContextWindow resolves and generateRequestMessages starts
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(getContextWindow).toHaveBeenCalledTimes(1)
+    expect(listAvailableTools).toHaveBeenCalledTimes(1)
+    expect(generateRequestMessages).toHaveBeenCalledTimes(1)
+    // listAvailableTools started before generateRequestMessages resolved
+    expect(events).toContain('listAvailableTools:start')
+    expect(events).toContain('generateRequestMessages:start')
+    expect(streamResponse).not.toHaveBeenCalled()
+
+    resolvePrompt({
+      requestMessages: [{ role: 'user', content: 'Second turn' }],
+      requestChars: 250,
+      didAdvanceHistoryStart: false,
+    })
+
+    await runPromise
+
+    expect(generateRequestMessages).toHaveBeenCalledTimes(1)
+    expect(generateRequestMessages.mock.calls[0][0].messages).toEqual(
+      calibratedMessages,
+    )
+    expect(generateRequestMessages.mock.calls[0][0].model).toEqual(ollamaModel)
+    await expect(
+      Promise.resolve(generateRequestMessages.mock.calls[0][0].contextWindow),
+    ).resolves.toBe(32768)
+    expect(streamResponse).toHaveBeenCalledTimes(1)
+  })
+
+  it('resolves run() immediately when aborted during a pending getContextWindow without calling streamResponse or canceling shared lookup', async () => {
+    const controller = new AbortController()
+    let resolveLookup: (value: number) => void = () => {}
+    const sharedLookupPromise = new Promise<number>((resolve) => {
+      resolveLookup = resolve
+    })
+
+    const getContextWindow = jest.fn().mockReturnValue(sharedLookupPromise)
+    const streamResponse = jest.fn()
+    const providerClient = {
+      getContextWindow,
+      streamResponse,
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const generateRequestMessages = jest.fn().mockResolvedValue({
+      requestMessages: [{ role: 'user', content: 'Second turn' }],
+      requestChars: 250,
+      didAdvanceHistoryStart: false,
+    })
+    const promptGenerator = {
+      generateRequestMessages,
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+
+    const calibratedMessages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: null,
+        promptContent: 'First turn',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'First reply',
+        requestChars: 200,
+        metadata: {
+          usage: {
+            prompt_tokens: 50,
+            completion_tokens: 20,
+            total_tokens: 70,
+          },
+        },
+      },
+      {
+        role: 'user',
+        id: 'u2',
+        content: null,
+        promptContent: 'Second turn',
+        mentionables: [],
+      },
+    ]
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model: ollamaModel,
+      messages: calibratedMessages,
+      conversationId: 'conv-abort-lookup',
+      enableTools: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+      abortSignal: controller.signal,
+    })
+
+    const runPromise = generator.run()
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(getContextWindow).toHaveBeenCalledTimes(1)
+    controller.abort()
+
+    await expect(runPromise).resolves.toBeUndefined()
+    expect(streamResponse).not.toHaveBeenCalled()
+
+    // Shared provider cache promise still resolves cleanly for other callers
+    resolveLookup(65536)
+    await expect(sharedLookupPromise).resolves.toBe(65536)
+  })
+})

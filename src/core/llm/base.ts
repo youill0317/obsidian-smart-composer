@@ -21,12 +21,21 @@ export type ProviderModelInfo = {
   contextWindow?: number
 }
 
-const modelLimits = new Map<string, Promise<number | undefined>>()
+export const MODEL_LIMIT_NEGATIVE_CACHE_TTL_MS = 60_000
+
+type ModelLimitCacheEntry = {
+  promise: Promise<number | undefined>
+  expiresAt?: number
+}
+
+const modelLimits = new Map<string, ModelLimitCacheEntry>()
 
 // TODO: do these really have to be class? why not just function?
 export abstract class BaseLLMProvider<P extends LLMProvider> {
   protected static readonly MODEL_LIMIT_LOOKUP_TIMEOUT_MS = 3000
   protected static readonly MODEL_DISCOVERY_TIMEOUT_MS = 5000
+  protected static readonly MODEL_LIMIT_NEGATIVE_CACHE_TTL_MS =
+    MODEL_LIMIT_NEGATIVE_CACHE_TTL_MS
   protected static readonly DEFAULT_EMBEDDING_CONCURRENCY = 4
 
   protected readonly provider: P
@@ -43,27 +52,38 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
     return Promise.resolve(undefined)
   }
 
-  // Looks a model up once per session; a failed lookup reports no window.
+  // Looks a model up once per session for positive integer results; failed or
+  // empty lookups are cached for a bounded cooldown TTL before retrying.
   protected lookupContextWindow(
     model: string,
     lookup: () => Promise<unknown>,
   ): Promise<number | undefined> {
     const key = `${this.provider.id}/${model}`
-    let value = modelLimits.get(key)
-    if (!value) {
-      const pending: Promise<number | undefined> = lookup().then(
-        (found) => (typeof found === 'number' && found > 0 ? found : undefined),
-        () => undefined,
-      )
-      void pending.then((found) => {
-        if (found === undefined && modelLimits.get(key) === pending) {
-          modelLimits.delete(key)
-        }
-      })
-      modelLimits.set(key, pending)
-      value = pending
+    const existing = modelLimits.get(key)
+    if (
+      existing &&
+      (existing.expiresAt === undefined || existing.expiresAt > Date.now())
+    ) {
+      return existing.promise
     }
-    return value
+
+    const entry: ModelLimitCacheEntry = {
+      promise: lookup().then(
+        (found) =>
+          typeof found === 'number' && Number.isInteger(found) && found > 0
+            ? found
+            : undefined,
+        () => undefined,
+      ),
+    }
+    void entry.promise.then((found) => {
+      if (found === undefined && modelLimits.get(key) === entry) {
+        entry.expiresAt =
+          Date.now() + BaseLLMProvider.MODEL_LIMIT_NEGATIVE_CACHE_TTL_MS
+      }
+    })
+    modelLimits.set(key, entry)
+    return entry.promise
   }
 
   abstract generateResponse(
