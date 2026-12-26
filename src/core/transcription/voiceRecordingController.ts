@@ -4,6 +4,7 @@ import { App, MarkdownView, Notice, TFile } from 'obsidian'
 import { v4 as uuidv4 } from 'uuid'
 
 import { ErrorModal } from '../../components/modals/ErrorModal'
+import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralizeExecutableCodeBlocks'
 import {
   insertTextIntoFileContent,
   resolveTextInsertion,
@@ -392,7 +393,10 @@ export class VoiceRecordingController {
     if (!this.isInVault(file)) {
       throw new Error(`"${file.path}" no longer exists.`)
     }
-    const insertion = { offset: run.offset, text: note }
+    const insertion = {
+      offset: run.offset,
+      text: neutralizeExecutableCodeBlocks(note),
+    }
 
     const openView = app.workspace
       .getLeavesOfType('markdown')
