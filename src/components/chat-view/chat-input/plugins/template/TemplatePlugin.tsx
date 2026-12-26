@@ -1,8 +1,11 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
-import clsx from 'clsx'
+import { clsx } from 'clsx'
 import {
+  $insertNodes,
   $parseSerializedNode,
   COMMAND_PRIORITY_NORMAL,
+  LexicalEditor,
+  SerializedLexicalNode,
   TextNode,
 } from 'lexical'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -15,6 +18,25 @@ import {
   LexicalTypeaheadMenuPlugin,
   useBasicTypeaheadTriggerMatch,
 } from '../typeahead-menu/LexicalTypeaheadMenuPlugin'
+
+export function insertTemplateNodes(
+  editor: LexicalEditor,
+  templateNodes: SerializedLexicalNode[],
+  nodeToRemove: TextNode | null,
+  closeMenu: () => void,
+): void {
+  editor.update(() => {
+    const parsedNodes = templateNodes.map((node) => $parseSerializedNode(node))
+    if (nodeToRemove?.isAttached()) {
+      nodeToRemove.select()
+      nodeToRemove.remove()
+    }
+    if (parsedNodes.length > 0) {
+      $insertNodes(parsedNodes)
+    }
+    closeMenu()
+  })
+}
 
 class TemplateTypeaheadOption extends MenuOption {
   name: string
@@ -89,18 +111,12 @@ export default function TemplatePlugin() {
       nodeToRemove: TextNode | null,
       closeMenu: () => void,
     ) => {
-      editor.update(() => {
-        const parsedNodes = selectedOption.template.content.nodes.map((node) =>
-          $parseSerializedNode(node),
-        )
-        if (nodeToRemove) {
-          const parent = nodeToRemove.getParentOrThrow()
-          parent.splice(nodeToRemove.getIndexWithinParent(), 1, parsedNodes)
-          const lastNode = parsedNodes[parsedNodes.length - 1]
-          lastNode.selectEnd()
-        }
-        closeMenu()
-      })
+      insertTemplateNodes(
+        editor,
+        selectedOption.template.content.nodes,
+        nodeToRemove,
+        closeMenu,
+      )
     },
     [editor],
   )

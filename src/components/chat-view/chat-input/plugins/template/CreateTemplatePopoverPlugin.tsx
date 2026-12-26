@@ -50,8 +50,12 @@ export default function CreateTemplatePopoverPlugin({
   const updatePopoverPosition = useCallback(() => {
     if (!anchorElement || !contentEditableElement) return
     const nativeSelection = document.getSelection()
-    const range = nativeSelection?.getRangeAt(0)
-    if (!range || range.collapsed) {
+    if (!nativeSelection || nativeSelection.rangeCount === 0) {
+      setIsPopoverOpen(false)
+      return
+    }
+    const range = nativeSelection.getRangeAt(0)
+    if (range.collapsed) {
       setIsPopoverOpen(false)
       return
     }

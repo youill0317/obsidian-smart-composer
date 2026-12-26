@@ -1,18 +1,79 @@
 import { $generateNodesFromSerializedNodes } from '@lexical/clipboard'
 import { BaseSerializedNode } from '@lexical/clipboard/clipboard'
 import { InitialEditorStateType } from '@lexical/react/LexicalComposer'
-import { $insertNodes, LexicalEditor } from 'lexical'
-import { App, Notice } from 'obsidian'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  $getRoot,
+  $insertNodes,
+  COMMAND_PRIORITY_LOW,
+  KEY_ENTER_COMMAND,
+  LexicalEditor,
+  SerializedEditorState,
+  SerializedLexicalNode,
+} from 'lexical'
+import { App, Notice, Platform } from 'obsidian'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 
 import { AppProvider } from '../../contexts/app-context'
 import { DuplicateTemplateException } from '../../database/json/exception'
 import { TemplateManager } from '../../database/json/template/TemplateManager'
 import LexicalContentEditable from '../chat-view/chat-input/LexicalContentEditable'
+import { MENTION_NODE_TYPE } from '../chat-view/chat-input/plugins/mention/MentionNode'
+import { editorStateToPlainText } from '../chat-view/chat-input/utils/editor-state-to-plain-text'
 import { ObsidianButton } from '../common/ObsidianButton'
 import { ObsidianSetting } from '../common/ObsidianSetting'
 import { ObsidianTextInput } from '../common/ObsidianTextInput'
 import { ReactModal } from '../common/ReactModal'
+
+function containsMentionNode(node: SerializedLexicalNode): boolean {
+  if (node.type === MENTION_NODE_TYPE) {
+    return true
+  }
+  if ('children' in node && Array.isArray(node.children)) {
+    return (node.children as SerializedLexicalNode[]).some(containsMentionNode)
+  }
+  return false
+}
+
+export function hasTemplateContent(
+  editorState: SerializedEditorState,
+): boolean {
+  return (
+    editorStateToPlainText(editorState).trim().length > 0 ||
+    containsMentionNode(editorState.root)
+  )
+}
+
+export function isTemplateSubmitShortcut(
+  evt: Pick<
+    KeyboardEvent,
+    'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'
+  > & { isComposing?: boolean },
+  isMacOS: boolean = Platform.isMacOS,
+): boolean {
+  if (evt.isComposing || evt.key !== 'Enter') return false
+  if (evt.shiftKey || evt.altKey) return false
+  return isMacOS ? evt.metaKey && !evt.ctrlKey : evt.ctrlKey && !evt.metaKey
+}
+
+export function getTemplateSaveErrorMessage(templateId?: string): string {
+  return templateId === undefined
+    ? 'Failed to create template'
+    : 'Failed to update template'
+}
+
+export function hydrateTemplateEditor(
+  editor: LexicalEditor,
+  nodes: BaseSerializedNode[],
+): void {
+  editor.update(() => {
+    const root = $getRoot()
+    root.clear()
+    const parsedNodes = $generateNodesFromSerializedNodes(nodes)
+    if (parsedNodes.length > 0) {
+      $insertNodes(parsedNodes)
+    }
+  })
+}
 
 type TemplateFormComponentProps = {
   app: App
@@ -92,7 +153,7 @@ function TemplateFormComponentWrapper({
   )
 }
 
-function TemplateFormComponent({
+export function TemplateFormComponent({
   app,
   selectedSerializedNodes,
   templateId,
@@ -122,7 +183,7 @@ function TemplateFormComponent({
       if (!editorRef.current) return
       const serializedEditorState = editorRef.current.toJSON()
       const nodes = serializedEditorState.editorState.root.children
-      if (nodes.length === 0) {
+      if (!hasTemplateContent(serializedEditorState.editorState)) {
         new Notice('Please enter a content for your template')
         return
       }
@@ -154,9 +215,49 @@ function TemplateFormComponent({
         new Notice('A template with this name already exists')
       } else {
         console.error(error)
-        new Notice('Failed to create template')
+        new Notice(getTemplateSaveErrorMessage(templateId))
       }
     }
+  }
+
+  const handleSubmitRef = useRef(handleSubmit)
+  handleSubmitRef.current = handleSubmit
+
+  useEffect(() => {
+    const editor = editorRef.current
+    if (!editor) return
+    return editor.registerCommand(
+      KEY_ENTER_COMMAND,
+      (evt: KeyboardEvent | null) => {
+        if (!evt || !isTemplateSubmitShortcut(evt)) {
+          return false
+        }
+        evt.preventDefault()
+        evt.stopPropagation()
+        void handleSubmitRef.current()
+        return true
+      },
+      COMMAND_PRIORITY_LOW,
+    )
+  }, [])
+
+  const handleFormKeyDown = (evt: React.KeyboardEvent<HTMLDivElement>) => {
+    if (
+      evt.defaultPrevented ||
+      !isTemplateSubmitShortcut({
+        key: evt.key,
+        metaKey: evt.metaKey,
+        ctrlKey: evt.ctrlKey,
+        shiftKey: evt.shiftKey,
+        altKey: evt.altKey,
+        isComposing: evt.nativeEvent?.isComposing,
+      })
+    ) {
+      return
+    }
+    evt.preventDefault()
+    evt.stopPropagation()
+    void handleSubmit()
   }
 
   const isMountedRef = useRef(true)
@@ -169,12 +270,12 @@ function TemplateFormComponent({
         const existingTemplate = await templateManager.findById(templateId)
         if (existingTemplate && isMountedRef.current) {
           setTemplateName(existingTemplate.name)
-          editorRef.current?.update(() => {
-            const parsedNodes = $generateNodesFromSerializedNodes(
+          if (editorRef.current) {
+            hydrateTemplateEditor(
+              editorRef.current,
               existingTemplate.content.nodes,
             )
-            $insertNodes(parsedNodes)
-          })
+          }
         }
       } catch (error) {
         console.error('Failed to fetch existing template:', error)
@@ -191,7 +292,7 @@ function TemplateFormComponent({
   }, [templateId, templateManager])
 
   return (
-    <>
+    <div onKeyDown={handleFormKeyDown}>
       <ObsidianSetting name="Name" desc="The name of the template" required>
         <ObsidianTextInput
           value={templateName}
@@ -210,7 +311,6 @@ function TemplateFormComponent({
           initialEditorState={initialEditorState}
           editorRef={editorRef}
           contentEditableRef={contentEditableRef}
-          onEnter={handleSubmit}
           ariaLabel="Template content"
         />
       </div>
@@ -219,6 +319,6 @@ function TemplateFormComponent({
         <ObsidianButton text="Save" onClick={handleSubmit} cta />
         <ObsidianButton text="Cancel" onClick={onClose} />
       </ObsidianSetting>
-    </>
+    </div>
   )
 }
