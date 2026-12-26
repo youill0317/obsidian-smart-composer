@@ -14,6 +14,7 @@ import {
 } from '../../../core/llm/codexAuth'
 import SmartComposerPlugin from '../../../main'
 import { LLMProvider } from '../../../types/provider.types'
+import { generateUuid } from '../../../utils/common/uuid'
 import { ObsidianButton } from '../../common/ObsidianButton'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
@@ -46,7 +47,7 @@ const HOST_ID_STORAGE_KEY = 'smtcmp-openai-plan-host-id'
 function getHostId(plugin: SmartComposerPlugin): string {
   const saved: unknown = plugin.app.loadLocalStorage(HOST_ID_STORAGE_KEY)
   if (typeof saved === 'string' && saved) return saved
-  const hostId = `urn:uuid:${crypto.randomUUID()}`
+  const hostId = `urn:uuid:${generateUuid()}`
   plugin.app.saveLocalStorage(HOST_ID_STORAGE_KEY, hostId)
   return hostId
 }

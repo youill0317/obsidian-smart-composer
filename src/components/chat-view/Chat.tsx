@@ -52,6 +52,7 @@ import {
 } from '../../utils/chat/message-groups'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
 import { isToolCallFinished } from '../../utils/chat/tool-calls'
+import { generateUuid } from '../../utils/common/uuid'
 import {
   buildDiagnosticsReport,
   collectKnownSecrets,
@@ -117,7 +118,7 @@ const getNewInputMessage = (app: App): ChatUserMessage => {
     role: 'user',
     content: null,
     promptContent: null,
-    id: crypto.randomUUID(),
+    id: generateUuid(),
     mentionables: [
       {
         type: 'current-file',
@@ -183,9 +184,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   )
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
-  const [currentConversationId, setCurrentConversationId] = useState<string>(
-    crypto.randomUUID(),
-  )
+  const [currentConversationId, setCurrentConversationId] =
+    useState<string>(generateUuid())
   const [queryProgress, setQueryProgress] = useState<QueryProgressState>({
     type: 'idle',
   })
@@ -485,7 +485,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         latestInputMessageRef.current,
       )
     }
-    const newConversationId = crypto.randomUUID()
+    const newConversationId = generateUuid()
     currentConversationIdRef.current = newConversationId
     setCurrentConversationId(newConversationId)
     setEditingMessageId(null)

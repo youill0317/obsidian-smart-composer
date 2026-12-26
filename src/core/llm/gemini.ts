@@ -27,6 +27,7 @@ import {
   ResponseUsage,
 } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
+import { generateUuid } from '../../utils/common/uuid'
 import { parseImageDataUrl } from '../../utils/llm/image'
 
 import { BaseLLMProvider } from './base'
@@ -74,7 +75,7 @@ export class GeminiProvider extends BaseLLMProvider<
         this.buildGenerateContentParams(model, request, options),
       )
 
-      const messageId = crypto.randomUUID() // Gemini does not return a message id
+      const messageId = generateUuid() // Gemini does not return a message id
       return GeminiProvider.parseNonStreamingResponse(
         result,
         request.model,
@@ -97,7 +98,7 @@ export class GeminiProvider extends BaseLLMProvider<
         this.buildGenerateContentParams(model, request, options),
       )
 
-      const messageId = crypto.randomUUID() // Gemini does not return a message id
+      const messageId = generateUuid() // Gemini does not return a message id
       return this.streamResponseGenerator(stream, request.model, messageId)
     } catch (error) {
       this.handleRequestError(error)
@@ -371,7 +372,7 @@ export class GeminiProvider extends BaseLLMProvider<
 
   private static parseFunctionCalls(functionCalls: FunctionCall[] | undefined) {
     return functionCalls?.map((f) => ({
-      id: f.id ?? crypto.randomUUID(),
+      id: f.id ?? generateUuid(),
       type: 'function' as const,
       function: {
         name: f.name ?? '',
@@ -385,7 +386,7 @@ export class GeminiProvider extends BaseLLMProvider<
   ) {
     return functionCalls?.map((f, index) => ({
       index,
-      id: f.id ?? crypto.randomUUID(),
+      id: f.id ?? generateUuid(),
       type: 'function' as const,
       function: {
         name: f.name ?? '',

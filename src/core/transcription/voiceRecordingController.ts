@@ -3,6 +3,7 @@ import debounce from 'lodash.debounce'
 import { App, MarkdownView, Notice, TFile } from 'obsidian'
 
 import { ErrorModal } from '../../components/modals/ErrorModal'
+import { generateUuid } from '../../utils/common/uuid'
 import {
   insertTextIntoFileContent,
   resolveTextInsertion,
@@ -47,7 +48,7 @@ function getDeviceId(app: App): string {
     app.loadLocalStorage(DEVICE_ID_STORAGE_KEY),
   )
   if (saved.success) return saved.data
-  const deviceId = crypto.randomUUID()
+  const deviceId = generateUuid()
   app.saveLocalStorage(DEVICE_ID_STORAGE_KEY, deviceId)
   return deviceId
 }
@@ -176,7 +177,7 @@ export class VoiceRecordingController {
 
     const run: VoiceNoteRun = {
       ...target,
-      id: crypto.randomUUID(),
+      id: generateUuid(),
       path: target.file.path,
       phase: 'starting',
       label: 'Starting...',

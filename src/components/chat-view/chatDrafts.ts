@@ -1,4 +1,5 @@
 import { ChatUserMessage } from '../../types/chat'
+import { generateUuid } from '../../utils/common/uuid'
 
 import { editorStateToPlainText } from './chat-input/utils/editor-state-to-plain-text'
 
@@ -33,7 +34,7 @@ export function restoreConversationDraft(
   drafts: Map<string, ChatUserMessage>,
   conversationId: string,
   createEmptyMessage: () => ChatUserMessage,
-  nextId: () => string = () => crypto.randomUUID(),
+  nextId: () => string = generateUuid,
 ): ChatUserMessage {
   const savedDraft = drafts.get(conversationId)
   if (!savedDraft) {

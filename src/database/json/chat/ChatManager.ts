@@ -1,5 +1,6 @@
 import { App } from 'obsidian'
 
+import { generateUuid } from '../../../utils/common/uuid'
 import { AbstractJsonRepository } from '../base'
 import { CHAT_DIR, ROOT_DIR } from '../constants'
 import { EmptyChatTitleException } from '../exception'
@@ -74,7 +75,7 @@ export class ChatManager extends AbstractJsonRepository<
 
     const now = Date.now()
     const newChat: ChatConversation = {
-      id: crypto.randomUUID(),
+      id: generateUuid(),
       title: 'New chat',
       messages: [],
       createdAt: now,

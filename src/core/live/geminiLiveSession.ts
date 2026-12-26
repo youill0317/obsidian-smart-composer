@@ -4,6 +4,7 @@ import {
   fitLiveHistory,
   formatLiveHistory,
 } from '../../utils/chat/liveVoiceInstructions'
+import { generateUuid } from '../../utils/common/uuid'
 import { LLMAPIKeyInvalidException } from '../llm/exception'
 
 import {
@@ -374,11 +375,7 @@ export class GeminiLiveSession
   }
 
   private getUtterance(): Utterance {
-    return (this.utterance ??= {
-      id: crypto.randomUUID(),
-      text: '',
-      isFinal: false,
-    })
+    return (this.utterance ??= { id: generateUuid(), text: '', isFinal: false })
   }
 
   /** Passes on what the user said in the turn so far as final. */

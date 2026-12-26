@@ -15,6 +15,7 @@ import {
   ToolCallRequest,
   ToolCallResponseStatus,
 } from '../../types/tool-call.types'
+import { generateUuid } from '../common/uuid'
 import { isHttpUrl } from '../fetch-utils'
 
 import { fetchAnnotationTitles } from './fetch-annotation-titles'
@@ -100,7 +101,7 @@ export class ResponseGenerator {
 
       const toolMessage: ChatToolMessage = {
         role: 'tool' as const,
-        id: crypto.randomUUID(),
+        id: generateUuid(),
         toolCalls: await Promise.all(
           toolCallRequests.map(async (toolCall) => ({
             request: toolCall,
@@ -243,7 +244,7 @@ export class ResponseGenerator {
       this.responseMessages.push({
         role: 'assistant',
         content: '',
-        id: crypto.randomUUID(),
+        id: generateUuid(),
         metadata: {
           model: this.model,
         },
@@ -273,7 +274,7 @@ export class ResponseGenerator {
           return null
         }
         return {
-          id: toolCall.id ?? crypto.randomUUID(),
+          id: toolCall.id ?? generateUuid(),
           name: toolCall.function.name,
           arguments: toolCall.function.arguments,
         }

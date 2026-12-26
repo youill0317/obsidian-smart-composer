@@ -1,6 +1,7 @@
 import fuzzysort from 'fuzzysort'
 import { App } from 'obsidian'
 
+import { generateUuid } from '../../../utils/common/uuid'
 import { AbstractJsonRepository } from '../base'
 import { ROOT_DIR, TEMPLATE_DIR } from '../constants'
 import {
@@ -53,7 +54,7 @@ export class TemplateManager extends AbstractJsonRepository<
     }
 
     const newTemplate: Template = {
-      id: crypto.randomUUID(),
+      id: generateUuid(),
       ...template,
       createdAt: Date.now(),
       updatedAt: Date.now(),

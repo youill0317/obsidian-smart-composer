@@ -36,6 +36,7 @@ import {
   getToolMessageState,
   isToolCallFinished,
 } from '../../utils/chat/tool-calls'
+import { generateUuid } from '../../utils/common/uuid'
 import { readTFileContent } from '../../utils/obsidian'
 import { ErrorModal } from '../modals/ErrorModal'
 
@@ -88,7 +89,7 @@ type UseLiveVoiceParams = {
 
 const createUserMessage = (text: string): ChatUserMessage => ({
   role: 'user',
-  id: crypto.randomUUID(),
+  id: generateUuid(),
   content: plainTextToEditorState(text),
   promptContent: text,
   mentionables: [],
@@ -488,7 +489,7 @@ export function useLiveVoice(params: UseLiveVoiceParams) {
     })
     addMessage({
       role: 'assistant',
-      id: crypto.randomUUID(),
+      id: generateUuid(),
       content: text,
       liveVoice: true,
     })

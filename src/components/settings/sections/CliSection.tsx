@@ -18,6 +18,7 @@ import {
   cliConnectionSchema,
 } from '../../../types/cli.types'
 import { ToolCallResponseStatus } from '../../../types/tool-call.types'
+import { generateUuid } from '../../../utils/common/uuid'
 import { ObsidianButton } from '../../common/ObsidianButton'
 import { ObsidianDropdown } from '../../common/ObsidianDropdown'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
@@ -99,7 +100,7 @@ export function CliSection({
         const request = { cliId: connection.id, args }
         const execution = await plugin.toolManager.cli.prepare(request, true)
         const response = await plugin.toolManager.cli.execute(
-          crypto.randomUUID(),
+          generateUuid(),
           request,
           execution,
           undefined,
@@ -154,7 +155,7 @@ export function CliSection({
                     ? connections
                     : [
                         ...connections,
-                        { ...DEFAULT_OBSIDIAN_CLI, id: crypto.randomUUID() },
+                        { ...DEFAULT_OBSIDIAN_CLI, id: generateUuid() },
                       ],
                 )
               }}
@@ -301,7 +302,7 @@ function CliForm({
   const [draft, setDraft] = useState<CliConnection>(
     connection ?? {
       ...DEFAULT_OBSIDIAN_CLI,
-      id: crypto.randomUUID(),
+      id: generateUuid(),
       name: '',
       command: '',
       instructions: '',
