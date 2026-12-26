@@ -8,14 +8,7 @@ import {
   X,
 } from 'lucide-react'
 import { Notice, TAbstractFile, TFile, getIcon } from 'obsidian'
-import {
-  forwardRef,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ApplyViewState } from '../../ApplyView'
 import { useApp } from '../../contexts/app-context'
@@ -39,8 +32,8 @@ export default function ApplyViewRoot({
   close: () => void
   onFileRenamed?: (file: TFile) => void
 }) {
-  const acceptIcon = getIcon('check')
-  const rejectIcon = getIcon('x')
+  const hasAcceptIcon = useMemo(() => Boolean(getIcon('check')), [])
+  const hasRejectIcon = useMemo(() => Boolean(getIcon('x')), [])
   const [currentDiffIndex, setCurrentDiffIndex] = useState(0)
   const diffBlockRefs = useRef<(HTMLDivElement | null)[]>([])
   const scrollerRef = useRef<HTMLDivElement>(null)
@@ -270,11 +263,24 @@ export default function ApplyViewRoot({
     close()
   }
 
-  const acceptCurrentBlock = (index: number) => {
+  const registerBlockRef = useCallback(
+    (index: number, el: HTMLDivElement | null) => {
+      diffBlockRefs.current[index] = el
+    },
+    [],
+  )
+
+  useEffect(() => {
+    if (diffBlockRefs.current.length > diff.length) {
+      diffBlockRefs.current.length = diff.length
+    }
+  }, [diff.length])
+
+  const acceptCurrentBlock = useCallback((index: number) => {
     setDiff((prevDiff) => {
       const currentPart = prevDiff[index]
 
-      if (currentPart.type === 'unchanged') {
+      if (!currentPart || currentPart.type === 'unchanged') {
         // Should not happen
         return prevDiff
       }
@@ -297,13 +303,13 @@ export default function ApplyViewRoot({
         ...prevDiff.slice(index + 1),
       ]
     })
-  }
+  }, [])
 
-  const acceptIncomingBlock = (index: number) => {
+  const acceptIncomingBlock = useCallback((index: number) => {
     setDiff((prevDiff) => {
       const currentPart = prevDiff[index]
 
-      if (currentPart.type === 'unchanged') {
+      if (!currentPart || currentPart.type === 'unchanged') {
         // Should not happen
         return prevDiff
       }
@@ -326,13 +332,13 @@ export default function ApplyViewRoot({
         ...prevDiff.slice(index + 1),
       ]
     })
-  }
+  }, [])
 
-  const acceptBothBlocks = (index: number) => {
+  const acceptBothBlocks = useCallback((index: number) => {
     setDiff((prevDiff) => {
       const currentPart = prevDiff[index]
 
-      if (currentPart.type === 'unchanged') {
+      if (!currentPart || currentPart.type === 'unchanged') {
         // Should not happen
         return prevDiff
       }
@@ -350,29 +356,73 @@ export default function ApplyViewRoot({
         ...prevDiff.slice(index + 1),
       ]
     })
-  }
+  }, [])
 
   const updateCurrentDiffFromScroll = useCallback(() => {
     const scroller = scrollerRef.current
-    if (!scroller) return
+    if (!scroller || modifiedBlockIndices.length === 0) return
 
     const scrollerRect = scroller.getBoundingClientRect()
     const scrollerTop = scrollerRect.top
     const visibleThreshold = 10 // pixels from top to consider element "visible"
 
-    // Find the first visible diff block
-    for (let i = 0; i < modifiedBlockIndices.length; i++) {
-      const element = diffBlockRefs.current[modifiedBlockIndices[i]]
-      if (!element) continue
+    // Binary search for the first visible diff block
+    let low = 0
+    let high = modifiedBlockIndices.length - 1
+    let firstVisibleIndex = -1
+
+    while (low <= high) {
+      const mid = (low + high) >>> 1
+      let probe = mid
+      let element = diffBlockRefs.current[modifiedBlockIndices[probe]]
+
+      if (!element) {
+        // Fall back to scanning nearby mounted refs within [low, high]
+        let left = mid - 1
+        let right = mid + 1
+        while (left >= low || right <= high) {
+          if (left >= low) {
+            const leftElement =
+              diffBlockRefs.current[modifiedBlockIndices[left]]
+            if (leftElement) {
+              probe = left
+              element = leftElement
+              break
+            }
+            left -= 1
+          }
+          if (right <= high) {
+            const rightElement =
+              diffBlockRefs.current[modifiedBlockIndices[right]]
+            if (rightElement) {
+              probe = right
+              element = rightElement
+              break
+            }
+            right += 1
+          }
+        }
+        if (!element) {
+          break
+        }
+      }
 
       const rect = element.getBoundingClientRect()
       const relativeTop = rect.top - scrollerTop
 
       // If element is visible (slightly below the top of the viewport)
       if (relativeTop >= -visibleThreshold) {
-        setCurrentDiffIndex(i)
-        break
+        firstVisibleIndex = probe
+        high = probe - 1
+      } else {
+        low = probe + 1
       }
+    }
+
+    if (firstVisibleIndex !== -1) {
+      setCurrentDiffIndex((prev) =>
+        prev === firstVisibleIndex ? prev : firstVisibleIndex,
+      )
     }
   }, [modifiedBlockIndices])
 
@@ -380,12 +430,31 @@ export default function ApplyViewRoot({
     const scroller = scrollerRef.current
     if (!scroller) return
 
+    let frameId: number | null = null
+    let isScheduled = false
+
     const handleScroll = () => {
-      updateCurrentDiffFromScroll()
+      if (isScheduled) return
+      isScheduled = true
+      const id = requestAnimationFrame(() => {
+        isScheduled = false
+        frameId = null
+        updateCurrentDiffFromScroll()
+      })
+      if (isScheduled) {
+        frameId = id
+      }
     }
 
-    scroller.addEventListener('scroll', handleScroll)
-    return () => scroller.removeEventListener('scroll', handleScroll)
+    scroller.addEventListener('scroll', handleScroll, { passive: true })
+    return () => {
+      scroller.removeEventListener('scroll', handleScroll)
+      if (frameId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frameId)
+      }
+      isScheduled = false
+      frameId = null
+    }
   }, [updateCurrentDiffFromScroll])
 
   useEffect(() => {
@@ -435,7 +504,7 @@ export default function ApplyViewRoot({
               onClick={handleAccept}
               disabled={isSaving || externalStatus === 'deleted'}
             >
-              {acceptIcon && <CheckIcon size={14} />}
+              {hasAcceptIcon && <CheckIcon size={14} />}
               {isSaving ? 'Saving...' : 'Accept'}
             </button>
             <button
@@ -443,7 +512,7 @@ export default function ApplyViewRoot({
               aria-label="Cancel apply"
               onClick={handleReject}
             >
-              {rejectIcon && <X size={14} />}
+              {hasRejectIcon && <X size={14} />}
               Cancel
             </button>
           </div>
@@ -537,13 +606,12 @@ export default function ApplyViewRoot({
                 {diff.map((block, index) => (
                   <DiffBlockView
                     key={index}
+                    index={index}
                     block={block}
-                    onAcceptIncoming={() => acceptIncomingBlock(index)}
-                    onAcceptCurrent={() => acceptCurrentBlock(index)}
-                    onAcceptBoth={() => acceptBothBlocks(index)}
-                    ref={(el) => {
-                      diffBlockRefs.current[index] = el
-                    }}
+                    onAcceptIncoming={acceptIncomingBlock}
+                    onAcceptCurrent={acceptCurrentBlock}
+                    onAcceptBoth={acceptBothBlocks}
+                    onRegisterRef={registerBlockRef}
                   />
                 ))}
               </div>
@@ -574,15 +642,42 @@ function renderDiffContent(
   )
 }
 
-const DiffBlockView = forwardRef<
-  HTMLDivElement,
-  {
-    block: DiffBlock
-    onAcceptIncoming: () => void
-    onAcceptCurrent: () => void
-    onAcceptBoth: () => void
-  }
->(({ block: part, onAcceptIncoming, onAcceptCurrent, onAcceptBoth }, ref) => {
+type DiffBlockViewProps = {
+  index: number
+  block: DiffBlock
+  onAcceptIncoming: (index: number) => void
+  onAcceptCurrent: (index: number) => void
+  onAcceptBoth: (index: number) => void
+  onRegisterRef: (index: number, el: HTMLDivElement | null) => void
+}
+
+const DiffBlockView = memo(function DiffBlockView({
+  index,
+  block: part,
+  onAcceptIncoming,
+  onAcceptCurrent,
+  onAcceptBoth,
+  onRegisterRef,
+}: DiffBlockViewProps) {
+  const handleRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      onRegisterRef(index, el)
+    },
+    [index, onRegisterRef],
+  )
+
+  const handleAcceptIncoming = useCallback(() => {
+    onAcceptIncoming(index)
+  }, [index, onAcceptIncoming])
+
+  const handleAcceptCurrent = useCallback(() => {
+    onAcceptCurrent(index)
+  }, [index, onAcceptCurrent])
+
+  const handleAcceptBoth = useCallback(() => {
+    onAcceptBoth(index)
+  }, [index, onAcceptBoth])
+
   if (part.type === 'unchanged') {
     return (
       <div className="smtcmp-diff-block">
@@ -591,7 +686,7 @@ const DiffBlockView = forwardRef<
     )
   } else if (part.type === 'modified') {
     return (
-      <div className="smtcmp-diff-block-container" ref={ref}>
+      <div className="smtcmp-diff-block-container" ref={handleRef}>
         {part.originalValue && part.originalValue.length > 0 && (
           <div className="smtcmp-diff-block removed">
             <div style={{ width: '100%' }}>
@@ -615,17 +710,18 @@ const DiffBlockView = forwardRef<
           </div>
         )}
         <div className="smtcmp-diff-block-actions">
-          <button onClick={onAcceptIncoming} className="smtcmp-accept">
+          <button onClick={handleAcceptIncoming} className="smtcmp-accept">
             Accept Incoming
           </button>
-          <button onClick={onAcceptCurrent} className="smtcmp-exclude">
+          <button onClick={handleAcceptCurrent} className="smtcmp-exclude">
             Accept Current
           </button>
-          <button onClick={onAcceptBoth}>Accept Both</button>
+          <button onClick={handleAcceptBoth}>Accept Both</button>
         </div>
       </div>
     )
   }
+  return null
 })
 
 DiffBlockView.displayName = 'DiffBlockView'
