@@ -505,6 +505,149 @@ describe('applyChangesToFile', () => {
       }),
     ).rejects.toMatchObject({ name: 'AbortError' })
   })
+
+  it('forwards configured sampling parameters to streamResponse', async () => {
+    const streamResponse = jest.fn().mockResolvedValue(
+      (async function* () {
+        yield {
+          id: 'chunk-1',
+          model: 'gpt-4o',
+          object: 'chat.completion.chunk' as const,
+          choices: [
+            {
+              finish_reason: 'stop',
+              delta: { content: '```notes/target.md\n# Updated\n```' },
+            },
+          ],
+        }
+      })(),
+    )
+    const providerClient = {
+      streamResponse,
+    } as unknown as BaseLLMProvider<LLMProvider>
+    const model = {
+      id: 'test-model',
+      providerId: 'openai',
+      providerType: 'openai',
+      model: 'gpt-4o',
+      temperature: 0,
+      top_p: 0.9,
+      max_tokens: 2048,
+    } as ChatModel
+
+    await applyChangesToFile({
+      blockToApply: '# Updated',
+      currentFile: makeTFile('notes/target.md'),
+      currentFileContent: '# Original',
+      chatMessages: [],
+      providerClient,
+      model,
+    })
+
+    expect(streamResponse).toHaveBeenCalledWith(
+      model,
+      expect.objectContaining({
+        stream: true,
+        temperature: 0,
+        top_p: 0.9,
+        max_tokens: 2048,
+      }),
+      undefined,
+    )
+  })
+
+  it('omits sampling parameters from streamResponse when unset', async () => {
+    const streamResponse = jest.fn().mockResolvedValue(
+      (async function* () {
+        yield {
+          id: 'chunk-1',
+          model: 'gpt-4o',
+          object: 'chat.completion.chunk' as const,
+          choices: [
+            {
+              finish_reason: 'stop',
+              delta: { content: '```notes/target.md\n# Updated\n```' },
+            },
+          ],
+        }
+      })(),
+    )
+    const providerClient = {
+      streamResponse,
+    } as unknown as BaseLLMProvider<LLMProvider>
+    const model = {
+      id: 'test-model',
+      providerId: 'openai',
+      providerType: 'openai',
+      model: 'gpt-4o',
+    } as ChatModel
+
+    await applyChangesToFile({
+      blockToApply: '# Updated',
+      currentFile: makeTFile('notes/target.md'),
+      currentFileContent: '# Original',
+      chatMessages: [],
+      providerClient,
+      model,
+    })
+
+    const sentRequest = streamResponse.mock.calls[0][1] as Record<
+      string,
+      unknown
+    >
+    expect(sentRequest).not.toHaveProperty('temperature')
+    expect(sentRequest).not.toHaveProperty('top_p')
+    expect(sentRequest).not.toHaveProperty('max_tokens')
+  })
+
+  it('forwards configured sampling parameters to generateResponse when streaming is unavailable', async () => {
+    const generateResponse = jest.fn().mockResolvedValue({
+      id: 'resp-1',
+      model: 'gpt-4o',
+      object: 'chat.completion' as const,
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: {
+            role: 'assistant',
+            content: '```notes/target.md\n# Updated\n```',
+          },
+        },
+      ],
+    })
+    const providerClient = {
+      generateResponse,
+    } as unknown as BaseLLMProvider<LLMProvider>
+    const model = {
+      id: 'test-model',
+      providerId: 'openai',
+      providerType: 'openai',
+      model: 'gpt-4o',
+      temperature: 0.3,
+      top_p: 0.85,
+      max_tokens: 1024,
+    } as ChatModel
+
+    await applyChangesToFile({
+      blockToApply: '# Updated',
+      currentFile: makeTFile('notes/target.md'),
+      currentFileContent: '# Original',
+      chatMessages: [],
+      providerClient,
+      model,
+    })
+
+    expect(generateResponse).toHaveBeenCalledWith(
+      model,
+      expect.objectContaining({
+        stream: false,
+        temperature: 0.3,
+        top_p: 0.85,
+        max_tokens: 1024,
+      }),
+      undefined,
+    )
+  })
 })
 
 describe('isAbortError', () => {

@@ -8,6 +8,7 @@ type ObsidianTextInputProps = {
   placeholder?: string
   onChange: (value: string) => void
   type?: 'text' | 'number' | 'password'
+  disabled?: boolean
 }
 
 export function ObsidianTextInput({
@@ -15,6 +16,7 @@ export function ObsidianTextInput({
   placeholder,
   onChange,
   type,
+  disabled,
 }: ObsidianTextInputProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const { setting } = useObsidianSetting()
@@ -58,7 +60,8 @@ export function ObsidianTextInput({
     if (!textComponent) return
     if (placeholder) textComponent.setPlaceholder(placeholder)
     if (type) textComponent.inputEl.type = type
-  }, [textComponent, placeholder, type])
+    textComponent.setDisabled(Boolean(disabled))
+  }, [textComponent, placeholder, type, disabled])
 
   useEffect(() => {
     valueRef.current = value

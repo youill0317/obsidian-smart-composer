@@ -1,4 +1,4 @@
-import { Trash2 } from 'lucide-react'
+import { Pencil, Trash2 } from 'lucide-react'
 import { App, Notice } from 'obsidian'
 
 import { DEFAULT_EMBEDDING_MODELS } from '../../../../constants'
@@ -7,7 +7,10 @@ import { getEmbeddingModelClient } from '../../../../core/rag/embedding'
 import SmartComposerPlugin from '../../../../main'
 import { ObsidianButton } from '../../../common/ObsidianButton'
 import { ConfirmModal } from '../../../modals/ConfirmModal'
-import { AddEmbeddingModelModal } from '../../modals/AddEmbeddingModelModal'
+import {
+  AddEmbeddingModelModal,
+  EditEmbeddingModelModal,
+} from '../../modals/AddEmbeddingModelModal'
 
 type EmbeddingModelsSubSectionProps = {
   app: App
@@ -96,14 +99,30 @@ export function EmbeddingModelsSubSection({
                     {!DEFAULT_EMBEDDING_MODELS.some(
                       (v) => v.id === embeddingModel.id,
                     ) && (
-                      <button
-                        onClick={() =>
-                          handleDeleteEmbeddingModel(embeddingModel.id)
-                        }
-                        className="clickable-icon"
-                      >
-                        <Trash2 />
-                      </button>
+                      <>
+                        <button
+                          onClick={() =>
+                            new EditEmbeddingModelModal(
+                              app,
+                              plugin,
+                              embeddingModel,
+                            ).open()
+                          }
+                          className="clickable-icon"
+                          aria-label={`Edit ${embeddingModel.id}`}
+                        >
+                          <Pencil />
+                        </button>
+                        <button
+                          onClick={() =>
+                            handleDeleteEmbeddingModel(embeddingModel.id)
+                          }
+                          className="clickable-icon"
+                          aria-label={`Delete ${embeddingModel.id}`}
+                        >
+                          <Trash2 />
+                        </button>
+                      </>
                     )}
                   </div>
                 </td>

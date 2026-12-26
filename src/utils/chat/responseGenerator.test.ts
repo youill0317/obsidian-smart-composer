@@ -171,3 +171,73 @@ describe('ResponseGenerator citation URL filtering', () => {
     expect(fetchTitlesSpy).not.toHaveBeenCalled()
   })
 })
+
+describe('ResponseGenerator sampling parameter forwarding', () => {
+  const runWithModel = async (modelOverrides: Partial<ChatModel>) => {
+    const streamResponse = jest.fn().mockResolvedValue(
+      (async function* () {
+        yield {
+          id: 'chunk-1',
+          model: 'gpt-4o',
+          object: 'chat.completion.chunk' as const,
+          choices: [{ finish_reason: 'stop', delta: { content: 'Hi' } }],
+        }
+      })(),
+    )
+    const providerClient = {
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+    const promptGenerator = {
+      generateRequestMessages: jest.fn().mockResolvedValue({
+        requestMessages: [],
+        requestStartId: 'msg-1',
+        requestChars: 10,
+      }),
+    } as unknown as PromptGenerator
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+    const model = {
+      id: 'test-model',
+      providerId: 'openai',
+      providerType: 'openai',
+      model: 'gpt-4o',
+      ...modelOverrides,
+    } as ChatModel
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [],
+      conversationId: 'conv-1',
+      enableTools: false,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+
+    await generator.run()
+    return streamResponse.mock.calls[0][1] as Record<string, unknown>
+  }
+
+  it('forwards temperature (including 0), top_p, and max_tokens when set', async () => {
+    const request = await runWithModel({
+      temperature: 0,
+      top_p: 0.95,
+      max_tokens: 4096,
+    })
+
+    expect(request.temperature).toBe(0)
+    expect(request.top_p).toBe(0.95)
+    expect(request.max_tokens).toBe(4096)
+  })
+
+  it('omits temperature, top_p, and max_tokens when unset', async () => {
+    const request = await runWithModel({})
+
+    expect(request).not.toHaveProperty('temperature')
+    expect(request).not.toHaveProperty('top_p')
+    expect(request).not.toHaveProperty('max_tokens')
+  })
+})

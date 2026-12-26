@@ -3,6 +3,7 @@ import { useState } from 'react'
 
 import { DEFAULT_PROVIDERS, PROVIDER_TYPES_INFO } from '../../../constants'
 import { getProviderClient } from '../../../core/llm/manager'
+import { getEmbeddingModelClient } from '../../../core/rag/embedding'
 import { supportedDimensionsForIndex } from '../../../database/schema'
 import SmartComposerPlugin from '../../../main'
 import {
@@ -14,19 +15,22 @@ import { ObsidianDropdown } from '../../common/ObsidianDropdown'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { ReactModal } from '../../common/ReactModal'
-import { ConfirmModal } from '../../modals/ConfirmModal'
+import { ConfirmModal, confirmAsync } from '../../modals/ConfirmModal'
 
-type AddEmbeddingModelModalComponentProps = {
+import { shouldClearEmbeddingVectors } from './modelFormHelpers'
+
+type EmbeddingModelFormComponentProps = {
   plugin: SmartComposerPlugin
+  model: EmbeddingModel | null // null for new model
   onClose: () => void
 }
 
-export class AddEmbeddingModelModal extends ReactModal<AddEmbeddingModelModalComponentProps> {
+export class AddEmbeddingModelModal extends ReactModal<EmbeddingModelFormComponentProps> {
   constructor(app: App, plugin: SmartComposerPlugin) {
     super({
       app: app,
-      Component: AddEmbeddingModelModalComponent,
-      props: { plugin },
+      Component: EmbeddingModelFormComponent,
+      props: { plugin, model: null },
       options: {
         title: 'Add Custom Embedding Model',
       },
@@ -34,22 +38,55 @@ export class AddEmbeddingModelModal extends ReactModal<AddEmbeddingModelModalCom
   }
 }
 
-function AddEmbeddingModelModalComponent({
+export class EditEmbeddingModelModal extends ReactModal<EmbeddingModelFormComponentProps> {
+  constructor(app: App, plugin: SmartComposerPlugin, model: EmbeddingModel) {
+    super({
+      app: app,
+      Component: EmbeddingModelFormComponent,
+      props: { plugin, model },
+      options: {
+        title: `Edit Custom Embedding Model: ${model.id}`,
+      },
+    })
+  }
+}
+
+function EmbeddingModelFormComponent({
   plugin,
+  model,
   onClose,
-}: AddEmbeddingModelModalComponentProps) {
-  const [formData, setFormData] = useState<Omit<EmbeddingModel, 'dimension'>>({
-    providerId: DEFAULT_PROVIDERS[0].id,
-    providerType: DEFAULT_PROVIDERS[0].type,
-    id: '',
-    model: '',
-    outputDimension: undefined,
-  })
-  const [outputDimensionInput, setOutputDimensionInput] = useState('')
+}: EmbeddingModelFormComponentProps) {
+  const isEditMode = model !== null
+  const [formData, setFormData] = useState<Omit<EmbeddingModel, 'dimension'>>(
+    model
+      ? {
+          providerId: model.providerId,
+          providerType: model.providerType,
+          id: model.id,
+          model: model.model,
+          outputDimension: model.outputDimension,
+        }
+      : {
+          providerId: DEFAULT_PROVIDERS[0].id,
+          providerType: DEFAULT_PROVIDERS[0].type,
+          id: '',
+          model: '',
+          outputDimension: undefined,
+        },
+  )
+  const [outputDimensionInput, setOutputDimensionInput] = useState(
+    model?.outputDimension !== undefined ? String(model.outputDimension) : '',
+  )
 
   const handleSubmit = async () => {
     try {
-      if (plugin.settings.embeddingModels.some((p) => p.id === formData.id)) {
+      if (isEditMode) {
+        if (!plugin.settings.embeddingModels.some((p) => p.id === model.id)) {
+          throw new Error('No model found with this ID')
+        }
+      } else if (
+        plugin.settings.embeddingModels.some((p) => p.id === formData.id)
+      ) {
         throw new Error(
           'Model with this ID already exists. Try a different ID.',
         )
@@ -111,6 +148,7 @@ function AddEmbeddingModelModalComponent({
 
       const embeddingModel: EmbeddingModel = {
         ...formData,
+        id: isEditMode ? model.id : formData.id,
         dimension,
       }
 
@@ -122,10 +160,45 @@ function AddEmbeddingModelModalComponent({
         )
       }
 
-      await plugin.setSettings((current) => ({
-        ...current,
-        embeddingModels: [...current.embeddingModels, embeddingModel],
-      }))
+      if (isEditMode) {
+        if (shouldClearEmbeddingVectors(model, validationResult.data)) {
+          const vectorManager = await plugin.getVectorManager()
+          const embeddingStats = await vectorManager.getEmbeddingStats()
+          const embeddingStat = embeddingStats.find((v) => v.model === model.id)
+
+          if (embeddingStat?.rowCount && embeddingStat.rowCount > 0) {
+            const confirmed = await confirmAsync(plugin.app, {
+              title: 'Clear Existing Embeddings',
+              message:
+                `Changing the provider, model name, or dimension for "${model.id}" invalidates its existing indexed embeddings (${embeddingStat.rowCount} chunks).\n\n` +
+                `Do you want to clear the existing embeddings and save these changes?`,
+              ctaText: 'Clear and Save',
+            })
+
+            if (!confirmed) {
+              return
+            }
+
+            const embeddingModelClient = getEmbeddingModelClient({
+              settings: plugin.settings,
+              embeddingModelId: model.id,
+            })
+            await vectorManager.clearAllVectors(embeddingModelClient)
+          }
+        }
+
+        await plugin.setSettings((current) => ({
+          ...current,
+          embeddingModels: current.embeddingModels.map((m) =>
+            m.id === model.id ? validationResult.data : m,
+          ),
+        }))
+      } else {
+        await plugin.setSettings((current) => ({
+          ...current,
+          embeddingModels: [...current.embeddingModels, validationResult.data],
+        }))
+      }
 
       onClose()
     } catch (error) {
@@ -139,15 +212,21 @@ function AddEmbeddingModelModalComponent({
     <>
       <ObsidianSetting
         name="ID"
-        desc="Choose an ID to identify this model in your settings. This is just for your reference."
+        desc={
+          isEditMode
+            ? 'Model ID cannot be changed after creation.'
+            : 'Choose an ID to identify this model in your settings. This is just for your reference.'
+        }
         required
       >
         <ObsidianTextInput
           value={formData.id}
           placeholder="my-custom-embedding-model"
-          onChange={(value: string) =>
+          disabled={isEditMode}
+          onChange={(value: string) => {
+            if (isEditMode) return
             setFormData((prev) => ({ ...prev, id: value }))
-          }
+          }}
         />
       </ObsidianSetting>
 
@@ -208,7 +287,11 @@ function AddEmbeddingModelModalComponent({
       </ObsidianSetting>
 
       <ObsidianSetting>
-        <ObsidianButton text="Add" onClick={handleSubmit} cta />
+        <ObsidianButton
+          text={isEditMode ? 'Save' : 'Add'}
+          onClick={handleSubmit}
+          cta
+        />
         <ObsidianButton text="Cancel" onClick={onClose} />
       </ObsidianSetting>
     </>

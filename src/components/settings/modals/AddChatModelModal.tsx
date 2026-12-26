@@ -4,29 +4,32 @@ import { useState } from 'react'
 import { DEFAULT_PROVIDERS, PROVIDER_TYPES_INFO } from '../../../constants'
 import { MANUAL_CONTEXT_WINDOW_PROVIDERS } from '../../../core/llm/modelCompatibility'
 import SmartComposerPlugin from '../../../main'
-import { ChatModel, chatModelSchema } from '../../../types/chat-model.types'
+import { ChatModel } from '../../../types/chat-model.types'
 import { PromptLevel } from '../../../types/prompt-level.types'
 import { ObsidianButton } from '../../common/ObsidianButton'
 import { ObsidianDropdown } from '../../common/ObsidianDropdown'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { ReactModal } from '../../common/ReactModal'
-import {
-  ContextWindowSetting,
-  parseContextWindow,
-} from '../sections/models/ContextWindowSetting'
+import { ContextWindowSetting } from '../sections/models/ContextWindowSetting'
 
-type AddChatModelModalComponentProps = {
+import {
+  buildChatModelForSave,
+  stripProviderSpecificFields,
+} from './modelFormHelpers'
+
+type ChatModelFormComponentProps = {
   plugin: SmartComposerPlugin
+  model: ChatModel | null // null for new model
   onClose: () => void
 }
 
-export class AddChatModelModal extends ReactModal<AddChatModelModalComponentProps> {
+export class AddChatModelModal extends ReactModal<ChatModelFormComponentProps> {
   constructor(app: App, plugin: SmartComposerPlugin) {
     super({
       app: app,
-      Component: AddChatModelModalComponent,
-      props: { plugin },
+      Component: ChatModelFormComponent,
+      props: { plugin, model: null },
       options: {
         title: 'Add Custom Chat Model',
       },
@@ -34,24 +37,52 @@ export class AddChatModelModal extends ReactModal<AddChatModelModalComponentProp
   }
 }
 
-function AddChatModelModalComponent({
+export class EditChatModelModal extends ReactModal<ChatModelFormComponentProps> {
+  constructor(app: App, plugin: SmartComposerPlugin, model: ChatModel) {
+    super({
+      app: app,
+      Component: ChatModelFormComponent,
+      props: { plugin, model },
+      options: {
+        title: `Edit Custom Chat Model: ${model.id}`,
+      },
+    })
+  }
+}
+
+function ChatModelFormComponent({
   plugin,
+  model,
   onClose,
-}: AddChatModelModalComponentProps) {
-  const [formData, setFormData] = useState<ChatModel>({
-    providerId: DEFAULT_PROVIDERS[0].id,
-    providerType: DEFAULT_PROVIDERS[0].type,
-    id: '',
-    model: '',
-    promptLevel: PromptLevel.Default,
-  })
-  const [contextWindow, setContextWindow] = useState('')
+}: ChatModelFormComponentProps) {
+  const isEditMode = model !== null
+  const [formData, setFormData] = useState<ChatModel>(
+    model
+      ? { ...model }
+      : {
+          providerId: DEFAULT_PROVIDERS[0].id,
+          providerType: DEFAULT_PROVIDERS[0].type,
+          id: '',
+          model: '',
+          promptLevel: PromptLevel.Default,
+        },
+  )
+  const [contextWindow, setContextWindow] = useState(
+    model && 'contextWindow' in model && model.contextWindow !== undefined
+      ? String(model.contextWindow)
+      : '',
+  )
   const entersContextWindow = MANUAL_CONTEXT_WINDOW_PROVIDERS.includes(
     formData.providerType,
   )
 
   const handleSubmit = async () => {
-    if (plugin.settings.chatModels.some((p) => p.id === formData.id)) {
+    if (isEditMode) {
+      if (!plugin.settings.chatModels.some((p) => p.id === model.id)) {
+        new Notice('No model found with this ID')
+        return
+      }
+    } else if (plugin.settings.chatModels.some((p) => p.id === formData.id)) {
       new Notice('Model with this ID already exists. Try a different ID.')
       return
     }
@@ -65,26 +96,29 @@ function AddChatModelModalComponent({
       return
     }
 
-    const parsedContextWindow = parseContextWindow(contextWindow)
-    if (entersContextWindow && !parsedContextWindow) {
-      new Notice('Context window must be a positive integer')
+    const result = buildChatModelForSave({
+      formData: isEditMode ? { ...formData, id: model.id } : formData,
+      originalModel: model,
+      contextWindowInput: contextWindow,
+    })
+    if (!result.success) {
+      new Notice(result.error)
       return
     }
 
-    const validationResult = chatModelSchema.safeParse(
-      entersContextWindow
-        ? { ...formData, contextWindow: parsedContextWindow }
-        : formData,
-    )
-    if (!validationResult.success) {
-      new Notice(validationResult.error.issues.map((v) => v.message).join('\n'))
-      return
+    if (isEditMode) {
+      await plugin.setSettings((current) => ({
+        ...current,
+        chatModels: current.chatModels.map((m) =>
+          m.id === model.id ? result.data : m,
+        ),
+      }))
+    } else {
+      await plugin.setSettings((current) => ({
+        ...current,
+        chatModels: [...current.chatModels, result.data],
+      }))
     }
-
-    await plugin.setSettings((current) => ({
-      ...current,
-      chatModels: [...current.chatModels, validationResult.data],
-    }))
 
     onClose()
   }
@@ -93,15 +127,21 @@ function AddChatModelModalComponent({
     <>
       <ObsidianSetting
         name="ID"
-        desc="Choose an ID to identify this model in your settings. This is just for your reference."
+        desc={
+          isEditMode
+            ? 'Model ID cannot be changed after creation.'
+            : 'Choose an ID to identify this model in your settings. This is just for your reference.'
+        }
         required
       >
         <ObsidianTextInput
           value={formData.id}
           placeholder="my-custom-model"
-          onChange={(value: string) =>
+          disabled={isEditMode}
+          onChange={(value: string) => {
+            if (isEditMode) return
             setFormData((prev) => ({ ...prev, id: value }))
-          }
+          }}
         />
       </ObsidianSetting>
 
@@ -123,14 +163,8 @@ function AddChatModelModalComponent({
               new Notice(`Provider with ID ${value} not found`)
               return
             }
-            // Cast required because we're changing the discriminant field
-            setFormData(
-              (prev) =>
-                ({
-                  ...prev,
-                  providerId: value,
-                  providerType: provider.type,
-                }) as ChatModel,
+            setFormData((prev) =>
+              stripProviderSpecificFields(prev, value, provider.type),
             )
           }}
         />
@@ -175,7 +209,11 @@ function AddChatModelModalComponent({
       </ObsidianSetting>
 
       <ObsidianSetting>
-        <ObsidianButton text="Add" onClick={handleSubmit} cta />
+        <ObsidianButton
+          text={isEditMode ? 'Save' : 'Add'}
+          onClick={handleSubmit}
+          cta
+        />
         <ObsidianButton text="Cancel" onClick={onClose} />
       </ObsidianSetting>
     </>

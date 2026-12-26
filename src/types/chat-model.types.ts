@@ -23,6 +23,9 @@ const baseChatModelSchema = z.object({
     .default(PromptLevel.Default)
     .optional(),
   enable: z.boolean().default(true).optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  top_p: z.number().gt(0).max(1).optional(),
+  max_tokens: z.number().int().positive().optional(),
 })
 
 // Entered by the user for providers whose API does not report it

@@ -256,6 +256,18 @@ export const applyChangesToFile = async ({
     },
   ]
 
+  const samplingParams = {
+    ...(model.temperature !== undefined && {
+      temperature: model.temperature,
+    }),
+    ...(model.top_p !== undefined && {
+      top_p: model.top_p,
+    }),
+    ...(model.max_tokens !== undefined && {
+      max_tokens: model.max_tokens,
+    }),
+  }
+
   let responseContent = ''
   let finishReason: string | null = null
 
@@ -272,6 +284,7 @@ export const applyChangesToFile = async ({
         model: model.model,
         messages: requestMessages,
         stream: true,
+        ...samplingParams,
       },
       signal ? { signal } : undefined,
     )
@@ -299,6 +312,7 @@ export const applyChangesToFile = async ({
         model: model.model,
         messages: requestMessages,
         stream: false,
+        ...samplingParams,
       },
       signal ? { signal } : undefined,
     )

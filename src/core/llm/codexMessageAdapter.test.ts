@@ -23,6 +23,8 @@ async function captureBody(
     input: unknown[]
     instructions?: string
     prompt_cache_key?: string
+    temperature?: number
+    top_p?: number
   }
 }
 
@@ -58,4 +60,25 @@ it('routes xAI requests by conversation', async () => {
   const body = await captureBody(request, true)
 
   expect(body.prompt_cache_key).toBe('conversation')
+})
+
+it('forwards temperature and top_p when configured', async () => {
+  const body = await captureBody(
+    {
+      ...request,
+      temperature: 0,
+      top_p: 0.85,
+    },
+    false,
+  )
+
+  expect(body.temperature).toBe(0)
+  expect(body.top_p).toBe(0.85)
+})
+
+it('omits temperature and top_p when unset', async () => {
+  const body = await captureBody(request, false)
+
+  expect(body).not.toHaveProperty('temperature')
+  expect(body).not.toHaveProperty('top_p')
 })

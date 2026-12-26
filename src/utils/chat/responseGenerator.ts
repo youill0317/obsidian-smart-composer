@@ -234,6 +234,15 @@ export class ResponseGenerator {
         tools,
         prompt_cache_key: this.conversationId,
         stream: true,
+        ...(this.model.temperature !== undefined && {
+          temperature: this.model.temperature,
+        }),
+        ...(this.model.top_p !== undefined && {
+          top_p: this.model.top_p,
+        }),
+        ...(this.model.max_tokens !== undefined && {
+          max_tokens: this.model.max_tokens,
+        }),
       },
       {
         signal: this.abortSignal,

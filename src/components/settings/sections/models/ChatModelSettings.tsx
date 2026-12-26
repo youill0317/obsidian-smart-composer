@@ -13,7 +13,12 @@ import { ChatModel, chatModelSchema } from '../../../../types/chat-model.types'
 import { ObsidianButton } from '../../../common/ObsidianButton'
 import { ObsidianDropdown } from '../../../common/ObsidianDropdown'
 import { ObsidianSetting } from '../../../common/ObsidianSetting'
+import { ObsidianTextInput } from '../../../common/ObsidianTextInput'
 import { ReactModal } from '../../../common/ReactModal'
+import {
+  SamplingSettingsInput,
+  parseSamplingSettings,
+} from '../../modals/modelFormHelpers'
 
 import {
   ContextWindowSetting,
@@ -33,7 +38,7 @@ export class ChatModelSettingsModal extends ReactModal<SettingsComponentProps> {
       app: app,
       Component: modelSettings
         ? modelSettings.SettingsComponent
-        : () => <div>No settings available for this model</div>,
+        : SamplingOnlySettingsForm,
       props: { model, plugin },
       options: {
         title: `Edit Chat Model: ${model.id}`,
@@ -64,7 +69,7 @@ async function saveChatModelSettings({
   await plugin.setSettings((current) => ({
     ...current,
     chatModels: current.chatModels.map((m) =>
-      m.id === modelId ? updatedModel : m,
+      m.id === modelId ? validationResult.data : m,
     ),
   }))
   onClose()
@@ -81,6 +86,102 @@ function SettingsFormActions({ onSave, onCancel }: SettingsFormActionsProps) {
       <ObsidianButton text="Save" onClick={onSave} cta />
       <ObsidianButton text="Cancel" onClick={onCancel} />
     </ObsidianSetting>
+  )
+}
+
+function getInitialSamplingInput(model: ChatModel): SamplingSettingsInput {
+  return {
+    temperature:
+      model.temperature !== undefined ? String(model.temperature) : '',
+    top_p: model.top_p !== undefined ? String(model.top_p) : '',
+    max_tokens: model.max_tokens !== undefined ? String(model.max_tokens) : '',
+  }
+}
+
+type SamplingSettingsFieldsProps = {
+  values: SamplingSettingsInput
+  onChange: (next: SamplingSettingsInput) => void
+}
+
+function SamplingSettingsFields({
+  values,
+  onChange,
+}: SamplingSettingsFieldsProps) {
+  return (
+    <>
+      <ObsidianSetting
+        name="Temperature"
+        desc="Optional (0 to 2). Controls randomness. Leave blank to use the provider default."
+      >
+        <ObsidianTextInput
+          type="number"
+          value={values.temperature}
+          placeholder="Provider default"
+          onChange={(temperature: string) =>
+            onChange({ ...values, temperature })
+          }
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
+        name="Top P"
+        desc="Optional (greater than 0, up to 1). Nucleus sampling threshold. Leave blank to use the provider default."
+      >
+        <ObsidianTextInput
+          type="number"
+          value={values.top_p}
+          placeholder="Provider default"
+          onChange={(top_p: string) => onChange({ ...values, top_p })}
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
+        name="Max Tokens"
+        desc="Optional (positive integer). Maximum tokens to generate. Leave blank to use the provider default."
+      >
+        <ObsidianTextInput
+          type="number"
+          value={values.max_tokens}
+          placeholder="Provider default"
+          onChange={(max_tokens: string) => onChange({ ...values, max_tokens })}
+        />
+      </ObsidianSetting>
+    </>
+  )
+}
+
+function SamplingOnlySettingsForm({
+  model,
+  plugin,
+  onClose,
+}: SettingsComponentProps) {
+  const [sampling, setSampling] = useState<SamplingSettingsInput>(() =>
+    getInitialSamplingInput(model),
+  )
+
+  const handleSubmit = async () => {
+    const parsedSampling = parseSamplingSettings(sampling)
+    if (!parsedSampling.success) {
+      new Notice(parsedSampling.error)
+      return
+    }
+
+    await saveChatModelSettings({
+      modelId: model.id,
+      updatedModel: {
+        ...model,
+        ...parsedSampling.data,
+      },
+      plugin,
+      onClose,
+    })
+  }
+
+  return (
+    <>
+      <SamplingSettingsFields values={sampling} onChange={setSampling} />
+      <SettingsFormActions onSave={handleSubmit} onCancel={onClose} />
+    </>
   )
 }
 
@@ -111,11 +212,23 @@ function ProviderDropdownSettingsForm<T extends ChatModel>({
   const [value, setValue] = useState<string>(
     allowedValues.includes(initialValue) ? initialValue : '',
   )
+  const [sampling, setSampling] = useState<SamplingSettingsInput>(() =>
+    getInitialSamplingInput(model),
+  )
 
   const handleSubmit = async () => {
+    const parsedSampling = parseSamplingSettings(sampling)
+    if (!parsedSampling.success) {
+      new Notice(parsedSampling.error)
+      return
+    }
+
     await saveChatModelSettings({
       modelId: model.id,
-      updatedModel: buildUpdatedModel(model, value),
+      updatedModel: {
+        ...buildUpdatedModel(model, value),
+        ...parsedSampling.data,
+      },
       plugin,
       onClose,
     })
@@ -133,6 +246,8 @@ function ProviderDropdownSettingsForm<T extends ChatModel>({
           onChange={(nextValue: string) => setValue(nextValue)}
         />
       </ObsidianSetting>
+
+      <SamplingSettingsFields values={sampling} onChange={setSampling} />
 
       <SettingsFormActions onSave={handleSubmit} onCancel={onClose} />
     </>
@@ -317,6 +432,9 @@ const MODEL_SETTINGS_REGISTRY: ModelSettingsRegistry[] = [
       const [contextWindow, setContextWindow] = useState(
         String(typedModel.contextWindow ?? ''),
       )
+      const [sampling, setSampling] = useState<SamplingSettingsInput>(() =>
+        getInitialSamplingInput(typedModel),
+      )
 
       const handleSubmit = async () => {
         if (!['low', 'medium', 'high'].includes(searchContextSize)) {
@@ -330,6 +448,11 @@ const MODEL_SETTINGS_REGISTRY: ModelSettingsRegistry[] = [
           new Notice('Context window must be a positive integer')
           return
         }
+        const parsedSampling = parseSamplingSettings(sampling)
+        if (!parsedSampling.success) {
+          new Notice(parsedSampling.error)
+          return
+        }
 
         const updatedModel = {
           ...typedModel,
@@ -341,6 +464,7 @@ const MODEL_SETTINGS_REGISTRY: ModelSettingsRegistry[] = [
               },
             }),
           contextWindow: parsedContextWindow,
+          ...parsedSampling.data,
         }
 
         await saveChatModelSettings({
@@ -375,6 +499,8 @@ const MODEL_SETTINGS_REGISTRY: ModelSettingsRegistry[] = [
             onChange={setContextWindow}
           />
 
+          <SamplingSettingsFields values={sampling} onChange={setSampling} />
+
           <SettingsFormActions onSave={handleSubmit} onCancel={onClose} />
         </>
       )
@@ -386,6 +512,6 @@ function getModelSettings(model: ChatModel): ModelSettingsRegistry | undefined {
   return MODEL_SETTINGS_REGISTRY.find((registry) => registry.check(model))
 }
 
-export function hasChatModelSettings(model: ChatModel): boolean {
-  return !!getModelSettings(model)
+export function hasChatModelSettings(_model: ChatModel): boolean {
+  return true
 }

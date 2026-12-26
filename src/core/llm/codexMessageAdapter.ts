@@ -565,6 +565,12 @@ export class CodexMessageAdapter {
       ...(this.includeMaxOutputTokens && {
         max_output_tokens: request.max_tokens,
       }),
+      ...(request.temperature !== undefined && {
+        temperature: request.temperature,
+      }),
+      ...(request.top_p !== undefined && {
+        top_p: request.top_p,
+      }),
       ...(reasoning && {
         reasoning,
       }),

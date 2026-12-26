@@ -1,4 +1,4 @@
-import { Settings, Trash2 } from 'lucide-react'
+import { Pencil, Settings, Trash2 } from 'lucide-react'
 import { App, Notice } from 'obsidian'
 import { ObsidianButton } from 'src/components/common/ObsidianButton'
 import { ObsidianToggle } from 'src/components/common/ObsidianToggle'
@@ -7,7 +7,10 @@ import { DEFAULT_CHAT_MODELS } from '../../../../constants'
 import { useSettings } from '../../../../contexts/settings-context'
 import SmartComposerPlugin from '../../../../main'
 import { ConfirmModal } from '../../../modals/ConfirmModal'
-import { AddChatModelModal } from '../../modals/AddChatModelModal'
+import {
+  AddChatModelModal,
+  EditChatModelModal,
+} from '../../modals/AddChatModelModal'
 
 import {
   ChatModelSettingsModal,
@@ -91,7 +94,7 @@ export function ChatModelsSubSection({
             <col />
             <col />
             <col width={60} />
-            <col width={60} />
+            <col width={96} />
           </colgroup>
           <thead>
             <tr>
@@ -135,12 +138,28 @@ export function ChatModelsSubSection({
                     {!DEFAULT_CHAT_MODELS.some(
                       (v) => v.id === chatModel.id,
                     ) && (
-                      <button
-                        onClick={() => handleDeleteChatModel(chatModel.id)}
-                        className="clickable-icon"
-                      >
-                        <Trash2 />
-                      </button>
+                      <>
+                        <button
+                          onClick={() =>
+                            new EditChatModelModal(
+                              app,
+                              plugin,
+                              chatModel,
+                            ).open()
+                          }
+                          className="clickable-icon"
+                          aria-label={`Edit ${chatModel.id}`}
+                        >
+                          <Pencil />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteChatModel(chatModel.id)}
+                          className="clickable-icon"
+                          aria-label={`Delete ${chatModel.id}`}
+                        >
+                          <Trash2 />
+                        </button>
+                      </>
                     )}
                   </div>
                 </td>
