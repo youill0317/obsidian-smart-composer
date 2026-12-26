@@ -1,3 +1,7 @@
+import type {
+  JsonSchemaValidator,
+  jsonSchemaValidator,
+} from '@modelcontextprotocol/sdk/validation/types'
 import isEqual from 'lodash.isequal'
 import { Platform } from 'obsidian'
 
@@ -20,6 +24,16 @@ import {
   parseToolName,
   validateServerName,
 } from './tool-name-utils'
+
+export const passthroughJsonSchemaValidator: jsonSchemaValidator = {
+  getValidator<T>(): JsonSchemaValidator<T> {
+    return (input: unknown) => ({
+      valid: true,
+      data: input as T,
+      errorMessage: undefined,
+    })
+  },
+}
 
 export class McpManager {
   static readonly TOOL_NAME_DELIMITER = '__' // Delimiter for tool name construction (serverName__toolName)
@@ -208,7 +222,10 @@ export class McpManager {
     const { StdioClientTransport } = await import(
       '@modelcontextprotocol/sdk/client/stdio.js'
     )
-    const client = new Client({ name, version: '1.0.0' })
+    const client = new Client(
+      { name, version: '1.0.0' },
+      { jsonSchemaValidator: passthroughJsonSchemaValidator },
+    )
 
     try {
       await client.connect(
