@@ -92,6 +92,34 @@ describe('BaseLLMProvider.getEmbeddings default fallback', () => {
     expect(provider.maxInFlight).toBeLessThanOrEqual(4)
     expect(provider.maxInFlight).toBeGreaterThan(1)
   })
+
+  it('stops dispatching after the first rejection, waits for active workers to settle, and rethrows the first error', async () => {
+    const texts = ['t0', 't1', 't2', 't3', 't4', 't5', 't6', 't7']
+    const firstErr = new Error('first embedding failure')
+    const secondErr = new Error('second embedding failure')
+    let settledSiblings = 0
+
+    const provider = new StubSingleEmbeddingProvider(async (text) => {
+      if (text === 't0') {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        throw firstErr
+      }
+      if (text === 't1') {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        settledSiblings += 1
+        throw secondErr
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      settledSiblings += 1
+      return [1, 2]
+    })
+
+    await expect(provider.getEmbeddings('m', texts)).rejects.toThrow(firstErr)
+
+    expect(provider.calls).toEqual(['t0', 't1', 't2', 't3'])
+    expect(settledSiblings).toBe(3)
+    expect(provider.inFlight).toBe(0)
+  })
 })
 
 describe('OpenAIAuthenticatedProvider.getEmbeddings', () => {

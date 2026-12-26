@@ -40,6 +40,7 @@ import {
 
 import {
   formatClientCompactionSummary,
+  getRequestMessageChars,
   isClientCompactionOnlyMessage,
 } from './compaction'
 import { YoutubeTranscript, isYoutubeUrl } from './youtube-transcript'
@@ -238,37 +239,22 @@ export class PromptGenerator {
             : undefined,
       })
 
-    if (compactionAnchor?.kind === 'client') {
-      const sent: RequestMessage[] = [
-        {
-          role: 'user' as const,
-          content: formatClientCompactionSummary(
-            compactionAnchor.compaction.summary,
-          ),
-        },
-        ...(customInstructionMessage ? [customInstructionMessage] : []),
-        ...(capture && !sendsCapturingMessage
-          ? [
-              {
-                role: 'user' as const,
-                content: this.getCurrentFilePrompt(capture),
-              },
-            ]
-          : []),
-        ...history(messages.slice(anchor)),
-      ]
-
-      return {
-        requestMessages: [systemMessage, ...sent],
-        requestChars: [systemMessage, ...sent].reduce(
-          (sum, message) => sum + getRequestMessageChars(message),
-          0,
-        ),
-      }
-    }
+    const sentPrefix: RequestMessage[] =
+      compactionAnchor?.kind === 'client'
+        ? [
+            {
+              role: 'user' as const,
+              content: formatClientCompactionSummary(
+                compactionAnchor.compaction.summary,
+              ),
+            },
+          ]
+        : cut >= 0
+          ? history(messages.slice(cut, anchor))
+          : []
 
     const sent: RequestMessage[] = [
-      ...(cut >= 0 ? history(messages.slice(cut, anchor)) : []),
+      ...sentPrefix,
       ...(customInstructionMessage ? [customInstructionMessage] : []),
       ...(capture && !sendsCapturingMessage
         ? [
@@ -284,19 +270,22 @@ export class PromptGenerator {
       compactionAnchor?.kind === 'provider'
         ? compactionAnchor.compaction
         : undefined
+    const providerCompactionChars =
+      compaction && 'content' in compaction ? compaction.content.length : 0
 
     return {
       requestMessages: [
         systemMessage,
-        ...(cut > 0 ? history(messages.slice(0, cut)) : []),
+        ...(compactionAnchor?.kind !== 'client' && cut > 0
+          ? history(messages.slice(0, cut))
+          : []),
         ...sent,
       ],
       requestChars:
         [systemMessage, ...sent].reduce(
           (sum, message) => sum + getRequestMessageChars(message),
           0,
-        ) +
-        (compaction && 'content' in compaction ? compaction.content.length : 0),
+        ) + providerCompactionChars,
     }
   }
 
@@ -1010,22 +999,4 @@ function getProviderCompaction(
     default:
       return undefined
   }
-}
-
-// Characters of the text sent for a message; images are not counted
-function getRequestMessageChars(message: RequestMessage): number {
-  let chars =
-    typeof message.content === 'string'
-      ? message.content.length
-      : message.content.reduce(
-          (sum, part) => sum + (part.type === 'text' ? part.text.length : 0),
-          0,
-        )
-  if (message.role === 'assistant') {
-    chars += message.providerMetadata?.deepseek?.reasoningContent?.length ?? 0
-    for (const toolCall of message.tool_calls ?? []) {
-      chars += toolCall.name.length + (toolCall.arguments?.length ?? 0)
-    }
-  }
-  return chars
 }
