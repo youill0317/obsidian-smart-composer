@@ -16,7 +16,7 @@
   },
   "lint-staged": {
     "*": "prettier --check --ignore-unknown",
-    "*.{ts,tsx,js,jsx,mjs,cjs}": "eslint"
+    "*.{ts,tsx}": "eslint --max-warnings=0"
   },
   "keywords": [],
   "author": "",
