@@ -323,11 +323,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   )
 
   const handleOpenSettings = useCallback(() => {
-    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
-    app.setting.open()
-    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
-    app.setting.openTabById('smart-composer')
-  }, [app])
+    plugin.openSettings()
+  }, [plugin])
 
   const handleCopyDiagnostics = useCallback(async () => {
     const report = buildDiagnosticsReport({
