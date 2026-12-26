@@ -1,22 +1,23 @@
 import { Settings, Trash2 } from 'lucide-react'
-import { App } from 'obsidian'
+import { App, Notice } from 'obsidian'
 import React from 'react'
 
 import { DEFAULT_PROVIDERS, PROVIDER_TYPES_INFO } from '../../../constants'
 import { useSettings } from '../../../contexts/settings-context'
-import { getLiveVoiceModelInfo } from '../../../core/live/liveVoiceTypes'
 import { getEmbeddingModelClient } from '../../../core/rag/embedding'
-import { TRANSCRIPTION_MODELS } from '../../../core/transcription/transcriptionTypes'
 import SmartComposerPlugin from '../../../main'
-import { DEFAULT_OCR_OPTIONS } from '../../../settings/schema/setting.types'
 import { LLMProvider } from '../../../types/provider.types'
-import { getDefaultVoiceProviderId } from '../../../utils/llm/voice-provider'
 import { ObsidianButton } from '../../common/ObsidianButton'
 import { ConfirmModal } from '../../modals/ConfirmModal'
 import {
   AddProviderModal,
   EditProviderModal,
 } from '../modals/ProviderFormModal'
+
+import {
+  buildSettingsAfterProviderDeletion,
+  getActiveModelRolesForProvider,
+} from './providerDeletion'
 
 type ProvidersSectionProps = {
   app: App
@@ -40,6 +41,14 @@ export function ProvidersSection({ app, plugin }: ProvidersSectionProps) {
   const { settings, setSettings } = useSettings()
 
   const handleDeleteProvider = async (provider: LLMProvider) => {
+    const activeRoles = getActiveModelRolesForProvider(settings, provider.id)
+    if (activeRoles.length > 0) {
+      new Notice(
+        `Cannot remove provider "${provider.id}" because its models are currently selected as ${activeRoles.join(', ')}`,
+      )
+      return
+    }
+
     // Get associated models
     const associatedChatModels = settings.chatModels.filter(
       (m) => m.providerId === provider.id,
@@ -79,54 +88,9 @@ export function ProvidersSection({ app, plugin }: ProvidersSectionProps) {
           }
         }
 
-        await setSettings((current) => {
-          const providers = current.providers.filter(
-            (v) => v.id !== provider.id,
-          )
-          const transcriptionType = TRANSCRIPTION_MODELS.find(
-            (m) => m.id === current.transcription.model,
-          )?.providerType
-          const liveVoiceType = getLiveVoiceModelInfo(
-            current.liveVoice.model,
-          )?.providerType
-          return {
-            ...current,
-            providers,
-            chatModels: [...current.chatModels].filter(
-              (v) => v.providerId !== provider.id,
-            ),
-            embeddingModels: [...current.embeddingModels].filter(
-              (v) => v.providerId !== provider.id,
-            ),
-            // OCR falls back to the default Mistral provider.
-            ocr:
-              current.ocr.providerId === provider.id
-                ? { ...current.ocr, providerId: DEFAULT_OCR_OPTIONS.providerId }
-                : current.ocr,
-            // Voice options fall back to a provider of their model's type.
-            transcription:
-              current.transcription.providerId === provider.id &&
-              transcriptionType
-                ? {
-                    ...current.transcription,
-                    providerId: getDefaultVoiceProviderId(
-                      providers,
-                      transcriptionType,
-                    ),
-                  }
-                : current.transcription,
-            liveVoice:
-              current.liveVoice.providerId === provider.id && liveVoiceType
-                ? {
-                    ...current.liveVoice,
-                    providerId: getDefaultVoiceProviderId(
-                      providers,
-                      liveVoiceType,
-                    ),
-                  }
-                : current.liveVoice,
-          }
-        })
+        await setSettings((current) =>
+          buildSettingsAfterProviderDeletion(current, provider.id),
+        )
       },
     }).open()
   }

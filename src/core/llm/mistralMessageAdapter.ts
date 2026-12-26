@@ -46,8 +46,7 @@ export class MistralMessageAdapter extends OpenAIMessageAdapter {
       presence_penalty: request.presence_penalty,
       logit_bias: request.logit_bias,
       prediction: request.prediction,
-      // The installed SDK types predate this field.
-      ...({ prompt_cache_key: request.prompt_cache_key } as object),
+      prompt_cache_key: request.prompt_cache_key,
       ...(stream && {
         stream: true,
         // Omit stream_options for Mistral to prevent API errors.

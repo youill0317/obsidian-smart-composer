@@ -564,22 +564,21 @@ export class GeminiProvider extends BaseLLMProvider<
     )
   }
 
-  async getEmbedding(
+  private async requestEmbeddings(
     model: string,
-    text: string,
+    contents: string | string[],
     options?: { dimensions?: number },
-  ): Promise<number[]> {
+  ) {
     this.assertApiKey()
 
     try {
-      const response = await this.client.models.embedContent({
-        model: model,
-        contents: text,
+      return await this.client.models.embedContent({
+        model,
+        contents,
         ...(options?.dimensions && {
           config: { outputDimensionality: options.dimensions },
         }),
       })
-      return response.embeddings?.[0]?.values ?? []
     } catch (error) {
       if (error.status === 429) {
         throw new LLMRateLimitExceededException(
@@ -590,6 +589,15 @@ export class GeminiProvider extends BaseLLMProvider<
     }
   }
 
+  async getEmbedding(
+    model: string,
+    text: string,
+    options?: { dimensions?: number },
+  ): Promise<number[]> {
+    const response = await this.requestEmbeddings(model, text, options)
+    return response.embeddings?.[0]?.values ?? []
+  }
+
   override async getEmbeddings(
     model: string,
     texts: string[],
@@ -598,30 +606,9 @@ export class GeminiProvider extends BaseLLMProvider<
     if (texts.length === 0) {
       return []
     }
-    if (!this.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
-
-    try {
-      const response = await this.client.models.embedContent({
-        model: model,
-        contents: texts,
-        ...(options?.dimensions && {
-          config: { outputDimensionality: options.dimensions },
-        }),
-      })
-      return (response.embeddings ?? []).map(
-        (embedding) => embedding.values ?? [],
-      )
-    } catch (error) {
-      if (error.status === 429) {
-        throw new LLMRateLimitExceededException(
-          'Gemini API rate limit exceeded. Please try again later.',
-        )
-      }
-      throw error
-    }
+    const response = await this.requestEmbeddings(model, texts, options)
+    return (response.embeddings ?? []).map(
+      (embedding) => embedding.values ?? [],
+    )
   }
 }

@@ -74,7 +74,6 @@ export const embeddingTable = pgTable(
 )
 
 export type SelectEmbedding = typeof embeddingTable.$inferSelect
-export type InsertEmbedding = typeof embeddingTable.$inferInsert
 
 /* Template Table */
 export type TemplateContent = {
@@ -90,4 +89,3 @@ export const templateTable = pgTable('template', {
 })
 
 export type SelectTemplate = typeof templateTable.$inferSelect
-export type InsertTemplate = typeof templateTable.$inferInsert

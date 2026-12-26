@@ -6,6 +6,10 @@ import { parseToolName } from '../../core/mcp/tool-name-utils'
 import { ChatConversation } from '../../database/json/chat/types'
 import { SerializedChatToolMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
+import {
+  neutralizeExecutableCodeBlocks,
+  sanitizeExecutableFenceLanguage,
+} from '../markdown/neutralize-executable-blocks'
 import { readTFileContent } from '../obsidian'
 
 import { isReferenceBlock, parseTagContents } from './parse-tag-content'
@@ -102,7 +106,7 @@ function buildFencedCodeBlock(content: string, language?: string): string {
     ? Math.max(...backtickRuns.map((run) => run.length))
     : 0
   const fence = '`'.repeat(Math.max(3, longestRun + 1))
-  const lang = language?.trim() ?? ''
+  const lang = sanitizeExecutableFenceLanguage(language)
   return `${fence}${lang}\n${content}\n${fence}`
 }
 
@@ -207,7 +211,7 @@ export async function formatAssistantContentToMarkdown(
     }
   }
 
-  return parts.join('\n\n')
+  return neutralizeExecutableCodeBlocks(parts.join('\n\n'))
 }
 
 function formatToolMessageForExport(
@@ -243,15 +247,16 @@ export async function formatConversationToMarkdown(
     includeThinking?: boolean
   },
 ): Promise<string> {
+  const safeTitle = neutralizeExecutableCodeBlocks(conversation.title)
   const frontmatter = [
     '---',
-    `title: ${JSON.stringify(conversation.title)}`,
+    `title: ${JSON.stringify(safeTitle)}`,
     `createdAt: ${new Date(conversation.createdAt).toISOString()}`,
     `updatedAt: ${new Date(conversation.updatedAt).toISOString()}`,
     '---',
   ].join('\n')
 
-  const sections: string[] = [frontmatter, `# ${conversation.title}`]
+  const bodySections: string[] = [`# ${safeTitle}`]
 
   for (const message of conversation.messages) {
     if (message.role === 'user') {
@@ -259,7 +264,7 @@ export async function formatConversationToMarkdown(
         ? editorStateToPlainText(message.content).trim()
         : ''
       if (plainText) {
-        sections.push(`## User\n\n${plainText}`)
+        bodySections.push(`## User\n\n${plainText}`)
       }
     } else if (message.role === 'assistant') {
       const formatted = await formatAssistantContentToMarkdown(
@@ -271,15 +276,16 @@ export async function formatConversationToMarkdown(
         },
       )
       if (formatted) {
-        sections.push(`## Assistant\n\n${formatted}`)
+        bodySections.push(`## Assistant\n\n${formatted}`)
       }
     } else if (message.role === 'tool') {
       const formattedTool = formatToolMessageForExport(message)
       if (formattedTool) {
-        sections.push(formattedTool)
+        bodySections.push(formattedTool)
       }
     }
   }
 
-  return `${sections.join('\n\n')}\n`
+  const body = neutralizeExecutableCodeBlocks(bodySections.join('\n\n'))
+  return `${frontmatter}\n\n${body}\n`
 }

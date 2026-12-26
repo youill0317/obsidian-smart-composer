@@ -42,6 +42,118 @@ export class ChatModelSettingsModal extends ReactModal<SettingsComponentProps> {
   }
 }
 
+type SaveChatModelSettingsParams = {
+  modelId: string
+  updatedModel: ChatModel
+  plugin: SmartComposerPlugin
+  onClose: () => void
+}
+
+async function saveChatModelSettings({
+  modelId,
+  updatedModel,
+  plugin,
+  onClose,
+}: SaveChatModelSettingsParams): Promise<void> {
+  const validationResult = chatModelSchema.safeParse(updatedModel)
+  if (!validationResult.success) {
+    new Notice(validationResult.error.issues.map((v) => v.message).join('\n'))
+    return
+  }
+
+  await plugin.setSettings((current) => ({
+    ...current,
+    chatModels: current.chatModels.map((m) =>
+      m.id === modelId ? updatedModel : m,
+    ),
+  }))
+  onClose()
+}
+
+type SettingsFormActionsProps = {
+  onSave: () => void
+  onCancel: () => void
+}
+
+function SettingsFormActions({ onSave, onCancel }: SettingsFormActionsProps) {
+  return (
+    <ObsidianSetting>
+      <ObsidianButton text="Save" onClick={onSave} cta />
+      <ObsidianButton text="Cancel" onClick={onCancel} />
+    </ObsidianSetting>
+  )
+}
+
+type ProviderDropdownSettingsFormProps<T extends ChatModel> = {
+  model: T
+  plugin: SmartComposerPlugin
+  onClose: () => void
+  settingName: string
+  settingDesc?: string
+  defaultLabel: string
+  allowedValues: readonly string[]
+  getInitialValue: (model: T) => string | undefined
+  buildUpdatedModel: (model: T, value: string) => T
+}
+
+function ProviderDropdownSettingsForm<T extends ChatModel>({
+  model,
+  plugin,
+  onClose,
+  settingName,
+  settingDesc,
+  defaultLabel,
+  allowedValues,
+  getInitialValue,
+  buildUpdatedModel,
+}: ProviderDropdownSettingsFormProps<T>) {
+  const initialValue = getInitialValue(model) ?? ''
+  const [value, setValue] = useState<string>(
+    allowedValues.includes(initialValue) ? initialValue : '',
+  )
+
+  const handleSubmit = async () => {
+    await saveChatModelSettings({
+      modelId: model.id,
+      updatedModel: buildUpdatedModel(model, value),
+      plugin,
+      onClose,
+    })
+  }
+
+  return (
+    <>
+      <ObsidianSetting name={settingName} desc={settingDesc}>
+        <ObsidianDropdown
+          value={value}
+          options={{
+            '': defaultLabel,
+            ...Object.fromEntries(allowedValues.map((v) => [v, v])),
+          }}
+          onChange={(nextValue: string) => setValue(nextValue)}
+        />
+      </ObsidianSetting>
+
+      <SettingsFormActions onSave={handleSubmit} onCancel={onClose} />
+    </>
+  )
+}
+
+type ReasoningChatModel = ChatModel & {
+  providerType: 'openai' | 'openai-plan' | 'xai' | 'deepseek'
+}
+
+const getReasoningEffort = (model: ReasoningChatModel) =>
+  model.reasoning?.reasoning_effort
+
+const withReasoningEffort = <T extends ReasoningChatModel>(
+  model: T,
+  value: string,
+): T => ({
+  ...model,
+  reasoning: value ? { reasoning_effort: value } : undefined,
+})
+
 type ModelSettingsRegistry = {
   check: (model: ChatModel) => boolean
   SettingsComponent: React.FC<SettingsComponentProps>
@@ -59,65 +171,18 @@ const MODEL_SETTINGS_REGISTRY: ModelSettingsRegistry[] = [
    */
   {
     check: (model) => model.providerType === 'openai',
-
-    SettingsComponent: (props: SettingsComponentProps) => {
-      const { model, plugin, onClose } = props
-      const typedModel = model as ChatModel & { providerType: 'openai' }
-      const [reasoningEffort, setReasoningEffort] = useState<string>(
-        (REASONING_EFFORTS as readonly string[]).includes(
-          typedModel.reasoning?.reasoning_effort ?? '',
-        )
-          ? (typedModel.reasoning?.reasoning_effort ?? '')
-          : '',
-      )
-
-      const handleSubmit = async () => {
-        const updatedModel = {
-          ...typedModel,
-          reasoning: reasoningEffort
-            ? { reasoning_effort: reasoningEffort }
-            : undefined,
-        }
-
-        const validationResult = chatModelSchema.safeParse(updatedModel)
-        if (!validationResult.success) {
-          new Notice(
-            validationResult.error.issues.map((v) => v.message).join('\n'),
-          )
-          return
-        }
-
-        await plugin.setSettings((current) => ({
-          ...current,
-          chatModels: current.chatModels.map((m) =>
-            m.id === model.id ? updatedModel : m,
-          ),
-        }))
-        onClose()
-      }
-
-      return (
-        <>
-          <ObsidianSetting name="Reasoning Effort">
-            <ObsidianDropdown
-              value={reasoningEffort}
-              options={{
-                '': 'Not set (OpenAI default)',
-                ...Object.fromEntries(
-                  REASONING_EFFORTS.map((effort) => [effort, effort]),
-                ),
-              }}
-              onChange={(value: string) => setReasoningEffort(value)}
-            />
-          </ObsidianSetting>
-
-          <ObsidianSetting>
-            <ObsidianButton text="Save" onClick={handleSubmit} cta />
-            <ObsidianButton text="Cancel" onClick={onClose} />
-          </ObsidianSetting>
-        </>
-      )
-    },
+    SettingsComponent: ({ model, plugin, onClose }: SettingsComponentProps) => (
+      <ProviderDropdownSettingsForm
+        model={model as ChatModel & { providerType: 'openai' }}
+        plugin={plugin}
+        onClose={onClose}
+        settingName="Reasoning Effort"
+        defaultLabel="Not set (OpenAI default)"
+        allowedValues={REASONING_EFFORTS}
+        getInitialValue={getReasoningEffort}
+        buildUpdatedModel={withReasoningEffort}
+      />
+    ),
   },
 
   /**
@@ -125,68 +190,19 @@ const MODEL_SETTINGS_REGISTRY: ModelSettingsRegistry[] = [
    */
   {
     check: (model) => model.providerType === 'openai-plan',
-
-    SettingsComponent: (props: SettingsComponentProps) => {
-      const { model, plugin, onClose } = props
-      const typedModel = model as ChatModel & { providerType: 'openai-plan' }
-      const [reasoningEffort, setReasoningEffort] = useState<string>(
-        (REASONING_EFFORTS as readonly string[]).includes(
-          typedModel.reasoning?.reasoning_effort ?? '',
-        )
-          ? (typedModel.reasoning?.reasoning_effort ?? '')
-          : '',
-      )
-
-      const handleSubmit = async () => {
-        const updatedModel = {
-          ...typedModel,
-          reasoning: reasoningEffort
-            ? { reasoning_effort: reasoningEffort }
-            : undefined,
-        }
-
-        const validationResult = chatModelSchema.safeParse(updatedModel)
-        if (!validationResult.success) {
-          new Notice(
-            validationResult.error.issues.map((v) => v.message).join('\n'),
-          )
-          return
-        }
-
-        await plugin.setSettings((current) => ({
-          ...current,
-          chatModels: current.chatModels.map((m) =>
-            m.id === model.id ? updatedModel : m,
-          ),
-        }))
-        onClose()
-      }
-
-      return (
-        <>
-          <ObsidianSetting
-            name="Reasoning Effort"
-            desc="Controls how much thinking the model does before responding."
-          >
-            <ObsidianDropdown
-              value={reasoningEffort}
-              options={{
-                '': 'Not set (OpenAI default)',
-                ...Object.fromEntries(
-                  REASONING_EFFORTS.map((effort) => [effort, effort]),
-                ),
-              }}
-              onChange={(value: string) => setReasoningEffort(value)}
-            />
-          </ObsidianSetting>
-
-          <ObsidianSetting>
-            <ObsidianButton text="Save" onClick={handleSubmit} cta />
-            <ObsidianButton text="Cancel" onClick={onClose} />
-          </ObsidianSetting>
-        </>
-      )
-    },
+    SettingsComponent: ({ model, plugin, onClose }: SettingsComponentProps) => (
+      <ProviderDropdownSettingsForm
+        model={model as ChatModel & { providerType: 'openai-plan' }}
+        plugin={plugin}
+        onClose={onClose}
+        settingName="Reasoning Effort"
+        settingDesc="Controls how much thinking the model does before responding."
+        defaultLabel="Not set (OpenAI default)"
+        allowedValues={REASONING_EFFORTS}
+        getInitialValue={getReasoningEffort}
+        buildUpdatedModel={withReasoningEffort}
+      />
+    ),
   },
 
   /**
@@ -197,62 +213,21 @@ const MODEL_SETTINGS_REGISTRY: ModelSettingsRegistry[] = [
    */
   {
     check: (model) => model.providerType === 'anthropic',
-    SettingsComponent: (props: SettingsComponentProps) => {
-      const { model, plugin, onClose } = props
-      const typedModel = model as ChatModel & { providerType: 'anthropic' }
-      const [effort, setEffort] = useState<string>(
-        (REASONING_EFFORTS as readonly string[]).includes(
-          typedModel.adaptive_thinking?.effort ?? '',
-        )
-          ? (typedModel.adaptive_thinking?.effort ?? '')
-          : '',
-      )
-
-      const handleSubmit = async () => {
-        const updatedModel = {
-          ...typedModel,
-          adaptive_thinking: effort ? { effort } : undefined,
-        }
-
-        const validationResult = chatModelSchema.safeParse(updatedModel)
-        if (!validationResult.success) {
-          new Notice(
-            validationResult.error.issues.map((v) => v.message).join('\n'),
-          )
-          return
-        }
-
-        await plugin.setSettings((current) => ({
-          ...current,
-          chatModels: current.chatModels.map((m) =>
-            m.id === model.id ? updatedModel : m,
-          ),
-        }))
-        onClose()
-      }
-
-      return (
-        <>
-          <ObsidianSetting name="Reasoning Effort">
-            <ObsidianDropdown
-              value={effort}
-              options={{
-                '': 'Not set (Anthropic default)',
-                ...Object.fromEntries(
-                  REASONING_EFFORTS.map((value) => [value, value]),
-                ),
-              }}
-              onChange={(value: string) => setEffort(value)}
-            />
-          </ObsidianSetting>
-
-          <ObsidianSetting>
-            <ObsidianButton text="Save" onClick={handleSubmit} cta />
-            <ObsidianButton text="Cancel" onClick={onClose} />
-          </ObsidianSetting>
-        </>
-      )
-    },
+    SettingsComponent: ({ model, plugin, onClose }: SettingsComponentProps) => (
+      <ProviderDropdownSettingsForm
+        model={model as ChatModel & { providerType: 'anthropic' }}
+        plugin={plugin}
+        onClose={onClose}
+        settingName="Reasoning Effort"
+        defaultLabel="Not set (Anthropic default)"
+        allowedValues={REASONING_EFFORTS}
+        getInitialValue={(m) => m.adaptive_thinking?.effort}
+        buildUpdatedModel={(m, value) => ({
+          ...m,
+          adaptive_thinking: value ? { effort: value } : undefined,
+        })}
+      />
+    ),
   },
 
   /**
@@ -263,64 +238,21 @@ const MODEL_SETTINGS_REGISTRY: ModelSettingsRegistry[] = [
    */
   {
     check: (model) => model.providerType === 'gemini',
-    SettingsComponent: (props: SettingsComponentProps) => {
-      const { model, plugin, onClose } = props
-      const typedModel = model as ChatModel & { providerType: 'gemini' }
-      const [thinkingLevel, setThinkingLevel] = useState<string>(
-        (GEMINI_THINKING_LEVELS as readonly string[]).includes(
-          typedModel.thinking?.thinking_level ?? '',
-        )
-          ? (typedModel.thinking?.thinking_level ?? '')
-          : '',
-      )
-
-      const handleSubmit = async () => {
-        const updatedModel = {
-          ...typedModel,
-          thinking: thinkingLevel
-            ? { thinking_level: thinkingLevel }
-            : undefined,
-        }
-
-        const validationResult = chatModelSchema.safeParse(updatedModel)
-        if (!validationResult.success) {
-          new Notice(
-            validationResult.error.issues.map((v) => v.message).join('\n'),
-          )
-          return
-        }
-
-        await plugin.setSettings((current) => ({
-          ...current,
-          chatModels: current.chatModels.map((m) =>
-            m.id === model.id ? updatedModel : m,
-          ),
-        }))
-        onClose()
-      }
-
-      return (
-        <>
-          <ObsidianSetting name="Thinking Level">
-            <ObsidianDropdown
-              value={thinkingLevel}
-              options={{
-                '': 'Not set (Gemini default)',
-                ...Object.fromEntries(
-                  GEMINI_THINKING_LEVELS.map((level) => [level, level]),
-                ),
-              }}
-              onChange={(value: string) => setThinkingLevel(value)}
-            />
-          </ObsidianSetting>
-
-          <ObsidianSetting>
-            <ObsidianButton text="Save" onClick={handleSubmit} cta />
-            <ObsidianButton text="Cancel" onClick={onClose} />
-          </ObsidianSetting>
-        </>
-      )
-    },
+    SettingsComponent: ({ model, plugin, onClose }: SettingsComponentProps) => (
+      <ProviderDropdownSettingsForm
+        model={model as ChatModel & { providerType: 'gemini' }}
+        plugin={plugin}
+        onClose={onClose}
+        settingName="Thinking Level"
+        defaultLabel="Not set (Gemini default)"
+        allowedValues={GEMINI_THINKING_LEVELS}
+        getInitialValue={(m) => m.thinking?.thinking_level}
+        buildUpdatedModel={(m, value) => ({
+          ...m,
+          thinking: value ? { thinking_level: value } : undefined,
+        })}
+      />
+    ),
   },
 
   /**
@@ -329,8 +261,7 @@ const MODEL_SETTINGS_REGISTRY: ModelSettingsRegistry[] = [
   {
     check: (model) =>
       model.providerType === 'xai' || model.providerType === 'deepseek',
-    SettingsComponent: (props: SettingsComponentProps) => {
-      const { model, plugin, onClose } = props
+    SettingsComponent: ({ model, plugin, onClose }: SettingsComponentProps) => {
       const typedModel = model as ChatModel & {
         providerType: 'xai' | 'deepseek'
       }
@@ -338,57 +269,18 @@ const MODEL_SETTINGS_REGISTRY: ModelSettingsRegistry[] = [
         typedModel.providerType === 'xai'
           ? ['xAI', XAI_REASONING_EFFORTS]
           : ['DeepSeek', DEEPSEEK_REASONING_EFFORTS]
-      const [reasoningEffort, setReasoningEffort] = useState<string>(
-        efforts.includes(typedModel.reasoning?.reasoning_effort ?? '')
-          ? (typedModel.reasoning?.reasoning_effort ?? '')
-          : '',
-      )
-
-      const handleSubmit = async () => {
-        const updatedModel = {
-          ...typedModel,
-          reasoning: reasoningEffort
-            ? { reasoning_effort: reasoningEffort }
-            : undefined,
-        }
-
-        const validationResult = chatModelSchema.safeParse(updatedModel)
-        if (!validationResult.success) {
-          new Notice(
-            validationResult.error.issues.map((v) => v.message).join('\n'),
-          )
-          return
-        }
-
-        await plugin.setSettings((current) => ({
-          ...current,
-          chatModels: current.chatModels.map((m) =>
-            m.id === model.id ? updatedModel : m,
-          ),
-        }))
-        onClose()
-      }
 
       return (
-        <>
-          <ObsidianSetting name="Reasoning Effort">
-            <ObsidianDropdown
-              value={reasoningEffort}
-              options={{
-                '': `Not set (${label} default)`,
-                ...Object.fromEntries(
-                  efforts.map((effort) => [effort, effort]),
-                ),
-              }}
-              onChange={(value: string) => setReasoningEffort(value)}
-            />
-          </ObsidianSetting>
-
-          <ObsidianSetting>
-            <ObsidianButton text="Save" onClick={handleSubmit} cta />
-            <ObsidianButton text="Cancel" onClick={onClose} />
-          </ObsidianSetting>
-        </>
+        <ProviderDropdownSettingsForm
+          model={typedModel}
+          plugin={plugin}
+          onClose={onClose}
+          settingName="Reasoning Effort"
+          defaultLabel={`Not set (${label} default)`}
+          allowedValues={efforts}
+          getInitialValue={getReasoningEffort}
+          buildUpdatedModel={withReasoningEffort}
+        />
       )
     },
   },
@@ -451,21 +343,12 @@ const MODEL_SETTINGS_REGISTRY: ModelSettingsRegistry[] = [
           contextWindow: parsedContextWindow,
         }
 
-        const validationResult = chatModelSchema.safeParse(updatedModel)
-        if (!validationResult.success) {
-          new Notice(
-            validationResult.error.issues.map((v) => v.message).join('\n'),
-          )
-          return
-        }
-
-        await plugin.setSettings((current) => ({
-          ...current,
-          chatModels: current.chatModels.map((m) =>
-            m.id === model.id ? updatedModel : m,
-          ),
-        }))
-        onClose()
+        await saveChatModelSettings({
+          modelId: model.id,
+          updatedModel,
+          plugin,
+          onClose,
+        })
       }
 
       return (
@@ -492,10 +375,7 @@ const MODEL_SETTINGS_REGISTRY: ModelSettingsRegistry[] = [
             onChange={setContextWindow}
           />
 
-          <ObsidianSetting>
-            <ObsidianButton text="Save" onClick={handleSubmit} cta />
-            <ObsidianButton text="Cancel" onClick={onClose} />
-          </ObsidianSetting>
+          <SettingsFormActions onSave={handleSubmit} onCancel={onClose} />
         </>
       )
     },

@@ -16,7 +16,6 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 
 import { BaseLLMProvider, ProviderEmbeddingOptions } from './base'
-import { LLMRateLimitExceededException } from './exception'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 
@@ -83,26 +82,12 @@ export class OllamaProvider extends BaseLLMProvider<
     texts: string[],
     options?: { dimensions?: number },
   ): Promise<number[][]> {
-    if (texts.length === 0) {
-      return []
-    }
-    try {
-      const embedding = await this.client.embeddings.create({
-        model: model,
-        input: texts,
-        encoding_format: 'float',
-        ...(options?.dimensions && { dimensions: options.dimensions }),
-      })
-      return [...embedding.data]
-        .sort((a, b) => a.index - b.index)
-        .map((item) => item.embedding)
-    } catch (error) {
-      if (error.status === 429) {
-        throw new LLMRateLimitExceededException(
-          'Ollama API rate limit exceeded. Please try again later.',
-        )
-      }
-      throw error
-    }
+    return this.adapter.getEmbeddings(
+      this.client,
+      model,
+      texts,
+      options,
+      'Ollama API rate limit exceeded. Please try again later.',
+    )
   }
 }
