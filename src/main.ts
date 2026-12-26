@@ -552,7 +552,6 @@ export default class SmartComposerPlugin extends Plugin {
       this.ragEngineInitPromise = (async () => {
         try {
           this.ragEngine = new RAGEngine(
-            this.app,
             this.settings,
             await this.getVectorManager(),
           )

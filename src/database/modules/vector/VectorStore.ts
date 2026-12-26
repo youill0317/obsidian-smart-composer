@@ -93,16 +93,6 @@ export function createScopeMatcher(
   }
 }
 
-// Empty scope lists mean the whole vault.
-export function isInScope(path: string, scope?: SearchScope): boolean {
-  return (
-    !scope ||
-    (scope.files.length === 0 && scope.folders.length === 0) ||
-    scope.files.includes(path) ||
-    scope.folders.some((folder) => path.startsWith(`${folder}/`))
-  )
-}
-
 function pushMinHeap(heap: SearchMatch[], item: SearchMatch) {
   let index = heap.length
   heap.push(item)

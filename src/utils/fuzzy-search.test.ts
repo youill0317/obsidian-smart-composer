@@ -2,7 +2,7 @@ import fuzzysort from 'fuzzysort'
 import { App, TFile, TFolder } from 'obsidian'
 
 import { SearchableMentionable, fuzzySearch } from './fuzzy-search'
-import { calculateFileDistance, getOpenFiles } from './obsidian'
+import { calculatePathDistanceFromSegments, getOpenFiles } from './obsidian'
 
 jest.mock('fuzzysort', () => ({
   __esModule: true,
@@ -170,6 +170,7 @@ function baselineFuzzySearch(app: App, query: string): SearchableMentionable[] {
   }
 
   const currentFile = app.workspace.getActiveFile()
+  const currentFileSegments = currentFile ? currentFile.path.split('/') : null
   const openFiles = getOpenFiles(app)
   const allSupportedFiles = app.vault
     .getFiles()
@@ -182,10 +183,10 @@ function baselineFuzzySearch(app: App, query: string): SearchableMentionable[] {
       name: file.name,
       file,
       opened: openFiles.some((f) => f.path === file.path),
-      distance: currentFile
+      distance: currentFileSegments
         ? currentFile === file
           ? null
-          : calculateFileDistance(currentFile, file)
+          : calculatePathDistanceFromSegments(currentFileSegments, file.path)
         : null,
       daysSinceLastModified: (Date.now() - file.stat.mtime) / MS_PER_DAY,
     }),
@@ -198,7 +199,9 @@ function baselineFuzzySearch(app: App, query: string): SearchableMentionable[] {
       path: folder.path,
       name: folder.name,
       folder,
-      distance: currentFile ? calculateFileDistance(currentFile, folder) : null,
+      distance: currentFileSegments
+        ? calculatePathDistanceFromSegments(currentFileSegments, folder.path)
+        : null,
     }))
 
   const searchItems: BaselineItem[] = [
