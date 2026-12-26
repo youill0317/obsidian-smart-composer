@@ -1,3 +1,4 @@
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import isEqual from 'lodash.isequal'
 import { Platform } from 'obsidian'
 
@@ -16,17 +17,19 @@ import {
 
 import { InvalidToolNameException, McpNotAvailableException } from './exception'
 import {
+  TOOL_NAME_DELIMITER,
   getToolName,
   parseToolName,
   validateServerName,
 } from './tool-name-utils'
 
 export class McpManager {
-  static readonly TOOL_NAME_DELIMITER = '__' // Delimiter for tool name construction (serverName__toolName)
+  static readonly TOOL_NAME_DELIMITER = TOOL_NAME_DELIMITER // Delimiter for tool name construction (serverName__toolName)
 
   public readonly disabled = !Platform.isDesktop // MCP should be disabled on mobile since it doesn't support node.js
 
   private settings: SmartComposerSettings
+  private lastMcpServers: McpServerConfig[]
   private unsubscribeFromSettings: () => void
   private defaultEnv: Record<string, string>
 
@@ -36,6 +39,10 @@ export class McpManager {
   private subscribers = new Set<(servers: McpServerState[]) => void>()
 
   private availableToolsCache: McpTool[] | null = null
+  private inFlightToolRefreshes: Map<
+    string,
+    { client: Client; promise: Promise<void> }
+  > = new Map()
 
   constructor({
     settings,
@@ -47,6 +54,7 @@ export class McpManager {
     ) => () => void
   }) {
     this.settings = settings
+    this.lastMcpServers = this.cloneMcpServers(settings.mcp.servers)
     this.unsubscribeFromSettings = registerSettingsListener((newSettings) => {
       this.handleSettingsUpdate(newSettings)
     })
@@ -83,6 +91,8 @@ export class McpManager {
     }
 
     this.servers = []
+    this.availableToolsCache = null
+    this.inFlightToolRefreshes.clear()
     this.subscribers.clear()
     this.activeToolCalls.clear()
   }
@@ -97,7 +107,13 @@ export class McpManager {
   }
 
   public async handleSettingsUpdate(settings: SmartComposerSettings) {
+    if (isEqual(this.lastMcpServers, settings.mcp.servers)) {
+      this.settings = settings
+      return
+    }
+
     this.settings = settings
+    this.lastMcpServers = this.cloneMcpServers(settings.mcp.servers)
     const updatedServers = settings.mcp.servers.map(
       (serverConfig: McpServerConfig): McpServerState => {
         const existingServer = this.servers.find(
@@ -208,6 +224,9 @@ export class McpManager {
     const { StdioClientTransport } = await import(
       '@modelcontextprotocol/sdk/client/stdio.js'
     )
+    const { ToolListChangedNotificationSchema } = await import(
+      '@modelcontextprotocol/sdk/types.js'
+    )
     const client = new Client({ name, version: '1.0.0' })
 
     try {
@@ -233,6 +252,9 @@ export class McpManager {
 
     try {
       const toolList = await client.listTools()
+      client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+        void this.refreshServerTools(name, client)
+      })
       return {
         name,
         config: serverConfig,
@@ -252,6 +274,82 @@ export class McpManager {
     }
   }
 
+  private cloneMcpServers(servers: McpServerConfig[]): McpServerConfig[] {
+    return servers.map((server) => {
+      const parameters: McpServerConfig['parameters'] = {
+        ...server.parameters,
+      }
+      if (server.parameters.args) {
+        parameters.args = [...server.parameters.args]
+      }
+      if (server.parameters.env) {
+        parameters.env = { ...server.parameters.env }
+      }
+      const toolOptions: McpServerConfig['toolOptions'] = {}
+      for (const toolName of Object.keys(server.toolOptions)) {
+        toolOptions[toolName] = { ...server.toolOptions[toolName] }
+      }
+      return {
+        ...server,
+        parameters,
+        toolOptions,
+      }
+    })
+  }
+
+  private refreshServerTools(
+    serverName: string,
+    client: Client,
+  ): Promise<void> {
+    const existingRefresh = this.inFlightToolRefreshes.get(serverName)
+    if (existingRefresh && existingRefresh.client === client) {
+      return existingRefresh.promise
+    }
+
+    const refreshEntry: { client: Client; promise: Promise<void> } = {
+      client,
+      promise: Promise.resolve(),
+    }
+
+    refreshEntry.promise = (async () => {
+      try {
+        const toolList = await client.listTools()
+        const currentServer = this.servers.find((s) => s.name === serverName)
+        if (
+          !currentServer ||
+          currentServer.status !== McpServerStatus.Connected ||
+          currentServer.client !== client
+        ) {
+          return
+        }
+        this.updateServers((prevServers) =>
+          prevServers.map((prevServer) =>
+            prevServer.name === serverName &&
+            prevServer.status === McpServerStatus.Connected &&
+            prevServer.client === client
+              ? {
+                  ...prevServer,
+                  tools: toolList.tools,
+                }
+              : prevServer,
+          ),
+        )
+      } catch (error) {
+        console.error(
+          `Failed to refresh tools for MCP server ${serverName}: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      } finally {
+        if (this.inFlightToolRefreshes.get(serverName) === refreshEntry) {
+          this.inFlightToolRefreshes.delete(serverName)
+        }
+      }
+    })()
+
+    this.inFlightToolRefreshes.set(serverName, refreshEntry)
+
+    return refreshEntry.promise
+  }
+
   public async listAvailableTools(): Promise<McpTool[]> {
     if (this.disabled) {
       return []
@@ -261,29 +359,21 @@ export class McpManager {
       return this.availableToolsCache
     }
 
-    const availableTools = (
-      await Promise.all(
-        this.servers.map(async (server): Promise<McpTool[]> => {
-          if (server.status !== McpServerStatus.Connected) {
-            return []
-          }
-          try {
-            const toolList = await server.client.listTools()
-            return toolList.tools
-              .filter((tool) => !server.config.toolOptions[tool.name]?.disabled)
-              .map((tool) => ({
-                ...tool,
-                name: getToolName(server.name, tool.name),
-              }))
-          } catch (error) {
-            console.error(
-              `Failed to list tools for MCP server ${server.name}: ${error instanceof Error ? error.message : String(error)}`,
-            )
-            return []
-          }
-        }),
-      )
-    ).flat()
+    const availableTools: McpTool[] = []
+    for (const server of this.servers) {
+      if (server.status !== McpServerStatus.Connected) {
+        continue
+      }
+      for (const tool of server.tools) {
+        if (server.config.toolOptions[tool.name]?.disabled) {
+          continue
+        }
+        availableTools.push({
+          ...tool,
+          name: getToolName(server.name, tool.name),
+        })
+      }
+    }
 
     this.availableToolsCache = [...availableTools]
     return availableTools

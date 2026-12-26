@@ -278,7 +278,7 @@ function McpToolComponent({
   const allowAutoExecution = toolOption?.allowAutoExecution ?? false
 
   const handleToggleEnabled = (enabled: boolean) => {
-    const toolOptions = server.config.toolOptions
+    const toolOptions = { ...server.config.toolOptions }
     toolOptions[tool.name] = {
       disabled: !enabled,
       allowAutoExecution: allowAutoExecution,
