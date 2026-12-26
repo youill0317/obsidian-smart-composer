@@ -67,7 +67,7 @@ describe('PromptGenerator mobile URL handling', () => {
     jest.restoreAllMocks()
   })
 
-  it('returns a clear desktop-only fallback message for mentioned URLs on mobile without fetching', async () => {
+  it('omits the websearch fallback block for mentioned URLs on mobile without fetching', async () => {
     Platform.isDesktop = false
     requestUrlMock.mockClear()
     const requestPublicUrlSpy = jest.spyOn(fetchUtils, 'requestPublicUrl')
@@ -103,9 +103,51 @@ describe('PromptGenerator mobile URL handling', () => {
     })
 
     const promptText = JSON.stringify(compiled.promptContent)
-    expect(promptText).toContain('only supported on desktop')
+    expect(promptText).toContain('Summarize these links')
+    expect(promptText).not.toContain('Potentially Relevant Websearch Results')
+    expect(promptText).not.toContain('only supported on desktop')
     expect(requestPublicUrlSpy).not.toHaveBeenCalled()
     expect(youtubeSpy).not.toHaveBeenCalled()
     expect(requestUrlMock).not.toHaveBeenCalled()
+  })
+
+  it('fetches and compiles mentioned URLs on desktop', async () => {
+    Platform.isDesktop = true
+    const requestPublicUrlSpy = jest
+      .spyOn(fetchUtils, 'requestPublicUrl')
+      .mockResolvedValue({
+        text: '<p>Example page body</p>',
+      } as Awaited<ReturnType<typeof fetchUtils.requestPublicUrl>>)
+
+    const app = {
+      vault: { cachedRead: async () => '' },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'desktop-url-msg',
+      content: plainTextToEditorState('Summarize this link'),
+      promptContent: null,
+      mentionables: [{ type: 'url', url: 'https://example.com/article' }],
+    }
+
+    const compiled = await generator.compileUserMessage({
+      message,
+      previousMessages: [],
+    })
+
+    const promptText = JSON.stringify(compiled.promptContent)
+    expect(promptText).toContain('Potentially Relevant Websearch Results')
+    expect(promptText).toContain('https://example.com/article')
+    expect(promptText).toContain('Example page body')
+    expect(requestPublicUrlSpy).toHaveBeenCalledWith({
+      url: 'https://example.com/article',
+    })
   })
 })

@@ -1,3 +1,5 @@
+import { AdvancedLinesDiffComputer } from 'vscode-diff'
+
 import { DiffBlock, createDiffBlocks } from './diff'
 
 describe('createDiffBlocks', () => {
@@ -130,5 +132,71 @@ describe('createDiffBlocks', () => {
     const content = 'Paragraph one\n\nParagraph two'
     const blocks = createDiffBlocks(content, content)
     expect(blocks).toEqual([{ type: 'unchanged', value: content }])
+  })
+
+  it('disables unused move detection while preserving identical diff blocks for moved sections', () => {
+    const original = [
+      '# Title',
+      '',
+      '## Alpha',
+      'Alpha line 1',
+      'Alpha line 2',
+      'Alpha line 3',
+      '',
+      '## Beta',
+      'Beta line 1',
+      'Beta line 2',
+      '',
+      '## Gamma',
+      'Gamma line 1',
+    ].join('\n')
+
+    const modified = [
+      '# Title',
+      '',
+      '## Beta',
+      'Beta line 1',
+      'Beta line 2',
+      '',
+      '## Gamma',
+      'Gamma line 1',
+      '',
+      '## Alpha',
+      'Alpha line 1',
+      'Alpha line 2',
+      'Alpha line 3',
+    ].join('\n')
+
+    const computeDiffSpy = jest.spyOn(
+      AdvancedLinesDiffComputer.prototype,
+      'computeDiff',
+    )
+
+    try {
+      const blocks = createDiffBlocks(original, modified)
+
+      expect(computeDiffSpy).toHaveBeenCalledTimes(1)
+      expect(computeDiffSpy.mock.calls[0][2]).toEqual({
+        ignoreTrimWhitespace: false,
+        computeMoves: false,
+        maxComputationTimeMs: 0,
+      })
+
+      const withMovesChanges = new AdvancedLinesDiffComputer().computeDiff(
+        original.split('\n'),
+        modified.split('\n'),
+        {
+          ignoreTrimWhitespace: false,
+          computeMoves: true,
+          maxComputationTimeMs: 0,
+        },
+      ).changes
+      const withoutMovesChanges = computeDiffSpy.mock.results[0].value.changes
+
+      expect(withoutMovesChanges).toEqual(withMovesChanges)
+      expect(blocks.filter((b) => b.type === 'modified')).toHaveLength(2)
+    } finally {
+      computeDiffSpy.mockRestore()
+    }
   })
 })

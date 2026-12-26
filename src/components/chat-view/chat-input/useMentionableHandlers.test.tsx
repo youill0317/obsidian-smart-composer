@@ -1,4 +1,4 @@
-import { $nodesOfType, LexicalEditor } from 'lexical'
+import { $createTextNode, $nodesOfType, LexicalEditor } from 'lexical'
 import { App, TFile, TFolder } from 'obsidian'
 import { StrictMode, act, useRef, useState } from 'react'
 import { Root, createRoot } from 'react-dom/client'
@@ -9,6 +9,7 @@ import {
   MentionableCurrentFile,
   MentionableFile,
   MentionableImage,
+  MentionableUrl,
   SerializedMentionable,
 } from '../../../types/mentionable'
 import {
@@ -26,6 +27,7 @@ import {
 
 jest.mock('lexical', () => ({
   ...jest.requireActual<typeof import('lexical')>('lexical'),
+  $createTextNode: jest.fn((text: string) => ({ __text: text })),
   $nodesOfType: jest.fn(),
 }))
 
@@ -33,6 +35,7 @@ jest.mock('../../../utils/obsidian', () => ({
   openMarkdownFile: jest.fn(),
 }))
 
+const mockCreateTextNode = $createTextNode as jest.Mock
 const mockNodesOfType = $nodesOfType as jest.Mock
 const mockOpenMarkdownFile = openMarkdownFile as jest.Mock
 
@@ -130,6 +133,7 @@ function installDomShim() {
 type FakeMentionNode = {
   getMentionable: () => SerializedMentionable
   remove: jest.Mock
+  replace: jest.Mock
 }
 
 function createFakeMentionNode(
@@ -138,6 +142,7 @@ function createFakeMentionNode(
   return {
     getMentionable: () => mentionable,
     remove: jest.fn(),
+    replace: jest.fn(),
   }
 }
 
@@ -333,6 +338,7 @@ describe('useMentionableHandlers', () => {
 
   beforeEach(() => {
     doc = installDomShim()
+    mockCreateTextNode.mockClear()
     mockNodesOfType.mockReset()
     mockOpenMarkdownFile.mockReset()
     const container = doc.createElement('div') as unknown as HTMLElement
@@ -570,5 +576,62 @@ describe('useMentionableHandlers', () => {
     expect(currentMentionables).toEqual([fileB])
     expect(nodeA.remove).toHaveBeenCalledTimes(1)
     expect(nodeB.remove).not.toHaveBeenCalled()
+  })
+
+  it('converts a URL mention to plain text, clears its preview, and keeps other mentions intact', () => {
+    const app = createMockApp()
+    const urlMentionable: MentionableUrl = {
+      type: 'url',
+      url: 'https://example.com/article',
+    }
+    const fileA: MentionableFile = { type: 'file', file: mockFileA }
+
+    const urlNode = createFakeMentionNode(serializeMentionable(urlMentionable))
+    const fileNode = createFakeMentionNode(serializeMentionable(fileA))
+    const editor = createMockEditor([urlNode, fileNode])
+
+    let currentMentionables: Mentionable[] = []
+    let hookResult!: ReturnType<typeof useMentionableHandlers>
+
+    function Harness() {
+      const editorRef = useRef<LexicalEditor | null>(editor)
+      const [mentionables, setMentionables] = useState<Mentionable[]>([
+        urlMentionable,
+        fileA,
+      ])
+      currentMentionables = mentionables
+      hookResult = useMentionableHandlers({
+        app,
+        editorRef,
+        mentionables,
+        setMentionables,
+      })
+      return null
+    }
+
+    act(() => {
+      root.render(<Harness />)
+    })
+
+    act(() => {
+      hookResult.handleMentionableClick(urlMentionable)
+    })
+    expect(hookResult.displayedMentionableKey).toBe(
+      getMentionableKey(serializeMentionable(urlMentionable)),
+    )
+
+    act(() => {
+      hookResult.handleConvertUrlToPlainText(urlMentionable)
+    })
+
+    expect(currentMentionables).toEqual([fileA])
+    expect(hookResult.displayedMentionableKey).toBeNull()
+    expect(mockCreateTextNode).toHaveBeenCalledWith(
+      'https://example.com/article',
+    )
+    expect(urlNode.replace).toHaveBeenCalledWith({
+      __text: 'https://example.com/article',
+    })
+    expect(fileNode.replace).not.toHaveBeenCalled()
   })
 })
