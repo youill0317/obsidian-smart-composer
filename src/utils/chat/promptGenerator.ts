@@ -30,7 +30,7 @@ import {
   isPublicHttpUrl,
   requestPublicUrl,
 } from '../fetch-utils'
-import { tokenCount } from '../llm/token'
+import { conservativeTokenCount } from '../llm/token'
 import {
   getNestedFiles,
   readMultipleTFiles,
@@ -480,11 +480,13 @@ ${message.annotations
       const allFiles = [...files, ...nestedFiles]
       const fileContents = await readMultipleTFiles(allFiles, this.app)
 
-      // Count tokens incrementally to avoid long processing times on large content sets
+      // Count tokens incrementally with a conservative upper-bound estimate so
+      // notes near or above thresholdTokens switch to RAG excerpts rather than
+      // risking full-text overflow.
       const exceedsTokenThreshold = async () => {
         let accTokenCount = 0
         for (const content of fileContents) {
-          const count = await tokenCount(content)
+          const count = await conservativeTokenCount(content)
           accTokenCount += count
           if (accTokenCount > this.settings.ragOptions.thresholdTokens) {
             return true

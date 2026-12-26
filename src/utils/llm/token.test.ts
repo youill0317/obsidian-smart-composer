@@ -2,7 +2,7 @@ import * as path from 'path'
 
 import * as esbuild from 'esbuild'
 
-import { tokenCount } from './token'
+import { conservativeTokenCount, tokenCount } from './token'
 
 const MARKDOWN_FIXTURE = `---
 title: Architecture Notes
@@ -108,6 +108,41 @@ export async function processItems(items: Array<{ id: string; content: string }>
     146,
   ],
   [
+    'Russian (Cyrillic)',
+    'Современные системы управления знаниями позволяют эффективно структурировать заметки, связывать идеи и использовать большие языковые модели для анализа документов. Когда объём выбранных заметок превышает установленный порог токенов, необходимо переключаться на поиск релевантных фрагментов.',
+    117,
+  ],
+  [
+    'Greek',
+    'Η διαχείριση γνώσης σε ψηφιακά σημειωματάρια επιτρέπει στους χρήστες να οργανώνουν σύνθετες πληροφορίες και να αξιοποιούν μεγάλα γλωσσικά μοντέλα. Όταν το μέγεθος των επιλεγμένων σημειώσεων υπερβαίνει το όριο, το σύστημα πρέπει να επιλέγει σχετικά αποσπάσματα.',
+    237,
+  ],
+  [
+    'Arabic',
+    'تساعد أنظمة إدارة المعرفة الحديثة المستخدمين على تنظيم الملاحظات والوثائق التقنية بكفاءة عالية. وعندما يتجاوز حجم الملاحظات المحددة الحد المسموح به من الرموز، يجب على النظام التبديل تلقائياً إلى استرجاع المقاطع الأكثر صلة بالسؤال.',
+    153,
+  ],
+  [
+    'Hebrew',
+    'מערכות ניהול ידע מודרניות מאפשרות למשתמשים לארגן הערות ומסמכים טכניים בצורה יעילה. כאשר נפח ההערות הנבחרות חורג מהסף המוגדר, המערכת צריכה לעבור לאחזור קטעים רלוונטיים במקום לשלוח את כל הטקסט המלא.',
+    199,
+  ],
+  [
+    'Hindi (Devanagari)',
+    'आधुनिक ज्ञान प्रबंधन प्रणालियाँ उपयोगकर्ताओं को तकनीकी नोट्स और दस्तावेज़ों को व्यवस्थित करने में मदद करती हैं। जब चयनित नोट्स की कुल सामग्री निर्धारित टोकन सीमा से अधिक हो जाती है, तो सिस्टम को पूरे पाठ के बजाय प्रासंगिक अंशों की खोज करनी चाहिए।',
+    244,
+  ],
+  [
+    'Thai',
+    'ระบบจัดการความรู้สมัยใหม่ช่วยให้ผู้ใช้จัดระเบียบบันทึกและเอกสารทางเทคนิคได้อย่างมีประสิทธิภาพ เมื่อเนื้อหาของบันทึกที่เลือกเกินขีดจำกัดโทเค็นที่กำหนด ระบบควรเปลี่ยนไปดึงเฉพาะข้อความส่วนที่เกี่ยวข้องแทนการส่งเนื้อหาทั้งหมด',
+    207,
+  ],
+  [
+    'Vietnamese',
+    'Hệ thống quản lý ghi chú thông minh giúp người dùng tổ chức kiến thức hiệu quả, tìm kiếm ngữ nghĩa nhanh chóng và tổng hợp nội dung từ nhiều tài liệu khác nhau mà không vượt quá giới hạn ngữ cảnh của mô hình ngôn ngữ lớn.',
+    107,
+  ],
+  [
     'Unicode and emoji',
     '안녕하세요, Obsidian Smart Composer! 日本語テスト 🚀✨',
     22,
@@ -122,6 +157,55 @@ export async function processItems(items: Array<{ id: string; content: string }>
     'special token strings as plain text',
     'prefix <|endoftext|> <|fim_prefix|> <|fim_middle|> <|fim_suffix|> <|endofprompt|> suffix',
     32,
+  ],
+]
+
+// Additional high-split fixtures (compound European words, rare Han, JWT/hashes)
+// recorded with js-tiktoken cl100k_base (allowedSpecial = [])
+const CONSERVATIVE_STRESS_FIXTURES: [
+  label: string,
+  input: string,
+  cl100kCount: number,
+][] = [
+  [
+    'French prose',
+    "L'architecture logicielle moderne repose sur la modularité, la résilience et l'observabilité. Lorsqu'un utilisateur sélectionne plusieurs notes volumineuses dans Obsidian, le système doit décider s'il convient d'envoyer le contenu intégral ou de basculer vers une recherche sémantique par extraits pertinents.",
+    77,
+  ],
+  [
+    'German compound prose',
+    'Die Wissensverwaltung in großen Obsidian-Tresoren erfordert zuverlässige Schätzungen der Token-Anzahl, damit umfangreiche Notizen rechtzeitig über semantische Suche statt als Volltext übertragen werden. Zusammengesetzte Wörter wie Kontextfensterbegrenzung oder Schwellenwertüberschreitung sind typisch.',
+    84,
+  ],
+  [
+    'Spanish prose',
+    'La gestión del conocimiento mediante notas enlazadas permite estructurar proyectos complejos, reuniones técnicas y resúmenes bibliográficos. Cuando el contenido supera el límite configurado, es preferible recuperar fragmentos relevantes en lugar de saturar la ventana de contexto.',
+    62,
+  ],
+  [
+    'Polish prose',
+    'Zarządzanie wiedzą w rozbudowanych notatnikach wymaga ostrożnego szacowania liczby tokenów, aby duże dokumenty przełączały się na wyszukiwanie fragmentów zamiast przekraczać limit kontekstu.',
+    64,
+  ],
+  [
+    'Finnish agglutinative prose',
+    'Tietämyksenhallintajärjestelmässä valittujen muistiinpanojen ylittäessä kynnysarvon järjestelmän tulee siirtyä olennaisten katkelmien hakemiseen täyden tekstin sijaan.',
+    67,
+  ],
+  [
+    'Chinese technical/rare Han',
+    '量子纠缠与拓扑绝缘体的输运性质研究表明，在低温强磁场条件下，二维电子气呈现分数量子霍尔效应，其边缘态具有手性无耗散传输特征。',
+    83,
+  ],
+  [
+    'URLs, UUIDs, and SHA-256 hex',
+    'https://github.com/youill0317/obsidian-smart-composer/pull/241/commits/88da476f124f9a952f0f6dffb0db279fe1803e90\n550e8400-e29b-41d4-a716-446655440000\nsha256:eb9aee3965970c46471db028ec48ce70dc4e19ab1029b2f816ade312bdb1b02a',
+    104,
+  ],
+  [
+    'Base64 / JWT token',
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+    108,
   ],
 ]
 
@@ -183,5 +267,34 @@ describe('tokenCount', () => {
 
     expect(inputs.some((input) => input.includes('js-tiktoken'))).toBe(false)
     expect(inputs).toEqual(['src/utils/llm/token.ts'])
+  })
+})
+
+describe('conservativeTokenCount', () => {
+  it('returns 0 for empty string', async () => {
+    await expect(conservativeTokenCount('')).resolves.toBe(0)
+  })
+
+  it.each([...GOLDEN_FIXTURES, ...CONSERVATIVE_STRESS_FIXTURES])(
+    'never undercounts cl100k_base for %s',
+    async (_label, input, expected) => {
+      const conservative = await conservativeTokenCount(input)
+      expect(conservative).toBeGreaterThanOrEqual(expected)
+      expect(conservative).toBeLessThanOrEqual(Math.ceil(expected * 1.7))
+    },
+  )
+
+  it('is always >= tokenCount and fast on 45KB Markdown', async () => {
+    const largeMarkdown = MARKDOWN_FIXTURE.repeat(
+      Math.ceil(45_000 / MARKDOWN_FIXTURE.length),
+    )
+
+    const start = performance.now()
+    const conservative = await conservativeTokenCount(largeMarkdown)
+    const elapsedMs = performance.now() - start
+    const centered = await tokenCount(largeMarkdown)
+
+    expect(conservative).toBeGreaterThanOrEqual(centered)
+    expect(elapsedMs).toBeLessThan(10)
   })
 })
