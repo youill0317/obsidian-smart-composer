@@ -141,6 +141,36 @@ describe('TypeaheadPopoverMenu', () => {
     )
   })
 
+  it('applies optional title attributes from getOptionTitle', () => {
+    const options = [
+      new TestOption('first', 'First option'),
+      new TestOption('second', 'Second option'),
+    ]
+
+    const html = renderToStaticMarkup(
+      <TypeaheadPopoverMenu
+        anchorElement={anchorElement}
+        options={options}
+        selectedIndex={0}
+        selectOptionAndCleanUp={jest.fn()}
+        setHighlightedIndex={jest.fn()}
+        getOptionTitle={(option) =>
+          option.key === 'first' ? 'projects/alpha/README.md' : undefined
+        }
+        renderOptionContent={(option) => (
+          <span className="text">{option.label}</span>
+        )}
+      />,
+    )
+
+    expect(html).toContain(
+      '<li tabindex="-1" class="item selected" role="option" aria-selected="true" id="typeahead-item-0" title="projects/alpha/README.md"><span class="text">First option</span></li>',
+    )
+    expect(html).toContain(
+      '<li tabindex="-1" class="item" role="option" aria-selected="false" id="typeahead-item-1"><span class="text">Second option</span></li>',
+    )
+  })
+
   it('wires option.setRefElement through each option ref callback', () => {
     const option = new TestOption('a', 'Alpha')
     const setRefSpy = jest.spyOn(option, 'setRefElement')

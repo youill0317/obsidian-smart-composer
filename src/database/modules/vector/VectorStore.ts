@@ -145,7 +145,7 @@ function shardFileName(shard: number): string {
 }
 
 // Model ids such as "voyage/voyage-4" are not valid directory names.
-export function modelDirName(modelId: string): string {
+function modelDirName(modelId: string): string {
   return Array.from(new TextEncoder().encode(modelId), (byte) =>
     /[A-Za-z0-9_-]/.test(String.fromCharCode(byte))
       ? String.fromCharCode(byte)

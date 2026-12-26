@@ -7,7 +7,7 @@ import { Platform, RequestUrlParam, RequestUrlResponse } from 'obsidian'
 
 export const MAX_FETCHED_TEXT_LENGTH = 500_000
 export const MAX_RESPONSE_BYTES = MAX_FETCHED_TEXT_LENGTH + 64 * 1024
-export const MAX_REDIRECTS = 5
+const MAX_REDIRECTS = 5
 const REQUEST_TIMEOUT_MS = 30_000
 
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308])

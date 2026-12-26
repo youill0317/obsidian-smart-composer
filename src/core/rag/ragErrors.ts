@@ -5,7 +5,7 @@ import {
   LLMRateLimitExceededException,
 } from '../llm/exception'
 
-export type RAGErrorCode =
+type RAGErrorCode =
   | 'provider-not-configured'
   | 'invalid-api-key'
   | 'rate-limit'

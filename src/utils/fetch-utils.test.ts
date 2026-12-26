@@ -240,14 +240,19 @@ describe('desktop requestPublicUrl SSRF protections', () => {
 
     const singleResult = await new Promise<{
       address: string
-      family: number
+      family: number | undefined
     }>((resolve, reject) => {
       capturedOptions?.lookup?.(
         'public.example.test',
         {},
         (err, address, family) => {
           if (err) reject(err)
-          else resolve({ address: String(address), family })
+          else
+            resolve({
+              address:
+                typeof address === 'string' ? address : JSON.stringify(address),
+              family,
+            })
         },
       )
     })
@@ -257,7 +262,7 @@ describe('desktop requestPublicUrl SSRF protections', () => {
       (resolve, reject) => {
         capturedOptions?.lookup?.(
           'public.example.test',
-          { all: true } as unknown as dns.LookupOneOptions,
+          { all: true },
           (err, addresses) => {
             if (err) reject(err)
             else resolve(addresses as unknown as dns.LookupAddress[])
