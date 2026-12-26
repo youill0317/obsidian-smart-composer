@@ -25,30 +25,6 @@ export type ReportChatErrorParams = {
   onNonAuthError: (classified: ClassifiedError) => void
 }
 
-function formatErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message
-  }
-  if (typeof error === 'string') {
-    return error
-  }
-  if (error == null) {
-    return 'Unknown'
-  }
-  if (
-    typeof error === 'number' ||
-    typeof error === 'boolean' ||
-    typeof error === 'bigint'
-  ) {
-    return String(error)
-  }
-  try {
-    return JSON.stringify(error) ?? 'Unknown'
-  } catch {
-    return 'Unknown'
-  }
-}
-
 export function reportChatError({
   app,
   settings,
@@ -71,7 +47,9 @@ export function reportChatError({
       category: resolvedClassified.category,
       providerType: resolvedProviderType,
       modelId,
-      message: formatErrorMessage(error),
+      message:
+        // eslint-disable-next-line @typescript-eslint/no-base-to-string
+        error instanceof Error ? error.message : String(error ?? 'Unknown'),
     },
     collectKnownSecrets(settings),
   )

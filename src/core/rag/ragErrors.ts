@@ -59,43 +59,14 @@ export class RAGSetupException extends RAGException {
   }
 }
 
-function formatUnknownError(error: unknown): string {
-  if (error instanceof Error) return error.message
-  if (typeof error === 'string') return error
-  if (error == null) return 'Unknown error'
-  if (
-    typeof error === 'number' ||
-    typeof error === 'boolean' ||
-    typeof error === 'bigint'
-  ) {
-    return String(error)
-  }
-  if (
-    typeof error === 'object' &&
-    'message' in error &&
-    typeof (error as { message?: unknown }).message === 'string'
-  ) {
-    return (error as { message: string }).message
-  }
-  try {
-    return JSON.stringify(error) ?? 'Unknown error'
-  } catch {
-    return 'Unknown error'
-  }
-}
-
 export function extractHttpStatus(error: unknown): number | undefined {
   if (!error || typeof error !== 'object') return undefined
   const status = (error as { status?: unknown }).status
   if (typeof status === 'number' && Number.isFinite(status)) {
     return status
   }
-  const message =
-    error instanceof Error
-      ? error.message
-      : typeof (error as { message?: unknown }).message === 'string'
-        ? (error as { message: string }).message
-        : ''
+  // eslint-disable-next-line @typescript-eslint/no-base-to-string
+  const message = error instanceof Error ? error.message : String(error)
   const match = message.match(/\bstatus\s+(\d{3})\b/i)
   if (match) {
     return Number(match[1])
@@ -165,7 +136,9 @@ export function classifyRAGError(
     uniqueFailedFiles && uniqueFailedFiles.length > 0
       ? uniqueFailedFiles.length
       : undefined
-  const rawMessage = formatUnknownError(error)
+  const rawMessage =
+    // eslint-disable-next-line @typescript-eslint/no-base-to-string
+    error instanceof Error ? error.message : String(error ?? 'Unknown error')
   const httpStatus = extractHttpStatus(error)
 
   if (error instanceof LLMAPIKeyNotSetException) {
