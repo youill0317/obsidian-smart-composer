@@ -5,22 +5,25 @@ const baseEmbeddingModelSchema = z.object({
     .string({
       required_error: 'provider ID is required',
     })
+    .trim()
     .min(1, 'provider ID is required'),
   id: z
     .string({
       required_error: 'id is required',
     })
+    .trim()
     .min(1, 'id is required'),
   model: z
     .string({
       required_error: 'model is required',
     })
+    .trim()
     .min(1, 'model is required'),
   dimension: z.number(),
   // Optional: Request specific output dimensions from the API.
   // Only works with models that support Matryoshka Representation Learning (MRL),
   // such as OpenAI's text-embedding-3-* and Google's gemini-embedding-001.
-  outputDimension: z.number().optional(),
+  outputDimension: z.number().int().positive().optional(),
 })
 
 // TODO: Ensure the embedding model schema only includes providers that genuinely support embeddings.
