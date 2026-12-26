@@ -13,6 +13,7 @@ import {
 } from '../../types/tool-call.types'
 
 import { validateBatchArgs } from './batch-args'
+import { InstallAction, changeGwscli, managedGwscli } from './gwscli-install'
 import { isObsidianReadOnly, validateObsidianArgs } from './obsidian-policy'
 
 // CLI output can be large. Keep only recent results for other open views.
@@ -32,6 +33,16 @@ export class CliManager {
     private app: App,
     private settings: () => SmartComposerSettings,
   ) {}
+
+  changeWorkspaceCli(action: InstallAction) {
+    if (this.disabled || this.active.size)
+      return Promise.reject(
+        new Error('CLI unavailable or in use. Try again when idle.'),
+      )
+    const operation = this.queue.then(() => changeGwscli(this.app, action))
+    this.queue = operation.catch(() => {})
+    return operation
+  }
 
   listAvailableTools(): McpTool[] {
     const connections = this.settings().cli.connections.filter((c) => c.enabled)
@@ -91,7 +102,12 @@ export class CliManager {
       throw new Error('Working folder must be an existing absolute directory.')
     }
 
-    let command = connection.command
+    const managed =
+      connection.preset === 'gwscli' &&
+      connection.command.toLowerCase() === 'gwscli.exe'
+        ? await managedGwscli(this.app)
+        : null
+    let command = managed?.file ?? connection.command
     if (
       connection.preset === 'obsidian' &&
       command.toLowerCase() === 'obsidian.com'
@@ -173,7 +189,7 @@ export class CliManager {
       automatic:
         connection.preset === 'obsidian' &&
         isObsidianReadOnly(request.args, request.stdin),
-      configuration: JSON.stringify(connection),
+      configuration: JSON.stringify(connection) + (managed?.digest ?? ''),
     }
   }
 

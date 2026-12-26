@@ -8,10 +8,11 @@ import {
   X,
 } from 'lucide-react'
 import { App, FileSystemAdapter, Notice } from 'obsidian'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 
 import { useSettings } from '../../../contexts/settings-context'
+import { InstallAction, managedGwscli } from '../../../core/cli/gwscli-install'
 import SmartComposerPlugin from '../../../main'
 import {
   CLI_PRESETS,
@@ -27,7 +28,11 @@ import { ObsidianTextArea } from '../../common/ObsidianTextArea'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { ObsidianToggle } from '../../common/ObsidianToggle'
 import { ReactModal } from '../../common/ReactModal'
-import { ConfirmModal, ConfirmModalOptions } from '../../modals/ConfirmModal'
+import {
+  ConfirmModal,
+  ConfirmModalOptions,
+  confirmAsync,
+} from '../../modals/ConfirmModal'
 
 export function buildDeleteCliConfirmOptions(
   connection: Pick<CliConnection, 'name'>,
@@ -241,6 +246,22 @@ export function CliSection({
                     </button>
                   </div>
                 </div>
+                {connection.preset === 'gwscli' && (
+                  <WorkspaceInstall
+                    app={app}
+                    plugin={plugin}
+                    external={connection.command.toLowerCase() !== 'gwscli.exe'}
+                    onChange={() =>
+                      setStatus((current) => {
+                        return Object.fromEntries(
+                          Object.entries(current).filter(
+                            ([id]) => id !== connection.id,
+                          ),
+                        )
+                      })
+                    }
+                  />
+                )}
                 {result?.state === 'error' && (
                   <div className="smtcmp-server-expanded-info">
                     <div className="smtcmp-server-expanded-info-header">
@@ -430,5 +451,110 @@ function CliForm({
         <ObsidianButton text="Cancel" onClick={onClose} />
       </ObsidianSetting>
     </>
+  )
+}
+
+function WorkspaceInstall({
+  app,
+  plugin,
+  external,
+  onChange,
+}: {
+  app: App
+  plugin: SmartComposerPlugin
+  external: boolean
+  onChange: () => void
+}) {
+  const [version, setVersion] = useState<string | null>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let live = true
+    void managedGwscli(app).then(
+      (value) => {
+        if (live) setVersion(value?.version ?? null)
+      },
+      () => {
+        if (live)
+          setError(
+            'Cannot verify the managed CLI. Check local storage or use an external path.',
+          )
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [app])
+  const change = async (action: InstallAction) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      if (
+        action === 'uninstall' &&
+        !(await confirmAsync(app, {
+          title: 'Uninstall managed Google Workspace CLI?',
+          message:
+            'Remove only the Smart Composer copy of gwscli.exe for this vault on this PC. External installations and Google credentials are untouched. The default command will use PATH again.',
+          ctaText: 'Uninstall',
+        }))
+      )
+        return
+      setError('')
+      await plugin.toolManager.cli.changeWorkspaceCli(action)
+      setVersion((await managedGwscli(app))?.version ?? null)
+      onChange()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Managed CLI operation failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="smtcmp-settings-desc-container">
+      <div className="smtcmp-settings-desc" role="status">
+        {busy
+          ? 'Working…'
+          : version
+            ? 'Managed ' + version
+            : version === null
+              ? 'No managed copy'
+              : error
+                ? 'Unavailable'
+                : 'Checking managed CLI…'}
+        {external ? ' · External path selected' : ''}
+        {' · '}
+        <a
+          href="https://developers.google.com/workspace/guides/workspace-cli"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Manual install
+        </a>
+        {error && <div>{error}</div>}
+      </div>
+      <div className="smtcmp-settings-actions">
+        {version === null && !external && (
+          <ObsidianButton
+            text="Install"
+            disabled={busy}
+            onClick={() => void change('install')}
+          />
+        )}
+        {version && (
+          <>
+            <ObsidianButton
+              text="Update"
+              disabled={busy}
+              onClick={() => void change('update')}
+            />
+            <ObsidianButton
+              text="Uninstall"
+              disabled={busy}
+              onClick={() => void change('uninstall')}
+            />
+          </>
+        )}
+      </div>
+    </div>
   )
 }
