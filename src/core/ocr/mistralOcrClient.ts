@@ -1,13 +1,14 @@
-import {
-  Notice,
-  RequestUrlParam,
-  RequestUrlResponse,
-  arrayBufferToBase64,
-  requestUrl,
-} from 'obsidian'
+import { Notice, RequestUrlParam, arrayBufferToBase64 } from 'obsidian'
 import { v4 as uuidv4 } from 'uuid'
 
-import { buildMultipartBody, createRequestError } from '../../utils/request-url'
+import {
+  RequestUrlError,
+  buildMultipartBody,
+  createRequestError,
+  isOkResponse,
+  requestJsonWithTimeout,
+  requestUrlWithTimeout,
+} from '../../utils/request-url'
 
 import { OcrConfigurationError } from './ocrErrors'
 import {
@@ -23,64 +24,33 @@ export type OcrProgressStage = 'uploading' | 'processing'
 const LONG_REQUEST_TIMEOUT_MS = 10 * 60 * 1000
 const SHORT_REQUEST_TIMEOUT_MS = 60 * 1000
 
-/**
- * requestUrl cannot be cancelled, so this only stops waiting: the request may
- * still finish (and be billed) on Mistral's side.
- */
-async function requestWithTimeout(
-  action: string,
-  params: RequestUrlParam,
-  timeoutMs: number,
-): Promise<RequestUrlResponse> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(
-        new Error(
-          `${action} timed out after ${Math.round(timeoutMs / 1000)} seconds.`,
-        ),
-      )
-    }, timeoutMs)
-  })
-  try {
-    return await Promise.race([requestUrl(params), timeout])
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-function parseJson<T>(action: string, response: RequestUrlResponse): T {
-  try {
-    return JSON.parse(response.text) as T
-  } catch {
-    throw new Error(`${action} returned an invalid response`)
-  }
-}
-
 function leftoverUploadMessage(fileId: string) {
   return `Failed to delete the uploaded PDF (${fileId}) from Mistral.`
 }
 
-function isOk(response: RequestUrlResponse) {
-  return response.status >= 200 && response.status < 300
-}
-
-function throwRequestError(
+async function requestMistralJson<T>(
   action: string,
-  response: RequestUrlResponse,
-): never {
-  const requestError = createRequestError(action, response)
-  if (requestError.status === 401 || requestError.status === 403) {
-    throw new OcrConfigurationError(
-      'Mistral rejected your API key for OCR. Check your Mistral provider credentials in Settings > Providers.',
-      {
-        reason: 'authentication-failed',
-        status: requestError.status,
-        rawError: requestError,
-      },
-    )
+  params: Omit<RequestUrlParam, 'throw'>,
+  timeoutMs: number,
+): Promise<T> {
+  try {
+    return await requestJsonWithTimeout<T>(action, params, timeoutMs)
+  } catch (error) {
+    if (
+      error instanceof RequestUrlError &&
+      (error.status === 401 || error.status === 403)
+    ) {
+      throw new OcrConfigurationError(
+        'Mistral rejected your API key for OCR. Check your Mistral provider credentials in Settings > Providers.',
+        {
+          reason: 'authentication-failed',
+          status: error.status,
+          rawError: error,
+        },
+      )
+    }
+    throw error
   }
-  throw requestError
 }
 
 /**
@@ -137,7 +107,7 @@ export class MistralOcrClient {
   }
 
   private async runOcr(documentUrl: string): Promise<MistralOcrResponse> {
-    const response = await requestWithTimeout(
+    const result = await requestMistralJson<MistralOcrResponse | null>(
       'Mistral OCR request',
       {
         url: `${this.baseUrl}/ocr`,
@@ -145,16 +115,8 @@ export class MistralOcrClient {
         contentType: 'application/json',
         headers: this.headers(),
         body: JSON.stringify(buildOcrRequestBody(documentUrl)),
-        throw: false,
       },
       LONG_REQUEST_TIMEOUT_MS,
-    )
-    if (!isOk(response)) {
-      throwRequestError('Mistral OCR request', response)
-    }
-    const result = parseJson<MistralOcrResponse | null>(
-      'Mistral OCR request',
-      response,
     )
     if (!result || !Array.isArray(result.pages) || result.pages.length === 0) {
       throw new Error('Mistral OCR response did not contain any pages')
@@ -164,7 +126,7 @@ export class MistralOcrClient {
 
   private async uploadFile(pdf: ArrayBuffer, fileName: string) {
     const boundary = `----smtcmp-ocr-${uuidv4().replace(/-/g, '')}`
-    const response = await requestWithTimeout(
+    const result = await requestMistralJson<{ id?: unknown } | null>(
       'Mistral file upload',
       {
         url: `${this.baseUrl}/files`,
@@ -181,17 +143,10 @@ export class MistralOcrClient {
             data: pdf,
           },
         ),
-        throw: false,
       },
       LONG_REQUEST_TIMEOUT_MS,
     )
-    if (!isOk(response)) {
-      throwRequestError('Mistral file upload', response)
-    }
-    const id = parseJson<{ id?: unknown } | null>(
-      'Mistral file upload',
-      response,
-    )?.id
+    const id = result?.id
     if (typeof id !== 'string' || !id) {
       throw new Error('Mistral file upload did not return a file id.')
     }
@@ -199,23 +154,16 @@ export class MistralOcrClient {
   }
 
   private async getSignedUrl(fileId: string) {
-    const response = await requestWithTimeout(
+    const result = await requestMistralJson<{ url?: unknown } | null>(
       'Mistral signed URL request',
       {
         url: `${this.baseUrl}/files/${encodeURIComponent(fileId)}/url?expiry=1`,
         method: 'GET',
         headers: this.headers(),
-        throw: false,
       },
       SHORT_REQUEST_TIMEOUT_MS,
     )
-    if (!isOk(response)) {
-      throwRequestError('Mistral signed URL request', response)
-    }
-    const url = parseJson<{ url?: unknown } | null>(
-      'Mistral signed URL request',
-      response,
-    )?.url
+    const url = result?.url
     if (typeof url !== 'string' || !url) {
       throw new Error('Mistral did not return a signed URL for the upload')
     }
@@ -225,17 +173,16 @@ export class MistralOcrClient {
   /** Returns false when the uploaded file could not be deleted. */
   private async deleteFile(fileId: string): Promise<boolean> {
     try {
-      const response = await requestWithTimeout(
+      const response = await requestUrlWithTimeout(
         'Mistral file deletion',
         {
           url: `${this.baseUrl}/files/${encodeURIComponent(fileId)}`,
           method: 'DELETE',
           headers: this.headers(),
-          throw: false,
         },
         SHORT_REQUEST_TIMEOUT_MS,
       )
-      if (isOk(response)) return true
+      if (isOkResponse(response)) return true
       console.warn(
         createRequestError('Mistral file deletion', response).message,
       )

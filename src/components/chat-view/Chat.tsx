@@ -323,11 +323,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   )
 
   const handleOpenSettings = useCallback(() => {
-    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
-    app.setting.open()
-    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
-    app.setting.openTabById('smart-composer')
-  }, [app])
+    plugin.openSettings()
+  }, [plugin])
 
   const handleCopyDiagnostics = useCallback(async () => {
     const report = buildDiagnosticsReport({
@@ -1587,27 +1584,33 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             </div>
           )}
         </div>
-        {(submitChatMutation.isPending || isManualCompacting) && (
-          <button
-            onClick={() => {
-              cancelActiveManualCompaction()
-              stopActiveStreams()
-            }}
-            className="smtcmp-stop-gen-btn"
-          >
-            <CircleStop size={16} />
-            <div>Stop Generation</div>
-          </button>
-        )}
-        {isScrolledAway && (
-          <button
-            type="button"
-            onClick={forceScrollToBottom}
-            className="smtcmp-scroll-to-bottom-btn"
-            aria-label="Scroll to bottom"
-          >
-            <ArrowDown size={16} />
-          </button>
+        {(submitChatMutation.isPending ||
+          isManualCompacting ||
+          isScrolledAway) && (
+          <div className="smtcmp-chat-floating-controls">
+            {(submitChatMutation.isPending || isManualCompacting) && (
+              <button
+                onClick={() => {
+                  cancelActiveManualCompaction()
+                  stopActiveStreams()
+                }}
+                className="smtcmp-stop-gen-btn"
+              >
+                <CircleStop size={16} />
+                <div>Stop Generation</div>
+              </button>
+            )}
+            {isScrolledAway && (
+              <button
+                type="button"
+                onClick={forceScrollToBottom}
+                className="smtcmp-scroll-to-bottom-btn"
+                aria-label="Scroll to bottom"
+              >
+                <ArrowDown size={16} />
+              </button>
+            )}
+          </div>
         )}
       </div>
       {liveVoice.isActive && <LiveVoicePanel {...liveVoice.panelProps} />}

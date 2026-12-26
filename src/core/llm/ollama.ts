@@ -4,13 +4,10 @@
  */
 
 import { LLMProvider } from '../../types/provider.types'
+import { requestJsonWithTimeout } from '../../utils/request-url'
 
 import { BaseLLMProvider, ProviderModelInfo } from './base'
-import {
-  buildAuthHeaders,
-  requestJsonWithTimeout,
-  toPositiveInteger,
-} from './modelDiscovery'
+import { buildAuthHeaders, toPositiveInteger } from './modelDiscovery'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
 import { OpenAIMessageAdapter } from './openaiMessageAdapter'
 import { OpenAISdkEmbeddingProvider } from './openaiSdkProvider'

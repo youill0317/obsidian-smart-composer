@@ -1,6 +1,9 @@
+import { App } from 'obsidian'
+
 import {
   calculatePathDistanceFromSegments,
   insertTextIntoFileContent,
+  openPluginSettings,
 } from './obsidian'
 
 it('inserts a voice note at the editor position without changing CRLF line endings', () => {
@@ -77,5 +80,53 @@ describe('calculatePathDistanceFromSegments', () => {
       )
     }
     expect(calculatePathDistanceFromSegments([], 'Projects/a.md')).toBeNull()
+  })
+})
+
+describe('openPluginSettings', () => {
+  it('opens settings before selecting the default smart-composer plugin tab', () => {
+    const callOrder: string[] = []
+    const open = jest.fn(() => {
+      callOrder.push('open')
+    })
+    const openTabById = jest.fn((id: string) => {
+      callOrder.push(`openTabById:${id}`)
+    })
+    const app = {
+      setting: { open, openTabById },
+    } as unknown as App
+
+    openPluginSettings(app)
+
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(openTabById).toHaveBeenCalledTimes(1)
+    expect(openTabById).toHaveBeenCalledWith('smart-composer')
+    expect(callOrder).toEqual(['open', 'openTabById:smart-composer'])
+  })
+
+  it('opens settings before selecting a custom plugin tab', () => {
+    const callOrder: string[] = []
+    const open = jest.fn(() => {
+      callOrder.push('open')
+    })
+    const openTabById = jest.fn((id: string) => {
+      callOrder.push(`openTabById:${id}`)
+    })
+    const app = {
+      setting: { open, openTabById },
+    } as unknown as App
+
+    openPluginSettings(app, 'custom-plugin-id')
+
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(openTabById).toHaveBeenCalledTimes(1)
+    expect(openTabById).toHaveBeenCalledWith('custom-plugin-id')
+    expect(callOrder).toEqual(['open', 'openTabById:custom-plugin-id'])
+  })
+
+  it('safely no-ops when app.setting is absent', () => {
+    const app = {} as unknown as App
+
+    expect(() => openPluginSettings(app)).not.toThrow()
   })
 })
