@@ -59,7 +59,7 @@ export default function ApplyViewRoot({
   const [isSaving, setIsSaving] = useState(false)
   const isSavingRef = useRef(false)
 
-  const [diff, setDiff] = useState<DiffBlock[]>(
+  const [diff, setDiff] = useState<DiffBlock[]>(() =>
     createDiffBlocks(state.originalContent, state.newContent),
   )
   const modifiedBlockIndices = useMemo(
