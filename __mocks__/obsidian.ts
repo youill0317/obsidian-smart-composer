@@ -6,6 +6,7 @@ export const Keymap = {
 export const MarkdownRenderer = {
   render: jest.fn().mockResolvedValue(undefined),
 }
+export const loadPrism = jest.fn().mockResolvedValue(undefined)
 export const MarkdownView = jest.fn()
 export const Notice = jest.fn(() => ({
   setMessage: jest.fn(),
