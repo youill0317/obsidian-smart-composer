@@ -5,6 +5,8 @@ import {
   DragEvent,
   SetStateAction,
   forwardRef,
+  memo,
+  useCallback,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -54,209 +56,219 @@ export type ChatUserInputProps = {
   isLiveVoiceActive?: boolean
 }
 
-const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
-  (
-    {
-      initialSerializedEditorState,
-      onChange,
-      onSubmit,
-      onFocus,
-      mentionables,
-      setMentionables,
-      autoFocus = false,
-      addedBlockKey,
-      onToggleLiveVoice,
-      isLiveVoiceActive = false,
-    },
-    ref,
-  ) => {
-    const app = useApp()
-
-    const editorRef = useRef<LexicalEditor | null>(null)
-    const contentEditableRef = useRef<HTMLDivElement>(null)
-    const containerRef = useRef<HTMLDivElement>(null)
-    const dragCounterRef = useRef(0)
-
-    const [isDragOver, setIsDragOver] = useState(false)
-    const mentionableDisambiguators = useMemo(
-      () => getMentionableDisambiguators(mentionables),
-      [mentionables],
-    )
-    const {
-      displayedMentionableKey,
-      handleMentionNodeMutation,
-      addMentionables,
-      handleCreateImageMentionables,
-      removeMentionables,
-      handleMentionableDelete,
-      handleConvertUrlToPlainText,
-      handleMentionableClick,
-    } = useMentionableHandlers({
-      app,
-      editorRef,
-      mentionables,
-      setMentionables,
-      addedBlockKey,
-    })
-
-    useImperativeHandle(
+const ChatUserInput = memo(
+  forwardRef<ChatUserInputRef, ChatUserInputProps>(
+    (
+      {
+        initialSerializedEditorState,
+        onChange,
+        onSubmit,
+        onFocus,
+        mentionables,
+        setMentionables,
+        autoFocus = false,
+        addedBlockKey,
+        onToggleLiveVoice,
+        isLiveVoiceActive = false,
+      },
       ref,
-      () => ({
-        focus: () => {
-          contentEditableRef.current?.focus()
-        },
-        removeMentionables,
-      }),
-      [removeMentionables],
-    )
+    ) => {
+      const app = useApp()
 
-    const handleUploadImages = async (images: File[]) => {
-      const mentionableImages = await filesToMentionableImages(images)
-      handleCreateImageMentionables(mentionableImages)
-    }
+      const editorRef = useRef<LexicalEditor | null>(null)
+      const contentEditableRef = useRef<HTMLDivElement>(null)
+      const containerRef = useRef<HTMLDivElement>(null)
+      const dragCounterRef = useRef(0)
 
-    const handleSubmit = (options: { useVaultSearch?: boolean } = {}) => {
-      const content = editorRef.current?.getEditorState()?.toJSON()
-      content && onSubmit(content, options.useVaultSearch)
-    }
-
-    const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
-      if (!isPotentialVaultDrag(app, event.dataTransfer)) return
-      dragCounterRef.current += 1
-      setIsDragOver(true)
-    }
-
-    const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
-      if (hasDraggableVaultItems(app)) {
-        event.preventDefault()
-        event.dataTransfer.dropEffect = 'copy'
-        return
-      }
-      if (isPotentialVaultDrag(app, event.dataTransfer)) {
-        event.preventDefault()
-        return
-      }
-      const types = Array.from(event.dataTransfer.types)
-      if (
-        !contentEditableRef.current?.contains(event.target as Node) &&
-        types.includes('text/plain') &&
-        !types.includes('Files')
-      ) {
-        event.preventDefault()
-      }
-    }
-
-    const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
-      if (!isPotentialVaultDrag(app, event.dataTransfer)) return
-      dragCounterRef.current = Math.max(0, dragCounterRef.current - 1)
-      if (dragCounterRef.current === 0) {
-        setIsDragOver(false)
-      }
-    }
-
-    const handleDrop = (event: DragEvent<HTMLDivElement>) => {
-      dragCounterRef.current = 0
-      setIsDragOver(false)
-
-      const droppedMentionables = resolveVaultDropMentionables(
-        app,
-        event.dataTransfer,
+      const [isDragOver, setIsDragOver] = useState(false)
+      const mentionableDisambiguators = useMemo(
+        () => getMentionableDisambiguators(mentionables),
+        [mentionables],
       )
-      if (droppedMentionables.length === 0) return
+      const {
+        displayedMentionableKey,
+        handleMentionNodeMutation,
+        addMentionables,
+        handleCreateImageMentionables,
+        removeMentionables,
+        handleMentionableDelete,
+        handleConvertUrlToPlainText,
+        handleMentionableClick,
+      } = useMentionableHandlers({
+        app,
+        editorRef,
+        mentionables,
+        setMentionables,
+        addedBlockKey,
+      })
 
-      event.preventDefault()
-      event.stopPropagation()
-      addMentionables(droppedMentionables)
-    }
+      useImperativeHandle(
+        ref,
+        () => ({
+          focus: () => {
+            contentEditableRef.current?.focus()
+          },
+          removeMentionables,
+        }),
+        [removeMentionables],
+      )
 
-    return (
-      <div
-        className={clsx(
-          'smtcmp-chat-user-input-container',
-          isDragOver && 'smtcmp-chat-user-input-container--drag-over',
-        )}
-        ref={containerRef}
-        onDragEnter={handleDragEnter}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
-      >
-        <div className="smtcmp-chat-user-input-files">
-          <ToolBadge />
-          {mentionables.map((m) => {
-            const key = getMentionableKey(serializeMentionable(m))
-            return (
-              <MentionableBadge
-                key={key}
-                mentionable={m}
-                disambiguator={mentionableDisambiguators.get(key)}
-                onDelete={() => handleMentionableDelete(m)}
-                onClick={() => handleMentionableClick(m)}
-                isFocused={key === displayedMentionableKey}
-              />
-            )
-          })}
-        </div>
+      const handleUploadImages = async (images: File[]) => {
+        const mentionableImages = await filesToMentionableImages(images)
+        handleCreateImageMentionables(mentionableImages)
+      }
 
-        <MentionableContentPreview
-          displayedMentionableKey={displayedMentionableKey}
-          mentionables={mentionables}
-          onConvertUrlToPlainText={handleConvertUrlToPlainText}
-          onRemoveMentionable={handleMentionableDelete}
-        />
+      const handleSubmit = (options: { useVaultSearch?: boolean } = {}) => {
+        const content = editorRef.current?.getEditorState()?.toJSON()
+        content && onSubmit(content, options.useVaultSearch)
+      }
+      const handleSubmitRef = useRef(handleSubmit)
+      handleSubmitRef.current = handleSubmit
 
-        <LexicalContentEditable
-          initialEditorState={(editor) => {
-            if (initialSerializedEditorState) {
-              editor.setEditorState(
-                editor.parseEditorState(initialSerializedEditorState),
+      const handleEnter = useCallback(() => {
+        handleSubmitRef.current({ useVaultSearch: false })
+      }, [])
+
+      const handleVaultChat = useCallback(() => {
+        handleSubmitRef.current({ useVaultSearch: true })
+      }, [])
+
+      const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
+        if (!isPotentialVaultDrag(app, event.dataTransfer)) return
+        dragCounterRef.current += 1
+        setIsDragOver(true)
+      }
+
+      const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+        if (hasDraggableVaultItems(app)) {
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'copy'
+          return
+        }
+        if (isPotentialVaultDrag(app, event.dataTransfer)) {
+          event.preventDefault()
+          return
+        }
+        const types = Array.from(event.dataTransfer.types)
+        if (
+          !contentEditableRef.current?.contains(event.target as Node) &&
+          types.includes('text/plain') &&
+          !types.includes('Files')
+        ) {
+          event.preventDefault()
+        }
+      }
+
+      const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+        if (!isPotentialVaultDrag(app, event.dataTransfer)) return
+        dragCounterRef.current = Math.max(0, dragCounterRef.current - 1)
+        if (dragCounterRef.current === 0) {
+          setIsDragOver(false)
+        }
+      }
+
+      const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+        dragCounterRef.current = 0
+        setIsDragOver(false)
+
+        const droppedMentionables = resolveVaultDropMentionables(
+          app,
+          event.dataTransfer,
+        )
+        if (droppedMentionables.length === 0) return
+
+        event.preventDefault()
+        event.stopPropagation()
+        addMentionables(droppedMentionables)
+      }
+
+      return (
+        <div
+          className={clsx(
+            'smtcmp-chat-user-input-container',
+            isDragOver && 'smtcmp-chat-user-input-container--drag-over',
+          )}
+          ref={containerRef}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        >
+          <div className="smtcmp-chat-user-input-files">
+            <ToolBadge />
+            {mentionables.map((m) => {
+              const key = getMentionableKey(serializeMentionable(m))
+              return (
+                <MentionableBadge
+                  key={key}
+                  mentionable={m}
+                  disambiguator={mentionableDisambiguators.get(key)}
+                  onDelete={() => handleMentionableDelete(m)}
+                  onClick={() => handleMentionableClick(m)}
+                  isFocused={key === displayedMentionableKey}
+                />
               )
-            }
-          }}
-          editorRef={editorRef}
-          contentEditableRef={contentEditableRef}
-          onChange={onChange}
-          onEnter={() => handleSubmit({ useVaultSearch: false })}
-          onFocus={onFocus}
-          onMentionNodeMutation={handleMentionNodeMutation}
-          onCreateImageMentionables={handleCreateImageMentionables}
-          autoFocus={autoFocus}
-          ariaLabel="Chat message"
-          plugins={{
-            onEnter: {
-              onVaultChat: () => {
-                handleSubmit({ useVaultSearch: true })
-              },
-            },
-            templatePopover: {
-              anchorElement: containerRef.current,
-            },
-          }}
-        />
-
-        <div className="smtcmp-chat-user-input-controls">
-          <div className="smtcmp-chat-user-input-controls__model-select-container">
-            <ModelSelect />
+            })}
           </div>
-          <div className="smtcmp-chat-user-input-controls__buttons">
-            {onToggleLiveVoice && (
-              <LiveVoiceButton
-                isActive={isLiveVoiceActive}
-                onClick={onToggleLiveVoice}
+
+          <MentionableContentPreview
+            displayedMentionableKey={displayedMentionableKey}
+            mentionables={mentionables}
+            onConvertUrlToPlainText={handleConvertUrlToPlainText}
+            onRemoveMentionable={handleMentionableDelete}
+          />
+
+          <LexicalContentEditable
+            initialEditorState={(editor) => {
+              if (initialSerializedEditorState) {
+                editor.setEditorState(
+                  editor.parseEditorState(initialSerializedEditorState),
+                )
+              }
+            }}
+            editorRef={editorRef}
+            contentEditableRef={contentEditableRef}
+            onChange={onChange}
+            onEnter={handleEnter}
+            onFocus={onFocus}
+            onMentionNodeMutation={handleMentionNodeMutation}
+            onCreateImageMentionables={handleCreateImageMentionables}
+            autoFocus={autoFocus}
+            ariaLabel="Chat message"
+            plugins={{
+              onEnter: {
+                onVaultChat: handleVaultChat,
+              },
+              templatePopover: {
+                anchorElement: containerRef.current,
+              },
+            }}
+          />
+
+          <div className="smtcmp-chat-user-input-controls">
+            <div className="smtcmp-chat-user-input-controls__model-select-container">
+              <ModelSelect />
+            </div>
+            <div className="smtcmp-chat-user-input-controls__buttons">
+              {onToggleLiveVoice && (
+                <LiveVoiceButton
+                  isActive={isLiveVoiceActive}
+                  onClick={onToggleLiveVoice}
+                />
+              )}
+              <ImageUploadButton onUpload={handleUploadImages} />
+              <SubmitButton onClick={() => handleSubmit()} />
+              <VaultChatButton
+                onClick={() => {
+                  handleSubmit({ useVaultSearch: true })
+                }}
               />
-            )}
-            <ImageUploadButton onUpload={handleUploadImages} />
-            <SubmitButton onClick={() => handleSubmit()} />
-            <VaultChatButton
-              onClick={() => {
-                handleSubmit({ useVaultSearch: true })
-              }}
-            />
+            </div>
           </div>
         </div>
-      </div>
-    )
-  },
+      )
+    },
+  ),
 )
 
 ChatUserInput.displayName = 'ChatUserInput'
