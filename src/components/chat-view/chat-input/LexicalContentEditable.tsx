@@ -9,9 +9,9 @@ import { LexicalErrorBoundary } from '@lexical/react/LexicalErrorBoundary'
 import { HistoryPlugin } from '@lexical/react/LexicalHistoryPlugin'
 import { OnChangePlugin } from '@lexical/react/LexicalOnChangePlugin'
 import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin'
-import { LexicalEditor, SerializedEditorState } from 'lexical'
+import { EditorState, LexicalEditor, SerializedEditorState } from 'lexical'
 import { Platform } from 'obsidian'
-import { RefObject, useCallback, useEffect } from 'react'
+import { RefObject, useCallback, useEffect, useRef } from 'react'
 
 import { useApp } from '../../../contexts/app-context'
 import { MentionableImage } from '../../../types/mentionable'
@@ -86,6 +86,22 @@ export default function LexicalContentEditable({
     [app],
   )
 
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
+  const onMentionNodeMutationRef = useRef(onMentionNodeMutation)
+  onMentionNodeMutationRef.current = onMentionNodeMutation
+
+  const handleEditorChange = useCallback((editorState: EditorState) => {
+    onChangeRef.current?.(editorState.toJSON())
+  }, [])
+
+  const handleMentionNodeMutation = useCallback(
+    (mutations: NodeMutations<MentionNode>) => {
+      onMentionNodeMutationRef.current?.(mutations)
+    },
+    [],
+  )
+
   /*
    * Using requestAnimationFrame for autoFocus instead of using editor.focus()
    * due to known issues with editor.focus() when initialConfig.editorState is set
@@ -125,11 +141,12 @@ export default function LexicalContentEditable({
       />
       <HistoryPlugin />
       <MentionPlugin searchResultByQuery={searchResultByQuery} />
-      <OnChangePlugin
-        onChange={(editorState) => {
-          onChange?.(editorState.toJSON())
-        }}
-      />
+      {onChange && (
+        <OnChangePlugin
+          ignoreSelectionChange={true}
+          onChange={handleEditorChange}
+        />
+      )}
       {onEnter && (
         <OnEnterPlugin
           onEnter={onEnter}
@@ -138,9 +155,7 @@ export default function LexicalContentEditable({
       )}
       <OnMutationPlugin
         nodeClass={MentionNode}
-        onMutation={(mutations) => {
-          onMentionNodeMutation?.(mutations)
-        }}
+        onMutation={handleMentionNodeMutation}
       />
       <EditorRefPlugin editorRef={editorRef} />
       <NoFormatPlugin />
