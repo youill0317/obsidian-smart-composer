@@ -302,6 +302,7 @@ const serializeChatMessage = (message: ChatMessage): SerializedChatMessage => {
         providerMetadata: message.providerMetadata,
         requestStartId: message.requestStartId,
         requestChars: message.requestChars,
+        clientCompaction: message.clientCompaction,
         liveVoice: message.liveVoice,
       }
     case 'tool':
@@ -344,6 +345,7 @@ const deserializeChatMessage = (
         providerMetadata: message.providerMetadata,
         requestStartId: message.requestStartId,
         requestChars: message.requestChars,
+        clientCompaction: message.clientCompaction,
         liveVoice: message.liveVoice,
       }
     case 'tool':

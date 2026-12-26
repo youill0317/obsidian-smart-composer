@@ -14,6 +14,12 @@ export type CurrentFileCapture = {
   content: string
 }
 
+export type ClientCompaction = {
+  summary: string
+  customInstructions?: string
+  mode: 'manual' | 'auto'
+}
+
 export type ChatUserMessage = {
   role: 'user'
   content: SerializedEditorState | null
@@ -47,6 +53,8 @@ export type ChatAssistantMessage = {
   requestStartId?: string
   // Characters of the request that produced this message
   requestChars?: number
+  // Client-side summary anchor created by /compact or automatic compaction
+  clientCompaction?: ClientCompaction
   // Said by Live voice
   liveVoice?: true
 }
@@ -100,6 +108,7 @@ type SerializedChatAssistantMessage = {
   requestStartId?: string
   // Characters of the request that produced this message
   requestChars?: number
+  clientCompaction?: ClientCompaction
   liveVoice?: true
 }
 export type SerializedChatToolMessage = {

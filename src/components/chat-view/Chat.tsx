@@ -2,6 +2,7 @@ import { SerializedEditorState } from 'lexical'
 import { Book, CircleStop, Download, History, Plus } from 'lucide-react'
 import { App, Notice, apiVersion } from 'obsidian'
 import {
+  Fragment,
   forwardRef,
   useCallback,
   useEffect,
@@ -23,6 +24,7 @@ import { RAGException, classifyRAGError } from '../../core/rag/ragErrors'
 import { useChatHistory } from '../../hooks/useChatHistory'
 import {
   AssistantToolMessageGroup,
+  ChatAssistantMessage,
   ChatMessage,
   ChatToolMessage,
   ChatUserMessage,
@@ -39,6 +41,12 @@ import {
   resolveApplyTargetFile,
 } from '../../utils/chat/apply'
 import {
+  applyClientCompactionToMessages,
+  isClientCompactionOnlyMessage,
+  parseCompactCommand,
+  summarizeConversation,
+} from '../../utils/chat/compaction'
+import {
   getMentionableKey,
   serializeMentionable,
 } from '../../utils/chat/mentionable'
@@ -52,6 +60,7 @@ import {
   groupAssistantAndToolMessages,
 } from '../../utils/chat/message-groups'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
+import { AutoCompactionProgress } from '../../utils/chat/responseGenerator'
 import { isToolCallFinished } from '../../utils/chat/tool-calls'
 import {
   buildDiagnosticsReport,
@@ -79,6 +88,7 @@ import {
 import ChatErrorCard from './ChatErrorCard'
 import { reportChatError } from './chatErrorReporting'
 import { ChatListDropdown } from './ChatListDropdown'
+import CompactionDivider from './CompactionDivider'
 import { LiveVoicePanel } from './LiveVoicePanel'
 import QueryProgress, { QueryProgressState } from './QueryProgress'
 import { ToolCallUpdateHandler } from './ToolMessage'
@@ -193,6 +203,14 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     useVaultSearch?: boolean
   } | null>(null)
   const [inlineError, setInlineError] = useState<InlineChatError | null>(null)
+  const [isManualCompacting, setIsManualCompacting] = useState(false)
+  const [autoCompactionProgress, setAutoCompactionProgress] =
+    useState<AutoCompactionProgress | null>(null)
+  const activeManualCompactionRef = useRef<{
+    id: number
+    controller: AbortController
+  } | null>(null)
+  const nextManualCompactionIdRef = useRef(0)
   // The state React last rendered can lag behind these refs.
   const latestChatMessagesRef = useRef(chatMessages)
   const latestInputMessageRef = useRef(inputMessage)
@@ -298,6 +316,18 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     [autoScrollToBottom, sanitizeClassifiedError],
   )
 
+  const handleAutoCompactionFallback = useCallback(() => {
+    new Notice('Auto-compaction failed; trimmed earlier messages instead.')
+  }, [])
+
+  const cancelActiveManualCompaction = useCallback(() => {
+    if (activeManualCompactionRef.current) {
+      activeManualCompactionRef.current.controller.abort()
+      activeManualCompactionRef.current = null
+    }
+    setIsManualCompacting(false)
+  }, [])
+
   const {
     abortActiveStreams,
     stopActiveStreams,
@@ -310,6 +340,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     autoScrollToBottom,
     promptGenerator,
     onStreamError: handleStreamError,
+    onAutoCompactionStateChange: setAutoCompactionProgress,
+    onAutoCompactionFallback: handleAutoCompactionFallback,
   })
 
   const liveVoice = useLiveVoice({
@@ -406,10 +438,16 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   useEffect(() => {
     return () => {
       cancelActiveApply()
+      cancelActiveManualCompaction()
       endLiveVoice()
       saveCurrentConversation().catch(notifySaveError)
     }
-  }, [cancelActiveApply, endLiveVoice, saveCurrentConversation])
+  }, [
+    cancelActiveApply,
+    cancelActiveManualCompaction,
+    endLiveVoice,
+    saveCurrentConversation,
+  ])
 
   const handleLoadConversation = async (
     conversationId: string,
@@ -419,6 +457,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     conversationLoadRef.current = load
     try {
       cancelActiveApply()
+      cancelActiveManualCompaction()
+      setAutoCompactionProgress(null)
       endLiveVoice()
       abortActiveStreams()
       try {
@@ -435,6 +475,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       }
       // Drop anything started for the previous conversation during the load.
       cancelActiveApply()
+      cancelActiveManualCompaction()
+      setAutoCompactionProgress(null)
       abortActiveStreams()
       if (!options?.skipSaveCurrentDraft) {
         saveConversationDraft(
@@ -474,6 +516,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   ) => {
     conversationLoadRef.current = null
     cancelActiveApply()
+    cancelActiveManualCompaction()
+    setAutoCompactionProgress(null)
     endLiveVoice()
     abortActiveStreams()
     saveCurrentConversation().catch(notifySaveError)
@@ -518,6 +562,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   ) => {
     if (conversationLoadRef.current) return
     endLiveVoice()
+    cancelActiveManualCompaction()
+    setAutoCompactionProgress(null)
     const requestGeneration = abortActiveStreams({ withdrawApprovals: true })
     setQueryProgress({
       type: 'idle',
@@ -630,6 +676,112 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       conversationId: currentConversationIdRef.current,
     })
   }
+
+  const handleManualCompaction = useCallback(
+    async (customInstructions?: string) => {
+      if (conversationLoadRef.current) return
+      if (latestChatMessagesRef.current.length === 0) {
+        new Notice('No conversation history to compact')
+        return
+      }
+      endLiveVoice()
+      cancelActiveManualCompaction()
+      setAutoCompactionProgress(null)
+      abortActiveStreams({ withdrawApprovals: true })
+      setEditingMessageId(null)
+      setQueryProgress({ type: 'idle' })
+      setFailedSubmission(null)
+      setInlineError(null)
+
+      const controller = new AbortController()
+      const requestId = ++nextManualCompactionIdRef.current
+      activeManualCompactionRef.current = { id: requestId, controller }
+      setIsManualCompacting(true)
+      requestAnimationFrame(() => {
+        autoScrollToBottom()
+      })
+
+      const isCurrent = () =>
+        activeManualCompactionRef.current?.id === requestId &&
+        !controller.signal.aborted
+
+      try {
+        const { providerClient, model } = getChatModelClient({
+          modelId: settings.chatModelId,
+          settings,
+          setSettings,
+        })
+        const summary = await summarizeConversation({
+          providerClient,
+          model,
+          messages: latestChatMessagesRef.current,
+          promptGenerator,
+          customInstructions,
+          abortSignal: controller.signal,
+        })
+        if (!isCurrent()) return
+
+        updateChatMessages((prev) =>
+          applyClientCompactionToMessages(
+            prev,
+            {
+              summary,
+              customInstructions,
+              mode: 'manual',
+            },
+            model,
+          ),
+        )
+        clearConversationDraft(
+          draftsByConversationIdRef.current,
+          currentConversationIdRef.current,
+        )
+        updateInputMessage(getNewInputMessage(app))
+        requestAnimationFrame(() => {
+          autoScrollToBottom()
+        })
+      } catch (error) {
+        if (!isCurrent() || isAbortError(error)) {
+          return
+        }
+        reportChatError({
+          app,
+          settings,
+          error,
+          source: 'chat',
+          modelId: settings.chatModelId,
+          logMessage: 'Failed to compact conversation',
+          onNonAuthError: (classified) => {
+            setInlineError({
+              kind: 'chat',
+              classified: sanitizeClassifiedError(classified),
+            })
+            requestAnimationFrame(() => {
+              autoScrollToBottom()
+            })
+          },
+        })
+      } finally {
+        if (activeManualCompactionRef.current?.id === requestId) {
+          activeManualCompactionRef.current = null
+          setIsManualCompacting(false)
+        }
+      }
+    },
+    [
+      abortActiveStreams,
+      app,
+      autoScrollToBottom,
+      cancelActiveManualCompaction,
+      endLiveVoice,
+      promptGenerator,
+      sanitizeClassifiedError,
+      setSettings,
+      settings,
+      updateChatMessages,
+      updateInputMessage,
+    ],
+  )
 
   const handleApply = useCallback(
     async ({
@@ -781,6 +933,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   submitChatMutateRef.current = submitChatMutation.mutate
   const isSubmitPendingRef = useRef(submitChatMutation.isPending)
   isSubmitPendingRef.current = submitChatMutation.isPending
+  const isManualCompactingRef = useRef(isManualCompacting)
+  isManualCompactingRef.current = isManualCompacting
   const handleUserMessageSubmitRef = useRef(handleUserMessageSubmit)
   handleUserMessageSubmitRef.current = handleUserMessageSubmit
 
@@ -816,7 +970,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   )
 
   const handleRegenerate = useCallback((group: AssistantToolMessageGroup) => {
-    if (isSubmitPendingRef.current) return
+    if (isSubmitPendingRef.current || isManualCompactingRef.current) return
     const firstGroupMessage = group[0]
     if (!firstGroupMessage) return
 
@@ -1005,6 +1159,34 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     },
   }))
 
+  // User message IDs where older turns were dropped via requestStartId cutoff
+  // without a preceding clientCompaction summary anchor.
+  const trimmedStartUserMessageIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const message of chatMessages) {
+      if (message.role !== 'assistant' || !message.requestStartId) continue
+      const targetIndex = chatMessages.findIndex(
+        (m) => m.id === message.requestStartId,
+      )
+      if (targetIndex <= 0 || chatMessages[targetIndex].role !== 'user') {
+        continue
+      }
+      let hasPrecedingClientCompaction = false
+      for (let i = targetIndex - 1; i >= 0; i--) {
+        const prev = chatMessages[i]
+        if (prev.role === 'user') break
+        if (prev.role === 'assistant' && prev.clientCompaction) {
+          hasPrecedingClientCompaction = true
+          break
+        }
+      }
+      if (!hasPrecedingClientCompaction) {
+        ids.add(message.requestStartId)
+      }
+    }
+    return ids
+  }, [chatMessages])
+
   return (
     <div className="smtcmp-chat-container">
       <div className="smtcmp-chat-header">
@@ -1108,17 +1290,84 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                   applyingBlockId.startsWith(`${message.id}:`),
                 )
 
-              const item = isUserMessage ? (
-                <UserMessageItem
-                  key={messageOrGroup.id}
-                  message={messageOrGroup}
-                  isEditing={editingMessageId === messageOrGroup.id}
-                  hasLaterMessages={index < groupedChatMessages.length - 1}
-                  onEditStart={handleUserMessageEditStart}
-                  onEditCancel={handleUserMessageEditCancel}
-                  onEditSave={handleUserMessageEditSave}
-                />
-              ) : (
+              if (isUserMessage) {
+                const preUserDividerLabel =
+                  autoCompactionProgress?.targetUserMessageId ===
+                  messageOrGroup.id
+                    ? 'Compacting earlier messages…'
+                    : trimmedStartUserMessageIds.has(messageOrGroup.id)
+                      ? 'Earlier messages trimmed from context'
+                      : null
+
+                const userItem = (
+                  <UserMessageItem
+                    key={messageOrGroup.id}
+                    message={messageOrGroup}
+                    isEditing={editingMessageId === messageOrGroup.id}
+                    hasLaterMessages={index < groupedChatMessages.length - 1}
+                    onEditStart={handleUserMessageEditStart}
+                    onEditCancel={handleUserMessageEditCancel}
+                    onEditSave={handleUserMessageEditSave}
+                  />
+                )
+
+                const content = isDimmed ? (
+                  <div
+                    key={`dimmed-${messageOrGroup.id}`}
+                    className="smtcmp-chat-message-dimmed"
+                  >
+                    {userItem}
+                  </div>
+                ) : (
+                  userItem
+                )
+
+                return preUserDividerLabel ? (
+                  <Fragment key={`user-boundary-${messageOrGroup.id}`}>
+                    <CompactionDivider label={preUserDividerLabel} />
+                    {content}
+                  </Fragment>
+                ) : (
+                  content
+                )
+              }
+
+              const groupCompaction = [...messageOrGroup]
+                .reverse()
+                .find(
+                  (message): message is ChatAssistantMessage =>
+                    message.role === 'assistant' &&
+                    Boolean(message.clientCompaction),
+                )?.clientCompaction
+              const compactionDividerLabel = groupCompaction
+                ? groupCompaction.mode === 'manual'
+                  ? 'Conversation compacted'
+                  : 'Earlier messages compacted'
+                : null
+              const isCompactionOnlyGroup = messageOrGroup.every(
+                isClientCompactionOnlyMessage,
+              )
+
+              if (isCompactionOnlyGroup && compactionDividerLabel) {
+                const divider = (
+                  <CompactionDivider
+                    key={`compaction-${messageOrGroup[0]?.id ?? index}`}
+                    label={compactionDividerLabel}
+                  />
+                )
+                return isDimmed ? (
+                  <div
+                    key={`dimmed-${messageOrGroup[0]?.id ?? index}`}
+                    className="smtcmp-chat-message-dimmed"
+                  >
+                    {divider}
+                  </div>
+                ) : (
+                  divider
+                )
+              }
+
+              const item = (
                 <AssistantToolMessageGroupItem
                   key={messageOrGroup.at(0)?.id}
                   messages={messageOrGroup}
@@ -1132,7 +1381,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                   onToolCallUpdate={handleToolCallUpdate}
                   onRegenerate={handleRegenerate}
                   isRegenerateDisabled={
-                    submitChatMutation.isPending || !hasPrecedingUserMessage
+                    submitChatMutation.isPending ||
+                    isManualCompacting ||
+                    !hasPrecedingUserMessage
                   }
                   streamStartedAt={
                     submitChatMutation.isPending &&
@@ -1145,9 +1396,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                 />
               )
 
-              return isDimmed ? (
+              const groupContent = isDimmed ? (
                 <div
-                  key={`dimmed-${isUserMessage ? messageOrGroup.id : (messageOrGroup.at(0)?.id ?? index)}`}
+                  key={`dimmed-${messageOrGroup.at(0)?.id ?? index}`}
                   className="smtcmp-chat-message-dimmed"
                 >
                   {item}
@@ -1155,8 +1406,22 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
               ) : (
                 item
               )
+
+              return compactionDividerLabel ? (
+                <Fragment
+                  key={`group-boundary-${messageOrGroup.at(0)?.id ?? index}`}
+                >
+                  {groupContent}
+                  <CompactionDivider label={compactionDividerLabel} />
+                </Fragment>
+              ) : (
+                groupContent
+              )
             })
           })()}
+          {isManualCompacting && (
+            <CompactionDivider label="Compacting conversation…" />
+          )}
           <QueryProgress
             state={queryProgress}
             onOpenSettings={() => {
@@ -1215,8 +1480,14 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             </div>
           )}
         </div>
-        {submitChatMutation.isPending && (
-          <button onClick={stopActiveStreams} className="smtcmp-stop-gen-btn">
+        {(submitChatMutation.isPending || isManualCompacting) && (
+          <button
+            onClick={() => {
+              cancelActiveManualCompaction()
+              stopActiveStreams()
+            }}
+            className="smtcmp-stop-gen-btn"
+          >
             <CircleStop size={16} />
             <div>Stop Generation</div>
           </button>
@@ -1234,8 +1505,14 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           }))
         }}
         onSubmit={(content, useVaultSearch) => {
-          if (editorStateToPlainText(content).trim() === '') return
+          const plainText = editorStateToPlainText(content).trim()
+          if (plainText === '') return
           if (conversationLoadRef.current) return
+          const compactCommand = parseCompactCommand(plainText)
+          if (compactCommand) {
+            void handleManualCompaction(compactCommand.customInstructions)
+            return
+          }
           setEditingMessageId(null)
           clearConversationDraft(
             draftsByConversationIdRef.current,

@@ -20,7 +20,10 @@ import {
   mergeResponseMessages,
 } from '../../utils/chat/merge-response-messages'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
-import { ResponseGenerator } from '../../utils/chat/responseGenerator'
+import {
+  AutoCompactionProgress,
+  ResponseGenerator,
+} from '../../utils/chat/responseGenerator'
 import {
   getToolCallExecutionId,
   getToolMessageState,
@@ -43,6 +46,8 @@ type UseChatStreamManagerParams = {
     classified: ClassifiedError,
     variables: SubmitChatVariables,
   ) => void
+  onAutoCompactionStateChange?: (state: AutoCompactionProgress | null) => void
+  onAutoCompactionFallback?: (error: unknown) => void
 }
 
 type AbortOptions = {
@@ -70,6 +75,8 @@ export function useChatStreamManager({
   autoScrollToBottom,
   promptGenerator,
   onStreamError,
+  onAutoCompactionStateChange,
+  onAutoCompactionFallback,
 }: UseChatStreamManagerParams): UseChatStreamManager {
   const app = useApp()
   const { settings, setSettings } = useSettings()
@@ -220,6 +227,16 @@ export function useChatStreamManager({
             promptGenerator,
             toolManager,
             abortSignal: abortController.signal,
+            onCompactionStateChange: (state) => {
+              if (isRequestCurrent(requestGeneration)) {
+                onAutoCompactionStateChange?.(state)
+              }
+            },
+            onCompactionFallback: (error) => {
+              if (isRequestCurrent(requestGeneration)) {
+                onAutoCompactionFallback?.(error)
+              }
+            },
           })
 
           let response: ChatMessage[] = []
@@ -270,6 +287,9 @@ export function useChatStreamManager({
         }
         throw error
       } finally {
+        if (isRequestCurrent(requestGeneration)) {
+          onAutoCompactionStateChange?.(null)
+        }
         if (respondingGenerationRef.current === requestGeneration) {
           respondingGenerationRef.current = null
         }
