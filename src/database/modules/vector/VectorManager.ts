@@ -62,6 +62,7 @@ type FailedChunkRecord = {
 const EMBEDDING_BATCH_SIZE = 100
 const MAX_CONCURRENT_BATCHES = 3
 const FALLBACK_EMBEDDING_CONCURRENCY = 4
+export const FILE_READ_CONCURRENCY = 16
 
 function isFatalEmbeddingError(error: unknown): boolean {
   return (
@@ -156,7 +157,7 @@ export class VectorManager {
     }
     let filesToIndex: TFile[]
     if (options.reindexAll) {
-      filesToIndex = await this.getFilesToIndex({
+      filesToIndex = this.getFilesToIndex({
         index,
         compiledPatterns,
         reindexAll: true,
@@ -164,7 +165,7 @@ export class VectorManager {
       index.clear()
     } else {
       this.deleteStaleVectors(index, compiledPatterns)
-      filesToIndex = await this.getFilesToIndex({
+      filesToIndex = this.getFilesToIndex({
         index,
         compiledPatterns,
         scope: options.scope,
@@ -186,9 +187,21 @@ export class VectorManager {
     })
 
     const failedFiles: RAGFailedFile[] = []
-    const contentChunks = (
-      await Promise.all(
-        filesToIndex.map(async (file) => {
+    const chunksByFile: ContentChunk[][] = Array.from(
+      { length: filesToIndex.length },
+      () => [],
+    )
+    let nonEmptyFileCount = 0
+    let nextFileIndex = 0
+    const readWorkerCount = Math.min(FILE_READ_CONCURRENCY, filesToIndex.length)
+    await Promise.all(
+      Array.from({ length: readWorkerCount }, async () => {
+        while (nextFileIndex < filesToIndex.length) {
+          const currentIndex = nextFileIndex++
+          const file = filesToIndex[currentIndex]
+          if (file.stat?.size === 0) {
+            continue
+          }
           try {
             const fileContent = await this.app.vault.cachedRead(file)
             // Remove null bytes from the content
@@ -196,8 +209,12 @@ export class VectorManager {
             const sanitizedContent = fileContent.replace(/\x00/g, '')
 
             const fileChunks = textSplitter.splitWithLines(sanitizedContent)
-            return fileChunks.map((chunk): ContentChunk => {
-              return {
+            if (fileChunks.length === 0) {
+              continue
+            }
+            nonEmptyFileCount += 1
+            chunksByFile[currentIndex] = fileChunks.map(
+              (chunk): ContentChunk => ({
                 path: file.path,
                 mtime: file.stat.mtime,
                 content: chunk.content,
@@ -205,18 +222,18 @@ export class VectorManager {
                   startLine: chunk.startLine,
                   endLine: chunk.endLine,
                 },
-              }
-            })
+              }),
+            )
           } catch (error) {
             failedFiles.push({
               path: file.path,
               error: error instanceof Error ? error.message : 'Unknown error',
             })
-            return [] // Return empty array for failed files
           }
-        }),
-      )
-    ).flat()
+        }
+      }),
+    )
+    const contentChunks = chunksByFile.flat()
 
     if (failedFiles.length > 0) {
       diagnosticsBuffer.recordError({
@@ -227,6 +244,11 @@ export class VectorManager {
       })
     }
     if (contentChunks.length === 0) {
+      if (failedFiles.length === 0) {
+        embeddingModel.validateReady?.()
+        await this.requestSave(index, embeddingModel)
+        return { indexedFiles: 0, failedFiles: [] }
+      }
       const uniqueFailed = deduplicateFailedFiles(failedFiles)
       const primaryReason =
         uniqueFailed[0]?.error ?? 'No indexable text chunks produced'
@@ -241,7 +263,7 @@ export class VectorManager {
     updateProgress?.({
       completedChunks: 0,
       totalChunks: contentChunks.length,
-      totalFiles: filesToIndex.length,
+      totalFiles: nonEmptyFileCount,
     })
 
     let completedChunks = 0
@@ -299,7 +321,7 @@ export class VectorManager {
           updateProgress?.({
             completedChunks,
             totalChunks: contentChunks.length,
-            totalFiles: filesToIndex.length,
+            totalFiles: nonEmptyFileCount,
             waitingForRateLimit: true,
           })
           return true
@@ -351,7 +373,7 @@ export class VectorManager {
           updateProgress?.({
             completedChunks,
             totalChunks: contentChunks.length,
-            totalFiles: filesToIndex.length,
+            totalFiles: nonEmptyFileCount,
           })
 
           return {
@@ -414,7 +436,7 @@ export class VectorManager {
           updateProgress?.({
             completedChunks,
             totalChunks: contentChunks.length,
-            totalFiles: filesToIndex.length,
+            totalFiles: nonEmptyFileCount,
           })
 
           return {
@@ -611,7 +633,7 @@ export class VectorManager {
     )
   }
 
-  private async getFilesToIndex({
+  private getFilesToIndex({
     index,
     compiledPatterns,
     reindexAll,
@@ -621,9 +643,9 @@ export class VectorManager {
     compiledPatterns: CompiledIndexPatterns
     reindexAll?: boolean
     scope?: { files: string[]; folders: string[] }
-  }): Promise<TFile[]> {
+  }): TFile[] {
     const matchesScope = createScopeMatcher(scope)
-    let filesToIndex = this.app.vault
+    const matchingFiles = this.app.vault
       .getMarkdownFiles()
       // Same scope semantics as the similarity search; check scope before glob matching.
       .filter(
@@ -633,36 +655,19 @@ export class VectorManager {
       )
 
     if (reindexAll) {
-      return filesToIndex
+      return matchingFiles.filter((file) => file.stat?.size !== 0)
     }
 
     // Check for updated or new files
-    filesToIndex = await Promise.all(
-      filesToIndex.map(async (file) => {
-        const indexedMtime = index.getMtime(file.path)
-        if (indexedMtime === undefined) {
-          // File is not indexed, so we need to index it
-          if (file.stat?.size === 0) {
-            // Skip empty files without reading from disk
-            return null
-          }
-          const fileContent = await this.app.vault.cachedRead(file)
-          if (fileContent.length === 0) {
-            // Ignore empty files
-            return null
-          }
-          return file
-        }
-        const outOfDate = file.stat.mtime > indexedMtime
-        if (outOfDate) {
-          // File has changed, so we need to re-index it
-          return file
-        }
-        return null
-      }),
-    ).then((files) => files.filter(Boolean) as TFile[])
-
-    return filesToIndex
+    return matchingFiles.filter((file) => {
+      const indexedMtime = index.getMtime(file.path)
+      if (indexedMtime === undefined) {
+        // File is not indexed; skip known 0-byte files without reading from disk
+        return file.stat?.size !== 0
+      }
+      // File has changed, so we need to re-index it (or clear stale vectors if emptied)
+      return file.stat.mtime > indexedMtime
+    })
   }
 
   async getEmbeddingStats(): Promise<EmbeddingDbStats[]> {

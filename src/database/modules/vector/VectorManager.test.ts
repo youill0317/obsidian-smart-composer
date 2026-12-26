@@ -9,7 +9,7 @@ import {
 import { RAGException, RAGSetupException } from '../../../core/rag/ragErrors'
 import { EmbeddingModelClient } from '../../../types/embedding'
 
-import { VectorManager } from './VectorManager'
+import { FILE_READ_CONCURRENCY, VectorManager } from './VectorManager'
 import { VectorStorageAdapter, VectorStore } from './VectorStore'
 
 jest.mock('exponential-backoff', () => ({
@@ -583,5 +583,284 @@ describe('VectorManager empty-file handling in getFilesToIndex', () => {
     expect(cachedRead).toHaveBeenCalledWith(
       expect.objectContaining({ path: 'notes/empty-without-size.md' }),
     )
+  })
+})
+
+describe('VectorManager single-pass bounded vault reads', () => {
+  it('reads each unindexed note once, caps concurrency at FILE_READ_CONCURRENCY, and preserves chunk order', async () => {
+    const noteCount = 64
+    const files: TFile[] = Array.from(
+      { length: noteCount },
+      (_, idx) =>
+        ({
+          path: `notes/doc-${String(idx).padStart(3, '0')}.md`,
+          stat: { mtime: 2000 + idx, size: 32 },
+        }) as unknown as TFile,
+    )
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+    const readCountByPath = new Map<string, number>()
+    let inFlight = 0
+    let peakInFlight = 0
+
+    const cachedRead = jest.fn(async (file: TFile) => {
+      inFlight += 1
+      peakInFlight = Math.max(peakInFlight, inFlight)
+      readCountByPath.set(file.path, (readCountByPath.get(file.path) ?? 0) + 1)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      inFlight -= 1
+      return `Content for ${file.path}`
+    })
+
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead,
+      },
+    } as unknown as App
+
+    const embeddedTexts: string[] = []
+    const model = createModel({
+      getEmbeddings: jest.fn(async (texts: string[]) => {
+        embeddedTexts.push(...texts)
+        return texts.map(() => [1, 0, 0])
+      }),
+    })
+
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    const result = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    expect(result.indexedFiles).toBe(noteCount)
+    expect(result.failedFiles).toEqual([])
+    expect(cachedRead).toHaveBeenCalledTimes(noteCount)
+    for (const file of files) {
+      expect(readCountByPath.get(file.path)).toBe(1)
+    }
+    expect(peakInFlight).toBeGreaterThan(1)
+    expect(peakInFlight).toBeLessThanOrEqual(FILE_READ_CONCURRENCY)
+    expect(embeddedTexts).toEqual(
+      files.map((file) => `Content for ${file.path}`),
+    )
+  })
+
+  it('triggers zero cachedRead calls for 0-byte notes during both incremental and full reindex', async () => {
+    const files: TFile[] = [
+      {
+        path: 'notes/empty-a.md',
+        stat: { mtime: 1001, size: 0 },
+      } as unknown as TFile,
+      {
+        path: 'notes/empty-b.md',
+        stat: { mtime: 1002, size: 0 },
+      } as unknown as TFile,
+    ]
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+    const cachedRead = jest.fn(async () => '')
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead,
+      },
+    } as unknown as App
+
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel()
+
+    const incremental = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(incremental).toEqual({ indexedFiles: 0, failedFiles: [] })
+    expect(cachedRead).not.toHaveBeenCalled()
+
+    const full = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: true,
+    })
+    expect(full).toEqual({ indexedFiles: 0, failedFiles: [] })
+    expect(cachedRead).not.toHaveBeenCalled()
+  })
+
+  it('returns cleanly when all candidate notes have undefined stat.size or whitespace-only content and tracks non-empty totalFiles in progress', async () => {
+    const fileContents: Record<string, string> = {
+      'notes/empty-undefined-size.md': '',
+      'notes/whitespace-only.md': '   \n\t\n  ',
+    }
+    const files: TFile[] = [
+      {
+        path: 'notes/empty-undefined-size.md',
+        stat: { mtime: 1001 },
+      } as unknown as TFile,
+      {
+        path: 'notes/whitespace-only.md',
+        stat: { mtime: 1002, size: 8 },
+      } as unknown as TFile,
+    ]
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+    const cachedRead = jest.fn(
+      async (file: TFile) => fileContents[file.path] ?? '',
+    )
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead,
+      },
+    } as unknown as App
+
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const validateReady = jest.fn()
+    const model = createModel({ validateReady })
+
+    const emptyResult = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(emptyResult).toEqual({ indexedFiles: 0, failedFiles: [] })
+    expect(validateReady).toHaveBeenCalledTimes(1)
+    expect(cachedRead).toHaveBeenCalledTimes(2)
+
+    // Adding one non-empty note should report totalFiles = 1 in progress updates
+    fileContents['notes/real-note.md'] = 'Real indexable text'
+    const realFile = {
+      path: 'notes/real-note.md',
+      stat: { mtime: 1003, size: 19 },
+    } as unknown as TFile
+    files.push(realFile)
+    fileMap.set(realFile.path, realFile)
+
+    const reportedTotalFiles: number[] = []
+    const mixedResult = await manager.updateVaultIndex(
+      model,
+      {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+      },
+      (progress) => {
+        reportedTotalFiles.push(progress.totalFiles)
+      },
+    )
+    expect(mixedResult).toEqual({ indexedFiles: 1, failedFiles: [] })
+    expect(reportedTotalFiles.length).toBeGreaterThan(0)
+    expect(reportedTotalFiles.every((count) => count === 1)).toBe(true)
+  })
+
+  it('removes and persists stale vectors when a previously indexed file is emptied to 0 bytes without calling cachedRead', async () => {
+    const adapter = memoryAdapter()
+    const fileContents: Record<string, string> = {
+      'notes/shrinking.md': 'Original indexed content',
+    }
+    const shrinkingFile = {
+      path: 'notes/shrinking.md',
+      stat: { mtime: 1000, size: 24 },
+    } as unknown as TFile
+    const files: TFile[] = [shrinkingFile]
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+    const cachedRead = jest.fn(
+      async (file: TFile) => fileContents[file.path] ?? '',
+    )
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead,
+      },
+    } as unknown as App
+
+    const store = new VectorStore(adapter)
+    const manager = new VectorManager(app, store)
+    const model = createModel()
+
+    const initial = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(initial).toEqual({ indexedFiles: 1, failedFiles: [] })
+    const index = await store.getIndex(model)
+    expect(index.paths()).toEqual(['notes/shrinking.md'])
+
+    // Empty the file and bump mtime
+    fileContents['notes/shrinking.md'] = ''
+    shrinkingFile.stat = { mtime: 2000, size: 0, ctime: 1000 }
+    cachedRead.mockClear()
+
+    const afterEmpty = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(afterEmpty).toEqual({ indexedFiles: 0, failedFiles: [] })
+    expect(cachedRead).not.toHaveBeenCalled()
+    expect(index.paths()).toEqual([])
+
+    // Reload from persisted storage to verify deletion was flushed
+    const reloadedStore = new VectorStore(adapter)
+    const reloadedIndex = await reloadedStore.getIndex(model)
+    expect(reloadedIndex.paths()).toEqual([])
+  })
+
+  it('isolates per-file read failures and throws RAGException if all candidate reads fail', async () => {
+    const files: TFile[] = [
+      {
+        path: 'notes/broken-read.md',
+        stat: { mtime: 1001, size: 10 },
+      } as unknown as TFile,
+      {
+        path: 'notes/healthy.md',
+        stat: { mtime: 1002, size: 12 },
+      } as unknown as TFile,
+    ]
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+    const cachedRead = jest.fn(async (file: TFile) => {
+      if (file.path === 'notes/broken-read.md') {
+        throw new Error('EACCES: permission denied')
+      }
+      return 'Healthy note'
+    })
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead,
+      },
+    } as unknown as App
+
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel()
+
+    const partial = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(partial.indexedFiles).toBe(1)
+    expect(partial.failedFiles).toEqual([
+      { path: 'notes/broken-read.md', error: 'EACCES: permission denied' },
+    ])
+
+    // On next run, only broken-read.md remains unindexed and fails -> throws RAGException
+    await expect(
+      manager.updateVaultIndex(model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+      }),
+    ).rejects.toThrow(RAGException)
   })
 })
