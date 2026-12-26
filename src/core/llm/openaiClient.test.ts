@@ -350,6 +350,138 @@ describe('OpenAIClient', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1)
   })
 
+  it('interrupts a stalled SSE stream when aborted after response headers arrive with no chunks', async () => {
+    const abortController = new AbortController()
+    let fetchSignal: AbortSignal | undefined
+    let streamCancelled = false
+    let onPullStarted: (() => void) | undefined
+    const pullStarted = new Promise<void>((resolve) => {
+      onPullStarted = resolve
+    })
+
+    const stalledBody = new ReadableStream<Uint8Array>({
+      pull() {
+        onPullStarted?.()
+        // Never enqueue chunks or close — simulates a stalled SSE body read
+        return new Promise<void>(() => {})
+      },
+      cancel() {
+        streamCancelled = true
+      },
+    })
+
+    const mockFetch = jest.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) => {
+        fetchSignal = init?.signal ?? undefined
+        return Promise.resolve(
+          new Response(stalledBody, {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream' },
+          }),
+        )
+      },
+    )
+
+    const client = new OpenAIClient({
+      apiKey: 'sk-test',
+      fetch: mockFetch as unknown as typeof fetch,
+    })
+
+    const stream = await client.chat.completions.create(
+      {
+        model: 'gpt-4o',
+        messages: [{ role: 'user', content: 'Hi' }],
+        stream: true,
+      },
+      { signal: abortController.signal },
+    )
+
+    expect(fetchSignal?.aborted).toBe(false)
+
+    const consumePromise = (async () => {
+      const received: string[] = []
+      for await (const chunk of stream) {
+        if (chunk.choices[0]?.delta?.content) {
+          received.push(chunk.choices[0].delta.content)
+        }
+      }
+      return received
+    })()
+
+    await pullStarted
+    abortController.abort()
+
+    let caught: unknown
+    try {
+      await consumePromise
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(APIUserAbortError)
+    expect(isAbortError(caught)).toBe(true)
+    expect(fetchSignal?.aborted).toBe(true)
+    expect(streamCancelled).toBe(true)
+  })
+
+  it('interrupts a stalled non-streaming JSON body read when aborted after response headers arrive', async () => {
+    const abortController = new AbortController()
+    let fetchSignal: AbortSignal | undefined
+    let onPullStarted: (() => void) | undefined
+    const pullStarted = new Promise<void>((resolve) => {
+      onPullStarted = resolve
+    })
+
+    const stalledBody = new ReadableStream<Uint8Array>({
+      pull() {
+        onPullStarted?.()
+        // Never enqueue chunks or close — simulates a stalled JSON body read
+        return new Promise<void>(() => {})
+      },
+    })
+
+    const mockFetch = jest.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) => {
+        fetchSignal = init?.signal ?? undefined
+        return Promise.resolve(
+          new Response(stalledBody, {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        )
+      },
+    )
+
+    const client = new OpenAIClient({
+      apiKey: 'sk-test',
+      fetch: mockFetch as unknown as typeof fetch,
+    })
+
+    const requestPromise = client.chat.completions.create(
+      {
+        model: 'gpt-4o',
+        messages: [{ role: 'user', content: 'Hi' }],
+        stream: false,
+      },
+      { signal: abortController.signal },
+    )
+
+    await pullStarted
+    expect(fetchSignal?.aborted).toBe(false)
+    abortController.abort()
+
+    let caught: unknown
+    try {
+      await requestPromise
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(APIUserAbortError)
+    expect(isAbortError(caught)).toBe(true)
+    expect(fetchSignal?.aborted).toBe(true)
+  })
+
   it('enforces per-request timeout and respects maxRetries: 0', async () => {
     const mockFetch = jest.fn(
       (_input: RequestInfo | URL, init?: RequestInit) =>

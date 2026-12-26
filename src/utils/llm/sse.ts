@@ -5,43 +5,106 @@ type SseBoundary = {
   length: number
 }
 
+const createAbortError = (signal: AbortSignal): Error => {
+  if (signal.reason instanceof Error) {
+    return signal.reason
+  }
+  const error = new Error('The operation was aborted')
+  error.name = 'AbortError'
+  return error
+}
+
 export async function* parseJsonSseStream<T>(
   body: StreamSource,
+  signal?: AbortSignal,
 ): AsyncIterable<T> {
   const decoder = new TextDecoder()
   let buffer = ''
 
   if (isWebReadableStream(body)) {
+    if (signal?.aborted) {
+      void body.cancel().catch(() => {})
+      throw createAbortError(signal)
+    }
+
     const reader = body.getReader()
-    while (true) {
-      const { value, done } = await reader.read()
-      if (value) {
-        buffer += decoder.decode(value, { stream: true })
-      }
-      yield* flushSseBuffer(buffer, (next) => {
-        buffer = next
+    let completed = false
+    let onAbort: (() => void) | undefined
+    let abortPromise: Promise<never> | undefined
+
+    if (signal) {
+      abortPromise = new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          void reader.cancel().catch(() => {})
+          reject(createAbortError(signal))
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
       })
-      if (done) {
-        break
+      abortPromise.catch(() => {})
+    }
+
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          throw createAbortError(signal)
+        }
+        const { value, done } = abortPromise
+          ? await Promise.race([reader.read(), abortPromise])
+          : await reader.read()
+        if (signal?.aborted) {
+          throw createAbortError(signal)
+        }
+        if (value) {
+          buffer += decoder.decode(value, { stream: true })
+        }
+        yield* flushSseBuffer(buffer, (next) => {
+          buffer = next
+        })
+        if (done) {
+          completed = true
+          break
+        }
+      }
+      yield* flushSseBuffer(
+        buffer,
+        (next) => {
+          buffer = next
+        },
+        true,
+      )
+    } finally {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort)
+      }
+      if (!completed) {
+        void reader.cancel().catch(() => {})
+      }
+      try {
+        reader.releaseLock()
+      } catch {
+        // Ignore if lock cannot be released while cancellation is settling
       }
     }
-    yield* flushSseBuffer(
-      buffer,
-      (next) => {
-        buffer = next
-      },
-      true,
-    )
     return
   }
 
+  if (signal?.aborted) {
+    throw createAbortError(signal)
+  }
+
   for await (const chunk of body) {
+    if (signal?.aborted) {
+      throw createAbortError(signal)
+    }
     const chunkText =
       typeof chunk === 'string' ? chunk : decoder.decode(chunk as Uint8Array)
     buffer += chunkText
     yield* flushSseBuffer(buffer, (next) => {
       buffer = next
     })
+  }
+  if (signal?.aborted) {
+    throw createAbortError(signal)
   }
   yield* flushSseBuffer(
     buffer,

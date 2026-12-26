@@ -311,6 +311,38 @@ const sleepWithAbort = (ms: number, signal?: AbortSignal): Promise<void> =>
     signal?.addEventListener('abort', onAbort, { once: true })
   })
 
+const raceWithAbort = <T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbort?: () => void,
+): Promise<T> => {
+  if (!signal) {
+    return promise
+  }
+  if (signal.aborted) {
+    onAbort?.()
+    promise.catch(() => {})
+    return Promise.reject(new APIUserAbortError())
+  }
+  return new Promise<T>((resolve, reject) => {
+    const handleAbort = () => {
+      onAbort?.()
+      reject(new APIUserAbortError())
+    }
+    signal.addEventListener('abort', handleAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', handleAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', handleAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 export class OpenAIClient {
   readonly apiKey: string
   readonly baseURL: string
@@ -407,7 +439,11 @@ export class OpenAIClient {
   private async requestRaw(
     builtOptions: BuiltRequestOptions,
     requestOptions?: OpenAIRequestOptions,
-  ): Promise<Response> {
+  ): Promise<{
+    response: Response
+    controller: AbortController
+    cleanup: () => void
+  }> {
     const maxRetries = Math.max(
       0,
       requestOptions?.maxRetries ?? this.maxRetries,
@@ -443,6 +479,9 @@ export class OpenAIClient {
       const onExternalAbort = () => {
         controller.abort()
       }
+      const cleanup = () => {
+        externalSignal?.removeEventListener('abort', onExternalAbort)
+      }
 
       if (externalSignal) {
         externalSignal.addEventListener('abort', onExternalAbort, {
@@ -467,7 +506,7 @@ export class OpenAIClient {
         })
       } catch (error) {
         if (timeoutId !== undefined) clearTimeout(timeoutId)
-        externalSignal?.removeEventListener('abort', onExternalAbort)
+        cleanup()
 
         if (externalSignal?.aborted) {
           throw new APIUserAbortError()
@@ -492,17 +531,36 @@ export class OpenAIClient {
       }
 
       if (timeoutId !== undefined) clearTimeout(timeoutId)
-      if (!builtOptions.stream) {
-        externalSignal?.removeEventListener('abort', onExternalAbort)
-      }
 
       if (response.ok) {
-        return response
+        if (externalSignal?.aborted) {
+          controller.abort()
+          cleanup()
+          void response.body?.cancel().catch(() => {})
+          throw new APIUserAbortError()
+        }
+        return { response, controller, cleanup }
       }
 
-      externalSignal?.removeEventListener('abort', onExternalAbort)
+      let responseText = ''
+      try {
+        responseText = await raceWithAbort(
+          response.text(),
+          externalSignal,
+          () => {
+            controller.abort()
+            void response.body?.cancel().catch(() => {})
+          },
+        )
+      } catch (error) {
+        if (externalSignal?.aborted || isAbortLikeError(error)) {
+          throw new APIUserAbortError()
+        }
+        responseText = ''
+      } finally {
+        cleanup()
+      }
 
-      const responseText = await response.text().catch(() => '')
       let parsedErrorBody: unknown
       if (responseText) {
         try {
@@ -534,43 +592,76 @@ export class OpenAIClient {
     builtOptions: BuiltRequestOptions,
     requestOptions?: OpenAIRequestOptions,
   ): Promise<T> {
-    const response = await this.requestRaw(
+    const externalSignal = requestOptions?.signal
+    const { response, controller, cleanup } = await this.requestRaw(
       { ...builtOptions, stream: false },
       requestOptions,
     )
-    return (await response.json()) as T
+    try {
+      return (await raceWithAbort(response.json(), externalSignal, () => {
+        controller.abort()
+        void response.body?.cancel().catch(() => {})
+      })) as T
+    } catch (error) {
+      if (externalSignal?.aborted || isAbortLikeError(error)) {
+        throw new APIUserAbortError()
+      }
+      throw error
+    } finally {
+      cleanup()
+    }
   }
 
   private async requestStream<T>(
     builtOptions: BuiltRequestOptions,
     requestOptions?: OpenAIRequestOptions,
   ): Promise<AsyncIterable<T>> {
-    const response = await this.requestRaw(
+    const { response, controller, cleanup } = await this.requestRaw(
       { ...builtOptions, stream: true },
       requestOptions,
     )
     if (!response.body) {
+      cleanup()
       throw new APIConnectionError({ message: 'Response body is empty.' })
     }
-    return this.wrapSseStream<T>(response.body, requestOptions?.signal)
+    return this.wrapSseStream<T>(
+      response.body,
+      controller,
+      cleanup,
+      requestOptions?.signal,
+    )
   }
 
   private async *wrapSseStream<T>(
     body: ReadableStream<Uint8Array>,
+    controller: AbortController,
+    cleanup: () => void,
     signal?: AbortSignal,
   ): AsyncIterable<T> {
     try {
-      for await (const event of parseJsonSseStream<T>(body)) {
+      if (signal?.aborted) {
+        controller.abort()
+        void body.cancel().catch(() => {})
+        throw new APIUserAbortError()
+      }
+      for await (const event of parseJsonSseStream<T>(body, signal)) {
         if (signal?.aborted) {
+          controller.abort()
           throw new APIUserAbortError()
         }
         yield event
       }
+      if (signal?.aborted) {
+        throw new APIUserAbortError()
+      }
     } catch (error) {
       if (signal?.aborted || isAbortLikeError(error)) {
+        controller.abort()
         throw new APIUserAbortError()
       }
       throw error
+    } finally {
+      cleanup()
     }
   }
 
