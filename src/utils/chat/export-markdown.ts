@@ -174,7 +174,9 @@ function formatMarkdownLink(label: string, url: string): string {
     return normalizedLabel
   }
   const escapedLabel = normalizedLabel.replace(/[[\]]/g, '\\$&')
-  const escapedUrl = safeUrl.replace(/\)/g, '%29')
+  const escapedUrl = safeUrl.replace(/[()]/g, (char) =>
+    char === '(' ? '%28' : '%29',
+  )
   return `[${escapedLabel}](${escapedUrl})`
 }
 

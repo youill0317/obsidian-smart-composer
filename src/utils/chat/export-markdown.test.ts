@@ -443,7 +443,7 @@ describe('export-markdown', () => {
       expect(markdown).toContain('> - Current file: [[Daily/2026-03-01.md]]')
       expect(markdown).toContain('> - Block: [[Notes/Spec.md]] (lines 10-12)')
       expect(markdown).toContain(
-        '> - URL: [https://example.com/docs(v1)](https://example.com/docs(v1%29)',
+        '> - URL: [https://example.com/docs(v1)](https://example.com/docs%28v1%29)',
       )
       expect(markdown).toContain('> - Image: diagram.png (image/png)')
       expect(markdown).not.toContain(rawBase64)
@@ -475,6 +475,78 @@ describe('export-markdown', () => {
       const unescapedInlineDvjsRegex = /`[ \t]*\$=/g
       expect([...markdown.matchAll(executableFenceRegex)]).toHaveLength(0)
       expect([...markdown.matchAll(unescapedInlineDvjsRegex)]).toHaveLength(0)
+    })
+
+    it('percent-encodes both opening and closing parentheses in exported Markdown link destinations', async () => {
+      const app = createMockApp()
+      const conversation: ChatConversation = {
+        id: 'conv-parens',
+        title: 'URLs with parentheses',
+        createdAt: Date.UTC(2026, 2, 2, 10, 0, 0),
+        updatedAt: Date.UTC(2026, 2, 2, 10, 5, 0),
+        schemaVersion: 1,
+        messages: [
+          {
+            role: 'user',
+            id: 'u-parens',
+            content: createLexicalState('Check these links'),
+            promptContent: null,
+            mentionables: [
+              {
+                type: 'url',
+                url: 'https://en.wikipedia.org/wiki/Markdown_(markup_language)',
+              },
+              {
+                type: 'url',
+                url: 'https://example.com/unmatched(open',
+              },
+              {
+                type: 'url',
+                url: 'https://example.com/unmatched)close',
+              },
+            ],
+          },
+          {
+            role: 'assistant',
+            id: 'a-parens',
+            content: 'Summary with citations.',
+            annotations: [
+              {
+                type: 'url_citation',
+                url_citation: {
+                  title: 'Wiki (Markdown)',
+                  url: 'https://en.wikipedia.org/wiki/Markdown_(markup_language)',
+                },
+              },
+              {
+                type: 'url_citation',
+                url_citation: {
+                  title: 'Open Paren',
+                  url: 'https://example.com/query?q=(abc',
+                },
+              },
+            ],
+          },
+        ],
+      }
+
+      const markdown = await formatConversationToMarkdown(conversation, { app })
+
+      expect(markdown).toContain(
+        '> - URL: [https://en.wikipedia.org/wiki/Markdown_(markup_language)](https://en.wikipedia.org/wiki/Markdown_%28markup_language%29)',
+      )
+      expect(markdown).toContain(
+        '> - URL: [https://example.com/unmatched(open](https://example.com/unmatched%28open)',
+      )
+      expect(markdown).toContain(
+        '> - URL: [https://example.com/unmatched)close](https://example.com/unmatched%29close)',
+      )
+      expect(markdown).toContain(
+        '1. [Wiki (Markdown)](https://en.wikipedia.org/wiki/Markdown_%28markup_language%29)',
+      )
+      expect(markdown).toContain(
+        '2. [Open Paren](https://example.com/query?q=%28abc)',
+      )
     })
   })
 })
