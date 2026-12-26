@@ -1,14 +1,15 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
-import clsx from 'clsx'
+import { clsx } from 'clsx'
 import {
+  $getNodeByKey,
   $parseSerializedNode,
   COMMAND_PRIORITY_NORMAL,
   TextNode,
 } from 'lexical'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import { Template } from '../../../../../database/json/template/types'
+import { TemplateMetadataWithFileName } from '../../../../../database/json/template/types'
 import { useTemplateManager } from '../../../../../hooks/useJsonManagers'
 import { MenuOption } from '../shared/LexicalMenu'
 import {
@@ -16,14 +17,18 @@ import {
   useBasicTypeaheadTriggerMatch,
 } from '../typeahead-menu/LexicalTypeaheadMenuPlugin'
 
-class TemplateTypeaheadOption extends MenuOption {
+export class TemplateTypeaheadOption extends MenuOption {
+  id: string
   name: string
-  template: Template
+  fileName: string
 
-  constructor(name: string, template: Template) {
-    super(name)
-    this.name = name
-    this.template = template
+  constructor(
+    metadata: Pick<TemplateMetadataWithFileName, 'id' | 'name' | 'fileName'>,
+  ) {
+    super(metadata.id)
+    this.id = metadata.id
+    this.name = metadata.name
+    this.fileName = metadata.fileName
   }
 }
 
@@ -64,18 +69,47 @@ export default function TemplatePlugin() {
   const templateManager = useTemplateManager()
 
   const [queryString, setQueryString] = useState<string | null>(null)
-  const [searchResults, setSearchResults] = useState<Template[]>([])
+  const [sessionMetadata, setSessionMetadata] = useState<
+    TemplateMetadataWithFileName[] | null
+  >(null)
+  const loadSessionIdRef = useRef(0)
+
+  const isMenuOpen = queryString !== null
 
   useEffect(() => {
-    if (queryString == null) return
-    templateManager.searchTemplates(queryString).then(setSearchResults)
-  }, [queryString, templateManager])
+    const sessionId = ++loadSessionIdRef.current
+
+    if (!isMenuOpen) {
+      setSessionMetadata(null)
+      return
+    }
+
+    templateManager
+      .listMetadata()
+      .then((metadata) => {
+        if (loadSessionIdRef.current === sessionId) {
+          setSessionMetadata(metadata)
+        }
+      })
+      .catch((error) => {
+        console.error('Failed to load template metadata:', error)
+      })
+
+    return () => {
+      loadSessionIdRef.current += 1
+    }
+  }, [isMenuOpen, templateManager])
+
+  const searchResults = useMemo(() => {
+    if (queryString == null || sessionMetadata == null) {
+      return []
+    }
+    return templateManager.filterMetadata(queryString, sessionMetadata)
+  }, [queryString, sessionMetadata, templateManager])
 
   const options = useMemo(
     () =>
-      searchResults.map(
-        (result) => new TemplateTypeaheadOption(result.name, result),
-      ),
+      searchResults.map((metadata) => new TemplateTypeaheadOption(metadata)),
     [searchResults],
   )
 
@@ -89,20 +123,70 @@ export default function TemplatePlugin() {
       nodeToRemove: TextNode | null,
       closeMenu: () => void,
     ) => {
-      editor.update(() => {
-        const parsedNodes = selectedOption.template.content.nodes.map((node) =>
-          $parseSerializedNode(node),
-        )
-        if (nodeToRemove) {
-          const parent = nodeToRemove.getParentOrThrow()
-          parent.splice(nodeToRemove.getIndexWithinParent(), 1, parsedNodes)
-          const lastNode = parsedNodes[parsedNodes.length - 1]
-          lastNode.selectEnd()
-        }
-        closeMenu()
-      })
+      const nodeToRemoveKey = nodeToRemove ? nodeToRemove.getKey() : null
+      if (nodeToRemove) {
+        // Prevent Lexical's end-of-update text normalization from merging the
+        // split query node back into adjacent text while the template file is
+        // being read asynchronously.
+        nodeToRemove.setMode('token')
+      }
+      closeMenu()
+
+      if (!nodeToRemoveKey) {
+        return
+      }
+
+      const restoreQueryNodeMode = () => {
+        editor.update(() => {
+          const targetNode = $getNodeByKey(nodeToRemoveKey)
+          if (targetNode instanceof TextNode && targetNode.isAttached()) {
+            targetNode.setMode('normal')
+          }
+        })
+      }
+
+      void templateManager
+        .read(selectedOption.fileName)
+        .then((template) => {
+          if (!template) {
+            restoreQueryNodeMode()
+            return
+          }
+          const serializedNodes = template.content?.nodes
+          if (!Array.isArray(serializedNodes) || serializedNodes.length === 0) {
+            restoreQueryNodeMode()
+            return
+          }
+
+          editor.update(() => {
+            const targetNode = $getNodeByKey(nodeToRemoveKey)
+            if (!targetNode || !targetNode.isAttached()) {
+              return
+            }
+            const parent = targetNode.getParent()
+            if (!parent) {
+              return
+            }
+            const parsedNodes = serializedNodes.map((node) =>
+              $parseSerializedNode(node),
+            )
+            if (parsedNodes.length === 0) {
+              if (targetNode instanceof TextNode) {
+                targetNode.setMode('normal')
+              }
+              return
+            }
+            parent.splice(targetNode.getIndexWithinParent(), 1, parsedNodes)
+            const lastNode = parsedNodes[parsedNodes.length - 1]
+            lastNode.selectEnd()
+          })
+        })
+        .catch((error) => {
+          restoreQueryNodeMode()
+          console.error('Failed to insert template:', error)
+        })
     },
-    [editor],
+    [editor, templateManager],
   )
 
   return (

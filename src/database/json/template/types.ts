@@ -16,3 +16,7 @@ export type TemplateMetadata = {
   name: string
   schemaVersion: number
 }
+
+export type TemplateMetadataWithFileName = TemplateMetadata & {
+  fileName: string
+}

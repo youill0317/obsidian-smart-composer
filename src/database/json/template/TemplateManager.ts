@@ -11,6 +11,10 @@ import {
 
 import { TEMPLATE_SCHEMA_VERSION, Template, TemplateMetadata } from './types'
 
+const TEMPLATE_FILE_NAME_REGEX = new RegExp(
+  `^v${TEMPLATE_SCHEMA_VERSION}_(.+)_([0-9a-f-]+)\\.json$`,
+)
+
 export class TemplateManager extends AbstractJsonRepository<
   Template,
   TemplateMetadata
@@ -26,9 +30,7 @@ export class TemplateManager extends AbstractJsonRepository<
   }
 
   protected parseFileName(fileName: string): TemplateMetadata | null {
-    const match = fileName.match(
-      new RegExp(`^v${TEMPLATE_SCHEMA_VERSION}_(.+)_([0-9a-f-]+)\\.json$`),
-    )
+    const match = fileName.match(TEMPLATE_FILE_NAME_REGEX)
     if (!match) return null
 
     const encodedName = match[1]
@@ -122,18 +124,27 @@ export class TemplateManager extends AbstractJsonRepository<
     return true
   }
 
-  public async searchTemplates(query: string): Promise<Template[]> {
-    const allMetadata = await this.listMetadata()
-    const results = fuzzysort.go(query, allMetadata, {
+  public filterMetadata<T extends TemplateMetadata>(
+    query: string,
+    metadata: readonly T[],
+  ): T[] {
+    const results = fuzzysort.go(query, metadata, {
       keys: ['name'],
       threshold: 0.2,
       limit: 20,
       all: true,
     })
 
+    return results.map((result) => result.obj)
+  }
+
+  public async searchTemplates(query: string): Promise<Template[]> {
+    const allMetadata = await this.listMetadata()
+    const matchedMetadata = this.filterMetadata(query, allMetadata)
+
     const templates = (
       await Promise.all(
-        results.map(async (result) => this.read(result.obj.fileName)),
+        matchedMetadata.map(async (metadata) => this.read(metadata.fileName)),
       )
     ).filter((template): template is Template => template !== null)
 
