@@ -127,6 +127,97 @@ export default class SmartComposerPlugin extends Plugin {
       },
     })
 
+    this.addCommand({
+      id: 'apply-view-next-diff',
+      name: 'Apply view: Next diff',
+      checkCallback: (checking: boolean) => {
+        const view = this.app.workspace.getActiveViewOfType(ApplyView)
+        if (!view) return false
+        if (!checking) {
+          view.nextDiff()
+        }
+        return true
+      },
+    })
+
+    this.addCommand({
+      id: 'apply-view-prev-diff',
+      name: 'Apply view: Previous diff',
+      checkCallback: (checking: boolean) => {
+        const view = this.app.workspace.getActiveViewOfType(ApplyView)
+        if (!view) return false
+        if (!checking) {
+          view.prevDiff()
+        }
+        return true
+      },
+    })
+
+    this.addCommand({
+      id: 'apply-view-accept-incoming',
+      name: 'Apply view: Accept incoming hunk',
+      checkCallback: (checking: boolean) => {
+        const view = this.app.workspace.getActiveViewOfType(ApplyView)
+        if (!view) return false
+        if (!checking) {
+          view.acceptIncoming()
+        }
+        return true
+      },
+    })
+
+    this.addCommand({
+      id: 'apply-view-reject-incoming',
+      name: 'Apply view: Reject incoming hunk',
+      checkCallback: (checking: boolean) => {
+        const view = this.app.workspace.getActiveViewOfType(ApplyView)
+        if (!view) return false
+        if (!checking) {
+          view.rejectIncoming()
+        }
+        return true
+      },
+    })
+
+    this.addCommand({
+      id: 'apply-view-undo',
+      name: 'Apply view: Undo last hunk decision',
+      checkCallback: (checking: boolean) => {
+        const view = this.app.workspace.getActiveViewOfType(ApplyView)
+        if (!view) return false
+        if (!checking) {
+          view.undo()
+        }
+        return true
+      },
+    })
+
+    this.addCommand({
+      id: 'apply-view-accept-all',
+      name: 'Apply view: Accept all changes',
+      checkCallback: (checking: boolean) => {
+        const view = this.app.workspace.getActiveViewOfType(ApplyView)
+        if (!view) return false
+        if (!checking) {
+          view.acceptAll()
+        }
+        return true
+      },
+    })
+
+    this.addCommand({
+      id: 'apply-view-cancel',
+      name: 'Apply view: Cancel apply',
+      checkCallback: (checking: boolean) => {
+        const view = this.app.workspace.getActiveViewOfType(ApplyView)
+        if (!view) return false
+        if (!checking) {
+          view.cancel()
+        }
+        return true
+      },
+    })
+
     this.registerOcrEntryPoints()
     this.registerTranscriptionEntryPoints()
     this.registerEditorExtension(this.voiceRecordingController.editorExtension)
