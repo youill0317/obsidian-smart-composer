@@ -4,11 +4,12 @@ import * as path from 'path'
 
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types'
+import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/cfworker-provider.js'
 
 import { smartComposerSettingsSchema } from '../../settings/schema/setting.types'
 import { McpServerStatus } from '../../types/mcp.types'
 
-import { McpManager, passthroughJsonSchemaValidator } from './mcpManager'
+import { McpManager, mcpJsonSchemaValidator } from './mcpManager'
 
 jest.mock('./tool-name-utils', () => ({
   getToolName: jest.fn(
@@ -86,32 +87,45 @@ function createInMemoryTransport(
   return transport
 }
 
-describe('passthroughJsonSchemaValidator', () => {
-  it('returns a passthrough validator result for any input', () => {
-    const validator = passthroughJsonSchemaValidator.getValidator<{
+describe('mcpJsonSchemaValidator', () => {
+  it('validates conforming payloads and rejects schema violations', () => {
+    expect(mcpJsonSchemaValidator).toBeInstanceOf(CfWorkerJsonSchemaValidator)
+
+    const validator = mcpJsonSchemaValidator.getValidator<{
       count: number
     }>({
       type: 'object',
       properties: { count: { type: 'number' } },
       required: ['count'],
+      additionalProperties: false,
     })
 
-    const payload = { count: 42 }
-    expect(validator(payload)).toEqual({
+    const validPayload = { count: 42 }
+    expect(validator(validPayload)).toEqual({
       valid: true,
-      data: payload,
+      data: validPayload,
       errorMessage: undefined,
     })
+
+    const wrongTypeResult = validator({ count: 'not-a-number' })
+    expect(wrongTypeResult.valid).toBe(false)
+    expect(wrongTypeResult.data).toBeUndefined()
+    expect(wrongTypeResult.errorMessage).toBeTruthy()
+
+    const missingRequiredResult = validator({})
+    expect(missingRequiredResult.valid).toBe(false)
+    expect(missingRequiredResult.data).toBeUndefined()
+    expect(missingRequiredResult.errorMessage).toBeTruthy()
   })
 
-  it('allows MCP Client to listTools and callTool for plain tools and tools with outputSchema', async () => {
+  it('enforces outputSchema validation in MCP Client while allowing valid plain and structured tool calls', async () => {
     const { Client } = jest.requireActual<
       typeof import('@modelcontextprotocol/sdk/client/index.js')
     >('@modelcontextprotocol/sdk/client/index.js')
 
     const client = new Client(
       { name: 'test-client', version: '1.0.0' },
-      { jsonSchemaValidator: passthroughJsonSchemaValidator },
+      { jsonSchemaValidator: mcpJsonSchemaValidator },
     )
 
     const transport = createInMemoryTransport((request) => {
@@ -153,17 +167,28 @@ describe('passthroughJsonSchemaValidator', () => {
           }
         }
         if (toolName === 'structured_tool') {
-          const omitStructured =
-            (request.params?.arguments as { omitStructured?: boolean })
-              ?.omitStructured === true
-          return omitStructured
-            ? {
-                content: [{ type: 'text', text: 'missing structured output' }],
-              }
-            : {
-                content: [{ type: 'text', text: 'structured output' }],
-                structuredContent: { answer: 'ok' },
-              }
+          const mode = (request.params?.arguments as { mode?: string })?.mode
+          if (mode === 'omit') {
+            return {
+              content: [{ type: 'text', text: 'missing structured output' }],
+            }
+          }
+          if (mode === 'invalid-type') {
+            return {
+              content: [{ type: 'text', text: 'invalid structured output' }],
+              structuredContent: { answer: 123 },
+            }
+          }
+          if (mode === 'missing-required') {
+            return {
+              content: [{ type: 'text', text: 'incomplete structured output' }],
+              structuredContent: {},
+            }
+          }
+          return {
+            content: [{ type: 'text', text: 'structured output' }],
+            structuredContent: { answer: 'ok' },
+          }
         }
       }
       throw new Error(`Unexpected method: ${request.method}`)
@@ -194,11 +219,30 @@ describe('passthroughJsonSchemaValidator', () => {
     ])
     expect(structuredResult.structuredContent).toEqual({ answer: 'ok' })
 
+    // Invalid structuredContent must be rejected by the outputSchema validator
+    await expect(
+      client.callTool({
+        name: 'structured_tool',
+        arguments: { mode: 'invalid-type' },
+      }),
+    ).rejects.toThrow(
+      /Structured content does not match the tool's output schema/,
+    )
+
+    await expect(
+      client.callTool({
+        name: 'structured_tool',
+        arguments: { mode: 'missing-required' },
+      }),
+    ).rejects.toThrow(
+      /Structured content does not match the tool's output schema/,
+    )
+
     // SDK still enforces structuredContent presence when outputSchema is declared
     await expect(
       client.callTool({
         name: 'structured_tool',
-        arguments: { omitStructured: true },
+        arguments: { mode: 'omit' },
       }),
     ).rejects.toThrow(/did not return structured content/)
 
@@ -214,7 +258,7 @@ describe('McpManager', () => {
     mockClientClose.mockResolvedValue(undefined)
   })
 
-  it('passes passthroughJsonSchemaValidator to MCP Client', async () => {
+  it('passes mcpJsonSchemaValidator to MCP Client', async () => {
     const baseSettings = smartComposerSettingsSchema.parse({})
     const manager = new McpManager({
       settings: {
@@ -240,7 +284,7 @@ describe('McpManager', () => {
 
     expect(mockClientConstructor).toHaveBeenCalledWith(
       { name: 'test-server', version: '1.0.0' },
-      { jsonSchemaValidator: passthroughJsonSchemaValidator },
+      { jsonSchemaValidator: mcpJsonSchemaValidator },
     )
     expect(manager.getServers()).toHaveLength(1)
     expect(manager.getServers()[0].status).toBe(McpServerStatus.Connected)
@@ -249,8 +293,8 @@ describe('McpManager', () => {
   })
 })
 
-describe('production bundle validator exclusion', () => {
-  it('excludes ajv and related schema validator packages from production meta.json', () => {
+describe('production bundle validator replacement', () => {
+  it('excludes ajv packages and bundles cfworker-provider in production meta.json', () => {
     const repoRoot = path.resolve(__dirname, '../../..')
     execFileSync(process.execPath, ['esbuild.config.mjs', 'production'], {
       cwd: repoRoot,
@@ -265,10 +309,15 @@ describe('production bundle validator exclusion', () => {
 
     const forbiddenPattern =
       /node_modules[/\\](ajv|ajv-formats|fast-uri|json-schema-traverse|fast-deep-equal)[/\\]/
-    const matchingInputs = inputPaths.filter((inputPath) =>
+    const matchingForbidden = inputPaths.filter((inputPath) =>
       forbiddenPattern.test(inputPath),
     )
+    expect(matchingForbidden).toEqual([])
 
-    expect(matchingInputs).toEqual([])
+    const cfworkerProviderPattern =
+      /@modelcontextprotocol[/\\]sdk[/\\]dist[/\\](esm|cjs)[/\\]validation[/\\]cfworker-provider\.js$/
+    expect(
+      inputPaths.some((inputPath) => cfworkerProviderPattern.test(inputPath)),
+    ).toBe(true)
   }, 30000)
 })

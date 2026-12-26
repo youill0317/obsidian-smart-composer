@@ -30,26 +30,23 @@ const pgliteShimPlugin = {
 }
 
 /**
- * Plugin to stub @modelcontextprotocol/sdk's default AJV JSON Schema validator.
- * McpManager passes a passthrough jsonSchemaValidator to Client and only reads
- * text content, so bundling AJV (~230 KiB) is unnecessary.
+ * Plugin to replace @modelcontextprotocol/sdk's default AJV JSON Schema
+ * validator with the SDK's CfWorkerJsonSchemaValidator (@cfworker/json-schema).
+ * This keeps full JSON Schema Draft 2020-12 response validation while avoiding
+ * bundling ~236 KiB of AJV and its transitive dependencies.
  */
-const mcpAjvStubPlugin = {
-  name: 'mcp-ajv-stub-plugin',
+const mcpCfWorkerValidatorPlugin = {
+  name: 'mcp-cfworker-validator-plugin',
   setup(build) {
     build.onLoad(
       {
         filter:
           /@modelcontextprotocol[/\\]sdk[/\\]dist[/\\](esm|cjs)[/\\]validation[/\\]ajv-provider\.js$/,
       },
-      () => ({
-        contents: `export class AjvJsonSchemaValidator {
-  getValidator() {
-    return (input) => ({ valid: true, data: input, errorMessage: undefined })
-  }
-}
-`,
+      (args) => ({
+        contents: `export { CfWorkerJsonSchemaValidator as AjvJsonSchemaValidator } from './cfworker-provider.js'\n`,
         loader: 'js',
+        resolveDir: path.dirname(args.path),
       }),
     )
   },
@@ -100,7 +97,7 @@ const context = await esbuild.context({
   outfile: 'main.js',
   minify: prod,
   metafile: true,
-  plugins: [pgliteShimPlugin, mcpAjvStubPlugin],
+  plugins: [pgliteShimPlugin, mcpCfWorkerValidatorPlugin],
 })
 
 if (prod) {

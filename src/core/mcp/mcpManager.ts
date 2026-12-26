@@ -1,7 +1,5 @@
-import type {
-  JsonSchemaValidator,
-  jsonSchemaValidator,
-} from '@modelcontextprotocol/sdk/validation/types'
+import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/cfworker-provider.js'
+import type { jsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/types'
 import isEqual from 'lodash.isequal'
 import { Platform } from 'obsidian'
 
@@ -25,15 +23,8 @@ import {
   validateServerName,
 } from './tool-name-utils'
 
-export const passthroughJsonSchemaValidator: jsonSchemaValidator = {
-  getValidator<T>(): JsonSchemaValidator<T> {
-    return (input: unknown) => ({
-      valid: true,
-      data: input as T,
-      errorMessage: undefined,
-    })
-  },
-}
+export const mcpJsonSchemaValidator: jsonSchemaValidator =
+  new CfWorkerJsonSchemaValidator()
 
 export class McpManager {
   static readonly TOOL_NAME_DELIMITER = '__' // Delimiter for tool name construction (serverName__toolName)
@@ -224,7 +215,7 @@ export class McpManager {
     )
     const client = new Client(
       { name, version: '1.0.0' },
-      { jsonSchemaValidator: passthroughJsonSchemaValidator },
+      { jsonSchemaValidator: mcpJsonSchemaValidator },
     )
 
     try {
