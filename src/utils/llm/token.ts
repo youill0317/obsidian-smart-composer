@@ -11,6 +11,9 @@ const cl100kBase: TiktokenBPE =
 
 let encoder: Tiktoken | null = null
 
+// Maximum UTF-8 byte length of any single token in the cl100k_base vocabulary.
+export const MAX_CL100K_TOKEN_BYTES = 128
+
 // Caution: tokenCount is computationally expensive for large inputs.
 // Frequent use, especially on large files, may significantly impact performance.
 export async function tokenCount(text: string): Promise<number> {

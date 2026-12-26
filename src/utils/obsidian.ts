@@ -2,6 +2,36 @@ import { App, Editor, MarkdownView, TFile, TFolder, Vault } from 'obsidian'
 
 import { MentionableBlockData } from '../types/mentionable'
 
+// Indexes open markdown views by file path once per batch so repeated reads
+// do not rescan all workspace leaves on every file.
+export function getOpenMarkdownViewMap(app: App): Map<string, MarkdownView> {
+  const openViews = new Map<string, MarkdownView>()
+  for (const { view } of app.workspace.getLeavesOfType('markdown')) {
+    if (
+      view instanceof MarkdownView &&
+      view.file?.path &&
+      !openViews.has(view.file.path)
+    ) {
+      openViews.set(view.file.path, view)
+    }
+  }
+  return openViews
+}
+
+// Includes edits in an open editor that are not saved yet, using a pre-indexed
+// map of open markdown views.
+export async function readTFileContentWithOpenViews(
+  file: TFile,
+  app: App,
+  openViews: Map<string, MarkdownView>,
+): Promise<string> {
+  const openView = openViews.get(file.path)
+  if (openView) {
+    return openView.getViewData()
+  }
+  return await app.vault.cachedRead(file)
+}
+
 // Includes edits in an open editor that are not saved yet.
 export async function readTFileContent(file: TFile, app: App): Promise<string> {
   for (const { view } of app.workspace.getLeavesOfType('markdown')) {
@@ -16,8 +46,14 @@ export async function readMultipleTFiles(
   files: TFile[],
   app: App,
 ): Promise<string[]> {
+  if (files.length === 0) {
+    return []
+  }
+  const openViews = getOpenMarkdownViewMap(app)
   // Read files in parallel
-  const readPromises = files.map((file) => readTFileContent(file, app))
+  const readPromises = files.map((file) =>
+    readTFileContentWithOpenViews(file, app, openViews),
+  )
   return await Promise.all(readPromises)
 }
 

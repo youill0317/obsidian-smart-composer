@@ -1,4 +1,4 @@
-import { App, Platform, htmlToMarkdown } from 'obsidian'
+import { App, Platform, TFile, TFolder, htmlToMarkdown } from 'obsidian'
 
 import { editorStateToPlainText } from '../../components/chat-view/chat-input/utils/editor-state-to-plain-text'
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
@@ -30,14 +30,17 @@ import {
   isPublicHttpUrl,
   requestPublicUrl,
 } from '../fetch-utils'
-import { tokenCount } from '../llm/token'
+import { MAX_CL100K_TOKEN_BYTES, tokenCount } from '../llm/token'
 import {
   getNestedFiles,
-  readMultipleTFiles,
+  getOpenMarkdownViewMap,
   readTFileContent,
+  readTFileContentWithOpenViews,
 } from '../obsidian'
 
 import { YoutubeTranscript, isYoutubeUrl } from './youtube-transcript'
+
+const FILE_READ_BATCH_SIZE = 16
 
 export class PromptGenerator {
   private getRagEngine: () => Promise<RAGEngine>
@@ -465,34 +468,34 @@ ${message.annotations
           (m): m is MentionableVault => m.type === 'vault',
         )
 
-      onQueryProgressChange?.({
-        type: 'reading-mentionables',
-      })
-      const files = message.mentionables
-        .filter((m): m is MentionableFile => m.type === 'file')
-        .map((m) => m.file)
-      const folders = message.mentionables
-        .filter((m): m is MentionableFolder => m.type === 'folder')
-        .map((m) => m.folder)
-      const nestedFiles = folders.flatMap((folder) =>
-        getNestedFiles(folder, this.app.vault),
-      )
-      const allFiles = [...files, ...nestedFiles]
-      const fileContents = await readMultipleTFiles(allFiles, this.app)
+      let files: TFile[] = []
+      let folders: TFolder[] = []
+      let allFiles: TFile[] = []
+      let fileContents: string[] = []
+      let shouldUseRAG = useVaultSearch
 
-      // Count tokens incrementally to avoid long processing times on large content sets
-      const exceedsTokenThreshold = async () => {
-        let accTokenCount = 0
-        for (const content of fileContents) {
-          const count = await tokenCount(content)
-          accTokenCount += count
-          if (accTokenCount > this.settings.ragOptions.thresholdTokens) {
-            return true
-          }
-        }
-        return false
+      if (!useVaultSearch) {
+        onQueryProgressChange?.({
+          type: 'reading-mentionables',
+        })
+        files = message.mentionables
+          .filter((m): m is MentionableFile => m.type === 'file')
+          .map((m) => m.file)
+        folders = message.mentionables
+          .filter((m): m is MentionableFolder => m.type === 'folder')
+          .map((m) => m.folder)
+        const nestedFiles = folders.flatMap((folder) =>
+          getNestedFiles(folder, this.app.vault),
+        )
+        allFiles = [...files, ...nestedFiles]
+
+        const readResult = await this.readFilesWithinTokenThreshold(
+          allFiles,
+          this.settings.ragOptions.thresholdTokens,
+        )
+        shouldUseRAG = readResult.exceedsThreshold
+        fileContents = readResult.fileContents
       }
-      const shouldUseRAG = useVaultSearch || (await exceedsTokenThreshold())
 
       let filePrompt: string
       if (shouldUseRAG) {
@@ -602,6 +605,58 @@ ${await this.getWebsiteContent(url)}
       })
       throw error
     }
+  }
+
+  private async readFilesWithinTokenThreshold(
+    files: TFile[],
+    thresholdTokens: number,
+  ): Promise<{ exceedsThreshold: boolean; fileContents: string[] }> {
+    if (files.length === 0) {
+      return { exceedsThreshold: false, fileContents: [] }
+    }
+
+    const openViews = getOpenMarkdownViewMap(this.app)
+
+    // Strict lower-bound check on disk byte size for unmodified files (not open
+    // in a markdown leaf): every cl100k_base token encodes at most 128 bytes.
+    let minGuaranteedTokens = 0
+    for (const file of files) {
+      if (
+        !openViews.has(file.path) &&
+        typeof file.stat?.size === 'number' &&
+        Number.isFinite(file.stat.size) &&
+        file.stat.size > 0
+      ) {
+        minGuaranteedTokens += Math.floor(
+          file.stat.size / MAX_CL100K_TOKEN_BYTES,
+        )
+        if (minGuaranteedTokens > thresholdTokens) {
+          return { exceedsThreshold: true, fileContents: [] }
+        }
+      }
+    }
+
+    const fileContents: string[] = []
+    let accTokenCount = 0
+
+    for (let i = 0; i < files.length; i += FILE_READ_BATCH_SIZE) {
+      const batch = files.slice(i, i + FILE_READ_BATCH_SIZE)
+      const batchContents = await Promise.all(
+        batch.map((file) =>
+          readTFileContentWithOpenViews(file, this.app, openViews),
+        ),
+      )
+
+      for (const content of batchContents) {
+        accTokenCount += await tokenCount(content)
+        if (accTokenCount > thresholdTokens) {
+          return { exceedsThreshold: true, fileContents: [] }
+        }
+        fileContents.push(content)
+      }
+    }
+
+    return { exceedsThreshold: false, fileContents }
   }
 
   private getSystemMessage(): RequestMessage {
