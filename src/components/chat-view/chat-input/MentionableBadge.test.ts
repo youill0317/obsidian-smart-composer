@@ -1,4 +1,4 @@
-import { TFile, TFolder } from 'obsidian'
+import { Platform, TFile, TFolder } from 'obsidian'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
@@ -18,8 +18,15 @@ const mockPdf = { name: 'paper.pdf', path: 'papers/paper.pdf' } as TFile
 const mockFolder = { name: 'projects', path: 'projects' } as TFolder
 
 describe('MentionableBadge static variants', () => {
+  const originalIsDesktop = Platform.isDesktop
+
   beforeEach(() => {
+    Platform.isDesktop = true
     mockUseSettings.mockReset()
+  })
+
+  afterEach(() => {
+    Platform.isDesktop = originalIsDesktop
   })
   const cases: {
     name: string
@@ -155,5 +162,57 @@ describe('MentionableBadge static variants', () => {
     )
 
     expect(html).not.toContain('smtcmp-chat-user-input-file-badge-delete')
+  })
+
+  it('renders muted desktop-only styling and accessible label for url badges on mobile', () => {
+    Platform.isDesktop = false
+
+    const html = renderToStaticMarkup(
+      createElement(MentionableBadge, {
+        mentionable: { type: 'url', url: 'https://example.com' },
+        onClick: () => {},
+        onDelete: () => {},
+        isFocused: false,
+      }),
+    )
+
+    expect(html).toContain('aria-label="https://example.com (Desktop only)"')
+    expect(html).toContain(
+      '<span class="smtcmp-excluded-content">https://example.com</span>',
+    )
+    expect(html).toContain(
+      '<span class="smtcmp-chat-user-input-file-badge-name-suffix smtcmp-excluded-content"> (Desktop only)</span>',
+    )
+
+    const readOnlyHtml = renderToStaticMarkup(
+      createElement(MentionableBadge, {
+        mentionable: { type: 'url', url: 'https://example.com' },
+        onClick: () => {},
+        readOnly: true,
+      }),
+    )
+
+    expect(readOnlyHtml).toContain(
+      'aria-label="https://example.com (Desktop only)"',
+    )
+    expect(readOnlyHtml).toContain('smtcmp-excluded-content')
+    expect(readOnlyHtml).not.toContain(
+      'smtcmp-chat-user-input-file-badge-delete',
+    )
+  })
+
+  it('does not apply desktop-only styling to non-url badges on mobile', () => {
+    Platform.isDesktop = false
+
+    const html = renderToStaticMarkup(
+      createElement(MentionableBadge, {
+        mentionable: { type: 'file', file: mockFile },
+        onClick: () => {},
+        onDelete: () => {},
+      }),
+    )
+
+    expect(html).not.toContain('smtcmp-excluded-content')
+    expect(html).not.toContain('Desktop only')
   })
 })

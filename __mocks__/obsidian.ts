@@ -20,6 +20,7 @@ export const TFile = jest.fn()
 export const TFolder = jest.fn()
 export const Vault = jest.fn()
 export const normalizePath = jest.fn((path: string) => path)
+export const htmlToMarkdown = jest.fn((html: string) => html)
 export const apiVersion = '1.11.4'
 export const requestUrl = jest.fn()
 export const getAllTags = jest.fn(

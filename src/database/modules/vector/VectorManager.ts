@@ -1,4 +1,3 @@
-import { RecursiveCharacterTextSplitter } from '@langchain/textsplitters'
 import { backOff } from 'exponential-backoff'
 import { Minimatch } from 'minimatch'
 import { App, TFile } from 'obsidian'
@@ -30,6 +29,7 @@ import { diagnosticsBuffer } from '../../../utils/diagnostics/diagnostics'
 import { classifyError } from '../../../utils/diagnostics/error-classifier'
 import { compileGlobPatterns, matchesAnyGlob } from '../../../utils/glob-utils'
 
+import { MarkdownTextSplitter } from './markdownTextSplitter'
 import {
   EmbeddedChunk,
   EmbeddingSearchResult,
@@ -181,17 +181,9 @@ export class VectorManager {
       return { indexedFiles: 0, failedFiles: [] }
     }
 
-    const textSplitter = RecursiveCharacterTextSplitter.fromLanguage(
-      'markdown',
-      {
-        chunkSize: options.chunkSize,
-        // TODO: Use token-based chunking after migrating to WebAssembly-based tiktoken
-        // Current token counting method is too slow for practical use
-        // lengthFunction: async (text) => {
-        //   return await tokenCount(text)
-        // },
-      },
-    )
+    const textSplitter = new MarkdownTextSplitter({
+      chunkSize: options.chunkSize,
+    })
 
     const failedFiles: RAGFailedFile[] = []
     const contentChunks = (
@@ -203,17 +195,15 @@ export class VectorManager {
             // eslint-disable-next-line no-control-regex
             const sanitizedContent = fileContent.replace(/\x00/g, '')
 
-            const fileDocuments = await textSplitter.createDocuments([
-              sanitizedContent,
-            ])
-            return fileDocuments.map((chunk): ContentChunk => {
+            const fileChunks = textSplitter.splitWithLines(sanitizedContent)
+            return fileChunks.map((chunk): ContentChunk => {
               return {
                 path: file.path,
                 mtime: file.stat.mtime,
-                content: chunk.pageContent,
+                content: chunk.content,
                 metadata: {
-                  startLine: chunk.metadata.loc.lines.from as number,
-                  endLine: chunk.metadata.loc.lines.to as number,
+                  startLine: chunk.startLine,
+                  endLine: chunk.endLine,
                 },
               }
             })

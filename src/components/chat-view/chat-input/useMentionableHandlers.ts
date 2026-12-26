@@ -1,4 +1,4 @@
-import { $nodesOfType, LexicalEditor } from 'lexical'
+import { $createTextNode, $nodesOfType, LexicalEditor } from 'lexical'
 import { App } from 'obsidian'
 import {
   Dispatch,
@@ -13,6 +13,7 @@ import {
 import {
   Mentionable,
   MentionableImage,
+  MentionableUrl,
   SerializedMentionable,
 } from '../../../types/mentionable'
 import {
@@ -238,6 +239,9 @@ export function useMentionableHandlers({
             ),
         ),
       )
+      setDisplayedMentionableKey((prev) =>
+        prev && mentionableKeys.includes(prev) ? null : prev,
+      )
 
       editorRef.current?.update(() => {
         $nodesOfType(MentionNode).forEach((node) => {
@@ -249,7 +253,7 @@ export function useMentionableHandlers({
         })
       })
     },
-    [editorRef, setMentionables],
+    [editorRef, setDisplayedMentionableKey, setMentionables],
   )
 
   const handleMentionableDelete = useCallback(
@@ -257,6 +261,31 @@ export function useMentionableHandlers({
       removeMentionables([mentionable])
     },
     [removeMentionables],
+  )
+
+  const handleConvertUrlToPlainText = useCallback(
+    (mentionable: MentionableUrl) => {
+      const mentionableKey = getMentionableKey(
+        serializeMentionable(mentionable),
+      )
+      setMentionables((prev) =>
+        prev.filter(
+          (m) => getMentionableKey(serializeMentionable(m)) !== mentionableKey,
+        ),
+      )
+      setDisplayedMentionableKey((prev) =>
+        prev === mentionableKey ? null : prev,
+      )
+
+      editorRef.current?.update(() => {
+        $nodesOfType(MentionNode).forEach((node) => {
+          if (getMentionableKey(node.getMentionable()) === mentionableKey) {
+            node.replace($createTextNode(mentionable.url))
+          }
+        })
+      })
+    },
+    [editorRef, setDisplayedMentionableKey, setMentionables],
   )
 
   return {
@@ -267,6 +296,7 @@ export function useMentionableHandlers({
     handleCreateImageMentionables,
     removeMentionables,
     handleMentionableDelete,
+    handleConvertUrlToPlainText,
     handleMentionableClick,
   }
 }

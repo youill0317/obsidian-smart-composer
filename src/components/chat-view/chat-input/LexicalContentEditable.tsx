@@ -10,6 +10,7 @@ import { HistoryPlugin } from '@lexical/react/LexicalHistoryPlugin'
 import { OnChangePlugin } from '@lexical/react/LexicalOnChangePlugin'
 import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin'
 import { LexicalEditor, SerializedEditorState } from 'lexical'
+import { Platform } from 'obsidian'
 import { RefObject, useCallback, useEffect } from 'react'
 
 import { useApp } from '../../../contexts/app-context'
@@ -143,7 +144,7 @@ export default function LexicalContentEditable({
       />
       <EditorRefPlugin editorRef={editorRef} />
       <NoFormatPlugin />
-      <AutoLinkMentionPlugin />
+      {Platform.isDesktop && <AutoLinkMentionPlugin />}
       <ImagePastePlugin onCreateImageMentionables={onCreateImageMentionables} />
       <DragDropPaste onCreateImageMentionables={onCreateImageMentionables} />
       <TemplatePlugin />

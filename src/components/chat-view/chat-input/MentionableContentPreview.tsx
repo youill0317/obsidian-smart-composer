@@ -1,9 +1,14 @@
 import { useQuery } from '@tanstack/react-query'
+import { Platform } from 'obsidian'
 import { useMemo } from 'react'
 
 import { useApp } from '../../../contexts/app-context'
 import { isPdf } from '../../../core/ocr/ocrConverter'
-import { Mentionable, MentionableImage } from '../../../types/mentionable'
+import {
+  Mentionable,
+  MentionableImage,
+  MentionableUrl,
+} from '../../../types/mentionable'
 import {
   getMentionableKey,
   serializeMentionable,
@@ -26,9 +31,13 @@ function formatFileSize(bytes: number): string {
 export function MentionableContentPreview({
   displayedMentionableKey,
   mentionables,
+  onConvertUrlToPlainText,
+  onRemoveMentionable,
 }: {
   displayedMentionableKey: string | null
   mentionables: Mentionable[]
+  onConvertUrlToPlainText?: (mentionable: MentionableUrl) => void
+  onRemoveMentionable?: (mentionable: Mentionable) => void
 }) {
   const app = useApp()
 
@@ -118,6 +127,11 @@ export function MentionableContentPreview({
     return displayedMentionable?.type === 'image' ? displayedMentionable : null
   }, [displayedMentionable])
 
+  const displayMobileUrl: MentionableUrl | null =
+    !Platform.isDesktop && displayedMentionable?.type === 'url'
+      ? displayedMentionable
+      : null
+
   return displayFileContent ? (
     <div className="smtcmp-chat-user-input-file-content-preview">
       <ObsidianMarkdown content={displayFileContent} scale="xs" />
@@ -125,6 +139,37 @@ export function MentionableContentPreview({
   ) : displayImage ? (
     <div className="smtcmp-chat-user-input-file-content-preview">
       <img src={displayImage.data} alt={displayImage.name} />
+    </div>
+  ) : displayMobileUrl ? (
+    <div
+      className="smtcmp-chat-user-input-file-content-preview smtcmp-chat-user-input-url-mobile-notice"
+      role="note"
+    >
+      <p className="smtcmp-chat-user-input-url-mobile-notice-text">
+        URL fetching is only supported on desktop for security reasons.
+      </p>
+      {(onConvertUrlToPlainText || onRemoveMentionable) && (
+        <div className="smtcmp-chat-user-input-url-mobile-notice-actions">
+          {onConvertUrlToPlainText && (
+            <button
+              type="button"
+              className="smtcmp-chat-user-input-url-mobile-notice-button"
+              onClick={() => onConvertUrlToPlainText(displayMobileUrl)}
+            >
+              Keep as plain text
+            </button>
+          )}
+          {onRemoveMentionable && (
+            <button
+              type="button"
+              className="smtcmp-chat-user-input-url-mobile-notice-button"
+              onClick={() => onRemoveMentionable(displayMobileUrl)}
+            >
+              Remove
+            </button>
+          )}
+        </div>
+      )}
     </div>
   ) : null
 }
