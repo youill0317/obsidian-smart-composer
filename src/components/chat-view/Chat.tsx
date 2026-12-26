@@ -1197,7 +1197,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                 />
               ) : (
                 <AssistantToolMessageGroupItem
-                  key={messageOrGroup.at(0)?.id}
+                  key={messageOrGroup[0]?.id}
                   messages={messageOrGroup}
                   conversationId={currentConversationId}
                   applyingBlockId={isApplyingInGroup ? applyingBlockId : null}
@@ -1224,7 +1224,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
               return isDimmed ? (
                 <div
-                  key={`dimmed-${isUserMessage ? messageOrGroup.id : (messageOrGroup.at(0)?.id ?? index)}`}
+                  key={`dimmed-${isUserMessage ? messageOrGroup.id : (messageOrGroup[0]?.id ?? index)}`}
                   className="smtcmp-chat-message-dimmed"
                 >
                   {item}

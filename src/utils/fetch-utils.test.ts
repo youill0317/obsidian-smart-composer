@@ -240,7 +240,7 @@ describe('desktop requestPublicUrl SSRF protections', () => {
 
     const singleResult = await new Promise<{
       address: string
-      family: number
+      family: number | undefined
     }>((resolve, reject) => {
       capturedOptions?.lookup?.(
         'public.example.test',

@@ -1,5 +1,4 @@
 import { $generateJSONFromSelectedNodes } from '@lexical/clipboard'
-import { BaseSerializedNode } from '@lexical/clipboard/clipboard'
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import {
   $getSelection,
@@ -16,6 +15,10 @@ import React, {
 } from 'react'
 
 import { CreateTemplateModal } from '../../../../modals/TemplateFormModal'
+
+type BaseSerializedNode = ReturnType<
+  typeof $generateJSONFromSelectedNodes
+>['nodes'][number]
 
 export default function CreateTemplatePopoverPlugin({
   app,
