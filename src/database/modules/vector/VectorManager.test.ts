@@ -807,8 +807,84 @@ describe('VectorManager single-pass bounded vault reads', () => {
     expect(afterEmpty).toEqual({ indexedFiles: 0, failedFiles: [] })
     expect(cachedRead).not.toHaveBeenCalled()
     expect(index.paths()).toEqual([])
+    expect(
+      await manager.performSimilaritySearch([0.1, 0.2, 0.3], model, {
+        minSimilarity: 0,
+        limit: 5,
+      }),
+    ).toEqual([])
 
     // Reload from persisted storage to verify deletion was flushed
+    const reloadedStore = new VectorStore(adapter)
+    const reloadedIndex = await reloadedStore.getIndex(model)
+    expect(reloadedIndex.paths()).toEqual([])
+  })
+
+  it('removes and persists stale vectors for 0-byte files even when mtime does not advance, and for whitespace-only edits', async () => {
+    const adapter = memoryAdapter()
+    const fileContents: Record<string, string> = {
+      'notes/same-mtime-empty.md': 'First indexed note',
+      'notes/whitespace-cleared.md': 'Second indexed note',
+    }
+    const sameMtimeFile = {
+      path: 'notes/same-mtime-empty.md',
+      stat: { mtime: 1000, size: 18 },
+    } as unknown as TFile
+    const whitespaceFile = {
+      path: 'notes/whitespace-cleared.md',
+      stat: { mtime: 1000, size: 19 },
+    } as unknown as TFile
+    const files: TFile[] = [sameMtimeFile, whitespaceFile]
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+    const cachedRead = jest.fn(
+      async (file: TFile) => fileContents[file.path] ?? '',
+    )
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead,
+      },
+    } as unknown as App
+
+    const store = new VectorStore(adapter)
+    const manager = new VectorManager(app, store)
+    const model = createModel()
+
+    const initial = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(initial).toEqual({ indexedFiles: 2, failedFiles: [] })
+
+    // Truncate first file to 0 bytes without advancing mtime; clear second file to whitespace with bumped mtime
+    fileContents['notes/same-mtime-empty.md'] = ''
+    sameMtimeFile.stat = { mtime: 1000, size: 0, ctime: 1000 }
+    fileContents['notes/whitespace-cleared.md'] = '   \n\t  '
+    whitespaceFile.stat = { mtime: 2000, size: 7, ctime: 1000 }
+    cachedRead.mockClear()
+
+    const afterClear = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(afterClear).toEqual({ indexedFiles: 0, failedFiles: [] })
+    expect(cachedRead).not.toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'notes/same-mtime-empty.md' }),
+    )
+    expect(cachedRead).toHaveBeenCalledTimes(1)
+
+    const index = await store.getIndex(model)
+    expect(index.paths()).toEqual([])
+    expect(
+      await manager.performSimilaritySearch([0.1, 0.2, 0.3], model, {
+        minSimilarity: 0,
+        limit: 5,
+      }),
+    ).toEqual([])
+
     const reloadedStore = new VectorStore(adapter)
     const reloadedIndex = await reloadedStore.getIndex(model)
     expect(reloadedIndex.paths()).toEqual([])

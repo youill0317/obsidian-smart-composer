@@ -246,6 +246,7 @@ export class VectorManager {
     if (contentChunks.length === 0) {
       if (failedFiles.length === 0) {
         embeddingModel.validateReady?.()
+        // Persists any deletions from deleteStaleVectors / index.deleteFiles above.
         await this.requestSave(index, embeddingModel)
         return { indexedFiles: 0, failedFiles: [] }
       }
@@ -616,20 +617,22 @@ export class VectorManager {
     await this.requestSave(index, embeddingModel)
   }
 
-  // Remove vectors of deleted files and of files the current include/exclude
-  // patterns no longer allow, so they cannot be retrieved.
+  // Remove vectors of deleted files, 0-byte files, and files the current
+  // include/exclude patterns no longer allow, so they cannot be retrieved.
   private deleteStaleVectors(
     index: ModelVectorIndex,
     patterns: CompiledIndexPatterns,
   ) {
     index.deleteFiles(
-      index
-        .paths()
-        .filter(
-          (filePath) =>
-            !this.app.vault.getAbstractFileByPath(filePath) ||
-            !matchesIndexPatterns(filePath, patterns),
-        ),
+      index.paths().filter((filePath) => {
+        const abstractFile = this.app.vault.getAbstractFileByPath(filePath)
+        if (!abstractFile || !matchesIndexPatterns(filePath, patterns)) {
+          return true
+        }
+        return (
+          'stat' in abstractFile && (abstractFile as TFile).stat?.size === 0
+        )
+      }),
     )
   }
 
