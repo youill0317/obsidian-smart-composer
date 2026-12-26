@@ -76,12 +76,8 @@ function isLatinExtended(code: number): boolean {
  * European accented Latin, Cyrillic, Greek, Arabic, Hebrew, Indic, Southeast
  * Asian, CJK scripts (Han, Hiragana, Katakana, Hangul), numbers, punctuation,
  * and emoji.
- *
- * When `conservative` is true, returns an upper-bound estimate intended for
- * budget/threshold gating so notes near or above the limit switch to retrieval
- * rather than risking full-text overflow.
  */
-function estimateTokenCount(text: string, conservative = false): number {
+function estimateTokenCount(text: string): number {
   const len = text.length
   if (len === 0) {
     return 0
@@ -97,7 +93,7 @@ function estimateTokenCount(text: string, conservative = false): number {
     if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
       const next = text.charCodeAt(i + 1)
       if (next >= 0xdc00 && next <= 0xdfff) {
-        tokens += conservative ? 3.2 : 2.75
+        tokens += 2.75
         i += 2
         continue
       }
@@ -121,11 +117,9 @@ function estimateTokenCount(text: string, conservative = false): number {
       }
       i += indent
 
-      tokens += conservative
-        ? Math.ceil(nlRun / 2) * 0.8 +
-          (indent > 4 ? Math.ceil((indent - 4) / 6) : 0)
-        : Math.ceil(nlRun / 2) * 0.65 +
-          (indent > 8 ? Math.ceil((indent - 8) / 8) : 0)
+      tokens +=
+        Math.ceil(nlRun / 2) * 0.65 +
+        (indent > 8 ? Math.ceil((indent - 8) / 8) : 0)
       continue
     }
 
@@ -137,10 +131,10 @@ function estimateTokenCount(text: string, conservative = false): number {
       if (run === 1) {
         const next = i + 1 < len ? text.charCodeAt(i + 1) : 0
         if (!isAsciiLetter(next) && !isAsciiDigit(next)) {
-          tokens += conservative ? 0.35 : 0.25
+          tokens += 0.25
         }
       } else {
-        tokens += Math.ceil(run / (conservative ? 4 : 6))
+        tokens += Math.ceil(run / 6)
       }
       i += run
       continue
@@ -151,14 +145,13 @@ function estimateTokenCount(text: string, conservative = false): number {
       while (i + run < len && text.charCodeAt(i + run) === 0x09) {
         run++
       }
-      tokens += Math.ceil(run / (conservative ? 1.5 : 2))
+      tokens += Math.ceil(run / 2)
       i += run
       continue
     }
 
     // 3. ASCII words (including contractions like don't and camelCase identifiers)
     if (isAsciiLetter(code)) {
-      const prevDigit = i > 0 && isAsciiDigit(text.charCodeAt(i - 1))
       let run = 1
       let transitions = 0
       let prevLower = code >= 0x61 && code <= 0x7a
@@ -183,19 +176,7 @@ function estimateTokenCount(text: string, conservative = false): number {
         }
       }
 
-      if (conservative) {
-        const nextDigit =
-          i + run < len && isAsciiDigit(text.charCodeAt(i + run))
-        if (transitions >= 2 || prevDigit || nextDigit) {
-          tokens += Math.max(1.15, (transitions + 1) * 1.25, run / 1.55)
-        } else if (transitions > 0) {
-          tokens += Math.max(1.15, (transitions + 1) * 1.15, run / 3.0)
-        } else if (run <= 5) {
-          tokens += 1.15
-        } else {
-          tokens += 1.15 + (run - 5) / 2.05
-        }
-      } else if (transitions > 0) {
+      if (transitions > 0) {
         tokens += Math.max(1, (transitions + 1) * 0.85, run / 5.5)
       } else if (run <= 7) {
         tokens += 1
@@ -212,7 +193,7 @@ function estimateTokenCount(text: string, conservative = false): number {
       while (i + run < len && isAsciiDigit(text.charCodeAt(i + run))) {
         run++
       }
-      tokens += conservative ? Math.ceil(run / 2.5) : Math.ceil(run / 3)
+      tokens += Math.ceil(run / 3)
       i += run
       continue
     }
@@ -223,67 +204,61 @@ function estimateTokenCount(text: string, conservative = false): number {
       while (i + run < len && text.charCodeAt(i + run) === code) {
         run++
       }
-      tokens += conservative
-        ? run === 1
-          ? 0.9
-          : Math.ceil(run / 2.5)
-        : run === 1
-          ? 0.72
-          : Math.ceil(run / 3)
+      tokens += run === 1 ? 0.72 : Math.ceil(run / 3)
       i += run
       continue
     }
 
     // 6. CJK scripts
     if (isHan(code)) {
-      tokens += conservative ? 1.5 : 1.18
+      tokens += 1.18
       i++
       continue
     }
     if (isHangul(code)) {
-      tokens += conservative ? 1.45 : 1.15
+      tokens += 1.15
       i++
       continue
     }
     if (isKana(code) || isCjkPunctuationOrFullwidth(code)) {
-      tokens += conservative ? 1.28 : 1.0
+      tokens += 1.0
       i++
       continue
     }
 
     // 7. Other major Unicode scripts
     if (isCyrillic(code)) {
-      tokens += conservative ? 0.62 : 0.45
+      tokens += 0.45
       i++
       continue
     }
     if (isGreek(code)) {
-      tokens += conservative ? 1.3 : 1.05
+      tokens += 1.05
       i++
       continue
     }
     if (isHebrew(code)) {
-      tokens += conservative ? 1.45 : 1.15
+      tokens += 1.15
       i++
       continue
     }
     if (isArabic(code)) {
-      tokens += conservative ? 1.0 : 0.78
+      tokens += 0.78
       i++
       continue
     }
     if (isIndic(code)) {
-      tokens += conservative ? 1.45 : 1.15
+      tokens += 1.15
       i++
       continue
     }
     if (isSoutheastAsian(code)) {
-      tokens += conservative ? 1.25 : 0.98
+      tokens += 0.98
       i++
       continue
     }
     if (isLatinExtended(code)) {
-      tokens += conservative ? 1.4 : 0.85
+      tokens += 0.85
       i++
       continue
     }
@@ -294,28 +269,69 @@ function estimateTokenCount(text: string, conservative = false): number {
       code === 0x200d ||
       code === 0xfe0f
     ) {
-      tokens += conservative ? 2.5 : 2.0
+      tokens += 2.0
       i++
       continue
     }
 
     // 9. Remaining non-ASCII symbols & scripts
-    tokens += conservative ? 1.5 : 1.0
+    tokens += 1.0
     i++
   }
 
-  return Math.max(1, conservative ? Math.ceil(tokens) : Math.round(tokens))
-}
-
-export async function tokenCount(text: string): Promise<number> {
-  return estimateTokenCount(text, false)
+  return Math.max(1, Math.round(tokens))
 }
 
 /**
- * Conservative upper-bound token estimate for RAG threshold gating.
- * Errs on the side of switching to retrieval near the boundary so notes whose
- * true BPE token count exceeds `thresholdTokens` are not sent in full.
+ * Computes the exact UTF-8 byte length of a string (matching `TextEncoder`
+ * semantics: surrogate pairs encode to 4 bytes; unpaired surrogates encode
+ * to U+FFFD = 3 bytes).
+ *
+ * Because byte-level BPE tokenizers such as `cl100k_base` and `o200k_base`
+ * encode each pre-tokenized piece as UTF-8 bytes and only reduce token count
+ * via pair merges starting from the 256 single-byte base tokens, the UTF-8
+ * byte length is a provable universal upper bound on the exact BPE token
+ * count for every possible input string.
+ */
+function utf8ByteLength(text: string): number {
+  let bytes = 0
+  const len = text.length
+  for (let i = 0; i < len; i++) {
+    const code = text.charCodeAt(i)
+    if (code <= 0x7f) {
+      bytes += 1
+    } else if (code <= 0x7ff) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        i++
+      } else {
+        // Unpaired high surrogate -> U+FFFD (3 UTF-8 bytes)
+        bytes += 3
+      }
+    } else {
+      // BMP 0x0800..0xFFFF (including unpaired low surrogate -> U+FFFD)
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
+export async function tokenCount(text: string): Promise<number> {
+  return estimateTokenCount(text)
+}
+
+/**
+ * Provable upper-bound token count for RAG threshold gating.
+ *
+ * Returns the exact UTF-8 byte length of `text`, which is mathematically
+ * guaranteed to be `>= cl100k_base.encode(text).length` for every input
+ * string (including synthetic and adversarial Unicode inputs). Notes whose
+ * true BPE token count exceeds `thresholdTokens` can never undercount into
+ * full-text mode.
  */
 export async function conservativeTokenCount(text: string): Promise<number> {
-  return estimateTokenCount(text, true)
+  return utf8ByteLength(text)
 }

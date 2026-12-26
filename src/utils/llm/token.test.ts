@@ -276,13 +276,38 @@ describe('conservativeTokenCount', () => {
   })
 
   it.each([...GOLDEN_FIXTURES, ...CONSERVATIVE_STRESS_FIXTURES])(
-    'never undercounts cl100k_base for %s',
+    'is a provable UTF-8 byte upper bound (>= cl100k_base) for %s',
     async (_label, input, expected) => {
       const conservative = await conservativeTokenCount(input)
+      expect(conservative).toBe(Buffer.byteLength(input, 'utf8'))
       expect(conservative).toBeGreaterThanOrEqual(expected)
-      expect(conservative).toBeLessThanOrEqual(Math.ceil(expected * 1.7))
     },
   )
+
+  it('never undercounts adversarial synthetic inputs (space-separated Cyrillic, rare CJK, 4-byte emoji, unpaired surrogates)', async () => {
+    const spaceSeparatedCyrillic = Array.from({ length: 8300 }, () => 'я').join(
+      ' ',
+    )
+    expect(await conservativeTokenCount(spaceSeparatedCyrillic)).toBe(
+      Buffer.byteLength(spaceSeparatedCyrillic, 'utf8'),
+    )
+    expect(
+      await conservativeTokenCount(spaceSeparatedCyrillic),
+    ).toBeGreaterThanOrEqual(8300)
+
+    const rareHan = '\u9fff'.repeat(3000)
+    expect(await conservativeTokenCount(rareHan)).toBe(9000)
+
+    const astralEmoji = '🚀'.repeat(2100)
+    expect(await conservativeTokenCount(astralEmoji)).toBe(8400)
+
+    const encoder = new TextEncoder()
+    for (const sample of ['\ud800', '\udfff', '\ud800a', 'a\ud800\udc00b']) {
+      expect(await conservativeTokenCount(sample)).toBe(
+        encoder.encode(sample).length,
+      )
+    }
+  })
 
   it('is always >= tokenCount and fast on 45KB Markdown', async () => {
     const largeMarkdown = MARKDOWN_FIXTURE.repeat(

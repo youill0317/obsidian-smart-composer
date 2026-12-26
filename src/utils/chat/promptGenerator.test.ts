@@ -164,7 +164,7 @@ describe('PromptGenerator full-text vs RAG threshold decision', () => {
     template: string
     // Repeats that push true cl100k_base count just above 8,192 (8,268–8,468)
     overThresholdRepeats: number
-    // Repeats that keep true cl100k_base count comfortably below 8,192 (4,172–4,464)
+    // Repeats that keep the provable UTF-8 byte upper bound comfortably below 8,192 (5,528–6,516 bytes)
     underThresholdRepeats: number
   }[] = [
     {
@@ -172,7 +172,7 @@ describe('PromptGenerator full-text vs RAG threshold decision', () => {
       path: 'notes/distributed-systems.md',
       marker: 'Consensus and Replication',
       overThresholdRepeats: 52, // 8,268 cl100k_base tokens
-      underThresholdRepeats: 28, // 4,452 cl100k_base tokens
+      underThresholdRepeats: 8, // 5,976 UTF-8 bytes (~1,272 cl100k_base tokens)
       template: `---
 title: Distributed Systems Architecture
 tags: [architecture, obsidian, rag]
@@ -200,7 +200,7 @@ export function computeBackoff(attempt: number, baseMs = 200): number {
       path: 'notes/zh-rag-architecture.md',
       marker: '分块与上下文边界',
       overThresholdRepeats: 30, // 8,340 cl100k_base tokens
-      underThresholdRepeats: 16, // 4,448 cl100k_base tokens
+      underThresholdRepeats: 8, // 5,544 UTF-8 bytes (~2,224 cl100k_base tokens)
       template: `---
 title: 知识库检索架构笔记
 tags: [中文, 架构, RAG]
@@ -222,7 +222,7 @@ tags: [中文, 架构, RAG]
       path: 'notes/ja-design-review.md',
       marker: 'コンテキスト長と検索切り替え',
       overThresholdRepeats: 29, // 8,468 cl100k_base tokens
-      underThresholdRepeats: 15, // 4,380 cl100k_base tokens
+      underThresholdRepeats: 8, // 5,888 UTF-8 bytes (~2,336 cl100k_base tokens)
       template: `---
 title: 設計レビュー議事録
 tags: [日本語, 設計, RAG]
@@ -244,7 +244,7 @@ Obsidian のノートを複数参照してチャットを実行する際、選�
       path: 'notes/ko-knowledge-base.md',
       marker: '전체 본문 전송과 검색 전환 기준',
       overThresholdRepeats: 31, // 8,277 cl100k_base tokens
-      underThresholdRepeats: 16, // 4,272 cl100k_base tokens
+      underThresholdRepeats: 8, // 5,528 UTF-8 bytes (~2,136 cl100k_base tokens)
       template: `---
 title: 지식 베이스 검색 설계
 tags: [한국어, 아키텍처, RAG]
@@ -266,7 +266,7 @@ Obsidian에서 여러 노트를 멘션할 때 전체 토큰 수가 설정된 임
       path: 'notes/eu-wissensverwaltung.md',
       marker: 'Schwellenwertüberschreitung',
       overThresholdRepeats: 45, // 8,370 cl100k_base tokens
-      underThresholdRepeats: 24, // 4,464 cl100k_base tokens
+      underThresholdRepeats: 8, // 5,864 UTF-8 bytes (~1,488 cl100k_base tokens)
       template: `---
 title: Wissensverwaltung & Architecture Européenne
 tags: [deutsch, français, rag]
@@ -286,7 +286,7 @@ L'architecture logicielle moderne repose sur la modularité, la résilience et l
       path: 'notes/mixed-multilingual.md',
       marker: 'Multilingual Knowledge Notes',
       overThresholdRepeats: 14, // 8,344 cl100k_base tokens
-      underThresholdRepeats: 7, // 4,172 cl100k_base tokens
+      underThresholdRepeats: 4, // 6,516 UTF-8 bytes (~2,384 cl100k_base tokens)
       template: `---
 title: Multilingual Research Notes
 tags: [multilingual, i18n, rag]
@@ -398,7 +398,7 @@ tags: [multilingual, i18n, rag]
   it('switches to RAG excerpts when multiple multilingual notes cumulatively exceed thresholdTokens', async () => {
     const zhNote = MULTILINGUAL_NOTES[1]
     const euNote = MULTILINGUAL_NOTES[4]
-    // Each note individually fits under 8,192 (~4,448 + ~4,464 = ~8,912 cl100k_base tokens)
+    // Each note individually fits under 8,192 bytes (5,544 + 5,864 = 11,408 > 8,192)
     const fileMap = {
       [zhNote.path]: zhNote.template.repeat(zhNote.underThresholdRepeats),
       [euNote.path]: euNote.template.repeat(euNote.underThresholdRepeats),
@@ -430,5 +430,36 @@ tags: [multilingual, i18n, rag]
     )
     expect(promptText).not.toContain(zhNote.marker)
     expect(promptText).not.toContain(euNote.marker)
+  })
+
+  it('switches to RAG excerpts for a synthetic note of 8,300 space-separated Cyrillic letters', async () => {
+    const path = 'notes/synthetic-cyrillic.md'
+    const syntheticNote = Array.from({ length: 8300 }, () => 'я').join(' ')
+    const { generator, getRagEngine, processQuery } = createHarness({
+      [path]: syntheticNote,
+    })
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'synthetic-cyrillic-over',
+      content: plainTextToEditorState('Summarize this note'),
+      promptContent: null,
+      mentionables: [{ type: 'file', file: { path } as TFile }],
+    }
+
+    const result = await generator.compileUserMessagePrompt({ message })
+
+    expect(result.shouldUseRAG).toBe(true)
+    expect(getRagEngine).toHaveBeenCalledTimes(1)
+    expect(processQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { files: [path], folders: [] },
+      }),
+    )
+    const promptText = JSON.stringify(result.promptContent)
+    expect(promptText).toContain(
+      'Potentially Relevant Snippets from the current vault',
+    )
+    expect(promptText).not.toContain('я я я')
   })
 })
