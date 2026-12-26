@@ -504,3 +504,84 @@ describe('VectorManager pattern compilation and scope-first filtering', () => {
     }
   })
 })
+
+describe('VectorManager empty-file handling in getFilesToIndex', () => {
+  it('skips unindexed files with stat.size === 0 without calling cachedRead, while preserving fallback when stat.size is undefined', async () => {
+    const fileContents: Record<string, string> = {
+      'notes/empty-with-size.md': '',
+      'notes/empty-without-size.md': '',
+      'notes/non-empty-without-size.md': 'Content without stat.size',
+      'notes/non-empty-with-size.md': 'Content with stat.size',
+    }
+    const files: TFile[] = [
+      {
+        path: 'notes/empty-with-size.md',
+        stat: { mtime: 1001, size: 0 },
+      } as unknown as TFile,
+      {
+        path: 'notes/empty-without-size.md',
+        stat: { mtime: 1002 },
+      } as unknown as TFile,
+      {
+        path: 'notes/non-empty-without-size.md',
+        stat: { mtime: 1003 },
+      } as unknown as TFile,
+      {
+        path: 'notes/non-empty-with-size.md',
+        stat: { mtime: 1004, size: 22 },
+      } as unknown as TFile,
+    ]
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+    const cachedRead = jest.fn(
+      async (file: TFile) => fileContents[file.path] ?? '',
+    )
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead,
+      },
+    } as unknown as App
+
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel()
+
+    const result = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    expect(result.indexedFiles).toBe(2)
+    expect(result.failedFiles).toEqual([])
+    expect(cachedRead).not.toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'notes/empty-with-size.md' }),
+    )
+    expect(cachedRead).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'notes/empty-without-size.md' }),
+    )
+
+    const index = await store.getIndex(model)
+    expect(index.paths().sort()).toEqual([
+      'notes/non-empty-with-size.md',
+      'notes/non-empty-without-size.md',
+    ])
+
+    // On a repeated warm query, 0-byte files with stat.size === 0 still trigger zero cachedRead calls.
+    cachedRead.mockClear()
+    const warmResult = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(warmResult.indexedFiles).toBe(0)
+    expect(cachedRead).not.toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'notes/empty-with-size.md' }),
+    )
+    expect(cachedRead).toHaveBeenCalledTimes(1)
+    expect(cachedRead).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'notes/empty-without-size.md' }),
+    )
+  })
+})

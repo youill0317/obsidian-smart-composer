@@ -18,6 +18,7 @@ import { InstallerUpdateRequiredModal } from './components/modals/InstallerUpdat
 import { APPLY_VIEW_TYPE, CHAT_VIEW_TYPE } from './constants'
 import { CliManager } from './core/cli/cliManager'
 import { McpManager } from './core/mcp/mcpManager'
+import { OcrBatchController } from './core/ocr/ocrBatch'
 import { OcrConverter, isPdf } from './core/ocr/ocrConverter'
 import { RAGEngine } from './core/rag/ragEngine'
 import { RAGErrorSummary, classifyRAGError } from './core/rag/ragErrors'
@@ -54,6 +55,7 @@ export default class SmartComposerPlugin extends Plugin {
   settingsChangeListeners: ((newSettings: SmartComposerSettings) => void)[] = []
   toolManager: ToolManager
   ocrConverter: OcrConverter
+  ocrBatchController: OcrBatchController
   voiceRecordingController: VoiceRecordingController
   mcpManager: McpManager | null = null
   dbManager: DatabaseManager | null = null
@@ -72,6 +74,10 @@ export default class SmartComposerPlugin extends Plugin {
       () => this.getMcpManager(),
     )
     this.ocrConverter = new OcrConverter(this.app, () => this.settings)
+    this.ocrBatchController = new OcrBatchController(
+      this.app,
+      this.ocrConverter,
+    )
     this.voiceRecordingController = new VoiceRecordingController({
       app: this.app,
       statusBarEl: Platform.isMobile ? null : this.addStatusBarItem(),
@@ -379,6 +385,16 @@ export default class SmartComposerPlugin extends Plugin {
       },
     })
 
+    this.addCommand({
+      id: 'cancel-pdf-ocr',
+      name: 'Cancel remaining PDF OCR',
+      checkCallback: (checking) => {
+        if (!this.ocrBatchController.hasActiveBatchToCancel()) return false
+        if (!checking) this.ocrBatchController.cancelRemaining()
+        return true
+      },
+    })
+
     this.registerEvent(
       this.app.workspace.on('file-menu', (menu: Menu, file: TAbstractFile) => {
         if (!this.settings.ocr.enabled || !isPdf(file)) return
@@ -456,12 +472,23 @@ export default class SmartComposerPlugin extends Plugin {
     })
 
     this.addCommand({
+      id: 'insert-voice-note-transcript',
+      name: 'Insert voice note transcript',
+      checkCallback: (checking) => {
+        const run = this.voiceRecordingController.getRunToInsertTranscript()
+        if (!run) return false
+        if (!checking) this.voiceRecordingController.insertTranscript(run)
+        return true
+      },
+    })
+
+    this.addCommand({
       id: 'cancel-voice-note',
       name: 'Cancel voice note',
       checkCallback: (checking) => {
         const run = this.voiceRecordingController.getRunToCancel()
         if (!run) return false
-        if (!checking) this.voiceRecordingController.cancel(run)
+        if (!checking) void this.voiceRecordingController.cancel(run)
         return true
       },
     })
@@ -469,29 +496,7 @@ export default class SmartComposerPlugin extends Plugin {
 
   // Converts sequentially; opens the result when a single PDF was converted.
   private async convertPdfsWithOcr(pdfs: TFile[]) {
-    let converted = 0
-    let lastResult: TFile | null = null
-    for (const pdf of pdfs) {
-      try {
-        const md = await this.ocrConverter.convertFile(pdf)
-        if (md) {
-          converted++
-          lastResult = md
-        }
-      } catch (error) {
-        // The converter already showed a Notice.
-        console.error(`OCR conversion failed for ${pdf.path}`, error)
-      }
-    }
-    if (pdfs.length > 1) {
-      new Notice(`OCR finished: ${converted} of ${pdfs.length} PDFs converted.`)
-    } else if (lastResult) {
-      try {
-        await this.app.workspace.getLeaf('tab').openFile(lastResult)
-      } catch (error) {
-        console.error(`Failed to open ${lastResult.path}`, error)
-      }
-    }
+    await this.ocrBatchController.convertPdfs(pdfs)
   }
 
   async getDbManager(): Promise<DatabaseManager | null> {

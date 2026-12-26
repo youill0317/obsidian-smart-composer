@@ -224,6 +224,7 @@ function UserMessageInlineEditor({
     handleMentionNodeMutation,
     handleCreateImageMentionables,
     handleMentionableDelete,
+    handleConvertUrlToPlainText,
     handleMentionableClick,
   } = useMentionableHandlers({
     app,
@@ -283,6 +284,8 @@ function UserMessageInlineEditor({
       <MentionableContentPreview
         displayedMentionableKey={displayedMentionableKey}
         mentionables={draftMentionables}
+        onConvertUrlToPlainText={handleConvertUrlToPlainText}
+        onRemoveMentionable={handleMentionableDelete}
       />
 
       <LexicalContentEditable
