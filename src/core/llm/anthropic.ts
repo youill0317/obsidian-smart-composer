@@ -1,15 +1,24 @@
 import Anthropic from '@anthropic-ai/sdk'
 import {
-  Tool as AnthropicTool,
-  ToolChoice as AnthropicToolChoice,
-  Base64ImageSource,
-  ContentBlockParam,
-  ImageBlockParam,
-  MessageCreateParamsBase,
-  MessageParam,
-  MessageStreamEvent,
-  TextBlockParam,
-  ThinkingConfigParam,
+  BetaAssistantMessageParam,
+  BetaBase64ImageSource,
+  BetaCompactionBlockParam,
+  BetaContentBlockParam,
+  BetaContextManagementConfig,
+  BetaImageBlockParam,
+  BetaMessage,
+  BetaMessageDeltaUsage,
+  BetaMessageStreamParams,
+  BetaRawMessageStreamEvent,
+  BetaTextBlockParam,
+  BetaTool,
+  BetaToolChoice,
+  BetaUsage,
+  BetaUserMessageParam,
+} from '@anthropic-ai/sdk/resources/beta/messages'
+import {
+  OutputConfig,
+  ThinkingConfigAdaptive,
 } from '@anthropic-ai/sdk/resources/messages'
 
 import { ChatModel } from '../../types/chat-model.types'
@@ -41,13 +50,7 @@ import {
   getClaudeMaxOutputTokens,
 } from './modelCompatibility'
 
-type UsageIteration = {
-  type?: string
-  input_tokens?: number | null
-  output_tokens?: number | null
-  cache_read_input_tokens?: number | null
-  cache_creation_input_tokens?: number | null
-}
+type AnthropicMessageParam = BetaUserMessageParam | BetaAssistantMessageParam
 
 export class AnthropicProvider extends BaseLLMProvider<
   Extract<LLMProvider, { type: 'anthropic' }>
@@ -86,7 +89,7 @@ export class AnthropicProvider extends BaseLLMProvider<
     try {
       // Streamed even here: the SDK rejects non-streaming requests whose
       // max_tokens could take longer than ten minutes.
-      const response = await this.client.messages
+      const response = await this.client.beta.messages
         .stream(body, { signal: options?.signal })
         .finalMessage()
 
@@ -109,7 +112,7 @@ export class AnthropicProvider extends BaseLLMProvider<
     )
 
     try {
-      const stream = await this.client.messages.create(
+      const stream = await this.client.beta.messages.create(
         { ...body, stream: true },
         { signal: options?.signal, headers },
       )
@@ -126,7 +129,7 @@ export class AnthropicProvider extends BaseLLMProvider<
     options: LLMOptions | undefined,
     compaction: boolean,
   ): Promise<{
-    body: MessageCreateParamsBase
+    body: BetaMessageStreamParams
     headers?: Record<string, string>
   }> {
     if (model.providerType !== 'anthropic') {
@@ -193,12 +196,28 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
     request: LLMRequest,
     maxTokens: number,
     compaction: boolean,
-  ): { body: MessageCreateParamsBase; headers?: Record<string, string> } {
+  ): { body: BetaMessageStreamParams; headers?: Record<string, string> } {
     const systemMessage = AnthropicProvider.validateSystemMessages(
       request.messages,
     )
 
-    const body: MessageCreateParamsBase = {
+    const contextManagement: BetaContextManagementConfig | undefined =
+      compaction
+        ? {
+            edits: [
+              {
+                type: 'compact_20260112',
+                // With tools defined, the model may call one instead of
+                // summarizing, which yields a compaction block without content.
+                ...(!!request.tools?.length && {
+                  instructions: AnthropicProvider.COMPACTION_INSTRUCTIONS,
+                }),
+              },
+            ],
+          }
+        : undefined
+
+    const body: BetaMessageStreamParams = {
       model: request.model,
       messages: AnthropicProvider.addCacheBreakpoints(
         AnthropicProvider.buildMessages(request.messages),
@@ -212,34 +231,15 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
             },
           ]
         : undefined,
-      // The installed SDK has no types for adaptive thinking and
-      // `output_config`, so they are typed as the legacy thinking param.
-      ...(AnthropicProvider.buildThinkingParams(model) as {
-        thinking?: ThinkingConfigParam
-      }),
+      ...AnthropicProvider.buildThinkingParams(model),
       tools: request.tools?.map((t) => AnthropicProvider.parseRequestTool(t)),
       tool_choice: request.tool_choice
         ? AnthropicProvider.parseRequestToolChoice(request.tool_choice)
         : undefined,
       max_tokens: maxTokens,
-      temperature: request.temperature,
-      top_p: request.top_p,
-      // The installed SDK has no types for `context_management`.
-      ...(compaction &&
-        ({
-          context_management: {
-            edits: [
-              {
-                type: 'compact_20260112',
-                // With tools defined, the model may call one instead of
-                // summarizing, which yields a compaction block without content.
-                ...(!!request.tools?.length && {
-                  instructions: AnthropicProvider.COMPACTION_INSTRUCTIONS,
-                }),
-              },
-            ],
-          },
-        } as object)),
+      ...(contextManagement && {
+        context_management: contextManagement,
+      }),
     }
     return {
       body,
@@ -266,14 +266,14 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
       try {
         const info = await this.client.models.retrieve(
           encodeURIComponent(model.model),
+          undefined,
           {
             signal: options?.signal,
             timeout: AnthropicProvider.MODEL_LOOKUP_TIMEOUT_MS,
             maxRetries: 0,
           },
         )
-        // The installed SDK types predate `max_tokens` on model info.
-        const max = (info as { max_tokens?: number | null }).max_tokens
+        const max = info.max_tokens
         AnthropicProvider.maxOutputTokensCache.set(
           key,
           typeof max === 'number' && max > 0 ? max : null,
@@ -294,24 +294,26 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
   // always returns summaries.
   static buildThinkingParams(
     model: ChatModel & { providerType: 'anthropic' },
-  ): Record<string, unknown> {
+  ): {
+    thinking: ThinkingConfigAdaptive
+    output_config?: OutputConfig
+  } {
     const { effort } = model.adaptive_thinking ?? {}
+    const validEffort = REASONING_EFFORTS.find((e) => e === effort)
     return {
       thinking: { type: 'adaptive', display: 'summarized' },
-      ...(effort &&
-        (REASONING_EFFORTS as readonly string[]).includes(effort) && {
-          output_config: { effort },
-        }),
+      ...(validEffort && {
+        output_config: { effort: validEffort },
+      }),
     }
   }
 
   static async *streamResponseGenerator(
-    stream: AsyncIterable<MessageStreamEvent>,
+    stream: AsyncIterable<BetaRawMessageStreamEvent>,
   ): AsyncIterable<LLMResponseStreaming> {
     let messageId = ''
     let model = ''
-    let usage: Anthropic.Usage | undefined
-    // Compaction blocks by index. The SDK types do not know them.
+    let usage: BetaUsage | undefined
     const compactions = new Map<number, string | null>()
 
     for await (const chunk of stream) {
@@ -321,16 +323,14 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
         usage = chunk.message.usage
       } else if (
         chunk.type === 'content_block_start' &&
-        (chunk.content_block as { type: string }).type === 'compaction'
+        chunk.content_block.type === 'compaction'
       ) {
-        const block = chunk.content_block as { content?: string | null }
-        compactions.set(chunk.index, block.content ?? null)
+        compactions.set(chunk.index, chunk.content_block.content)
       } else if (
         chunk.type === 'content_block_delta' &&
-        (chunk.delta as { type: string }).type === 'compaction_delta'
+        chunk.delta.type === 'compaction_delta'
       ) {
-        const delta = chunk.delta as { content?: string | null }
-        compactions.set(chunk.index, delta.content ?? null)
+        compactions.set(chunk.index, chunk.delta.content)
       } else if (
         chunk.type === 'content_block_start' ||
         chunk.type === 'content_block_delta'
@@ -381,19 +381,41 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
 
   // message_delta usage is cumulative, so its counts replace earlier ones.
   private static mergeUsage(
-    usage: Anthropic.Usage | undefined,
-    delta: Partial<Anthropic.Usage> | null | undefined,
-  ): Anthropic.Usage | undefined {
+    usage: BetaUsage | undefined,
+    delta: BetaMessageDeltaUsage | null | undefined,
+  ): BetaUsage | undefined {
     if (!delta) return usage
-    const defined = Object.fromEntries(
-      Object.entries(delta).filter(([, value]) => value != null),
-    )
-    return { ...usage, ...defined } as Anthropic.Usage
+    if (!usage) {
+      return {
+        cache_creation: null,
+        cache_creation_input_tokens: delta.cache_creation_input_tokens,
+        cache_read_input_tokens: delta.cache_read_input_tokens,
+        fallback_credit: delta.fallback_credit,
+        inference_geo: null,
+        input_tokens: delta.input_tokens ?? 0,
+        iterations: delta.iterations,
+        output_tokens: delta.output_tokens,
+        output_tokens_details: delta.output_tokens_details,
+        server_tool_use: delta.server_tool_use,
+        service_tier: null,
+        speed: null,
+      }
+    }
+    return {
+      ...usage,
+      input_tokens: delta.input_tokens ?? usage.input_tokens,
+      output_tokens: delta.output_tokens,
+      cache_read_input_tokens:
+        delta.cache_read_input_tokens ?? usage.cache_read_input_tokens,
+      cache_creation_input_tokens:
+        delta.cache_creation_input_tokens ?? usage.cache_creation_input_tokens,
+      iterations: delta.iterations ?? usage.iterations,
+    }
   }
 
   // The latest compaction block replaces everything before its assistant
   // message, so the earlier messages are not sent.
-  static buildMessages(messages: RequestMessage[]): MessageParam[] {
+  static buildMessages(messages: RequestMessage[]): AnthropicMessageParam[] {
     let start = 0
     messages.forEach((message, index) => {
       if (
@@ -406,15 +428,17 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
     return messages
       .slice(start)
       .map((m) => AnthropicProvider.parseRequestMessage(m))
-      .filter((m) => m !== null)
+      .filter((m): m is AnthropicMessageParam => m !== null)
   }
 
-  static parseRequestMessage(message: RequestMessage): MessageParam | null {
+  static parseRequestMessage(
+    message: RequestMessage,
+  ): AnthropicMessageParam | null {
     switch (message.role) {
       case 'user': {
         if (Array.isArray(message.content)) {
           const content = message.content.map(
-            (part): TextBlockParam | ImageBlockParam => {
+            (part): BetaTextBlockParam | BetaImageBlockParam => {
               switch (part.type) {
                 case 'text':
                   return { type: 'text', text: part.text }
@@ -427,7 +451,8 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
                     type: 'image',
                     source: {
                       data: base64Data,
-                      media_type: mimeType as Base64ImageSource['media_type'],
+                      media_type:
+                        mimeType as BetaBase64ImageSource['media_type'],
                       type: 'base64',
                     },
                   }
@@ -441,7 +466,7 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
       }
       case 'assistant': {
         const anthropicToolCalls = message.tool_calls?.map(
-          (toolCall): ContentBlockParam => {
+          (toolCall): BetaContentBlockParam => {
             const parsedArgs = (() => {
               if (toolCall.arguments && toolCall.arguments.length > 0) {
                 try {
@@ -462,11 +487,11 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
           },
         )
 
-        const compaction = message.providerMetadata?.anthropic?.compaction
+        const compaction: BetaCompactionBlockParam | undefined =
+          message.providerMetadata?.anthropic?.compaction
 
-        const messageContent = [
-          // The installed SDK has no type for compaction blocks.
-          ...(compaction ? [compaction as unknown as ContentBlockParam] : []),
+        const messageContent: BetaContentBlockParam[] = [
+          ...(compaction ? [compaction] : []),
           ...(message.content.trim() === ''
             ? []
             : [
@@ -505,7 +530,7 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
   }
 
   static parseNonStreamingResponse(
-    response: Anthropic.Message,
+    response: BetaMessage,
   ): LLMResponseNonStreaming {
     const textContent = response.content
       .filter((c) => c.type === 'text')
@@ -551,7 +576,7 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
   }
 
   static parseStreamingResponseChunk(
-    chunk: MessageStreamEvent,
+    chunk: BetaRawMessageStreamEvent,
     messageId: string,
     model: string,
   ): LLMResponseStreaming | null {
@@ -649,12 +674,31 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
   // block, the end of the history before the newest user turn (so a change
   // inside that turn only rewrites what follows), and the last block. A
   // breakpoint already set is not counted twice, so at most four are sent.
-  static addCacheBreakpoints(messages: MessageParam[]): MessageParam[] {
+  static addCacheBreakpoints(
+    messages: AnthropicMessageParam[],
+  ): AnthropicMessageParam[] {
     const result = [...messages]
+    const withCacheControl = (
+      block: BetaContentBlockParam,
+    ): BetaContentBlockParam => {
+      switch (block.type) {
+        case 'text':
+        case 'image':
+        case 'tool_use':
+        case 'tool_result':
+        case 'compaction':
+          return {
+            ...block,
+            cache_control: { type: 'ephemeral' },
+          }
+        default:
+          return block
+      }
+    }
     const mark = (messageIndex: number, blockIndex?: number) => {
       const message = result[messageIndex]
       if (!message) return
-      const content: ContentBlockParam[] =
+      const content: BetaContentBlockParam[] =
         typeof message.content === 'string'
           ? [{ type: 'text', text: message.content }]
           : message.content
@@ -663,21 +707,14 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
       if (!block || (block.type === 'text' && !block.text)) return
       result[messageIndex] = {
         ...message,
-        content: content.map((b, i) =>
-          i === index
-            ? ({
-                ...b,
-                cache_control: { type: 'ephemeral' },
-              } as ContentBlockParam)
-            : b,
-        ),
+        content: content.map((b, i) => (i === index ? withCacheControl(b) : b)),
       }
     }
 
     result.forEach((message, messageIndex) => {
       if (typeof message.content === 'string') return
       message.content.forEach((block, blockIndex) => {
-        if ((block as { type: string }).type === 'compaction') {
+        if (block.type === 'compaction') {
           mark(messageIndex, blockIndex)
         }
       })
@@ -705,10 +742,9 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
   // input_tokens excludes the tokens read from or written to the cache. With
   // compaction, the top-level counts leave out the compaction pass, which is
   // billed too and is only listed in `iterations`.
-  private static parseUsage(usage: Anthropic.Usage): ResponseUsage {
-    const iterations =
-      (usage as { iterations?: UsageIteration[] }).iterations ?? []
-    const parts: UsageIteration[] = [
+  private static parseUsage(usage: BetaUsage): ResponseUsage {
+    const iterations = usage.iterations ?? []
+    const parts = [
       usage,
       ...iterations.filter((iteration) => iteration.type === 'compaction'),
     ]
@@ -719,8 +755,8 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
     for (const part of parts) {
       const read = part.cache_read_input_tokens ?? 0
       const write = part.cache_creation_input_tokens ?? 0
-      promptTokens += (part.input_tokens ?? 0) + read + write
-      completionTokens += part.output_tokens ?? 0
+      promptTokens += part.input_tokens + read + write
+      completionTokens += part.output_tokens
       cacheRead += read
       cacheWrite += write
     }
@@ -766,7 +802,7 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
     }
   }
 
-  static parseRequestTool(tool: RequestTool): AnthropicTool {
+  static parseRequestTool(tool: RequestTool): BetaTool {
     return {
       name: tool.function.name,
       input_schema: {
@@ -777,9 +813,7 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
     }
   }
 
-  static parseRequestToolChoice(
-    toolChoice: RequestToolChoice,
-  ): AnthropicToolChoice {
+  static parseRequestToolChoice(toolChoice: RequestToolChoice): BetaToolChoice {
     if (toolChoice === 'none') {
       return {
         type: 'none',
