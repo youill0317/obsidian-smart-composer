@@ -3,6 +3,10 @@ import { memo, useCallback, useEffect, useRef } from 'react'
 
 import { useApp } from '../../contexts/app-context'
 import { useChatView } from '../../contexts/chat-view-context'
+import {
+  isExecutableCodeBlockLanguage,
+  neutralizeExecutableMarkdown,
+} from '../../utils/common/neutralize-executable-markdown'
 
 type ObsidianMarkdownProps = {
   content: string
@@ -29,7 +33,7 @@ const ObsidianMarkdown = memo(function ObsidianMarkdown({
       containerRef.current.innerHTML = ''
       await MarkdownRenderer.render(
         app,
-        content,
+        neutralizeExecutableMarkdown(content),
         containerRef.current,
         app.workspace.getActiveFile()?.path ?? '',
         chatView,
@@ -114,7 +118,13 @@ function sanitizeCodeBlockLanguage(language?: string): string {
   if (!language) {
     return ''
   }
-  return SAFE_CODE_BLOCK_LANGUAGE_REGEX.test(language) ? language : ''
+  if (
+    !SAFE_CODE_BLOCK_LANGUAGE_REGEX.test(language) ||
+    isExecutableCodeBlockLanguage(language)
+  ) {
+    return ''
+  }
+  return language
 }
 
 function formatCodeBlockMarkdown(content: string, language?: string): string {

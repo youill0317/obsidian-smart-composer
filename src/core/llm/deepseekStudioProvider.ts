@@ -3,52 +3,44 @@ import { ReasoningEffort } from 'openai/resources/shared'
 
 import { ChatModel } from '../../types/chat-model.types'
 import {
-  LLMOptions,
   LLMRequestNonStreaming,
   LLMRequestStreaming,
 } from '../../types/llm/request'
-import {
-  LLMResponseNonStreaming,
-  LLMResponseStreaming,
-} from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 import { formatMessages } from '../../utils/llm/request'
 
 import { BaseLLMProvider } from './base'
 import { DeepSeekMessageAdapter } from './deepseekMessageAdapter'
-import {
-  LLMAPIKeyInvalidException,
-  LLMAPIKeyNotSetException,
-} from './exception'
+import { LLMAPIKeyInvalidException } from './exception'
 import { DEEPSEEK_REASONING_EFFORTS } from './modelCompatibility'
+import { OpenAISdkProvider } from './openaiSdkProvider'
 
 // deepseek doesn't support image
-export class DeepSeekStudioProvider extends BaseLLMProvider<
-  Extract<LLMProvider, { type: 'deepseek' }>
+export class DeepSeekStudioProvider extends OpenAISdkProvider<
+  Extract<LLMProvider, { type: 'deepseek' }>,
+  OpenAI,
+  DeepSeekMessageAdapter
 > {
-  private adapter: DeepSeekMessageAdapter
-  private client: OpenAI
+  protected readonly modelLabel = 'a DeepSeek model'
 
   constructor(provider: Extract<LLMProvider, { type: 'deepseek' }>) {
-    super(provider)
-    this.adapter = new DeepSeekMessageAdapter()
-    this.client = new OpenAI({
-      apiKey: provider.apiKey ?? '',
-      baseURL: provider.baseUrl
-        ? provider.baseUrl.replace(/\/+$/, '')
-        : 'https://api.deepseek.com',
-      dangerouslyAllowBrowser: true,
-    })
+    super(
+      provider,
+      new OpenAI({
+        apiKey: provider.apiKey ?? '',
+        baseURL: provider.baseUrl
+          ? provider.baseUrl.replace(/\/+$/, '')
+          : 'https://api.deepseek.com',
+        dangerouslyAllowBrowser: true,
+      }),
+      new DeepSeekMessageAdapter(),
+    )
   }
 
   override async testConnection(options?: {
     signal?: AbortSignal
   }): Promise<void> {
-    if (!this.client.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
+    this.assertApiKey()
     try {
       await this.client.models.list({
         signal: options?.signal,
@@ -66,40 +58,16 @@ export class DeepSeekStudioProvider extends BaseLLMProvider<
     }
   }
 
-  async generateResponse(
-    model: ChatModel,
-    request: LLMRequestNonStreaming,
-    options?: LLMOptions,
-  ): Promise<LLMResponseNonStreaming> {
-    const formattedRequest = this.prepareRequest(model, request)
-    return this.adapter.generateResponse(this.client, formattedRequest, options)
-  }
-
-  async streamResponse(
-    model: ChatModel,
-    request: LLMRequestStreaming,
-    options?: LLMOptions,
-  ): Promise<AsyncIterable<LLMResponseStreaming>> {
-    const formattedRequest = this.prepareRequest(model, request)
-    return this.adapter.streamResponse(this.client, formattedRequest, options)
-  }
-
-  private prepareRequest<
+  protected override prepareRequest<
     T extends LLMRequestNonStreaming | LLMRequestStreaming,
   >(model: ChatModel, request: T): T {
-    if (model.providerType !== 'deepseek') {
-      throw new Error('Model is not a DeepSeek model')
-    }
-    if (!this.client.apiKey) {
-      throw new LLMAPIKeyNotSetException(
-        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
-      )
-    }
+    const deepSeekModel = this.assertModelProviderType(model)
+    this.assertApiKey()
 
     return {
       ...request,
       messages: formatMessages(request.messages),
-      reasoning_effort: getReasoningEffort(model),
+      reasoning_effort: getReasoningEffort(deepSeekModel),
     }
   }
 

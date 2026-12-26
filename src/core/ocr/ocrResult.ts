@@ -84,7 +84,7 @@ export function combineOcrPages(
       )
     }
 
-    return neutralizeExecutableCodeBlocks(page.markdown ?? '').replace(
+    const withImageLinks = (page.markdown ?? '').replace(
       IMAGE_REF_PATTERN,
       (match, alt: string, rawTarget: string) => {
         const target = rawTarget.trim()
@@ -97,6 +97,8 @@ export function combineOcrPages(
         return match
       },
     )
+
+    return neutralizeExecutableCodeBlocks(withImageLinks)
   })
 
   const trimmedPages = pageMarkdowns.map((page) => page.trim())

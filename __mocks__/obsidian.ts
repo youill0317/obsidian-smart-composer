@@ -1,5 +1,11 @@
 export const App = jest.fn()
 export const Editor = jest.fn()
+export const Keymap = {
+  isModEvent: jest.fn(() => false),
+}
+export const MarkdownRenderer = {
+  render: jest.fn().mockResolvedValue(undefined),
+}
 export const MarkdownView = jest.fn()
 export class Modal {}
 export const Notice = jest.fn(() => ({
