@@ -1,4 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk'
 import OpenAI from 'openai'
 
 import { ChatModel } from '../../types/chat-model.types'
@@ -62,7 +61,32 @@ async function* emptyStream(): AsyncIterable<LLMResponseStreaming> {
   // empty stream for adapter stubs
 }
 
+function createAnthropicSseStream(
+  events: unknown[],
+): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder()
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const event of events) {
+        const type = (event as { type?: string }).type ?? 'message'
+        controller.enqueue(
+          encoder.encode(`event: ${type}\ndata: ${JSON.stringify(event)}\n\n`),
+        )
+      }
+      controller.close()
+    },
+  })
+}
+
 describe('AnthropicProvider', () => {
+  const originalFetch = global.fetch
+
+  afterEach(() => {
+    global.fetch = originalFetch
+    jest.restoreAllMocks()
+    jest.useRealTimers()
+  })
+
   const model: ChatModel = {
     providerType: 'anthropic',
     providerId: 'anthropic-test',
@@ -70,11 +94,12 @@ describe('AnthropicProvider', () => {
     model: 'claude-sonnet-4-5',
   }
 
-  const createProvider = (apiKey?: string) =>
+  const createProvider = (apiKey?: string, baseUrl?: string, id?: string) =>
     new AnthropicProvider({
       type: 'anthropic',
-      id: 'anthropic-test',
+      id: id ?? 'anthropic-test',
       apiKey,
+      baseUrl,
     })
 
   it('rejects non-anthropic models on both paths', async () => {
@@ -110,76 +135,46 @@ describe('AnthropicProvider', () => {
     )
   })
 
-  it('maps Anthropic.AuthenticationError on both generateResponse and streamResponse', async () => {
+  it('maps HTTP 401 authentication errors on both generateResponse and streamResponse', async () => {
     const provider = createProvider('sk-ant-bad')
-    const authError = new Anthropic.AuthenticationError(
-      401,
-      { error: { message: 'invalid x-api-key' } },
-      'invalid x-api-key',
-      {},
-    )
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      text: async () =>
+        JSON.stringify({
+          type: 'error',
+          error: {
+            type: 'authentication_error',
+            message: 'invalid x-api-key',
+          },
+        }),
+    }) as unknown as typeof fetch
 
-    const client = (
-      provider as unknown as {
-        client: {
-          messages: {
-            stream: jest.Mock
-            create: jest.Mock
-          }
-        }
-      }
-    ).client
-    client.messages.stream = jest.fn(() => ({
-      finalMessage: jest.fn().mockRejectedValue(authError),
-    }))
-    client.messages.create = jest.fn().mockRejectedValue(authError)
-
-    await expect(
-      provider.generateResponse(model, nonStreamingRequest),
-    ).rejects.toThrow(
-      new LLMAPIKeyInvalidException(
+    for (const run of [
+      () => provider.generateResponse(model, nonStreamingRequest),
+      () => provider.streamResponse(model, streamingRequest),
+    ]) {
+      await expect(run()).rejects.toThrow(LLMAPIKeyInvalidException)
+      await expect(run()).rejects.toThrow(
         'Provider anthropic-test API key is invalid. Please update it in settings menu.',
-        authError,
-      ),
-    )
-
-    await expect(
-      provider.streamResponse(model, streamingRequest),
-    ).rejects.toThrow(
-      new LLMAPIKeyInvalidException(
-        'Provider anthropic-test API key is invalid. Please update it in settings menu.',
-        authError,
-      ),
-    )
+      )
+    }
   })
 
   it('preserves CORS organization guidance on both generateResponse and streamResponse', async () => {
     const provider = createProvider('sk-ant-cors')
-    const corsError = new Anthropic.AuthenticationError(
-      401,
-      {
-        error: {
-          message: 'CORS requests are not allowed for this Organization',
-        },
-      },
-      'CORS requests are not allowed for this Organization',
-      {},
-    )
-
-    const client = (
-      provider as unknown as {
-        client: {
-          messages: {
-            stream: jest.Mock
-            create: jest.Mock
-          }
-        }
-      }
-    ).client
-    client.messages.stream = jest.fn(() => ({
-      finalMessage: jest.fn().mockRejectedValue(corsError),
-    }))
-    client.messages.create = jest.fn().mockRejectedValue(corsError)
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      text: async () =>
+        JSON.stringify({
+          type: 'error',
+          error: {
+            type: 'authentication_error',
+            message: 'CORS requests are not allowed for this Organization',
+          },
+        }),
+    }) as unknown as typeof fetch
 
     for (const run of [
       () => provider.generateResponse(model, nonStreamingRequest),
@@ -195,34 +190,51 @@ describe('AnthropicProvider', () => {
     }
   })
 
-  it('passes compaction=false for generateResponse and compaction=true for streamResponse', async () => {
+  it('passes compaction=false for generateResponse and compaction=true for streamResponse with required headers', async () => {
     const provider = createProvider('sk-ant-valid')
     const buildRequestSpy = jest.spyOn(AnthropicProvider, 'buildRequest')
-    const client = (
-      provider as unknown as {
-        client: {
-          messages: {
-            stream: jest.Mock
-            create: jest.Mock
-          }
-        }
-      }
-    ).client
-
-    client.messages.stream = jest.fn(() => ({
-      finalMessage: jest.fn().mockResolvedValue({
-        id: 'msg-1',
-        model: 'claude-sonnet-4-5',
-        content: [{ type: 'text', text: 'Hello!' }],
-        stop_reason: 'end_turn',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      }),
-    }))
-    client.messages.create = jest.fn().mockResolvedValue(
-      (async function* () {
-        // empty SDK stream
-      })(),
-    )
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        body: createAnthropicSseStream([
+          {
+            type: 'message_start',
+            message: {
+              id: 'msg-1',
+              role: 'assistant',
+              model: 'claude-sonnet-4-5',
+              content: [],
+              stop_reason: null,
+              usage: { input_tokens: 10, output_tokens: 0 },
+            },
+          },
+          {
+            type: 'content_block_start',
+            index: 0,
+            content_block: { type: 'text', text: '' },
+          },
+          {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'text_delta', text: 'Hello!' },
+          },
+          { type: 'content_block_stop', index: 0 },
+          {
+            type: 'message_delta',
+            delta: { stop_reason: 'end_turn' },
+            usage: { output_tokens: 5 },
+          },
+          { type: 'message_stop' },
+        ]),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        body: createAnthropicSseStream([]),
+      })
+    global.fetch = fetchMock as unknown as typeof fetch
 
     await provider.generateResponse(model, nonStreamingRequest)
     await provider.streamResponse(model, streamingRequest)
@@ -242,7 +254,551 @@ describe('AnthropicProvider', () => {
       true,
     )
 
-    buildRequestSpy.mockRestore()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'https://api.anthropic.com/v1/messages',
+    )
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      'https://api.anthropic.com/v1/messages',
+    )
+
+    const nonStreamInit = fetchMock.mock.calls[0][1] as RequestInit
+    const streamInit = fetchMock.mock.calls[1][1] as RequestInit
+    expect(nonStreamInit.headers).toEqual({
+      'Content-Type': 'application/json',
+      'anthropic-version': '2023-06-01',
+      'x-api-key': 'sk-ant-valid',
+      'anthropic-dangerous-direct-browser-access': 'true',
+    })
+    expect(streamInit.headers).toEqual({
+      'Content-Type': 'application/json',
+      'anthropic-version': '2023-06-01',
+      'x-api-key': 'sk-ant-valid',
+      'anthropic-dangerous-direct-browser-access': 'true',
+      'anthropic-beta': 'compact-2026-01-12',
+    })
+    expect(JSON.parse(nonStreamInit.body as string)).toMatchObject({
+      stream: true,
+    })
+    expect(JSON.parse(streamInit.body as string)).toMatchObject({
+      stream: true,
+      context_management: {
+        edits: [{ type: 'compact_20260112' }],
+      },
+    })
+  })
+
+  it('normalizes custom baseUrl trailing slashes and forwards AbortSignal', async () => {
+    const provider = createProvider(
+      'sk-ant-custom',
+      'https://proxy.example.com/anthropic///',
+    )
+    const controller = new AbortController()
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: createAnthropicSseStream([]),
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    await provider.streamResponse(model, streamingRequest, {
+      signal: controller.signal,
+    })
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://proxy.example.com/anthropic/v1/messages',
+      expect.objectContaining({
+        method: 'POST',
+        signal: controller.signal,
+      }),
+    )
+  })
+
+  it('accumulates streamed SSE events into a non-streaming response with text, thinking, tool calls, and usage', async () => {
+    const provider = createProvider('sk-ant-valid')
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: createAnthropicSseStream([
+        {
+          type: 'message_start',
+          message: {
+            id: 'msg-acc-1',
+            role: 'assistant',
+            model: 'claude-sonnet-4-5',
+            content: [],
+            stop_reason: null,
+            usage: {
+              input_tokens: 100,
+              cache_read_input_tokens: 20,
+              cache_creation_input_tokens: 10,
+              output_tokens: 1,
+            },
+          },
+        },
+        {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'thinking', thinking: '' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'thinking_delta', thinking: 'Let me think. ' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'thinking_delta', thinking: 'Done.' },
+        },
+        { type: 'content_block_stop', index: 0 },
+        {
+          type: 'content_block_start',
+          index: 1,
+          content_block: { type: 'text', text: '' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 1,
+          delta: { type: 'text_delta', text: 'Calling ' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 1,
+          delta: { type: 'text_delta', text: 'tool.' },
+        },
+        { type: 'content_block_stop', index: 1 },
+        {
+          type: 'content_block_start',
+          index: 2,
+          content_block: {
+            type: 'tool_use',
+            id: 'toolu_1',
+            name: 'read_note',
+            input: {},
+          },
+        },
+        {
+          type: 'content_block_delta',
+          index: 2,
+          delta: { type: 'input_json_delta', partial_json: '{"path":' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 2,
+          delta: { type: 'input_json_delta', partial_json: '"daily.md"}' },
+        },
+        { type: 'content_block_stop', index: 2 },
+        {
+          type: 'message_delta',
+          delta: { stop_reason: 'tool_use' },
+          usage: { output_tokens: 45 },
+        },
+        { type: 'message_stop' },
+      ]),
+    }) as unknown as typeof fetch
+
+    const result = await provider.generateResponse(model, nonStreamingRequest)
+
+    expect(result).toEqual({
+      id: 'msg-acc-1',
+      model: 'claude-sonnet-4-5',
+      object: 'chat.completion',
+      choices: [
+        {
+          finish_reason: 'tool_use',
+          message: {
+            role: 'assistant',
+            content: 'Calling tool.',
+            reasoning: 'Let me think. Done.',
+            tool_calls: [
+              {
+                id: 'toolu_1',
+                type: 'function',
+                function: {
+                  name: 'read_note',
+                  arguments: '{"path":"daily.md"}',
+                },
+              },
+            ],
+          },
+        },
+      ],
+      usage: {
+        prompt_tokens: 130,
+        completion_tokens: 45,
+        total_tokens: 175,
+        cache_read_tokens: 20,
+        cache_write_tokens: 10,
+      },
+    })
+  })
+
+  it('streams text, thinking, tool calls, compaction blocks, and final usage from SSE', async () => {
+    const provider = createProvider('sk-ant-valid')
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: createAnthropicSseStream([
+        {
+          type: 'message_start',
+          message: {
+            id: 'msg-stream-1',
+            role: 'assistant',
+            model: 'claude-sonnet-4-5',
+            content: [],
+            stop_reason: null,
+            usage: { input_tokens: 50, output_tokens: 0 },
+          },
+        },
+        {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'compaction', content: null },
+        },
+        {
+          type: 'content_block_delta',
+          index: 0,
+          delta: {
+            type: 'compaction_delta',
+            content: '<summary>Prior context</summary>',
+          },
+        },
+        { type: 'content_block_stop', index: 0 },
+        {
+          type: 'content_block_start',
+          index: 1,
+          content_block: { type: 'thinking', thinking: '' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 1,
+          delta: { type: 'thinking_delta', thinking: 'Reasoning...' },
+        },
+        { type: 'content_block_stop', index: 1 },
+        {
+          type: 'content_block_start',
+          index: 2,
+          content_block: { type: 'text', text: '' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 2,
+          delta: { type: 'text_delta', text: 'Answer' },
+        },
+        { type: 'content_block_stop', index: 2 },
+        {
+          type: 'content_block_start',
+          index: 3,
+          content_block: {
+            type: 'tool_use',
+            id: 'toolu_2',
+            name: 'search',
+            input: {},
+          },
+        },
+        {
+          type: 'content_block_delta',
+          index: 3,
+          delta: { type: 'input_json_delta', partial_json: '{"q":"notes"}' },
+        },
+        { type: 'content_block_stop', index: 3 },
+        {
+          type: 'message_delta',
+          delta: { stop_reason: 'tool_use' },
+          usage: {
+            output_tokens: 25,
+            iterations: [
+              { type: 'compaction', input_tokens: 15, output_tokens: 5 },
+            ],
+          },
+        },
+        { type: 'message_stop' },
+      ]),
+    }) as unknown as typeof fetch
+
+    const stream = await provider.streamResponse(model, streamingRequest)
+    const chunks: LLMResponseStreaming[] = []
+    for await (const chunk of stream) {
+      chunks.push(chunk)
+    }
+
+    expect(chunks).toEqual([
+      {
+        id: 'msg-stream-1',
+        model: 'claude-sonnet-4-5',
+        object: 'chat.completion.chunk',
+        choices: [
+          {
+            finish_reason: null,
+            delta: {
+              providerMetadata: {
+                anthropic: {
+                  compaction: {
+                    type: 'compaction',
+                    content: '<summary>Prior context</summary>',
+                  },
+                },
+              },
+            },
+          },
+        ],
+      },
+      {
+        id: 'msg-stream-1',
+        model: 'claude-sonnet-4-5',
+        object: 'chat.completion.chunk',
+        choices: [
+          {
+            finish_reason: null,
+            delta: { reasoning: 'Reasoning...' },
+          },
+        ],
+      },
+      {
+        id: 'msg-stream-1',
+        model: 'claude-sonnet-4-5',
+        object: 'chat.completion.chunk',
+        choices: [
+          {
+            finish_reason: null,
+            delta: { content: 'Answer' },
+          },
+        ],
+      },
+      {
+        id: 'msg-stream-1',
+        model: 'claude-sonnet-4-5',
+        object: 'chat.completion.chunk',
+        choices: [
+          {
+            finish_reason: null,
+            delta: {
+              tool_calls: [
+                {
+                  index: 3,
+                  id: 'toolu_2',
+                  type: 'function',
+                  function: { name: 'search' },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'msg-stream-1',
+        model: 'claude-sonnet-4-5',
+        object: 'chat.completion.chunk',
+        choices: [
+          {
+            finish_reason: null,
+            delta: {
+              tool_calls: [
+                {
+                  index: 3,
+                  function: { arguments: '{"q":"notes"}' },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'msg-stream-1',
+        model: 'claude-sonnet-4-5',
+        object: 'chat.completion.chunk',
+        choices: [],
+        usage: {
+          prompt_tokens: 65,
+          completion_tokens: 30,
+          total_tokens: 95,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+        },
+      },
+    ])
+  })
+
+  it('throws a descriptive error when an SSE stream emits an Anthropic error event', async () => {
+    const provider = createProvider('sk-ant-valid')
+    const errorEvents = [
+      {
+        type: 'message_start',
+        message: {
+          id: 'msg-err',
+          role: 'assistant',
+          model: 'claude-sonnet-4-5',
+          content: [],
+          stop_reason: null,
+          usage: { input_tokens: 5, output_tokens: 0 },
+        },
+      },
+      {
+        type: 'error',
+        error: {
+          type: 'overloaded_error',
+          message: 'Overloaded',
+        },
+      },
+    ]
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: createAnthropicSseStream(errorEvents),
+    }) as unknown as typeof fetch
+
+    await expect(
+      provider.generateResponse(model, nonStreamingRequest),
+    ).rejects.toThrow('Anthropic stream error (overloaded_error): Overloaded')
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: createAnthropicSseStream(errorEvents),
+    }) as unknown as typeof fetch
+
+    const stream = await provider.streamResponse(model, streamingRequest)
+    await expect(
+      (async () => {
+        for await (const _chunk of stream) {
+          // consume stream
+        }
+      })(),
+    ).rejects.toThrow('Anthropic stream error (overloaded_error): Overloaded')
+  })
+
+  it('looks up unknown model max_tokens via GET /v1/models and falls back to 8192 after 3s timeout', async () => {
+    jest.useFakeTimers()
+
+    const timeoutProvider = createProvider(
+      'sk-ant-timeout',
+      'https://proxy.example.com/',
+      'anthropic-timeout-test',
+    )
+    const unknownModel: ChatModel = {
+      providerType: 'anthropic',
+      providerId: 'anthropic-timeout-test',
+      id: 'claude-unknown-timeout',
+      model: 'claude-custom/v1',
+    }
+    const requestWithoutMaxTokens: LLMRequestStreaming = {
+      model: 'claude-custom/v1',
+      messages: [{ role: 'user', content: 'Hello' }],
+      stream: true,
+    }
+
+    const fetchMock = jest
+      .fn()
+      .mockImplementationOnce(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new Error('Aborted by timeout'))
+            })
+          }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        body: createAnthropicSseStream([]),
+      })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    const pending = timeoutProvider.streamResponse(
+      unknownModel,
+      requestWithoutMaxTokens,
+    )
+    await jest.advanceTimersByTimeAsync(3000)
+    await pending
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'https://proxy.example.com/v1/models/claude-custom%2Fv1',
+    )
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({
+      method: 'GET',
+      headers: {
+        'anthropic-version': '2023-06-01',
+        'x-api-key': 'sk-ant-timeout',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+    })
+    expect(
+      JSON.parse((fetchMock.mock.calls[1][1] as RequestInit).body as string),
+    ).toMatchObject({
+      max_tokens: 8192,
+    })
+  })
+
+  it('caches max_tokens returned by GET /v1/models and does not cache when aborted by caller signal', async () => {
+    const provider = createProvider(
+      'sk-ant-lookup',
+      undefined,
+      'anthropic-lookup-test',
+    )
+    const lookupModel: ChatModel = {
+      providerType: 'anthropic',
+      providerId: 'anthropic-lookup-test',
+      id: 'claude-lookup',
+      model: 'claude-lookup-model',
+    }
+    const requestWithoutMaxTokens: LLMRequestStreaming = {
+      model: 'claude-lookup-model',
+      messages: [{ role: 'user', content: 'Hello' }],
+      stream: true,
+    }
+
+    // First attempt: caller signal is already aborted -> lookup fails, should NOT cache null
+    const abortedController = new AbortController()
+    abortedController.abort(new Error('User cancelled'))
+    const fetchMock = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('Aborted'))
+      .mockRejectedValueOnce(new Error('Aborted'))
+      // Second attempt: model lookup succeeds with max_tokens=16384
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ max_tokens: 16384 }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        body: createAnthropicSseStream([]),
+      })
+      // Third attempt: uses cached value without another GET /v1/models call
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        body: createAnthropicSseStream([]),
+      })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    await expect(
+      provider.streamResponse(lookupModel, requestWithoutMaxTokens, {
+        signal: abortedController.signal,
+      }),
+    ).rejects.toThrow('Aborted')
+
+    await provider.streamResponse(lookupModel, requestWithoutMaxTokens)
+    await provider.streamResponse(lookupModel, requestWithoutMaxTokens)
+
+    expect(fetchMock).toHaveBeenCalledTimes(5)
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      'https://api.anthropic.com/v1/models/claude-lookup-model',
+    )
+    expect(
+      JSON.parse((fetchMock.mock.calls[3][1] as RequestInit).body as string),
+    ).toMatchObject({
+      max_tokens: 16384,
+    })
+    expect(
+      JSON.parse((fetchMock.mock.calls[4][1] as RequestInit).body as string),
+    ).toMatchObject({
+      max_tokens: 16384,
+    })
   })
 })
 
