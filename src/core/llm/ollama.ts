@@ -60,6 +60,13 @@ export class OllamaProvider extends BaseLLMProvider<
     return this.adapter.streamResponse(this.client, request, options)
   }
 
+  override async testConnection(options?: LLMOptions): Promise<void> {
+    await this.client.models.list({
+      signal: options?.signal,
+      maxRetries: 0,
+    })
+  }
+
   async getEmbedding(
     model: string,
     text: string,

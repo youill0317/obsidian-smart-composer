@@ -11,6 +11,7 @@ import {
 import { LLMProvider } from '../../types/provider.types'
 
 import { BaseLLMProvider } from './base'
+import { LLMAPIKeyNotSetException } from './exception'
 import { MistralMessageAdapter } from './mistralMessageAdapter'
 import { NoStainlessOpenAI } from './NoStainlessOpenAI'
 
@@ -54,6 +55,19 @@ export class MistralProvider extends BaseLLMProvider<
     }
 
     return this.adapter.streamResponse(this.client, request, options)
+  }
+
+  override async testConnection(options?: LLMOptions): Promise<void> {
+    if (!this.client.apiKey) {
+      throw new LLMAPIKeyNotSetException(
+        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
+      )
+    }
+
+    await this.client.models.list({
+      signal: options?.signal,
+      maxRetries: 0,
+    })
   }
 
   override getContextWindow(model: string): Promise<number | undefined> {

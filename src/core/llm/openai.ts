@@ -95,6 +95,18 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
     }
   }
 
+  override async testConnection(options?: LLMOptions): Promise<void> {
+    this.assertApiKey()
+    try {
+      await this.client.models.list({
+        signal: options?.signal,
+        maxRetries: 0,
+      })
+    } catch (error) {
+      this.handleRequestError('testConnection', error)
+    }
+  }
+
   private assertApiKey(): void {
     if (!this.client.apiKey) {
       throw new LLMAPIKeyNotSetException(
@@ -126,7 +138,7 @@ export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
   }
 
   private handleRequestError(
-    methodName: 'generateResponse' | 'streamResponse',
+    methodName: 'generateResponse' | 'streamResponse' | 'testConnection',
     error: unknown,
   ): never {
     console.error(`Error in ${methodName}:`, error)

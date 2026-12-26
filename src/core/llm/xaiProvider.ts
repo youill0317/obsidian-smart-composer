@@ -132,6 +132,18 @@ export class XaiProvider extends BaseLLMProvider<
     }
   }
 
+  override async testConnection(options?: LLMOptions): Promise<void> {
+    const headers = this.getAuthHeaders()
+    try {
+      await this.fetchFn(`${this.baseUrl}/models`, {
+        headers,
+        signal: options?.signal,
+      })
+    } catch (error) {
+      throw mapAuthError(error)
+    }
+  }
+
   private getAuthHeaders(): Record<string, string> {
     if (!this.provider.apiKey) {
       throw new LLMAPIKeyNotSetException(

@@ -75,6 +75,19 @@ export class DeepSeekStudioProvider extends BaseLLMProvider<
     }
   }
 
+  override async testConnection(options?: LLMOptions): Promise<void> {
+    if (!this.client.apiKey) {
+      throw new LLMAPIKeyNotSetException(
+        `Provider ${this.provider.id} API key is missing. Please set it in settings menu.`,
+      )
+    }
+
+    await this.client.models.list({
+      signal: options?.signal,
+      maxRetries: 0,
+    })
+  }
+
   override getContextWindow(model: string): Promise<number | undefined> {
     return this.lookupContextWindow(
       model,

@@ -68,6 +68,12 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
     options?: LLMOptions,
   ): Promise<AsyncIterable<LLMResponseStreaming>>
 
+  async testConnection(_options?: LLMOptions): Promise<void> {
+    throw new Error(
+      `Provider ${this.provider.id} does not support connection testing.`,
+    )
+  }
+
   async getEmbedding(
     _model: string,
     _text: string,

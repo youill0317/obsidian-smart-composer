@@ -10,6 +10,7 @@ import {
   ConnectionTestStatus,
   ProviderFormComponent,
   getApiKeyDescription,
+  supportsConnectionTest,
   testProviderConnection,
 } from './ProviderFormModal'
 
@@ -188,6 +189,32 @@ describe('ProviderFormModal', () => {
       expect(html).toContain('>Test connection</button>')
       expect(html).toContain('>Add</button>')
     })
+
+    it('hides Test connection button for providers without a model-independent endpoint', () => {
+      const { plugin } = createMockPlugin()
+      const voyageProvider: LLMProvider = {
+        type: 'voyage',
+        id: 'voyage',
+        apiKey: '',
+      }
+
+      const html = renderToStaticMarkup(
+        <ProviderFormComponent
+          plugin={plugin}
+          provider={voyageProvider}
+          onClose={jest.fn()}
+        />,
+      )
+
+      expect(supportsConnectionTest('voyage')).toBe(false)
+      expect(supportsConnectionTest('perplexity')).toBe(false)
+      expect(supportsConnectionTest('microsoft-ai')).toBe(false)
+      expect(supportsConnectionTest('openai-plan')).toBe(false)
+      expect(supportsConnectionTest('openai-compatible')).toBe(true)
+      expect(supportsConnectionTest('ollama')).toBe(true)
+      expect(html).not.toContain('>Test connection</button>')
+      expect(html).toContain('>Save</button>')
+    })
   })
 
   describe('ConnectionTestStatus', () => {
@@ -226,15 +253,12 @@ describe('ProviderFormModal', () => {
   })
 
   describe('testProviderConnection', () => {
-    it('validates unsaved credentials via getProviderClient without saving settings', async () => {
+    it('validates unsaved credentials via providerClient.testConnection without saving settings or generating completions', async () => {
       const { plugin, setSettings } = createMockPlugin()
-      const generateResponse = jest.fn().mockResolvedValue({
-        id: 'resp-1',
-        choices: [],
-        object: 'chat.completion',
-        model: 'gpt-6.2-sol',
-      })
+      const testConnection = jest.fn().mockResolvedValue(undefined)
+      const generateResponse = jest.fn()
       mockedGetProviderClient.mockReturnValue({
+        testConnection,
         generateResponse,
       } as unknown as ReturnType<typeof getProviderClient>)
 
@@ -244,10 +268,12 @@ describe('ProviderFormModal', () => {
         apiKey: 'sk-unsaved-test-key',
         baseUrl: 'https://custom.openai.example/v1',
       }
+      const abortController = new AbortController()
 
       await testProviderConnection({
         plugin,
         formData: unsavedFormData,
+        signal: abortController.signal,
       })
 
       expect(mockedGetProviderClient).toHaveBeenCalledTimes(1)
@@ -259,19 +285,19 @@ describe('ProviderFormModal', () => {
       )
       expect(passedProvider?.apiKey).toBe('sk-unsaved-test-key')
       expect(passedProvider?.baseUrl).toBe('https://custom.openai.example/v1')
-      expect(generateResponse).toHaveBeenCalledTimes(1)
+      expect(testConnection).toHaveBeenCalledWith({
+        signal: abortController.signal,
+      })
+      expect(generateResponse).not.toHaveBeenCalled()
       expect(setSettings).not.toHaveBeenCalled()
     })
 
     it('allows testing local or optional-key providers with a blank API key and configured baseUrl', async () => {
       const { plugin, setSettings } = createMockPlugin()
-      const generateResponse = jest.fn().mockResolvedValue({
-        id: 'resp-2',
-        choices: [],
-        object: 'chat.completion',
-        model: 'gpt-4o-mini',
-      })
+      const testConnection = jest.fn().mockResolvedValue(undefined)
+      const generateResponse = jest.fn()
       mockedGetProviderClient.mockReturnValue({
+        testConnection,
         generateResponse,
       } as unknown as ReturnType<typeof getProviderClient>)
 
@@ -294,7 +320,8 @@ describe('ProviderFormModal', () => {
       )
       expect(passedProvider?.apiKey).toBe('')
       expect(passedProvider?.baseUrl).toBe('http://127.0.0.1:8080/v1')
-      expect(generateResponse).toHaveBeenCalledTimes(1)
+      expect(testConnection).toHaveBeenCalledTimes(1)
+      expect(generateResponse).not.toHaveBeenCalled()
       expect(setSettings).not.toHaveBeenCalled()
     })
 
@@ -316,33 +343,33 @@ describe('ProviderFormModal', () => {
       expect(setSettings).not.toHaveBeenCalled()
     })
 
-    it('uses getEmbedding for embedding-only providers like voyage', async () => {
+    it('rejects unsupported providers without calling getProviderClient or saving settings', async () => {
       const { plugin, setSettings } = createMockPlugin()
-      const getEmbedding = jest.fn().mockResolvedValue([0.1, 0.2])
-      mockedGetProviderClient.mockReturnValue({
-        getEmbedding,
-      } as unknown as ReturnType<typeof getProviderClient>)
 
-      await testProviderConnection({
-        plugin,
-        formData: {
-          type: 'voyage',
-          id: 'voyage',
-          apiKey: 'pa-unsaved-voyage-key',
-        },
-      })
+      await expect(
+        testProviderConnection({
+          plugin,
+          formData: {
+            type: 'voyage',
+            id: 'voyage',
+            apiKey: 'pa-unsaved-voyage-key',
+          },
+        }),
+      ).rejects.toThrow(
+        'Connection testing is not supported for this provider.',
+      )
 
-      expect(getEmbedding).toHaveBeenCalledWith('voyage-4', 'ping')
+      expect(mockedGetProviderClient).not.toHaveBeenCalled()
       expect(setSettings).not.toHaveBeenCalled()
     })
 
     it('surfaces network or credential errors without modifying persisted settings', async () => {
       const { plugin, setSettings } = createMockPlugin()
-      const generateResponse = jest
+      const testConnection = jest
         .fn()
         .mockRejectedValue(new Error('401 Incorrect API key provided'))
       mockedGetProviderClient.mockReturnValue({
-        generateResponse,
+        testConnection,
       } as unknown as ReturnType<typeof getProviderClient>)
 
       await expect(

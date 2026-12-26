@@ -105,6 +105,20 @@ export class GeminiProvider extends BaseLLMProvider<
     }
   }
 
+  override async testConnection(options?: LLMOptions): Promise<void> {
+    this.assertApiKey()
+    try {
+      await this.client.models.list({
+        config: {
+          pageSize: 1,
+          abortSignal: options?.signal,
+        },
+      })
+    } catch (error) {
+      this.handleRequestError(error)
+    }
+  }
+
   private assertApiKey(): void {
     if (!this.apiKey) {
       throw new LLMAPIKeyNotSetException(

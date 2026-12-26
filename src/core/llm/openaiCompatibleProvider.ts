@@ -76,6 +76,19 @@ export class OpenAICompatibleProvider extends BaseLLMProvider<
     }
   }
 
+  override async testConnection(options?: LLMOptions): Promise<void> {
+    if (!this.provider.baseUrl) {
+      throw new LLMBaseUrlNotSetException(
+        `Provider ${this.provider.id} base URL is missing. Please set it in settings menu.`,
+      )
+    }
+
+    await this.client.models.list({
+      signal: options?.signal,
+      maxRetries: 0,
+    })
+  }
+
   async getEmbedding(
     model: string,
     text: string,

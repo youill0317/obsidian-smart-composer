@@ -1,17 +1,11 @@
 import { App, Notice } from 'obsidian'
 import { useEffect, useRef, useState } from 'react'
 
-import {
-  DEFAULT_CHAT_MODELS,
-  DEFAULT_EMBEDDING_MODELS,
-  PLAN_PROVIDER_TYPES,
-  PROVIDER_TYPES_INFO,
-} from '../../../constants'
+import { PLAN_PROVIDER_TYPES, PROVIDER_TYPES_INFO } from '../../../constants'
 import { getProviderClient } from '../../../core/llm/manager'
 import { resolveAutoMatchedEmbeddingModel } from '../../../core/rag/embeddingProvider'
 import SmartComposerPlugin from '../../../main'
 import { SmartComposerSettings } from '../../../settings/schema/setting.types'
-import { ChatModel } from '../../../types/chat-model.types'
 import {
   LLMProvider,
   LLMProviderType,
@@ -27,15 +21,15 @@ import { ReactModal } from '../../common/ReactModal'
 import { OpenAIPlanSetting } from './OpenAIPlanSetting'
 
 const TEMP_CONNECTION_TEST_PROVIDER_ID = '__provider-connection-test__'
-const FALLBACK_CONNECTION_TEST_MODELS: Partial<
-  Record<LLMProviderType, string>
-> = {
-  mistral: 'mistral-small-latest',
-  perplexity: 'sonar',
-  openrouter: 'openai/gpt-4o-mini',
-  ollama: 'llama3.2',
-  'lm-studio': 'local-model',
-  'openai-compatible': 'gpt-4o-mini',
+const CONNECTION_TEST_UNSUPPORTED_PROVIDER_TYPES: readonly LLMProviderType[] = [
+  ...PLAN_PROVIDER_TYPES,
+  'microsoft-ai',
+  'perplexity',
+  'voyage',
+]
+
+export function supportsConnectionTest(type: LLMProviderType): boolean {
+  return !CONNECTION_TEST_UNSUPPORTED_PROVIDER_TYPES.includes(type)
 }
 
 export type ConnectionTestState =
@@ -70,47 +64,6 @@ export function getApiKeyDescription(requireApiKey: boolean): string {
     : '(leave blank if not required)'
 }
 
-function resolveConnectionTestChatModel(
-  provider: LLMProvider,
-  settings: SmartComposerSettings,
-): ChatModel {
-  const configuredModel =
-    settings.chatModels.find((m) => m.providerId === provider.id) ??
-    settings.chatModels.find((m) => m.providerType === provider.type) ??
-    DEFAULT_CHAT_MODELS.find((m) => m.providerType === provider.type)
-
-  if (configuredModel) {
-    return {
-      ...configuredModel,
-      providerId: provider.id,
-    }
-  }
-
-  const fallbackModel =
-    provider.type === 'azure-openai'
-      ? provider.additionalSettings.deployment
-      : (FALLBACK_CONNECTION_TEST_MODELS[provider.type] ?? 'gpt-4o-mini')
-
-  return {
-    providerType: provider.type,
-    providerId: provider.id,
-    id: `${provider.id}/${fallbackModel}`,
-    model: fallbackModel,
-  } as ChatModel
-}
-
-function resolveConnectionTestEmbeddingModel(
-  provider: LLMProvider,
-  settings: SmartComposerSettings,
-): string | null {
-  const configuredModel =
-    settings.embeddingModels.find((m) => m.providerId === provider.id) ??
-    settings.embeddingModels.find((m) => m.providerType === provider.type) ??
-    DEFAULT_EMBEDDING_MODELS.find((m) => m.providerType === provider.type)
-
-  return configuredModel?.model ?? null
-}
-
 export async function testProviderConnection({
   plugin,
   formData,
@@ -133,6 +86,10 @@ export async function testProviderConnection({
   }
 
   const validatedProvider = validationResult.data
+  if (!supportsConnectionTest(validatedProvider.type)) {
+    throw new Error('Connection testing is not supported for this provider.')
+  }
+
   const providerTypeInfo = PROVIDER_TYPES_INFO[validatedProvider.type]
 
   if (providerTypeInfo.requireApiKey && !validatedProvider.apiKey?.trim()) {
@@ -152,32 +109,7 @@ export async function testProviderConnection({
     settings: tempSettings,
   })
 
-  if (!providerTypeInfo.supportChat && providerTypeInfo.supportEmbedding) {
-    const embeddingModel = resolveConnectionTestEmbeddingModel(
-      validatedProvider,
-      tempSettings,
-    )
-    if (!embeddingModel) {
-      throw new Error('No embedding model configured for this provider.')
-    }
-    await providerClient.getEmbedding(embeddingModel, 'ping')
-    return
-  }
-
-  const testModel = resolveConnectionTestChatModel(
-    validatedProvider,
-    tempSettings,
-  )
-  await providerClient.generateResponse(
-    testModel,
-    {
-      model: testModel.model,
-      messages: [{ role: 'user', content: 'ping' }],
-      max_tokens: 16,
-      stream: false,
-    },
-    { signal },
-  )
+  await providerClient.testConnection({ signal })
 }
 
 export type ProviderFormComponentProps = {
@@ -528,7 +460,7 @@ export function ProviderFormComponent({
       <ConnectionTestStatus state={connectionTestState} />
 
       <ObsidianSetting>
-        {!PLAN_PROVIDER_TYPES.includes(formData.type) && (
+        {supportsConnectionTest(formData.type) && (
           <ObsidianButton
             text={
               connectionTestState.status === 'testing'
