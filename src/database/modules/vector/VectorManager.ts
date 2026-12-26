@@ -1,5 +1,5 @@
+import { RecursiveCharacterTextSplitter } from '@langchain/textsplitters'
 import { backOff } from 'exponential-backoff'
-import { RecursiveCharacterTextSplitter } from 'langchain/text_splitter'
 import { Minimatch } from 'minimatch'
 import { App, TFile } from 'obsidian'
 
