@@ -329,9 +329,7 @@ export async function summarizeConversation({
  * Finds the index of the last assistant message in `messages` that has no
  * user message after it (only optional trailing tool messages).
  */
-export function findTrailingAssistantAnchorIndex(
-  messages: ChatMessage[],
-): number {
+function findTrailingAssistantAnchorIndex(messages: ChatMessage[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]
     if (message.role === 'user') return -1

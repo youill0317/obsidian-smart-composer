@@ -11,7 +11,7 @@ const NOTE_FILE_NAME = 'voice_note.json'
 const PART_FILE_PATTERN = /\/(\d+)-(\d+)$/
 
 export const DEFAULT_STORE_READ_CONCURRENCY = 16
-export const MAX_STORE_READ_CONCURRENCY = 16
+const MAX_STORE_READ_CONCURRENCY = 16
 
 // Device and recording ids each name a single folder.
 export const voiceNoteIdSchema = z.string().regex(/^[\w-]+$/)
