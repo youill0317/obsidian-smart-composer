@@ -705,4 +705,204 @@ describe('VectorManager cancellation', () => {
     const index = await store.getIndex(model)
     expect(index.paths()).toEqual(['keep.md'])
   })
+
+  it('leaves prior index intact in memory and on disk when reindexAll is cancelled during file reads', async () => {
+    const adapter = memoryAdapter()
+    const store = new VectorStore(adapter)
+    const model = createModel({
+      getEmbedding: async () => [1, 0, 0],
+    })
+    const initialApp = createMockApp({
+      'old-a.md': 'Original note A',
+      'old-b.md': 'Original note B',
+    })
+    const initialManager = new VectorManager(initialApp, store)
+    await initialManager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    const controller = new AbortController()
+    const newFiles: TFile[] = [
+      { path: 'new-1.md', stat: { mtime: 2001 } } as unknown as TFile,
+      { path: 'new-2.md', stat: { mtime: 2002 } } as unknown as TFile,
+    ]
+    const newFileMap = new Map(newFiles.map((file) => [file.path, file]))
+    const rebuildApp = {
+      vault: {
+        getMarkdownFiles: () => newFiles,
+        getAbstractFileByPath: (path: string) => newFileMap.get(path) ?? null,
+        cachedRead: async (file: TFile) => {
+          controller.abort()
+          return `Content for ${file.path}`
+        },
+      },
+    } as unknown as App
+
+    const rebuildManager = new VectorManager(rebuildApp, store)
+    const result = await rebuildManager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: true,
+      signal: controller.signal,
+    })
+
+    expect(result.cancelled).toBe(true)
+    expect(result.indexedFiles).toBe(0)
+
+    const liveIndex = await store.getIndex(model)
+    expect(liveIndex.paths().sort()).toEqual(['old-a.md', 'old-b.md'])
+
+    const reloadedIndex = await new VectorStore(adapter).getIndex(model)
+    expect(reloadedIndex.paths().sort()).toEqual(['old-a.md', 'old-b.md'])
+  })
+
+  it('leaves prior index intact in memory and on disk when reindexAll is cancelled mid-rebuild after partial batches', async () => {
+    const adapter = memoryAdapter()
+    const store = new VectorStore(adapter)
+    const initialModel = createModel({
+      getEmbeddings: async (texts) => texts.map(() => [1, 0, 0]),
+    })
+    const initialApp = createMockApp({
+      'prior-1.md': 'Prior note 1',
+      'prior-2.md': 'Prior note 2',
+    })
+    await new VectorManager(initialApp, store).updateVaultIndex(initialModel, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    const rebuildContents: Record<string, string> = {}
+    for (let i = 0; i < 250; i++) {
+      rebuildContents[`rebuilt/doc-${i}.md`] = `Rebuilt note ${i}`
+    }
+    const rebuildApp = createMockApp(rebuildContents)
+    const controller = new AbortController()
+    let batchCalls = 0
+    const rebuildModel = createModel({
+      getEmbeddings: jest.fn(
+        async (texts: string[], options?: { signal?: AbortSignal }) => {
+          batchCalls += 1
+          if (batchCalls === 1) {
+            return texts.map(() => [0, 1, 0])
+          }
+          return await new Promise<number[][]>((_resolve, reject) => {
+            const onAbort = () => reject(abortUtils.createAbortError())
+            if (options?.signal?.aborted) {
+              onAbort()
+              return
+            }
+            options?.signal?.addEventListener('abort', onAbort, { once: true })
+            controller.abort()
+          })
+        },
+      ),
+    })
+
+    const result = await new VectorManager(rebuildApp, store).updateVaultIndex(
+      rebuildModel,
+      {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+        reindexAll: true,
+        signal: controller.signal,
+      },
+    )
+
+    expect(result.cancelled).toBe(true)
+    expect(result.indexedFiles).toBe(0)
+
+    const liveIndex = await store.getIndex(rebuildModel)
+    expect(liveIndex.paths().sort()).toEqual(['prior-1.md', 'prior-2.md'])
+    expect(
+      liveIndex
+        .search([1, 0, 0], { minSimilarity: 0.5, limit: 10 })
+        .map((hit) => hit.path)
+        .sort(),
+    ).toEqual(['prior-1.md', 'prior-2.md'])
+
+    const reloadedIndex = await new VectorStore(adapter).getIndex(rebuildModel)
+    expect(reloadedIndex.paths().sort()).toEqual(['prior-1.md', 'prior-2.md'])
+  })
+
+  it('replaces the prior index once reindexAll completes without cancellation', async () => {
+    const adapter = memoryAdapter()
+    const store = new VectorStore(adapter)
+    const model = createModel({
+      getEmbeddings: async (texts) => texts.map(() => [0, 1, 0]),
+    })
+
+    await new VectorManager(
+      createMockApp({ 'old.md': 'Old note' }),
+      store,
+    ).updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    const result = await new VectorManager(
+      createMockApp({ 'new-a.md': 'New note A', 'new-b.md': 'New note B' }),
+      store,
+    ).updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: true,
+    })
+
+    expect(result.cancelled).toBeUndefined()
+    expect(result.indexedFiles).toBe(2)
+
+    const liveIndex = await store.getIndex(model)
+    expect(liveIndex.paths().sort()).toEqual(['new-a.md', 'new-b.md'])
+
+    const reloadedIndex = await new VectorStore(adapter).getIndex(model)
+    expect(reloadedIndex.paths().sort()).toEqual(['new-a.md', 'new-b.md'])
+  })
+
+  it('leaves prior index intact when reindexAll fails with a fatal error', async () => {
+    const adapter = memoryAdapter()
+    const store = new VectorStore(adapter)
+    const initialModel = createModel({
+      getEmbeddings: async (texts) => texts.map(() => [1, 0, 0]),
+    })
+
+    await new VectorManager(
+      createMockApp({ 'prior.md': 'Prior note' }),
+      store,
+    ).updateVaultIndex(initialModel, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    const failingModel = createModel({
+      getEmbeddings: jest
+        .fn()
+        .mockRejectedValue(new LLMAPIKeyInvalidException('Invalid API key')),
+    })
+
+    await expect(
+      new VectorManager(
+        createMockApp({ 'new.md': 'New note' }),
+        store,
+      ).updateVaultIndex(failingModel, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+        reindexAll: true,
+      }),
+    ).rejects.toThrow(LLMAPIKeyInvalidException)
+
+    const liveIndex = await store.getIndex(failingModel)
+    expect(liveIndex.paths()).toEqual(['prior.md'])
+
+    const reloadedIndex = await new VectorStore(adapter).getIndex(failingModel)
+    expect(reloadedIndex.paths()).toEqual(['prior.md'])
+  })
 })

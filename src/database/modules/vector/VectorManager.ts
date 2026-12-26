@@ -211,7 +211,6 @@ export class VectorManager {
       if (signal?.aborted) {
         return { indexedFiles: 0, failedFiles: [], cancelled: true }
       }
-      index.clear()
     } else {
       this.deleteStaleVectors(index, compiledPatterns)
       filesToIndex = await this.getFilesToIndex({
@@ -230,6 +229,12 @@ export class VectorManager {
       // Validate provider readiness even when zero files need indexing so
       // missing credentials fail cleanly before query embedding runs.
       embeddingModel.validateReady?.()
+      if (signal?.aborted) {
+        return { indexedFiles: 0, failedFiles: [], cancelled: true }
+      }
+      if (options.reindexAll) {
+        index.clear()
+      }
       // Persists the deletions above; writes nothing if there were none.
       await this.requestSave(index, embeddingModel)
       return { indexedFiles: 0, failedFiles: [] }
@@ -279,7 +284,9 @@ export class VectorManager {
     ).flat()
 
     if (signal?.aborted) {
-      await this.requestSave(index, embeddingModel)
+      if (!options.reindexAll) {
+        await this.requestSave(index, embeddingModel)
+      }
       return {
         indexedFiles: 0,
         failedFiles: deduplicateFailedFiles(failedFiles),
@@ -567,6 +574,11 @@ export class VectorManager {
 
     const batchChunks = chunkArray(validChunks, EMBEDDING_BATCH_SIZE)
 
+    const stagedRebuildFiles: {
+      path: string
+      mtime: number
+      chunks: EmbeddedChunk[]
+    }[] = []
     let indexingError: unknown = null
     let saveError: Error | null = null
     let wasCancelled = false
@@ -602,7 +614,15 @@ export class VectorManager {
                 pending.chunks[position] = chunk
                 pending.remaining -= 1
                 if (pending.remaining === 0) {
-                  index.setFile(path, pending.mtime, pending.chunks)
+                  if (options.reindexAll) {
+                    stagedRebuildFiles.push({
+                      path,
+                      mtime: pending.mtime,
+                      chunks: pending.chunks,
+                    })
+                  } else {
+                    index.setFile(path, pending.mtime, pending.chunks)
+                  }
                   pendingFiles.delete(path)
                   indexedFilesCount += 1
                 }
@@ -632,13 +652,26 @@ export class VectorManager {
         throw error
       }
     } finally {
-      try {
-        await this.requestSave(index, embeddingModel)
-      } catch (err) {
-        if (indexingError) {
-          console.error('Failed to save vector index after indexing error', err)
-        } else {
-          saveError = err instanceof Error ? err : new Error(String(err))
+      const shouldCommitRebuild =
+        Boolean(options.reindexAll) && !wasCancelled && !indexingError
+      if (shouldCommitRebuild) {
+        index.clear()
+        for (const file of stagedRebuildFiles) {
+          index.setFile(file.path, file.mtime, file.chunks)
+        }
+      }
+      if (!options.reindexAll || shouldCommitRebuild) {
+        try {
+          await this.requestSave(index, embeddingModel)
+        } catch (err) {
+          if (indexingError) {
+            console.error(
+              'Failed to save vector index after indexing error',
+              err,
+            )
+          } else {
+            saveError = err instanceof Error ? err : new Error(String(err))
+          }
         }
       }
     }
@@ -649,7 +682,7 @@ export class VectorManager {
 
     if (wasCancelled) {
       return {
-        indexedFiles: indexedFilesCount,
+        indexedFiles: options.reindexAll ? 0 : indexedFilesCount,
         failedFiles: deduplicateFailedFiles(failedFiles),
         cancelled: true,
       }
