@@ -36,6 +36,120 @@ import {
 } from '../../utils/diagnostics/error-classifier'
 import { ErrorModal } from '../modals/ErrorModal'
 
+export const STREAM_UPDATE_THROTTLE_MS = 60
+
+export type StreamUpdateCoalescer<T> = {
+  schedule: (value: T) => void
+  flush: () => void
+  cancel: () => void
+}
+
+type StreamUpdateCoalescerOptions<T> = {
+  throttleMs?: number
+  onFlush: (value: T) => void
+  shouldFlushImmediately?: (value: T) => boolean
+  scheduleFrame?: (callback: () => void) => number
+  cancelFrame?: (handle: number) => void
+}
+
+export function shouldFlushStreamUpdateImmediately(
+  responseMessages: ChatMessage[],
+): boolean {
+  const lastMessage = responseMessages[responseMessages.length - 1]
+  if (!lastMessage) return false
+  if (lastMessage.role === 'tool') return true
+  if (
+    lastMessage.role === 'assistant' &&
+    (lastMessage.toolCallRequests?.length ?? 0) > 0
+  ) {
+    return true
+  }
+  return false
+}
+
+export function createStreamUpdateCoalescer<T>({
+  throttleMs = STREAM_UPDATE_THROTTLE_MS,
+  onFlush,
+  shouldFlushImmediately,
+  scheduleFrame,
+  cancelFrame,
+}: StreamUpdateCoalescerOptions<T>): StreamUpdateCoalescer<T> {
+  let pendingValue: T | null = null
+  let hasPendingValue = false
+  let timeoutId: ReturnType<typeof setTimeout> | null = null
+  let frameId: number | null = null
+
+  const requestFrame =
+    scheduleFrame ??
+    (typeof globalThis.requestAnimationFrame === 'function'
+      ? (callback: () => void) => globalThis.requestAnimationFrame(callback)
+      : null)
+  const cancelScheduledFrame =
+    cancelFrame ??
+    (typeof globalThis.cancelAnimationFrame === 'function'
+      ? (handle: number) => globalThis.cancelAnimationFrame(handle)
+      : null)
+
+  const clearScheduled = () => {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId)
+      timeoutId = null
+    }
+    if (frameId !== null) {
+      cancelScheduledFrame?.(frameId)
+      frameId = null
+    }
+  }
+
+  const flush = () => {
+    clearScheduled()
+    if (!hasPendingValue) return
+    const valueToFlush = pendingValue as T
+    pendingValue = null
+    hasPendingValue = false
+    onFlush(valueToFlush)
+  }
+
+  const cancel = () => {
+    clearScheduled()
+    pendingValue = null
+    hasPendingValue = false
+  }
+
+  const schedule = (value: T) => {
+    pendingValue = value
+    hasPendingValue = true
+
+    if (shouldFlushImmediately?.(value)) {
+      flush()
+      return
+    }
+
+    if (timeoutId !== null || frameId !== null) {
+      return
+    }
+
+    timeoutId = setTimeout(() => {
+      timeoutId = null
+      if (!hasPendingValue) return
+      if (requestFrame) {
+        frameId = requestFrame(() => {
+          frameId = null
+          flush()
+        })
+      } else {
+        flush()
+      }
+    }, throttleMs)
+  }
+
+  return {
+    schedule,
+    flush,
+    cancel,
+  }
+}
+
 export type SubmitChatVariables = {
   chatMessages: ChatMessage[]
   conversationId: string
@@ -230,32 +344,58 @@ export function useChatStreamManager({
           })
 
           let response: ChatMessage[] = []
+          const applyResponseMessages = (responseMessages: ChatMessage[]) => {
+            if (!isRequestCurrent(requestGeneration)) return
+            setChatMessages((prevChatMessages) => {
+              const nextChatMessages = mergeResponseMessages(
+                prevChatMessages,
+                lastMessage.id,
+                responseMessages,
+              )
+              if (!nextChatMessages) {
+                // The last message no longer exists in the chat history.
+                // This likely means a new message was submitted while this stream was running.
+                // Abort this stream and keep the current chat history.
+                abortController.abort()
+                return prevChatMessages
+              }
+              return nextChatMessages
+            })
+            autoScrollToBottom()
+          }
+          const streamUpdateCoalescer = createStreamUpdateCoalescer<
+            ChatMessage[]
+          >({
+            onFlush: applyResponseMessages,
+            shouldFlushImmediately: shouldFlushStreamUpdateImmediately,
+          })
+          const handleAbort = () => {
+            if (isRequestCurrent(requestGeneration)) {
+              streamUpdateCoalescer.flush()
+            } else {
+              streamUpdateCoalescer.cancel()
+            }
+          }
+          abortController.signal.addEventListener('abort', handleAbort, {
+            once: true,
+          })
           const unsubscribeResponseGenerator = responseGenerator.subscribe(
             (responseMessages) => {
               response = responseMessages
               if (!isRequestCurrent(requestGeneration)) return
-              setChatMessages((prevChatMessages) => {
-                const nextChatMessages = mergeResponseMessages(
-                  prevChatMessages,
-                  lastMessage.id,
-                  responseMessages,
-                )
-                if (!nextChatMessages) {
-                  // The last message no longer exists in the chat history.
-                  // This likely means a new message was submitted while this stream was running.
-                  // Abort this stream and keep the current chat history.
-                  abortController.abort()
-                  return prevChatMessages
-                }
-                return nextChatMessages
-              })
-              autoScrollToBottom()
+              streamUpdateCoalescer.schedule(responseMessages)
             },
           )
           try {
             await responseGenerator.run()
           } finally {
             unsubscribeResponseGenerator()
+            abortController.signal.removeEventListener('abort', handleAbort)
+            if (isRequestCurrent(requestGeneration)) {
+              streamUpdateCoalescer.flush()
+            } else {
+              streamUpdateCoalescer.cancel()
+            }
           }
           if (abortController.signal.aborted) return []
 

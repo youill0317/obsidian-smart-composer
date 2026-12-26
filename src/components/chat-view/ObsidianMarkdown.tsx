@@ -27,29 +27,98 @@ const ObsidianMarkdown = memo(function ObsidianMarkdown({
   const app = useApp()
   const chatView = useChatView()
   const containerRef = useRef<HTMLDivElement>(null)
+  const isMountedRef = useRef(true)
+  const latestRenderIdRef = useRef(0)
+  const isRenderingRef = useRef(false)
+  const pendingRenderRef = useRef<{
+    renderId: number
+    content: string
+    app: App
+    chatView: ReturnType<typeof useChatView>
+  } | null>(null)
 
-  const renderMarkdown = useCallback(async () => {
-    if (containerRef.current) {
-      containerRef.current.innerHTML = ''
-      await MarkdownRenderer.render(
-        app,
-        neutralizeExecutableMarkdown(content),
-        containerRef.current,
-        app.workspace.getActiveFile()?.path ?? '',
-        chatView,
-      )
+  const drainRenderQueue = useCallback(async () => {
+    if (isRenderingRef.current) return
+    isRenderingRef.current = true
+    try {
+      while (pendingRenderRef.current && isMountedRef.current) {
+        const job = pendingRenderRef.current
+        pendingRenderRef.current = null
 
-      setupMarkdownLinks(
-        app,
-        containerRef.current,
-        app.workspace.getActiveFile()?.path ?? '',
-      )
+        const container = containerRef.current
+        if (!container) break
+
+        const ownerDocument = container.ownerDocument ?? document
+        const offscreenContainer = ownerDocument.createElement('div')
+        const sourcePath = job.app.workspace.getActiveFile()?.path ?? ''
+
+        try {
+          await MarkdownRenderer.render(
+            job.app,
+            neutralizeExecutableMarkdown(job.content),
+            offscreenContainer,
+            sourcePath,
+            job.chatView,
+          )
+        } catch (error) {
+          console.error('Failed to render markdown', error)
+          continue
+        }
+
+        if (
+          !isMountedRef.current ||
+          job.renderId !== latestRenderIdRef.current ||
+          containerRef.current !== container
+        ) {
+          continue
+        }
+
+        setupMarkdownLinks(job.app, offscreenContainer, sourcePath)
+
+        if (
+          !isMountedRef.current ||
+          job.renderId !== latestRenderIdRef.current ||
+          containerRef.current !== container
+        ) {
+          continue
+        }
+
+        const renderedNodes = Array.from(offscreenContainer.childNodes)
+        if (typeof container.replaceChildren === 'function') {
+          container.replaceChildren(...renderedNodes)
+        } else {
+          while (container.firstChild) {
+            container.removeChild(container.firstChild)
+          }
+          for (const node of renderedNodes) {
+            container.appendChild(node)
+          }
+        }
+      }
+    } finally {
+      isRenderingRef.current = false
     }
-  }, [app, content, chatView])
+  }, [])
 
   useEffect(() => {
-    renderMarkdown()
-  }, [renderMarkdown])
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      latestRenderIdRef.current += 1
+      pendingRenderRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    const renderId = ++latestRenderIdRef.current
+    pendingRenderRef.current = {
+      renderId,
+      content,
+      app,
+      chatView,
+    }
+    void drainRenderQueue()
+  }, [app, chatView, content, drainRenderQueue])
 
   return (
     <div
