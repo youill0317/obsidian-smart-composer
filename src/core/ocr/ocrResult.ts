@@ -3,7 +3,7 @@ import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralize-
 import { OCR_ASSET_FOLDER } from './ocrPaths'
 import { MistralOcrPage } from './ocrTypes'
 
-export type OcrImageFile = {
+type OcrImageFile = {
   /** Image id as returned by the API (unique within the document). */
   id: string
   /** File name written to the vault. */

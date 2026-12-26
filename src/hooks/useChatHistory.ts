@@ -33,7 +33,7 @@ import {
 
 import { useChatManager } from './useJsonManagers'
 
-export type ExportConversationOptions = {
+type ExportConversationOptions = {
   exportFolder?: string
   includeThinking?: boolean
 }

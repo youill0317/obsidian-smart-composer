@@ -16,7 +16,7 @@ import AssistantWorkGroup, { WorkEntry } from './AssistantWorkGroup'
 import StreamStats from './StreamStats'
 import ToolMessage, { ToolCallUpdateHandler } from './ToolMessage'
 
-export type AssistantToolMessageGroupItemProps = {
+type AssistantToolMessageGroupItemProps = {
   messages: AssistantToolMessageGroup
   conversationId: string
   applyingBlockId: string | null
