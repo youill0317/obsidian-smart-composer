@@ -15,12 +15,7 @@
     "jsx": "react-jsx",
     "allowSyntheticDefaultImports": true,
     "skipLibCheck": true,
-    "resolveJsonModule": true,
-    "paths": {
-      "js-tiktoken/ranks/cl100k_base": [
-        "node_modules/js-tiktoken/dist/ranks/cl100k_base.d.ts"
-      ]
-    }
+    "resolveJsonModule": true
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "drizzle.config.ts", "__mocks__"]
 }
