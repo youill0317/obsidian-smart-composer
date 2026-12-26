@@ -10,7 +10,6 @@ import { App, normalizePath } from 'obsidian'
 
 import { ChatConversation, ChatConversationMeta } from '../../types/chat'
 
-const CURRENT_SCHEMA_VERSION = 3
 const SUPPORTED_SCHEMA_VERSION = 2
 const CHAT_HISTORY_DIR = '.smtcmp_chat_histories'
 const CHAT_LIST_FILE = 'chat_list.json'
@@ -21,19 +20,6 @@ export class ChatConversationManager {
 
   constructor(app: App) {
     this.app = app
-  }
-
-  async createChatConversation(id: string): Promise<ChatConversation> {
-    const newChatConversation: ChatConversation = {
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-      id,
-      title: 'New chat',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      messages: [],
-    }
-    await this.saveChatConversation(newChatConversation)
-    return newChatConversation
   }
 
   async deleteChatConversation(id: string): Promise<void> {
@@ -57,18 +43,6 @@ export class ChatConversationManager {
     return null
   }
 
-  async saveChatConversation(
-    chatConversation: ChatConversation,
-  ): Promise<void> {
-    const filePath = this.getChatConversationPath(chatConversation.id)
-    await this.ensureChatConversationDir()
-    await this.app.vault.adapter.write(
-      filePath,
-      JSON.stringify(chatConversation),
-    )
-    await this.updateChatList(chatConversation)
-  }
-
   async getChatList(): Promise<ChatConversationMeta[]> {
     const chatListPath = this.getChatListPath()
     if (await this.app.vault.adapter.exists(chatListPath)) {
@@ -80,39 +54,6 @@ export class ChatConversationManager {
       )
     }
     return []
-  }
-
-  private async ensureChatConversationDir() {
-    const dirPath = normalizePath(CHAT_HISTORY_DIR)
-    if (!(await this.app.vault.adapter.exists(dirPath))) {
-      await this.app.vault.createFolder(dirPath)
-    }
-  }
-
-  private async updateChatList(
-    chatConversation: ChatConversation,
-  ): Promise<void> {
-    const chatList = await this.getChatList()
-    const chatMeta: ChatConversationMeta = {
-      schemaVersion: chatConversation.schemaVersion,
-      id: chatConversation.id,
-      title: chatConversation.title,
-      createdAt: chatConversation.createdAt,
-      updatedAt: chatConversation.updatedAt,
-    }
-    const existingIndex = chatList.findIndex(
-      (chat) => chat.id === chatConversation.id,
-    )
-    if (existingIndex !== -1) {
-      chatList[existingIndex] = chatMeta
-    } else {
-      chatList.push(chatMeta)
-    }
-    chatList.sort((a, b) => b.updatedAt - a.updatedAt)
-    await this.app.vault.adapter.write(
-      this.getChatListPath(),
-      JSON.stringify(chatList),
-    )
   }
 
   private getChatListPath(): string {

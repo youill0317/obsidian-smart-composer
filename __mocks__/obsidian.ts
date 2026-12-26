@@ -4,7 +4,7 @@ export const Keymap = {
   isModEvent: jest.fn(() => false),
 }
 export const MarkdownRenderer = {
-  render: jest.fn(),
+  render: jest.fn().mockResolvedValue(undefined),
 }
 export const MarkdownView = jest.fn()
 export const Notice = jest.fn(() => ({

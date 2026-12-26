@@ -119,23 +119,12 @@ describe('ChatConversationManager', () => {
   ]
 
   it.each(invalidIds)(
-    'rejects invalid ID %j on find, save, and delete without touching the vault adapter',
+    'rejects invalid ID %j on find and delete without touching the vault adapter',
     async (invalidId) => {
       const { app, adapter, createFolder } = createMemoryApp()
       const manager = new ChatConversationManager(app)
-      const chat: ChatConversation = {
-        schemaVersion: 3,
-        id: invalidId,
-        title: 'Test',
-        createdAt: 1700000000000,
-        updatedAt: 1700000000000,
-        messages: [],
-      }
 
       await expect(manager.findChatConversation(invalidId)).rejects.toThrow(
-        'Invalid chat conversation ID',
-      )
-      await expect(manager.saveChatConversation(chat)).rejects.toThrow(
         'Invalid chat conversation ID',
       )
       await expect(manager.deleteChatConversation(invalidId)).rejects.toThrow(
@@ -150,10 +139,8 @@ describe('ChatConversationManager', () => {
     },
   )
 
-  it('allows valid UUID chat IDs for save, find, and delete', async () => {
+  it('allows valid UUID chat IDs for find and delete', async () => {
     const validId = '11111111-1111-1111-1111-111111111111'
-    const { app, files } = createMemoryApp()
-    const manager = new ChatConversationManager(app)
     const chat: ChatConversation = {
       schemaVersion: 3,
       id: validId,
@@ -162,15 +149,26 @@ describe('ChatConversationManager', () => {
       updatedAt: 1700000001000,
       messages: [],
     }
-
-    await manager.saveChatConversation(chat)
-    expect(files.has(`.smtcmp_chat_histories/${validId}.json`)).toBe(true)
+    const { app, files } = createMemoryApp({
+      [`.smtcmp_chat_histories/${validId}.json`]: JSON.stringify(chat),
+      '.smtcmp_chat_histories/chat_list.json': JSON.stringify([
+        {
+          schemaVersion: chat.schemaVersion,
+          id: chat.id,
+          title: chat.title,
+          createdAt: chat.createdAt,
+          updatedAt: chat.updatedAt,
+        },
+      ]),
+    })
+    const manager = new ChatConversationManager(app)
 
     const loaded = await manager.findChatConversation(validId)
     expect(loaded).toEqual(chat)
 
     await manager.deleteChatConversation(validId)
     expect(files.has(`.smtcmp_chat_histories/${validId}.json`)).toBe(false)
+    expect(await manager.getChatList()).toEqual([])
   })
 })
 
