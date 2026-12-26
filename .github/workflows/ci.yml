@@ -25,13 +25,13 @@ jobs:
           node-version-file: '.nvmrc'
           cache: 'npm'
       - run: npm ci
-      - name: Cache lint
+      - name: Cache Prettier
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: node_modules/.cache
-          key: lint-${{ runner.os }}-${{ hashFiles('package-lock.json', '.eslintrc.js', '.eslintignore', '.prettierrc', '.prettierignore', 'tsconfig.json') }}-${{ github.sha }}
+          path: node_modules/.cache/.prettiercache
+          key: prettier-${{ runner.os }}-${{ hashFiles('package-lock.json', '.prettierrc', '.prettierignore', '.editorconfig') }}-${{ github.sha }}
           restore-keys: |
-            lint-${{ runner.os }}-${{ hashFiles('package-lock.json', '.eslintrc.js', '.eslintignore', '.prettierrc', '.prettierignore', 'tsconfig.json') }}-
+            prettier-${{ runner.os }}-${{ hashFiles('package-lock.json', '.prettierrc', '.prettierignore', '.editorconfig') }}-
       - name: Type check
         run: npm run type:check
       - name: Lint check
