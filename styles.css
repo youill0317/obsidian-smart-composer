@@ -664,6 +664,33 @@ button.smtcmp-chat-user-input-file-badge-eye {
   }
 }
 
+.smtcmp-chat-user-input-url-mobile-notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  padding: var(--size-4-2);
+  font-size: var(--font-smaller);
+  color: var(--text-muted);
+}
+
+.smtcmp-chat-user-input-url-mobile-notice-text {
+  margin: 0;
+  line-height: 1.4;
+}
+
+.smtcmp-chat-user-input-url-mobile-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+}
+
+button.smtcmp-chat-user-input-url-mobile-notice-button {
+  height: auto;
+  padding: var(--size-2-1) var(--size-4-2);
+  font-size: var(--font-smallest);
+  border-radius: var(--radius-s);
+}
+
 /**
  * ChatUserInput
  */
