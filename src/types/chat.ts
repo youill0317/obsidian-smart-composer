@@ -69,7 +69,7 @@ export type AssistantToolMessageGroup = (
   | ChatToolMessage
 )[]
 
-export type SerializedChatUserMessage = {
+type SerializedChatUserMessage = {
   role: 'user'
   content: SerializedEditorState | null
   promptContent: string | ContentPart[] | null
@@ -81,7 +81,7 @@ export type SerializedChatUserMessage = {
   currentFile?: CurrentFileCapture
   liveVoice?: true
 }
-export type SerializedChatAssistantMessage = {
+type SerializedChatAssistantMessage = {
   role: 'assistant'
   content: string
   reasoning?: string
