@@ -10,17 +10,23 @@ export function ContextWindowSetting({
   value,
   onChange,
   required,
+  isLoading,
 }: {
   value: string
   onChange: (value: string) => void
   required?: boolean
+  isLoading?: boolean
 }) {
   return (
-    <ObsidianSetting name="Context Window" required={required}>
+    <ObsidianSetting
+      name="Context Window"
+      desc={isLoading ? 'Loading context window...' : undefined}
+      required={required}
+    >
       <ObsidianTextInput
         type="number"
         value={value}
-        placeholder="272000"
+        placeholder={isLoading ? 'Loading...' : '272000'}
         onChange={onChange}
       />
     </ObsidianSetting>

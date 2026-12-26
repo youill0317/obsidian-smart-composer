@@ -26,6 +26,11 @@ type MockInputRecord = {
   onChange: (value: string) => void
 }
 
+type MockSettingRecord = {
+  desc?: string
+}
+
+const mockSettings = new Map<string, MockSettingRecord>()
 const mockButtons = new Map<string, MockButtonRecord>()
 const mockDropdowns = new Map<string, MockDropdownRecord>()
 const mockInputs = new Map<string, MockInputRecord>()
@@ -38,12 +43,22 @@ jest.mock('../../common/ReactModal', () => ({
 jest.mock('../../common/ObsidianSetting', () => ({
   ObsidianSetting: ({
     name,
+    desc,
     children,
   }: {
     name?: string
+    desc?: string
     children?: React.ReactNode
   }) => {
     currentSettingName = name ?? ''
+    if (name) {
+      mockSettings.set(name, { desc })
+    }
+    useEffect(() => {
+      return () => {
+        if (name) mockSettings.delete(name)
+      }
+    }, [name])
     return <div data-setting={name}>{children}</div>
   },
 }))
@@ -246,6 +261,7 @@ describe('AddChatModelModalComponent', () => {
     g.HTMLIFrameElement = class HTMLIFrameElement extends NodeShim {}
     g.IS_REACT_ACT_ENVIRONMENT = true
 
+    mockSettings.clear()
     mockButtons.clear()
     mockDropdowns.clear()
     mockInputs.clear()
@@ -514,5 +530,393 @@ describe('AddChatModelModalComponent', () => {
       }),
     ])
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears stale contextWindow when switching to a model without metadata or clearing dropdown', async () => {
+    mockGetProviderClient.mockReturnValue({
+      listModels: jest
+        .fn()
+        .mockResolvedValue([
+          { id: 'anthropic/claude-3.5-sonnet', contextWindow: 200000 },
+          { id: 'custom/no-context-model' },
+        ]),
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    })
+
+    const plugin = createMockPlugin()
+    const onClose = jest.fn()
+
+    act(() => {
+      root.render(
+        <AddChatModelModalComponent plugin={plugin} onClose={onClose} />,
+      )
+    })
+
+    act(() => {
+      mockDropdowns.get('Provider ID')?.onChange('openrouter')
+    })
+    act(() => {
+      mockButtons.get('Fetch models')?.onClick()
+    })
+    await flushPromises()
+
+    act(() => {
+      mockDropdowns
+        .get('Discovered Models')
+        ?.onChange('anthropic/claude-3.5-sonnet')
+    })
+    expect(mockInputs.get('Context Window')?.value).toBe('200000')
+
+    // Clearing the dropdown resets discovered context window
+    act(() => {
+      mockDropdowns.get('Discovered Models')?.onChange('')
+    })
+    expect(mockInputs.has('Context Window')).toBe(false)
+
+    // Re-select model with metadata, then switch to model without metadata
+    act(() => {
+      mockDropdowns
+        .get('Discovered Models')
+        ?.onChange('anthropic/claude-3.5-sonnet')
+    })
+    expect(mockInputs.get('Context Window')?.value).toBe('200000')
+
+    act(() => {
+      mockDropdowns
+        .get('Discovered Models')
+        ?.onChange('custom/no-context-model')
+    })
+    await flushPromises()
+
+    expect(mockInputs.has('Context Window')).toBe(false)
+
+    act(() => {
+      mockButtons.get('Add')?.onClick()
+    })
+    await flushPromises()
+
+    expect(plugin.settings.chatModels).toEqual([
+      expect.objectContaining({
+        id: 'custom/no-context-model',
+        model: 'custom/no-context-model',
+      }),
+    ])
+    expect(plugin.settings.chatModels[0]).not.toHaveProperty('contextWindow')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears auto-discovered contextWindow on manual Model Name edit while preserving manually typed Context Window on manual providers', async () => {
+    mockGetProviderClient.mockImplementation(
+      ({ providerId }: { providerId: string }) => {
+        if (providerId === 'openrouter') {
+          return {
+            listModels: jest
+              .fn()
+              .mockResolvedValue([
+                { id: 'anthropic/claude-3.5-sonnet', contextWindow: 200000 },
+              ]),
+            getContextWindow: jest.fn().mockResolvedValue(undefined),
+          }
+        }
+        return {
+          listModels: jest.fn().mockResolvedValue([{ id: 'qwen2.5:7b' }]),
+          getContextWindow: jest.fn().mockResolvedValue(32768),
+        }
+      },
+    )
+
+    const plugin = createMockPlugin()
+    act(() => {
+      root.render(
+        <AddChatModelModalComponent plugin={plugin} onClose={jest.fn()} />,
+      )
+    })
+
+    // OpenRouter: manual Model Name edit clears discovered contextWindow and dropdown selection
+    act(() => {
+      mockDropdowns.get('Provider ID')?.onChange('openrouter')
+    })
+    act(() => {
+      mockButtons.get('Fetch models')?.onClick()
+    })
+    await flushPromises()
+
+    act(() => {
+      mockDropdowns
+        .get('Discovered Models')
+        ?.onChange('anthropic/claude-3.5-sonnet')
+    })
+    expect(mockInputs.get('Context Window')?.value).toBe('200000')
+
+    act(() => {
+      mockInputs.get('Model Name')?.onChange('custom/manual-edit')
+    })
+    expect(mockDropdowns.get('Discovered Models')?.value).toBe('')
+    expect(mockInputs.has('Context Window')).toBe(false)
+
+    // Ollama: auto-discovered contextWindow clears on Model Name edit
+    act(() => {
+      mockDropdowns.get('Provider ID')?.onChange('ollama')
+    })
+    act(() => {
+      mockButtons.get('Fetch models')?.onClick()
+    })
+    await flushPromises()
+
+    act(() => {
+      mockDropdowns.get('Discovered Models')?.onChange('qwen2.5:7b')
+    })
+    await flushPromises()
+    expect(mockInputs.get('Context Window')?.value).toBe('32768')
+
+    act(() => {
+      mockInputs.get('Model Name')?.onChange('llama3:70b')
+    })
+    expect(mockDropdowns.get('Discovered Models')?.value).toBe('')
+    expect(mockInputs.get('Context Window')?.value).toBe('')
+
+    // Ollama: manually typed Context Window is preserved when fixing a typo in Model Name
+    act(() => {
+      mockInputs.get('Context Window')?.onChange('16384')
+    })
+    act(() => {
+      mockInputs.get('Model Name')?.onChange('llama3:70b-instruct')
+    })
+    expect(mockInputs.get('Context Window')?.value).toBe('16384')
+  })
+
+  it('shows inline loading feedback, disables Add and blocks submit during getContextWindow, and recovers from rejection', async () => {
+    let resolveLookup!: (value: number | undefined) => void
+    let rejectLookup!: (reason?: unknown) => void
+    const getContextWindow = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<number | undefined>((resolve) => {
+            resolveLookup = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<number | undefined>((_resolve, reject) => {
+            rejectLookup = reject
+          }),
+      )
+
+    mockGetProviderClient.mockReturnValue({
+      listModels: jest
+        .fn()
+        .mockResolvedValue([{ id: 'llama3.2:latest' }, { id: 'qwen2.5:7b' }]),
+      getContextWindow,
+    })
+
+    const plugin = createMockPlugin()
+    const onClose = jest.fn()
+
+    act(() => {
+      root.render(
+        <AddChatModelModalComponent plugin={plugin} onClose={onClose} />,
+      )
+    })
+
+    act(() => {
+      mockDropdowns.get('Provider ID')?.onChange('ollama')
+    })
+    act(() => {
+      mockButtons.get('Fetch models')?.onClick()
+    })
+    await flushPromises()
+
+    act(() => {
+      mockDropdowns.get('Discovered Models')?.onChange('qwen2.5:7b')
+    })
+
+    // While loading: inline desc, disabled Add button, and handleSubmit guard
+    expect(mockSettings.get('Context Window')?.desc).toBe(
+      'Loading context window...',
+    )
+    expect(mockInputs.get('Context Window')?.placeholder).toBe('Loading...')
+    expect(mockButtons.get('Add')?.disabled).toBe(true)
+
+    act(() => {
+      mockButtons.get('Add')?.onClick()
+    })
+    await flushPromises()
+    expect(plugin.setSettings).not.toHaveBeenCalled()
+    expect(mockNotice).not.toHaveBeenCalledWith(
+      'Context window must be a positive integer',
+    )
+
+    // Resolve lookup -> loading clears and Add re-enables
+    act(() => {
+      resolveLookup(32768)
+    })
+    await flushPromises()
+
+    expect(mockSettings.get('Context Window')?.desc).toBeUndefined()
+    expect(mockButtons.get('Add')?.disabled).toBe(false)
+    expect(mockInputs.get('Context Window')?.value).toBe('32768')
+
+    // Rejected lookup -> loading still clears cleanly
+    act(() => {
+      mockDropdowns.get('Discovered Models')?.onChange('llama3.2:latest')
+    })
+    expect(mockButtons.get('Add')?.disabled).toBe(true)
+    expect(mockInputs.get('Context Window')?.value).toBe('')
+
+    act(() => {
+      rejectLookup(new Error('timeout'))
+    })
+    await flushPromises()
+
+    expect(mockButtons.get('Add')?.disabled).toBe(false)
+    expect(mockSettings.get('Context Window')?.desc).toBeUndefined()
+    expect(mockInputs.get('Context Window')?.value).toBe('')
+  })
+
+  it('ignores out-of-order getContextWindow responses after model switch or manual edit', async () => {
+    const resolvers: ((value: number | undefined) => void)[] = []
+    const getContextWindow = jest.fn(
+      () =>
+        new Promise<number | undefined>((resolve) => {
+          resolvers.push(resolve)
+        }),
+    )
+
+    mockGetProviderClient.mockReturnValue({
+      listModels: jest
+        .fn()
+        .mockResolvedValue([{ id: 'model-a' }, { id: 'model-b' }]),
+      getContextWindow,
+    })
+
+    const plugin = createMockPlugin()
+    act(() => {
+      root.render(
+        <AddChatModelModalComponent plugin={plugin} onClose={jest.fn()} />,
+      )
+    })
+
+    act(() => {
+      mockDropdowns.get('Provider ID')?.onChange('ollama')
+    })
+    act(() => {
+      mockButtons.get('Fetch models')?.onClick()
+    })
+    await flushPromises()
+
+    // Select model-a, then quickly switch to model-b
+    act(() => {
+      mockDropdowns.get('Discovered Models')?.onChange('model-a')
+    })
+    act(() => {
+      mockDropdowns.get('Discovered Models')?.onChange('model-b')
+    })
+
+    // Older lookup (model-a) resolves first -> ignored, still loading model-b
+    act(() => {
+      resolvers[0](8192)
+    })
+    await flushPromises()
+    expect(mockInputs.get('Context Window')?.value).toBe('')
+    expect(mockButtons.get('Add')?.disabled).toBe(true)
+
+    // Newer lookup (model-b) resolves -> applied
+    act(() => {
+      resolvers[1](131072)
+    })
+    await flushPromises()
+    expect(mockInputs.get('Context Window')?.value).toBe('131072')
+    expect(mockButtons.get('Add')?.disabled).toBe(false)
+
+    // Start another lookup, then manually edit Model Name -> cancels loading & ignores late resolve
+    act(() => {
+      mockDropdowns.get('Discovered Models')?.onChange('model-a')
+    })
+    expect(mockButtons.get('Add')?.disabled).toBe(true)
+
+    act(() => {
+      mockInputs.get('Model Name')?.onChange('manual-override')
+    })
+    expect(mockButtons.get('Add')?.disabled).toBe(false)
+
+    act(() => {
+      resolvers[2](65536)
+    })
+    await flushPromises()
+    expect(mockInputs.get('Context Window')?.value).toBe('')
+  })
+
+  it('sorts discovered models alphabetically, filters case-insensitively, and resets filter on provider switch or re-fetch', async () => {
+    const listModels = jest
+      .fn()
+      .mockResolvedValue([
+        { id: 'zeta-model' },
+        { id: 'Alpha-model' },
+        { id: 'beta-model' },
+      ])
+
+    mockGetProviderClient.mockReturnValue({
+      listModels,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    })
+
+    const plugin = createMockPlugin()
+    act(() => {
+      root.render(
+        <AddChatModelModalComponent plugin={plugin} onClose={jest.fn()} />,
+      )
+    })
+
+    act(() => {
+      mockDropdowns.get('Provider ID')?.onChange('ollama')
+    })
+    act(() => {
+      mockButtons.get('Fetch models')?.onClick()
+    })
+    await flushPromises()
+
+    expect(
+      Object.keys(mockDropdowns.get('Discovered Models')?.options ?? {}),
+    ).toEqual(['', 'Alpha-model', 'beta-model', 'zeta-model'])
+
+    // Case-insensitive substring filter
+    act(() => {
+      mockInputs.get('Discovered Models')?.onChange('BETA')
+    })
+    expect(
+      Object.keys(mockDropdowns.get('Discovered Models')?.options ?? {}),
+    ).toEqual(['', 'beta-model'])
+
+    // Zero matches shows clear placeholder
+    act(() => {
+      mockInputs.get('Discovered Models')?.onChange('does-not-exist')
+    })
+    expect(mockDropdowns.get('Discovered Models')?.options).toEqual({
+      '': 'No matching models',
+    })
+
+    // Re-fetch resets filter
+    act(() => {
+      mockButtons.get('Fetch models')?.onClick()
+    })
+    await flushPromises()
+    expect(mockInputs.get('Discovered Models')?.value).toBe('')
+    expect(
+      Object.keys(mockDropdowns.get('Discovered Models')?.options ?? {}),
+    ).toEqual(['', 'Alpha-model', 'beta-model', 'zeta-model'])
+
+    // Provider switch resets filter
+    act(() => {
+      mockInputs.get('Discovered Models')?.onChange('alpha')
+    })
+    act(() => {
+      mockDropdowns.get('Provider ID')?.onChange('openrouter')
+    })
+    act(() => {
+      mockButtons.get('Fetch models')?.onClick()
+    })
+    await flushPromises()
+    expect(mockInputs.get('Discovered Models')?.value).toBe('')
   })
 })
