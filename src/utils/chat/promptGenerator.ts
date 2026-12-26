@@ -107,23 +107,23 @@ export class PromptGenerator {
     const capturingMessage = compiledMessages
       .filter((m): m is ChatUserMessage => m.role === 'user' && !!m.currentFile)
       .pop()
-    const build = (start: number) =>
-      this.buildRequest({
-        messages: compiledMessages.slice(start),
-        model,
-        systemMessage,
-        customInstructionMessage,
-        capturingMessage,
-      })
-    const start = this.getHistoryStart({
+    const { start, requestMessages, requestChars } = this.getHistoryStart({
       messages: compiledMessages,
       model,
       contextWindow,
-      getRequestChars: (from) => build(from).requestChars,
+      buildRequest: (from) =>
+        this.buildRequest({
+          messages: compiledMessages.slice(from),
+          model,
+          systemMessage,
+          customInstructionMessage,
+          capturingMessage,
+        }),
     })
 
     return {
-      ...build(start),
+      requestMessages,
+      requestChars,
       requestStartId: start > 0 ? compiledMessages[start].id : undefined,
     }
   }
@@ -205,20 +205,34 @@ export class PromptGenerator {
     messages,
     model,
     contextWindow,
-    getRequestChars,
+    buildRequest,
   }: {
     messages: ChatMessage[]
     model: Pick<ChatModel, 'providerType' | 'model'>
     contextWindow?: number
-    getRequestChars: (start: number) => number
-  }): number {
+    buildRequest: (start: number) => {
+      requestMessages: RequestMessage[]
+      requestChars: number
+    }
+  }): {
+    start: number
+    requestMessages: RequestMessage[]
+    requestChars: number
+  } {
     let currentTurn = 0
-    messages.forEach((message, index) => {
-      if (message.role === 'user') currentTurn = index
-    })
+    const messageIndexById = new Map<string, number>()
+    for (let index = 0; index < messages.length; index++) {
+      const message = messages[index]
+      if (!messageIndexById.has(message.id)) {
+        messageIndexById.set(message.id, index)
+      }
+      if (message.role === 'user') {
+        currentTurn = index
+      }
+    }
     // A cut must name a user message that still exists up to the current turn
     const cutIndex = (id: string | undefined, before: number) => {
-      const index = id ? messages.findIndex((m) => m.id === id) : -1
+      const index = id ? (messageIndexById.get(id) ?? -1) : -1
       return index > 0 && index <= before && messages[index].role === 'user'
         ? index
         : 0
@@ -236,16 +250,55 @@ export class PromptGenerator {
     }
 
     const historyLimit = getClientHistoryLimit(model, contextWindow)
-    if (!historyLimit || tokensPerChar <= 0) return start
+    if (!historyLimit || tokensPerChar <= 0) {
+      return { start, ...buildRequest(start) }
+    }
 
-    const estimate = (from: number) => tokensPerChar * getRequestChars(from)
-    if (estimate(start) < historyLimit.limit) return start
+    const initialRequest = buildRequest(start)
+    if (
+      tokensPerChar * initialRequest.requestChars < historyLimit.limit ||
+      start === currentTurn
+    ) {
+      return { start, ...initialRequest }
+    }
+
+    const candidateTurns: number[] = []
     for (let i = start + 1; i < currentTurn; i++) {
-      if (messages[i].role === 'user' && estimate(i) <= historyLimit.target) {
-        return i
+      if (messages[i].role === 'user') {
+        candidateTurns.push(i)
       }
     }
-    return currentTurn
+
+    let low = 0
+    let high = candidateTurns.length
+    let best:
+      | {
+          start: number
+          requestMessages: RequestMessage[]
+          requestChars: number
+        }
+      | undefined
+
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2)
+      const candidateStart = candidateTurns[mid]
+      const candidateRequest = buildRequest(candidateStart)
+      if (
+        tokensPerChar * candidateRequest.requestChars <=
+        historyLimit.target
+      ) {
+        best = { start: candidateStart, ...candidateRequest }
+        high = mid
+      } else {
+        low = mid + 1
+      }
+    }
+
+    if (best) {
+      return best
+    }
+
+    return { start: currentTurn, ...buildRequest(currentTurn) }
   }
 
   private getChatHistoryMessages({
@@ -294,45 +347,51 @@ export class PromptGenerator {
       },
     )
 
-    // TODO: Also verify that tool messages appear right after their corresponding assistant tool calls
-    const filteredRequestMessages: RequestMessage[] = requestMessages
-      .map((msg) => {
-        switch (msg.role) {
-          case 'user':
-            return msg
-          case 'assistant': {
-            // Filter out tool calls that don't have a corresponding tool message
-            const filteredToolCalls = msg.tool_calls?.filter((t) =>
-              requestMessages.some(
-                (rm) => rm.role === 'tool' && rm.tool_call.id === t.id,
-              ),
-            )
-            return {
-              ...msg,
-              tool_calls:
-                filteredToolCalls && filteredToolCalls.length > 0
-                  ? filteredToolCalls
-                  : undefined,
-            }
-          }
-          case 'tool': {
-            // Filter out tool messages that don't have a corresponding assistant message
-            const assistantMessage = requestMessages.find(
-              (rm) =>
-                rm.role === 'assistant' &&
-                rm.tool_calls?.some((t) => t.id === msg.tool_call.id),
-            )
-            if (!assistantMessage) {
-              return null
-            } else {
-              return msg
-            }
-          }
-          default:
-            return msg
+    const toolResultIds = new Set<string>()
+    const assistantToolCallIds = new Set<string>()
+    for (const msg of requestMessages) {
+      if (msg.role === 'tool') {
+        toolResultIds.add(msg.tool_call.id)
+      } else if (msg.role === 'assistant' && msg.tool_calls) {
+        for (const toolCall of msg.tool_calls) {
+          assistantToolCallIds.add(toolCall.id)
         }
-      })
-      .filter((m) => m !== null)
+      }
+    }
+
+    // TODO: Also verify that tool messages appear right after their corresponding assistant tool calls
+    const filteredRequestMessages: RequestMessage[] = []
+    for (const msg of requestMessages) {
+      switch (msg.role) {
+        case 'user':
+          filteredRequestMessages.push(msg)
+          break
+        case 'assistant': {
+          // Filter out tool calls that don't have a corresponding tool message
+          const filteredToolCalls = msg.tool_calls?.filter((t) =>
+            toolResultIds.has(t.id),
+          )
+          filteredRequestMessages.push({
+            ...msg,
+            tool_calls:
+              filteredToolCalls && filteredToolCalls.length > 0
+                ? filteredToolCalls
+                : undefined,
+          })
+          break
+        }
+        case 'tool': {
+          // Filter out tool messages that don't have a corresponding assistant message
+          if (assistantToolCallIds.has(msg.tool_call.id)) {
+            filteredRequestMessages.push(msg)
+          }
+          break
+        }
+        default:
+          filteredRequestMessages.push(msg)
+          break
+      }
+    }
 
     return filteredRequestMessages
   }
