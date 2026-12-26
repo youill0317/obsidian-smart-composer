@@ -1021,11 +1021,13 @@ input[type='text'].smtcmp-chat-list-dropdown-item-title-input {
 }
 
 @container smtcmp-code-block (max-width: 380px) {
-  .smtcmp-code-block-header .smtcmp-code-block-header-button-label {
+  .smtcmp-code-block-header .smtcmp-code-block-header-button-label,
+  .smtcmp-code-block-footer .smtcmp-code-block-header-button-label {
     display: none;
   }
 
-  .smtcmp-code-block-header .smtcmp-code-block-header-button {
+  .smtcmp-code-block-header .smtcmp-code-block-header-button,
+  .smtcmp-code-block-footer .smtcmp-code-block-header-button {
     padding: 0 var(--size-4-1);
     min-width: 28px;
     justify-content: center;

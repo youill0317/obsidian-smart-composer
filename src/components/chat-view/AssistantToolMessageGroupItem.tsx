@@ -23,6 +23,11 @@ export type AssistantToolMessageGroupItemProps = {
   applyCharsReceived?: number
   onApply: (request: ApplyBlockRequest) => void
   onCancelApply: () => void
+  onInsertAtCursor?: (content: string) => boolean | Promise<boolean>
+  onCreateNote?: (
+    content: string,
+    filename?: string,
+  ) => boolean | Promise<boolean>
   onToolCallUpdate: ToolCallUpdateHandler
   onRegenerate?: (group: AssistantToolMessageGroup) => void
   isRegenerateDisabled?: boolean
@@ -45,6 +50,8 @@ function areAssistantToolMessageGroupItemPropsEqual(
     prev.applyCharsReceived === next.applyCharsReceived &&
     prev.onApply === next.onApply &&
     prev.onCancelApply === next.onCancelApply &&
+    prev.onInsertAtCursor === next.onInsertAtCursor &&
+    prev.onCreateNote === next.onCreateNote &&
     prev.onToolCallUpdate === next.onToolCallUpdate &&
     prev.onRegenerate === next.onRegenerate &&
     prev.isRegenerateDisabled === next.isRegenerateDisabled &&
@@ -60,6 +67,8 @@ const AssistantToolMessageGroupItem = memo(
     applyCharsReceived,
     onApply,
     onCancelApply,
+    onInsertAtCursor,
+    onCreateNote,
     onToolCallUpdate,
     onRegenerate,
     isRegenerateDisabled,
@@ -133,6 +142,8 @@ const AssistantToolMessageGroupItem = memo(
                   content={message.content}
                   handleApply={onApply}
                   onCancelApply={onCancelApply}
+                  onInsertAtCursor={onInsertAtCursor}
+                  onCreateNote={onCreateNote}
                   applyingBlockId={applyingBlockId}
                   applyCharsReceived={
                     applyingBlockId?.startsWith(`${message.id}:`)
@@ -211,6 +222,8 @@ const AssistantToolMessageGroupItem = memo(
             messages={messages}
             onRegenerate={handleRegenerate}
             isRegenerateDisabled={isRegenerateDisabled}
+            onInsertAtCursor={onInsertAtCursor}
+            onCreateNote={onCreateNote}
           />
         )}
       </div>

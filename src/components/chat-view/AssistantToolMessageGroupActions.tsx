@@ -1,5 +1,11 @@
 import * as Tooltip from '@radix-ui/react-tooltip'
-import { Check, CopyIcon, RotateCw } from 'lucide-react'
+import {
+  Check,
+  CopyIcon,
+  FilePlus,
+  RotateCw,
+  TextCursorInput,
+} from 'lucide-react'
 import { useMemo, useState } from 'react'
 
 import { useApp } from '../../contexts/app-context'
@@ -10,6 +16,7 @@ import {
 import { ChatModel } from '../../types/chat-model.types'
 import { ResponseUsage } from '../../types/llm/response'
 import { formatAssistantContentToMarkdown } from '../../utils/chat/export-markdown'
+import { formatMessageGroupToMarkdown } from '../../utils/chat/insert-and-create-note'
 import { calculateMessageGroupCost } from '../../utils/llm/price-calculator'
 
 import LLMResponseInfoPopover from './LLMResponseInfoPopover'
@@ -164,14 +171,108 @@ function RegenerateButton({
   )
 }
 
+function InsertAtCursorButton({
+  messages,
+  onInsertAtCursor,
+}: {
+  messages: AssistantToolMessageGroup
+  onInsertAtCursor?: (content: string) => boolean | Promise<boolean>
+}) {
+  const app = useApp()
+  const [inserted, setInserted] = useState(false)
+
+  const handleInsert = async () => {
+    if (!onInsertAtCursor) return
+    const content = await formatMessageGroupToMarkdown(messages, app)
+    const didInsert = await onInsertAtCursor(content)
+    if (didInsert) {
+      setInserted(true)
+      setTimeout(() => {
+        setInserted(false)
+      }, 1500)
+    }
+  }
+
+  return (
+    <Tooltip.Provider delayDuration={0}>
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <button
+            type="button"
+            onClick={inserted ? undefined : () => void handleInsert()}
+            className="clickable-icon"
+            aria-label={inserted ? 'Inserted at cursor' : 'Insert at cursor'}
+          >
+            {inserted ? <Check size={12} /> : <TextCursorInput size={12} />}
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content className="smtcmp-tooltip-content">
+            {inserted ? 'Inserted' : 'Insert at cursor'}
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
+  )
+}
+
+function CreateNoteButton({
+  messages,
+  onCreateNote,
+}: {
+  messages: AssistantToolMessageGroup
+  onCreateNote?: (content: string) => boolean | Promise<boolean>
+}) {
+  const app = useApp()
+  const [created, setCreated] = useState(false)
+
+  const handleCreate = async () => {
+    if (!onCreateNote) return
+    const content = await formatMessageGroupToMarkdown(messages, app)
+    const didCreate = await onCreateNote(content)
+    if (didCreate) {
+      setCreated(true)
+      setTimeout(() => {
+        setCreated(false)
+      }, 1500)
+    }
+  }
+
+  return (
+    <Tooltip.Provider delayDuration={0}>
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <button
+            type="button"
+            onClick={created ? undefined : () => void handleCreate()}
+            className="clickable-icon"
+            aria-label={created ? 'Note created' : 'Create new note'}
+          >
+            {created ? <Check size={12} /> : <FilePlus size={12} />}
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content className="smtcmp-tooltip-content">
+            {created ? 'Note created' : 'Create new note'}
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
+  )
+}
+
 export default function AssistantToolMessageGroupActions({
   messages,
   onRegenerate,
   isRegenerateDisabled,
+  onInsertAtCursor,
+  onCreateNote,
 }: {
   messages: AssistantToolMessageGroup
   onRegenerate?: () => void
   isRegenerateDisabled?: boolean
+  onInsertAtCursor?: (content: string) => boolean | Promise<boolean>
+  onCreateNote?: (content: string) => boolean | Promise<boolean>
 }) {
   return (
     <div className="smtcmp-assistant-message-actions">
@@ -181,6 +282,11 @@ export default function AssistantToolMessageGroupActions({
         disabled={isRegenerateDisabled}
       />
       <CopyButton messages={messages} />
+      <InsertAtCursorButton
+        messages={messages}
+        onInsertAtCursor={onInsertAtCursor}
+      />
+      <CreateNoteButton messages={messages} onCreateNote={onCreateNote} />
     </div>
   )
 }

@@ -24,6 +24,8 @@ export default function AssistantMessageContent({
   content,
   handleApply,
   onCancelApply,
+  onInsertAtCursor,
+  onCreateNote,
   applyingBlockId,
   applyCharsReceived,
 }: {
@@ -31,6 +33,11 @@ export default function AssistantMessageContent({
   content: ChatAssistantMessage['content']
   handleApply: (request: ApplyBlockRequest) => void
   onCancelApply: () => void
+  onInsertAtCursor?: (content: string) => boolean | Promise<boolean>
+  onCreateNote?: (
+    content: string,
+    filename?: string,
+  ) => boolean | Promise<boolean>
   applyingBlockId: string | null
   applyCharsReceived?: number
 }) {
@@ -51,6 +58,8 @@ export default function AssistantMessageContent({
       messageId={messageId}
       onApply={onApply}
       onCancelApply={onCancelApply}
+      onInsertAtCursor={onInsertAtCursor}
+      onCreateNote={onCreateNote}
       applyingBlockId={applyingBlockId}
       applyCharsReceived={applyCharsReceived}
     >
@@ -63,6 +72,8 @@ const AssistantTextRenderer = memo(function AssistantTextRenderer({
   messageId,
   onApply,
   onCancelApply,
+  onInsertAtCursor,
+  onCreateNote,
   applyingBlockId,
   applyCharsReceived,
   children,
@@ -70,6 +81,11 @@ const AssistantTextRenderer = memo(function AssistantTextRenderer({
   messageId: string
   onApply: (blockId: string, blockToApply: string, filename?: string) => void
   onCancelApply: () => void
+  onInsertAtCursor?: (content: string) => boolean | Promise<boolean>
+  onCreateNote?: (
+    content: string,
+    filename?: string,
+  ) => boolean | Promise<boolean>
   children: string
   applyingBlockId: string | null
   applyCharsReceived?: number
@@ -105,6 +121,8 @@ const AssistantTextRenderer = memo(function AssistantTextRenderer({
                   onApply(blockId, blockToApply, filename)
                 }
                 onCancelApply={onCancelApply}
+                onInsertAtCursor={onInsertAtCursor}
+                onCreateNote={onCreateNote}
                 isApplying={applyingBlockId === blockId}
                 applyCharsReceived={
                   applyingBlockId === blockId ? applyCharsReceived : undefined
