@@ -711,6 +711,7 @@ describe('AddChatModelModalComponent', () => {
     })
 
     const plugin = createMockPlugin()
+    const mockSetSettings = (plugin as { setSettings: jest.Mock }).setSettings
     const onClose = jest.fn()
 
     act(() => {
@@ -742,7 +743,7 @@ describe('AddChatModelModalComponent', () => {
       mockButtons.get('Add')?.onClick()
     })
     await flushPromises()
-    expect(plugin.setSettings).not.toHaveBeenCalled()
+    expect(mockSetSettings).not.toHaveBeenCalled()
     expect(mockNotice).not.toHaveBeenCalledWith(
       'Context window must be a positive integer',
     )

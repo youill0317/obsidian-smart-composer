@@ -336,14 +336,11 @@ export function AddChatModelModalComponent({
               setContextWindow('')
             }
             // Cast required because we're changing the discriminant field
-            setFormData(
-              (prev) =>
-                ({
-                  ...prev,
-                  providerId: value,
-                  providerType: provider.type,
-                }) as ChatModel,
-            )
+            setFormData((prev) => ({
+              ...prev,
+              providerId: value,
+              providerType: provider.type,
+            }))
           }}
         />
         {supportsModelDiscovery && (

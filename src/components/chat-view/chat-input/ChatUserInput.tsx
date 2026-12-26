@@ -120,7 +120,9 @@ const ChatUserInput = memo(
 
       const handleSubmit = (options: { useVaultSearch?: boolean } = {}) => {
         const content = editorRef.current?.getEditorState()?.toJSON()
-        content && onSubmit(content, options.useVaultSearch)
+        if (content) {
+          onSubmit(content, options.useVaultSearch)
+        }
       }
       const handleSubmitRef = useRef(handleSubmit)
       handleSubmitRef.current = handleSubmit
