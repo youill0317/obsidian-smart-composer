@@ -24,6 +24,10 @@ function createSettings(
         : provider,
     ),
     embeddingModelId: 'openai/text-embedding-3-small',
+    ragOptions: {
+      ...base.ragOptions,
+      backgroundIndexing: true,
+    },
     ...overrides,
   }
 }
@@ -43,22 +47,18 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe('isBackgroundIndexingEnabled', () => {
-  it('defaults to enabled on desktop and disabled on mobile when unset', () => {
+  it('defaults to disabled (opt-in) when unset', () => {
     const ragOptions = smartComposerSettingsSchema.parse({}).ragOptions
-    expect(isBackgroundIndexingEnabled(ragOptions, false)).toBe(true)
-    expect(isBackgroundIndexingEnabled(ragOptions, true)).toBe(false)
+    expect(isBackgroundIndexingEnabled(ragOptions)).toBe(false)
   })
 
-  it('respects explicit user override on both desktop and mobile', () => {
+  it('respects explicit user opt-in and opt-out settings', () => {
     const base = smartComposerSettingsSchema.parse({}).ragOptions
     expect(
-      isBackgroundIndexingEnabled(
-        { ...base, backgroundIndexing: false },
-        false,
-      ),
+      isBackgroundIndexingEnabled({ ...base, backgroundIndexing: false }),
     ).toBe(false)
     expect(
-      isBackgroundIndexingEnabled({ ...base, backgroundIndexing: true }, true),
+      isBackgroundIndexingEnabled({ ...base, backgroundIndexing: true }),
     ).toBe(true)
   })
 })
@@ -86,7 +86,6 @@ describe('BackgroundVaultIndexer', () => {
       hasExistingIndex,
       runIncrementalIndex,
       debounceMs: 500,
-      isMobile: () => false,
     })
 
     const note = mockFile('notes/daily.md')
@@ -117,6 +116,7 @@ describe('BackgroundVaultIndexer', () => {
     const settings = createSettings({
       ragOptions: {
         ...smartComposerSettingsSchema.parse({}).ragOptions,
+        backgroundIndexing: true,
         includePatterns: ['notes/**'],
         excludePatterns: ['notes/archive/**'],
       },
@@ -130,7 +130,6 @@ describe('BackgroundVaultIndexer', () => {
       hasExistingIndex: jest.fn().mockResolvedValue(true),
       runIncrementalIndex,
       debounceMs: 200,
-      isMobile: () => false,
     })
 
     indexer.onFileCreate(mockFile('notes/keep.md'))
@@ -155,6 +154,7 @@ describe('BackgroundVaultIndexer', () => {
     const settings = createSettings({
       ragOptions: {
         ...smartComposerSettingsSchema.parse({}).ragOptions,
+        backgroundIndexing: true,
         excludePatterns: ['archive/**'],
       },
     })
@@ -167,7 +167,6 @@ describe('BackgroundVaultIndexer', () => {
       hasExistingIndex: jest.fn().mockResolvedValue(true),
       runIncrementalIndex,
       debounceMs: 200,
-      isMobile: () => false,
     })
 
     indexer.onFileDelete(mockFile('notes/deleted.md'))
@@ -190,8 +189,10 @@ describe('BackgroundVaultIndexer', () => {
     indexer.cleanup()
   })
 
-  it('makes zero background calls on mobile by default unless explicitly enabled', async () => {
-    let settings = createSettings()
+  it('makes zero background calls by default until explicitly enabled', async () => {
+    let settings = createSettings({
+      ragOptions: smartComposerSettingsSchema.parse({}).ragOptions,
+    })
     const hasExistingIndex = jest.fn().mockResolvedValue(true)
     const runIncrementalIndex = jest
       .fn()
@@ -202,17 +203,19 @@ describe('BackgroundVaultIndexer', () => {
       hasExistingIndex,
       runIncrementalIndex,
       debounceMs: 200,
-      isMobile: () => true,
     })
 
-    indexer.onFileModify(mockFile('notes/mobile.md'))
+    indexer.onFileModify(mockFile('notes/private.md'))
+    expect(indexer.hasScheduledFlush()).toBe(false)
+    expect(indexer.hasPendingWork()).toBe(true)
+
     jest.advanceTimersByTime(1000)
     await flushMicrotasks()
 
     expect(hasExistingIndex).not.toHaveBeenCalled()
     expect(runIncrementalIndex).not.toHaveBeenCalled()
 
-    // Explicitly opting in on mobile schedules and runs queued work.
+    // Explicitly opting in schedules and runs queued work.
     settings = createSettings({
       ragOptions: {
         ...settings.ragOptions,
@@ -226,7 +229,7 @@ describe('BackgroundVaultIndexer', () => {
 
     expect(runIncrementalIndex).toHaveBeenCalledTimes(1)
     expect(runIncrementalIndex).toHaveBeenCalledWith({
-      dirtyPaths: ['notes/mobile.md'],
+      dirtyPaths: ['notes/private.md'],
       deletedPaths: [],
     })
 
@@ -234,8 +237,15 @@ describe('BackgroundVaultIndexer', () => {
   })
 
   it('skips execution when embedding provider is unconfigured or no existing index exists', async () => {
-    // 1. Unconfigured provider (no OpenAI API key)
-    const unconfiguredSettings = smartComposerSettingsSchema.parse({})
+    // 1. Unconfigured provider (no OpenAI API key) even when opted in
+    const baseSettings = smartComposerSettingsSchema.parse({})
+    const unconfiguredSettings: SmartComposerSettings = {
+      ...baseSettings,
+      ragOptions: {
+        ...baseSettings.ragOptions,
+        backgroundIndexing: true,
+      },
+    }
     const hasExistingIndex = jest.fn().mockResolvedValue(true)
     const runIncrementalIndex = jest.fn()
 
@@ -244,7 +254,6 @@ describe('BackgroundVaultIndexer', () => {
       hasExistingIndex,
       runIncrementalIndex,
       debounceMs: 200,
-      isMobile: () => false,
     })
 
     unconfiguredIndexer.onFileModify(mockFile('notes/a.md'))
@@ -263,7 +272,6 @@ describe('BackgroundVaultIndexer', () => {
       hasExistingIndex: noIndexCheck,
       runIncrementalIndex,
       debounceMs: 200,
-      isMobile: () => false,
     })
 
     indexerWithoutDb.onFileModify(mockFile('notes/b.md'))
@@ -293,7 +301,6 @@ describe('BackgroundVaultIndexer', () => {
       baseRateLimitBackoffMs: 1000,
       maxRateLimitBackoffMs: 5000,
       now: () => currentTime,
-      isMobile: () => false,
     })
 
     indexer.onFileModify(mockFile('notes/rate-limited.md'))
@@ -336,7 +343,6 @@ describe('BackgroundVaultIndexer', () => {
       hasExistingIndex: jest.fn().mockResolvedValue(true),
       runIncrementalIndex,
       debounceMs: 100,
-      isMobile: () => false,
     })
 
     indexer.markReconciled(settings.embeddingModelId)
@@ -389,7 +395,6 @@ describe('BackgroundVaultIndexer', () => {
       hasExistingIndex: jest.fn().mockResolvedValue(true),
       runIncrementalIndex,
       debounceMs: 200,
-      isMobile: () => false,
     })
 
     indexer.onFileModify(mockFile('notes/pending.md'))

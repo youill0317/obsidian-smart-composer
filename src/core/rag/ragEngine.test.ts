@@ -272,7 +272,14 @@ describe('RAGEngine background indexing and dirty-file query integration', () =>
   })
 
   it('skips full-vault scans after session reconciliation and background indexing completes', async () => {
-    const settings = createOpenAISettings('sk-valid')
+    const baseSettings = createOpenAISettings('sk-valid')
+    const settings = {
+      ...baseSettings,
+      ragOptions: {
+        ...baseSettings.ragOptions,
+        backgroundIndexing: true,
+      },
+    }
     const updateVaultIndex = jest
       .fn()
       .mockResolvedValue({ indexedFiles: 1, failedFiles: [] })
@@ -299,7 +306,6 @@ describe('RAGEngine background indexing and dirty-file query integration', () =>
         return engineRef.current.updateIncrementalIndex(paths)
       },
       debounceMs: 200,
-      isMobile: () => false,
     })
 
     const engine = new RAGEngine(settings, vectorManager, backgroundIndexer)
@@ -349,7 +355,14 @@ describe('RAGEngine background indexing and dirty-file query integration', () =>
   })
 
   it('flushes only dirty notes matching query scope before debounce fires and cancels duplicate background work', async () => {
-    const settings = createOpenAISettings('sk-valid')
+    const baseSettings = createOpenAISettings('sk-valid')
+    const settings = {
+      ...baseSettings,
+      ragOptions: {
+        ...baseSettings.ragOptions,
+        backgroundIndexing: true,
+      },
+    }
     const updateVaultIndex = jest
       .fn()
       .mockResolvedValue({ indexedFiles: 0, failedFiles: [] })
@@ -386,7 +399,6 @@ describe('RAGEngine background indexing and dirty-file query integration', () =>
         return engineRef.current.updateIncrementalIndex(paths)
       },
       debounceMs: 500,
-      isMobile: () => false,
     })
 
     const engine = new RAGEngine(settings, vectorManager, backgroundIndexer)
@@ -483,7 +495,6 @@ describe('RAGEngine background indexing and dirty-file query integration', () =>
       hasExistingIndex: jest.fn().mockResolvedValue(true),
       runIncrementalIndex: jest.fn(),
       debounceMs: 200,
-      isMobile: () => false,
     })
 
     const engine = new RAGEngine(settings, vectorManager, backgroundIndexer)
@@ -523,6 +534,70 @@ describe('RAGEngine background indexing and dirty-file query integration', () =>
 
       await engine.processQuery({ query: 'q3' })
       expect(updateVaultIndex).toHaveBeenCalledTimes(2)
+    } finally {
+      backgroundIndexer.cleanup()
+      getEmbeddingSpy.mockRestore()
+    }
+  })
+
+  it('tracks dirty notes for incremental query-time indexing without running background sync when background indexing is off by default', async () => {
+    const settings = createOpenAISettings('sk-valid')
+    const updateVaultIndex = jest
+      .fn()
+      .mockResolvedValue({ indexedFiles: 1, failedFiles: [] })
+    const updateIncrementalIndex = jest
+      .fn()
+      .mockResolvedValue({ indexedFiles: 1, failedFiles: [] })
+    const waitForModelIdle = jest.fn().mockResolvedValue(undefined)
+    const performSimilaritySearch = jest.fn().mockResolvedValue([])
+    const vectorManager = {
+      updateVaultIndex,
+      updateIncrementalIndex,
+      waitForModelIdle,
+      performSimilaritySearch,
+    } as unknown as VectorManager
+
+    const runIncrementalIndex = jest.fn()
+    const backgroundIndexer = new BackgroundVaultIndexer({
+      getSettings: () => settings,
+      hasExistingIndex: jest.fn().mockResolvedValue(true),
+      runIncrementalIndex,
+      debounceMs: 200,
+    })
+
+    const engine = new RAGEngine(settings, vectorManager, backgroundIndexer)
+    const embeddingModel = (
+      engine as unknown as { embeddingModel: EmbeddingModelClient }
+    ).embeddingModel
+    const getEmbeddingSpy = jest
+      .spyOn(embeddingModel, 'getEmbedding')
+      .mockResolvedValue([0.1, 0.2, 0.3])
+
+    try {
+      await engine.processQuery({ query: 'initial query' })
+      expect(updateVaultIndex).toHaveBeenCalledTimes(1)
+      updateVaultIndex.mockClear()
+
+      // Editing a note with default settings (background indexing off) does not send content off-device.
+      backgroundIndexer.onFileModify({ path: 'notes/a.md' } as unknown as TFile)
+      jest.advanceTimersByTime(1000)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(runIncrementalIndex).not.toHaveBeenCalled()
+      expect(updateIncrementalIndex).not.toHaveBeenCalled()
+
+      // When the user explicitly runs a query, only the dirty note is flushed incrementally.
+      await engine.processQuery({ query: 'follow-up query' })
+      expect(updateVaultIndex).not.toHaveBeenCalled()
+      expect(updateIncrementalIndex).toHaveBeenCalledTimes(1)
+      expect(updateIncrementalIndex).toHaveBeenCalledWith(
+        embeddingModel,
+        expect.objectContaining({
+          dirtyPaths: ['notes/a.md'],
+          deletedPaths: [],
+        }),
+        expect.any(Function),
+      )
     } finally {
       backgroundIndexer.cleanup()
       getEmbeddingSpy.mockRestore()

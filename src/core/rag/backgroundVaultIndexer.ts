@@ -1,4 +1,4 @@
-import { Platform, TAbstractFile } from 'obsidian'
+import { TAbstractFile } from 'obsidian'
 
 import {
   CompiledIndexPatterns,
@@ -23,9 +23,8 @@ export const DEFAULT_MAX_RATE_LIMIT_BACKOFF_MS = 300_000
 
 export function isBackgroundIndexingEnabled(
   ragOptions: SmartComposerSettings['ragOptions'],
-  isMobile: boolean = Platform.isMobile,
 ): boolean {
-  return ragOptions.backgroundIndexing ?? !isMobile
+  return ragOptions.backgroundIndexing === true
 }
 
 export function isMarkdownPath(filePath: string): boolean {
@@ -69,7 +68,6 @@ export type BackgroundVaultIndexerOptions = {
   baseRateLimitBackoffMs?: number
   maxRateLimitBackoffMs?: number
   now?: () => number
-  isMobile?: () => boolean
 }
 
 export class BackgroundVaultIndexer {
@@ -82,7 +80,6 @@ export class BackgroundVaultIndexer {
   private readonly baseRateLimitBackoffMs: number
   private readonly maxRateLimitBackoffMs: number
   private readonly now: () => number
-  private readonly isMobile: () => boolean
 
   private dirtyPaths = new Set<string>()
   private pendingDeletes = new Set<string>()
@@ -111,7 +108,6 @@ export class BackgroundVaultIndexer {
     this.maxRateLimitBackoffMs =
       options.maxRateLimitBackoffMs ?? DEFAULT_MAX_RATE_LIMIT_BACKOFF_MS
     this.now = options.now ?? (() => Date.now())
-    this.isMobile = options.isMobile ?? (() => Platform.isMobile)
 
     const settings = this.getSettings()
     this.compiledPatterns = compileIndexPatterns(
@@ -127,7 +123,7 @@ export class BackgroundVaultIndexer {
   }
 
   isEnabled(settings: SmartComposerSettings = this.getSettings()): boolean {
-    return isBackgroundIndexingEnabled(settings.ragOptions, this.isMobile())
+    return isBackgroundIndexingEnabled(settings.ragOptions)
   }
 
   hasPendingWork(): boolean {

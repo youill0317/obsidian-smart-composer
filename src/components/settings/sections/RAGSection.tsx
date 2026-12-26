@@ -273,7 +273,7 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
 
       <ObsidianSetting
         name="Background indexing"
-        desc="Automatically index modified notes in the background after you pause editing."
+        desc="Automatically index modified notes with your configured embedding provider after you pause editing. Off by default."
       >
         <ObsidianToggle
           value={isBackgroundIndexingEnabled(settings.ragOptions)}
