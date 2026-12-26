@@ -9,6 +9,7 @@ import { v4 as uuidv4 } from 'uuid'
 
 import { buildMultipartBody, createRequestError } from '../../utils/request-url'
 
+import { OcrConfigurationError } from './ocrErrors'
 import {
   MAX_INLINE_PDF_BYTES,
   buildOcrRequestBody,
@@ -62,6 +63,24 @@ function leftoverUploadMessage(fileId: string) {
 
 function isOk(response: RequestUrlResponse) {
   return response.status >= 200 && response.status < 300
+}
+
+function throwRequestError(
+  action: string,
+  response: RequestUrlResponse,
+): never {
+  const requestError = createRequestError(action, response)
+  if (requestError.status === 401 || requestError.status === 403) {
+    throw new OcrConfigurationError(
+      'Mistral rejected your API key for OCR. Check your Mistral provider credentials in Settings > Providers.',
+      {
+        reason: 'authentication-failed',
+        status: requestError.status,
+        rawError: requestError,
+      },
+    )
+  }
+  throw requestError
 }
 
 /**
@@ -131,7 +150,7 @@ export class MistralOcrClient {
       LONG_REQUEST_TIMEOUT_MS,
     )
     if (!isOk(response)) {
-      throw createRequestError('Mistral OCR request', response)
+      throwRequestError('Mistral OCR request', response)
     }
     const result = parseJson<MistralOcrResponse | null>(
       'Mistral OCR request',
@@ -167,7 +186,7 @@ export class MistralOcrClient {
       LONG_REQUEST_TIMEOUT_MS,
     )
     if (!isOk(response)) {
-      throw createRequestError('Mistral file upload', response)
+      throwRequestError('Mistral file upload', response)
     }
     const id = parseJson<{ id?: unknown } | null>(
       'Mistral file upload',
@@ -191,7 +210,7 @@ export class MistralOcrClient {
       SHORT_REQUEST_TIMEOUT_MS,
     )
     if (!isOk(response)) {
-      throw createRequestError('Mistral signed URL request', response)
+      throwRequestError('Mistral signed URL request', response)
     }
     const url = parseJson<{ url?: unknown } | null>(
       'Mistral signed URL request',
