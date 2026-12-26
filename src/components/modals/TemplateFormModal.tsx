@@ -12,6 +12,7 @@ import LexicalContentEditable from '../chat-view/chat-input/LexicalContentEditab
 import { ObsidianButton } from '../common/ObsidianButton'
 import { ObsidianSetting } from '../common/ObsidianSetting'
 import { ObsidianTextInput } from '../common/ObsidianTextInput'
+import { ObsidianToggle } from '../common/ObsidianToggle'
 import { ReactModal } from '../common/ReactModal'
 
 type TemplateFormComponentProps = {
@@ -102,6 +103,8 @@ function TemplateFormComponent({
   const templateManager = useMemo(() => new TemplateManager(app), [app])
 
   const [templateName, setTemplateName] = useState('')
+  const [registerInCommandPalette, setRegisterInCommandPalette] =
+    useState(false)
   const editorRef = useRef<LexicalEditor | null>(null)
   const contentEditableRef = useRef<HTMLDivElement>(null)
 
@@ -135,11 +138,13 @@ function TemplateFormComponent({
         await templateManager.createTemplate({
           name: templateName,
           content: { nodes },
+          registerInCommandPalette,
         })
       } else {
         await templateManager.updateTemplate(templateId, {
           name: templateName,
           content: { nodes },
+          registerInCommandPalette,
         })
       }
 
@@ -169,6 +174,9 @@ function TemplateFormComponent({
         const existingTemplate = await templateManager.findById(templateId)
         if (existingTemplate && isMountedRef.current) {
           setTemplateName(existingTemplate.name)
+          setRegisterInCommandPalette(
+            Boolean(existingTemplate.registerInCommandPalette),
+          )
           editorRef.current?.update(() => {
             const parsedNodes = $generateNodesFromSerializedNodes(
               existingTemplate.content.nodes,
@@ -212,8 +220,23 @@ function TemplateFormComponent({
           contentEditableRef={contentEditableRef}
           onEnter={handleSubmit}
           ariaLabel="Template content"
+          plugins={{
+            template: {
+              expandVariables: false,
+            },
+          }}
         />
       </div>
+
+      <ObsidianSetting
+        name="Register in Command Palette"
+        desc="Make this template runnable from the Command Palette and hotkeys"
+      >
+        <ObsidianToggle
+          value={registerInCommandPalette}
+          onChange={(value) => setRegisterInCommandPalette(value)}
+        />
+      </ObsidianSetting>
 
       <ObsidianSetting>
         <ObsidianButton text="Save" onClick={handleSubmit} cta />

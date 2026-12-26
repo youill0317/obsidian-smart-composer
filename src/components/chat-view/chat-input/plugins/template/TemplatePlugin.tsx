@@ -1,15 +1,20 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import clsx from 'clsx'
 import {
+  $getNodeByKey,
   $parseSerializedNode,
   COMMAND_PRIORITY_NORMAL,
   TextNode,
 } from 'lexical'
+import { Notice } from 'obsidian'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+import { useApp } from '../../../../../contexts/app-context'
 import { Template } from '../../../../../database/json/template/types'
 import { useTemplateManager } from '../../../../../hooks/useJsonManagers'
+import { Mentionable } from '../../../../../types/mentionable'
+import { resolveTemplateVariables } from '../../../../../utils/template/resolveTemplateVariables'
 import { MenuOption } from '../shared/LexicalMenu'
 import {
   LexicalTypeaheadMenuPlugin,
@@ -59,8 +64,17 @@ function TemplateMenuItem({
   )
 }
 
-export default function TemplatePlugin() {
+type TemplatePluginProps = {
+  expandVariables?: boolean
+  onAttachMentionables?: (mentionables: Mentionable[]) => void
+}
+
+export default function TemplatePlugin({
+  expandVariables = true,
+  onAttachMentionables,
+}: TemplatePluginProps) {
   const [editor] = useLexicalComposerContext()
+  const app = useApp()
   const templateManager = useTemplateManager()
 
   const [queryString, setQueryString] = useState<string | null>(null)
@@ -89,20 +103,52 @@ export default function TemplatePlugin() {
       nodeToRemove: TextNode | null,
       closeMenu: () => void,
     ) => {
-      editor.update(() => {
-        const parsedNodes = selectedOption.template.content.nodes.map((node) =>
-          $parseSerializedNode(node),
-        )
-        if (nodeToRemove) {
-          const parent = nodeToRemove.getParentOrThrow()
-          parent.splice(nodeToRemove.getIndexWithinParent(), 1, parsedNodes)
-          const lastNode = parsedNodes[parsedNodes.length - 1]
-          lastNode.selectEnd()
-        }
-        closeMenu()
-      })
+      if (!expandVariables) {
+        editor.update(() => {
+          const parsedNodes = selectedOption.template.content.nodes.map(
+            (node) => $parseSerializedNode(node),
+          )
+          if (nodeToRemove) {
+            const parent = nodeToRemove.getParentOrThrow()
+            parent.splice(nodeToRemove.getIndexWithinParent(), 1, parsedNodes)
+            const lastNode = parsedNodes[parsedNodes.length - 1]
+            lastNode?.selectEnd()
+          }
+          closeMenu()
+        })
+        return
+      }
+
+      const nodeKey = nodeToRemove?.getKey() ?? null
+      closeMenu()
+
+      void resolveTemplateVariables(app, selectedOption.template.content.nodes)
+        .then((resolved) => {
+          if (resolved.noticeMessage) {
+            new Notice(resolved.noticeMessage)
+          }
+          if (resolved.mentionables.length > 0) {
+            onAttachMentionables?.(resolved.mentionables)
+          }
+          editor.update(() => {
+            const parsedNodes = resolved.nodes.map((node) =>
+              $parseSerializedNode(node),
+            )
+            const targetNode = nodeKey ? $getNodeByKey(nodeKey) : null
+            if (targetNode?.isAttached()) {
+              const parent = targetNode.getParentOrThrow()
+              parent.splice(targetNode.getIndexWithinParent(), 1, parsedNodes)
+              const lastNode = parsedNodes[parsedNodes.length - 1]
+              lastNode?.selectEnd()
+            }
+          })
+        })
+        .catch((error) => {
+          console.error('Failed to expand template variables:', error)
+          new Notice('Failed to insert template')
+        })
     },
-    [editor],
+    [app, editor, expandVariables, onAttachMentionables],
   )
 
   return (

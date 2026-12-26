@@ -218,6 +218,10 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
                 handleSubmit({ useVaultSearch: true })
               },
             },
+            template: {
+              expandVariables: true,
+              onAttachMentionables: addMentionables,
+            },
             templatePopover: {
               anchorElement: containerRef.current,
             },

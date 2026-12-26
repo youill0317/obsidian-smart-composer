@@ -11,12 +11,51 @@ import {
 
 import { TEMPLATE_SCHEMA_VERSION, Template, TemplateMetadata } from './types'
 
+export type TemplateChangeEvent =
+  | { type: 'created'; template: Template }
+  | { type: 'updated'; template: Template }
+  | { type: 'deleted'; id: string }
+
+export type TemplateChangeListener = (event: TemplateChangeEvent) => void
+
+const changeListenersByApp = new WeakMap<App, Set<TemplateChangeListener>>()
+
 export class TemplateManager extends AbstractJsonRepository<
   Template,
   TemplateMetadata
 > {
   constructor(app: App) {
     super(app, `${ROOT_DIR}/${TEMPLATE_DIR}`)
+  }
+
+  public static addChangeListener(
+    app: App,
+    listener: TemplateChangeListener,
+  ): () => void {
+    let listeners = changeListenersByApp.get(app)
+    if (!listeners) {
+      listeners = new Set()
+      changeListenersByApp.set(app, listeners)
+    }
+    listeners.add(listener)
+    return () => {
+      listeners?.delete(listener)
+      if (listeners && listeners.size === 0) {
+        changeListenersByApp.delete(app)
+      }
+    }
+  }
+
+  private emitChange(event: TemplateChangeEvent): void {
+    const listeners = changeListenersByApp.get(this.app)
+    if (!listeners) return
+    for (const listener of [...listeners]) {
+      try {
+        listener(event)
+      } catch (error) {
+        console.error('Error in template change listener:', error)
+      }
+    }
   }
 
   protected generateFileName(template: Template): string {
@@ -56,13 +95,25 @@ export class TemplateManager extends AbstractJsonRepository<
     const newTemplate: Template = {
       id: uuidv4(),
       ...template,
+      registerInCommandPalette: template.registerInCommandPalette ?? false,
       createdAt: Date.now(),
       updatedAt: Date.now(),
       schemaVersion: TEMPLATE_SCHEMA_VERSION,
     }
 
     await this.create(newTemplate)
+    this.emitChange({ type: 'created', template: newTemplate })
     return newTemplate
+  }
+
+  public async listTemplates(): Promise<Template[]> {
+    const allMetadata = await this.listMetadata()
+    const templates = await Promise.all(
+      allMetadata.map((meta) => this.read(meta.fileName)),
+    )
+    return templates.filter(
+      (template): template is Template => template !== null,
+    )
   }
 
   public async findById(id: string): Promise<Template | null> {
@@ -110,6 +161,7 @@ export class TemplateManager extends AbstractJsonRepository<
     }
 
     await this.update(template, updatedTemplate)
+    this.emitChange({ type: 'updated', template: updatedTemplate })
     return updatedTemplate
   }
 
@@ -119,6 +171,7 @@ export class TemplateManager extends AbstractJsonRepository<
 
     const fileName = this.generateFileName(template)
     await this.delete(fileName)
+    this.emitChange({ type: 'deleted', id })
     return true
   }
 

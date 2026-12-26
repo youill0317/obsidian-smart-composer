@@ -21,6 +21,7 @@ import { McpManager } from './core/mcp/mcpManager'
 import { OcrConverter, isPdf } from './core/ocr/ocrConverter'
 import { RAGEngine } from './core/rag/ragEngine'
 import { RAGErrorSummary, classifyRAGError } from './core/rag/ragErrors'
+import { TemplateCommandManager } from './core/template/templateCommandManager'
 import { ToolManager } from './core/tools/toolManager'
 import { TranscriptionService } from './core/transcription/transcriptionService'
 import { VoiceNoteGenerator } from './core/transcription/voiceNoteGenerator'
@@ -28,6 +29,7 @@ import { VoiceRecordingController } from './core/transcription/voiceRecordingCon
 import { DatabaseManager } from './database/DatabaseManager'
 import { PGLiteAbortedException } from './database/exception'
 import { migrateToJsonDatabase } from './database/json/migrateToJsonDatabase'
+import { TemplateManager } from './database/json/template/TemplateManager'
 import { migrateVectorsFromPglite } from './database/modules/vector/migrateFromPglite'
 import { VectorManager } from './database/modules/vector/VectorManager'
 import { VectorStore } from './database/modules/vector/VectorStore'
@@ -39,6 +41,7 @@ import {
 import { SmartComposerSettingTab } from './settings/SettingTab'
 import { UpdateVaultIndexResult } from './types/embedding'
 import { getMentionableBlockData } from './utils/obsidian'
+import { resolveTemplateVariables } from './utils/template/resolveTemplateVariables'
 
 export default class SmartComposerPlugin extends Plugin {
   private credentialStore: CredentialSettingsStore
@@ -64,6 +67,9 @@ export default class SmartComposerPlugin extends Plugin {
   private ragEngineInitPromise: Promise<RAGEngine> | null = null
   private timeoutIds: ReturnType<typeof setTimeout>[] = [] // Use ReturnType instead of number
   private pendingSettingsSection: 'rag' | null = null
+  private templateManager: TemplateManager | null = null
+  private templateCommandManager: TemplateCommandManager | null = null
+  private unsubscribeTemplateChanges: (() => void) | null = null
 
   async onload() {
     await this.loadSettings()
@@ -123,6 +129,7 @@ export default class SmartComposerPlugin extends Plugin {
 
     this.registerOcrEntryPoints()
     this.registerTranscriptionEntryPoints()
+    this.registerTemplateEntryPoints()
     this.registerEditorExtension(this.voiceRecordingController.editorExtension)
     // Voice notes of earlier sessions, once their notes can be found.
     this.app.workspace.onLayoutReady(() => {
@@ -147,6 +154,12 @@ export default class SmartComposerPlugin extends Plugin {
     this.timeoutIds = []
 
     this.voiceRecordingController?.cleanup()
+
+    this.unsubscribeTemplateChanges?.()
+    this.unsubscribeTemplateChanges = null
+    this.templateCommandManager?.cleanup()
+    this.templateCommandManager = null
+    this.templateManager = null
 
     // RagEngine cleanup
     this.ragEngine?.cleanup()
@@ -365,6 +378,78 @@ export default class SmartComposerPlugin extends Plugin {
     const chatView = leaves[0].view
     chatView.addSelectionToChat(data)
     chatView.focusMessage()
+  }
+
+  private registerTemplateEntryPoints() {
+    this.templateManager = new TemplateManager(this.app)
+    this.templateCommandManager = new TemplateCommandManager(
+      this,
+      (templateId) => this.runTemplateCommand(templateId),
+    )
+    this.unsubscribeTemplateChanges = TemplateManager.addChangeListener(
+      this.app,
+      (event) => {
+        if (event.type === 'deleted') {
+          this.templateCommandManager?.removeTemplate(event.id)
+        } else {
+          this.templateCommandManager?.syncTemplate(event.template)
+        }
+      },
+    )
+    void this.syncTemplateCommands()
+  }
+
+  private async syncTemplateCommands() {
+    if (!this.templateManager || !this.templateCommandManager) return
+    try {
+      const templates = await this.templateManager.listTemplates()
+      this.templateCommandManager.syncAll(templates)
+    } catch (error) {
+      console.error('Failed to sync template commands:', error)
+    }
+  }
+
+  async runTemplateCommand(templateId: string) {
+    try {
+      const templateManager =
+        this.templateManager ?? new TemplateManager(this.app)
+      const template = await templateManager.findById(templateId)
+      if (!template) {
+        new Notice('Template not found')
+        return
+      }
+
+      const resolved = await resolveTemplateVariables(
+        this.app,
+        template.content.nodes,
+      )
+      if (resolved.noticeMessage) {
+        new Notice(resolved.noticeMessage)
+      }
+
+      const templatePayload = {
+        editorState: resolved.editorState,
+        mentionables: resolved.mentionables,
+        selectedBlock: resolved.selectedBlock,
+      }
+
+      const leaves = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)
+      if (leaves.length === 0 || !(leaves[0].view instanceof ChatView)) {
+        await this.activateChatView({
+          initialTemplate: templatePayload,
+        })
+        return
+      }
+
+      await this.app.workspace.revealLeaf(leaves[0])
+
+      const chatView = leaves[0].view
+      chatView.applyTemplateToChat(templatePayload)
+      chatView.focusMessage()
+    } catch (error) {
+      console.error('Failed to run template command:', error)
+      new Notice('Failed to run template')
+    }
   }
 
   private registerOcrEntryPoints() {
@@ -597,6 +682,7 @@ export default class SmartComposerPlugin extends Plugin {
         this.app,
         () => this.getDbManager(),
         async () => {
+          await this.syncTemplateCommands()
           await this.reloadChatView()
           console.log('Migration to JSON storage completed successfully')
         },

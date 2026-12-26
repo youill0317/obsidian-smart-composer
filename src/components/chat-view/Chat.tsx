@@ -128,14 +128,42 @@ const getNewInputMessage = (app: App): ChatUserMessage => {
   }
 }
 
+export type InitialTemplateData = {
+  editorState: SerializedEditorState
+  mentionables: Mentionable[]
+  selectedBlock?: MentionableBlockData
+}
+
+const mergeTemplateMentionables = (
+  existing: Mentionable[],
+  incoming: Mentionable[],
+): Mentionable[] => {
+  let result = [...existing]
+  for (const item of incoming) {
+    if (item.type === 'current-file') {
+      result = [item, ...result.filter((m) => m.type !== 'current-file')]
+      continue
+    }
+    const key = getMentionableKey(serializeMentionable(item))
+    if (
+      !result.some((m) => getMentionableKey(serializeMentionable(m)) === key)
+    ) {
+      result.push(item)
+    }
+  }
+  return result
+}
+
 export type ChatRef = {
   openNewChat: (selectedBlock?: MentionableBlockData) => void
   addSelectionToChat: (selectedBlock: MentionableBlockData) => void
+  applyTemplateToChat: (template: InitialTemplateData) => void
   focusMessage: () => void
 }
 
 export type ChatProps = {
   selectedBlock?: MentionableBlockData
+  initialTemplate?: InitialTemplateData
 }
 
 const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
@@ -170,14 +198,23 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         },
       ]
     }
+    if (props.initialTemplate) {
+      newMessage.content = props.initialTemplate.editorState
+      newMessage.mentionables = mergeTemplateMentionables(
+        newMessage.mentionables,
+        props.initialTemplate.mentionables,
+      )
+    }
     return newMessage
   })
+  const initialBlock =
+    props.selectedBlock ?? props.initialTemplate?.selectedBlock
   const [addedBlockKey, setAddedBlockKey] = useState<string | null>(
-    props.selectedBlock
+    initialBlock
       ? getMentionableKey(
           serializeMentionable({
             type: 'block',
-            ...props.selectedBlock,
+            ...initialBlock,
           }),
         )
       : null,
@@ -1039,6 +1076,34 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           ...prevInputMessage,
           mentionables: [...prevInputMessage.mentionables, mentionable],
         }
+      })
+    },
+    applyTemplateToChat: (template: InitialTemplateData) => {
+      if (template.selectedBlock) {
+        setAddedBlockKey(
+          getMentionableKey(
+            serializeMentionable({
+              type: 'block',
+              ...template.selectedBlock,
+            }),
+          ),
+        )
+      }
+
+      updateInputMessage((prevInputMessage) => {
+        const baseMessage = getNewInputMessage(app)
+        return {
+          ...baseMessage,
+          content: template.editorState,
+          mentionables: mergeTemplateMentionables(
+            prevInputMessage.mentionables,
+            template.mentionables,
+          ),
+        }
+      })
+
+      requestAnimationFrame(() => {
+        bottomComposerRef.current?.focus()
       })
     },
     focusMessage: () => {

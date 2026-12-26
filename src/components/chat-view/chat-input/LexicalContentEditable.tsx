@@ -13,7 +13,7 @@ import { LexicalEditor, SerializedEditorState } from 'lexical'
 import { RefObject, useCallback, useEffect } from 'react'
 
 import { useApp } from '../../../contexts/app-context'
-import { MentionableImage } from '../../../types/mentionable'
+import { Mentionable, MentionableImage } from '../../../types/mentionable'
 import { fuzzySearch } from '../../../utils/fuzzy-search'
 
 import DragDropPaste from './plugins/image/DragDropPastePlugin'
@@ -44,6 +44,10 @@ export type LexicalContentEditableProps = {
   plugins?: {
     onEnter?: {
       onVaultChat: () => void
+    }
+    template?: {
+      expandVariables?: boolean
+      onAttachMentionables?: (mentionables: Mentionable[]) => void
     }
     templatePopover?: {
       anchorElement: HTMLElement | null
@@ -146,7 +150,10 @@ export default function LexicalContentEditable({
       <AutoLinkMentionPlugin />
       <ImagePastePlugin onCreateImageMentionables={onCreateImageMentionables} />
       <DragDropPaste onCreateImageMentionables={onCreateImageMentionables} />
-      <TemplatePlugin />
+      <TemplatePlugin
+        expandVariables={plugins?.template?.expandVariables ?? true}
+        onAttachMentionables={plugins?.template?.onAttachMentionables}
+      />
       {plugins?.templatePopover && (
         <CreateTemplatePopoverPlugin
           app={app}

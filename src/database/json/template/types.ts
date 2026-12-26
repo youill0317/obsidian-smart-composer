@@ -6,6 +6,7 @@ export type Template = {
   id: string
   name: string
   content: { nodes: SerializedLexicalNode[] }
+  registerInCommandPalette?: boolean
   createdAt: number
   updatedAt: number
   schemaVersion: number

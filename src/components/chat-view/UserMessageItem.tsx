@@ -222,6 +222,7 @@ function UserMessageInlineEditor({
   const {
     displayedMentionableKey,
     handleMentionNodeMutation,
+    addMentionables,
     handleCreateImageMentionables,
     handleMentionableDelete,
     handleMentionableClick,
@@ -300,6 +301,10 @@ function UserMessageInlineEditor({
         onCreateImageMentionables={handleCreateImageMentionables}
         autoFocus
         plugins={{
+          template: {
+            expandVariables: true,
+            onAttachMentionables: addMentionables,
+          },
           templatePopover: {
             anchorElement: containerRef.current,
           },
