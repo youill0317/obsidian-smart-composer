@@ -1,5 +1,5 @@
 import * as Tooltip from '@radix-ui/react-tooltip'
-import clsx from 'clsx'
+import { clsx } from 'clsx'
 import { LexicalEditor, SerializedEditorState } from 'lexical'
 import { Check, CopyIcon, Pencil } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'

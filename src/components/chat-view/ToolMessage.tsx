@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from 'clsx'
 import { Check, Loader2, X } from 'lucide-react'
 import { memo, useCallback, useMemo, useRef, useState } from 'react'
 
@@ -156,7 +156,7 @@ function ToolCallItem({
     }
     try {
       return JSON.stringify(JSON.parse(request.arguments), null, 2)
-    } catch (error) {
+    } catch {
       return request.arguments
     }
   }, [request.arguments])

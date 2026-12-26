@@ -334,10 +334,14 @@ jest.mock('./useLiveVoice', () => {
   }
 })
 
-jest.mock('clsx', () => ({
-  __esModule: true,
-  default: (...args: unknown[]) => args.filter(Boolean).join(' '),
-}))
+jest.mock('clsx', () => {
+  const clsx = (...args: unknown[]) => args.filter(Boolean).join(' ')
+  return {
+    __esModule: true,
+    default: clsx,
+    clsx,
+  }
+})
 
 jest.mock('../common/ReactModal', () => ({
   ReactModal: class {},

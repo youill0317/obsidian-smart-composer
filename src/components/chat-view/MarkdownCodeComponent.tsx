@@ -1,5 +1,5 @@
 import { Check, CopyIcon, Eye, Loader2, Play, X } from 'lucide-react'
-import { PropsWithChildren, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import { useDarkModeContext } from '../../contexts/dark-mode-context'
 import { FileLinkButton } from '../common/FileLinkButton'
@@ -15,14 +15,15 @@ export default function MarkdownCodeComponent({
   language,
   filename,
   children,
-}: PropsWithChildren<{
+}: {
   onApply: (blockToApply: string, filename?: string) => void
   onCancelApply?: () => void
   isApplying: boolean
   applyCharsReceived?: number
   language?: string
   filename?: string
-}>) {
+  children?: string
+}) {
   const { isDarkMode } = useDarkModeContext()
 
   const [isPreviewMode, setIsPreviewMode] = useState(true)

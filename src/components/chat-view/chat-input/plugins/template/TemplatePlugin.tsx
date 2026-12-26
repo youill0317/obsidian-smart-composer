@@ -1,5 +1,5 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
-import clsx from 'clsx'
+import { clsx } from 'clsx'
 import {
   $parseSerializedNode,
   COMMAND_PRIORITY_NORMAL,

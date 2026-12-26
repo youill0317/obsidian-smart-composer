@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from 'clsx'
 import { Wrench } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 

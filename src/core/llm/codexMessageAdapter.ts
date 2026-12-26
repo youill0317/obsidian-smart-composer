@@ -574,8 +574,9 @@ export class CodexMessageAdapter {
         prompt_cache_key: request.prompt_cache_key,
       }),
       // The installed SDK types predate context_management.
-      ...(!this.clientCompaction &&
-        ({ context_management: [{ type: 'compaction' }] } as object)),
+      ...(!this.clientCompaction && {
+        context_management: [{ type: 'compaction' }],
+      }),
     }
     return body
   }
@@ -657,7 +658,7 @@ function buildResponsesInput(
             name: toolCall.name,
             arguments: toolCall.arguments ?? '{}',
             ...(toolNamespace && { namespace: toolNamespace }),
-          } as ResponseInputItem)
+          })
         }
       }
       continue

@@ -118,7 +118,7 @@ describe('DatabaseManager.create', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockAssetResponses()
-    compileSpy.mockResolvedValue({} as WebAssembly.Module)
+    compileSpy.mockResolvedValue({})
   })
 
   afterAll(() => {

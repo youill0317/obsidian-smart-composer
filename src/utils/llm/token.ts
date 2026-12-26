@@ -5,9 +5,7 @@ import * as cl100kBaseModule from 'js-tiktoken/ranks/cl100k_base'
 // Note: tiktoken uses WebAssembly, requiring esbuild configuration
 
 const cl100kBase: TiktokenBPE =
-  'default' in cl100kBaseModule
-    ? cl100kBaseModule.default
-    : (cl100kBaseModule as unknown as TiktokenBPE)
+  'default' in cl100kBaseModule ? cl100kBaseModule.default : cl100kBaseModule
 
 let encoder: Tiktoken | null = null
 

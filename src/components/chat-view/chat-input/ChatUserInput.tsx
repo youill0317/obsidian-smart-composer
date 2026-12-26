@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from 'clsx'
 import { LexicalEditor, SerializedEditorState } from 'lexical'
 import {
   Dispatch,
@@ -110,7 +110,9 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
 
     const handleSubmit = (options: { useVaultSearch?: boolean } = {}) => {
       const content = editorRef.current?.getEditorState()?.toJSON()
-      content && onSubmit(content, options.useVaultSearch)
+      if (content) {
+        onSubmit(content, options.useVaultSearch)
+      }
     }
 
     const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {

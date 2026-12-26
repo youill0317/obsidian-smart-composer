@@ -141,7 +141,7 @@ export class YoutubeTranscript {
         return JSON.parse(
           splittedHTML[1].split(',"videoDetails')[0].replace('\n', ''),
         )
-      } catch (e) {
+      } catch {
         return undefined
       }
     })()?.playerCaptionsTracklistRenderer

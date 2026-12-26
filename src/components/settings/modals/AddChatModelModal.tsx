@@ -124,14 +124,11 @@ function AddChatModelModalComponent({
               return
             }
             // Cast required because we're changing the discriminant field
-            setFormData(
-              (prev) =>
-                ({
-                  ...prev,
-                  providerId: value,
-                  providerType: provider.type,
-                }) as ChatModel,
-            )
+            setFormData((prev) => ({
+              ...prev,
+              providerId: value,
+              providerType: provider.type,
+            }))
           }}
         />
       </ObsidianSetting>

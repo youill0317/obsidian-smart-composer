@@ -7,7 +7,7 @@ import { CliExecution } from '../../types/cli.types'
 import { isBatchCommand, validateBatchArgs } from './batch-args'
 
 // cross-spawn is also used by the existing MCP SDK. Keep Windows quoting there.
-// eslint-disable-next-line @typescript-eslint/no-var-requires
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const spawn: typeof nodeSpawn = require('cross-spawn')
 const OUTPUT_LIMIT = 1024 * 1024
 
@@ -108,7 +108,7 @@ export function runCli(
         )
         // Only forwarding wrappers (such as npm shims using %*) parse args twice.
         // Ordinary scripts consuming %1/%~1 must receive a single escaped argument.
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
         const escape = require('cross-spawn/lib/util/escape') as {
           command: (value: string) => string
           argument: (value: string, doubleEscape: boolean) => string
