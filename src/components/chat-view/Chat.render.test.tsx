@@ -1,4 +1,14 @@
-import { ReactNode, Ref, act, forwardRef, memo } from 'react'
+import { SerializedEditorState } from 'lexical'
+import { TFile } from 'obsidian'
+import {
+  Dispatch,
+  ReactNode,
+  Ref,
+  SetStateAction,
+  act,
+  forwardRef,
+  memo,
+} from 'react'
 import { createRoot } from 'react-dom/client'
 
 import {
@@ -11,6 +21,7 @@ import {
   ChatToolMessage,
   ChatUserMessage,
 } from '../../types/chat'
+import { Mentionable } from '../../types/mentionable'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
 import {
   applyChangesToFile,
@@ -178,21 +189,28 @@ function installDomShim() {
 }
 
 const renderCounts = {
+  chatListDropdown: 0,
+  chatUserInput: 0,
   userMessageItems: 0,
   historicalUserMessageItems: 0,
   assistantGroups: 0,
   historicalAssistantGroups: 0,
   assistantTextRenderers: 0,
   historicalAssistantTextRenderers: 0,
-  chatListDropdown: 0,
-  chatUserInput: 0,
 }
 
 let activeAssistantId = ''
 let streamSetChatMessages:
   | ((updater: (messages: ChatMessage[]) => ChatMessage[]) => void)
   | null = null
-let composerOnChange: ((content: unknown) => void) | null = null
+let composerInitialState: SerializedEditorState | null = null
+let composerMentionables: Mentionable[] = []
+let composerOnChange: ((content: SerializedEditorState) => void) | null = null
+let composerOnSubmit:
+  | ((content: SerializedEditorState, useVaultSearch?: boolean) => void)
+  | null = null
+let composerSetMentionables: Dispatch<SetStateAction<Mentionable[]>> | null =
+  null
 let isStreamPending = false
 let chatDropdownOnSelect: ((conversationId: string) => Promise<void>) | null =
   null
@@ -251,6 +269,12 @@ jest.mock('../../contexts/settings-context', () => {
         exportFolder: '',
         includeThinkingInExport: false,
       },
+      ragOptions: {
+        thresholdTokens: 8192,
+      },
+      mcp: {
+        servers: [],
+      },
     },
     setSettings: jest.fn(),
   }
@@ -276,6 +300,7 @@ jest.mock('../../utils/chat/apply', () => ({
 jest.mock('../../utils/obsidian', () => ({
   openMarkdownFile: jest.fn(),
   readTFileContent: jest.fn().mockResolvedValue('original content'),
+  readMultipleTFiles: jest.fn().mockResolvedValue(['note content']),
 }))
 
 jest.mock('../../hooks/useChatHistory', () => {
@@ -336,10 +361,14 @@ jest.mock('./useLiveVoice', () => {
   }
 })
 
-jest.mock('clsx', () => ({
-  __esModule: true,
-  default: (...args: unknown[]) => args.filter(Boolean).join(' '),
-}))
+jest.mock('clsx', () => {
+  const clsx = (...args: unknown[]) => args.filter(Boolean).join(' ')
+  return {
+    __esModule: true,
+    default: clsx,
+    clsx,
+  }
+})
 
 jest.mock('../common/ReactModal', () => ({
   ReactModal: class {},
@@ -398,9 +427,25 @@ jest.mock('./LiveVoicePanel', () => ({
 jest.mock('./chat-input/ChatUserInput', () => {
   const MockChatUserInput = memo(
     forwardRef(
-      (props: { onChange: (content: unknown) => void }, _ref: Ref<unknown>) => {
+      (
+        props: {
+          initialSerializedEditorState: SerializedEditorState | null
+          onChange: (content: SerializedEditorState) => void
+          onSubmit: (
+            content: SerializedEditorState,
+            useVaultSearch?: boolean,
+          ) => void
+          mentionables: Mentionable[]
+          setMentionables: Dispatch<SetStateAction<Mentionable[]>>
+        },
+        _ref: Ref<unknown>,
+      ) => {
         renderCounts.chatUserInput++
+        composerInitialState = props.initialSerializedEditorState
+        composerMentionables = props.mentionables
         composerOnChange = props.onChange
+        composerOnSubmit = props.onSubmit
+        composerSetMentionables = props.setMentionables
         return <div />
       },
     ),
@@ -515,14 +560,46 @@ function buildConversation(turns: number): ChatMessage[] {
 }
 
 function resetRenderCounts() {
+  renderCounts.chatListDropdown = 0
+  renderCounts.chatUserInput = 0
   renderCounts.userMessageItems = 0
   renderCounts.historicalUserMessageItems = 0
   renderCounts.assistantGroups = 0
   renderCounts.historicalAssistantGroups = 0
   renderCounts.assistantTextRenderers = 0
   renderCounts.historicalAssistantTextRenderers = 0
-  renderCounts.chatListDropdown = 0
-  renderCounts.chatUserInput = 0
+}
+
+function makeEditorState(text: string): SerializedEditorState {
+  return {
+    root: {
+      children: [
+        {
+          children: [
+            {
+              detail: 0,
+              format: 0,
+              mode: 'normal',
+              style: '',
+              text,
+              type: 'text',
+              version: 1,
+            },
+          ],
+          direction: 'ltr',
+          format: '',
+          indent: 0,
+          type: 'paragraph',
+          version: 1,
+        },
+      ],
+      direction: 'ltr',
+      format: '',
+      indent: 0,
+      type: 'root',
+      version: 1,
+    },
+  } as unknown as SerializedEditorState
 }
 
 function runStreamingAndTypingSimulation(turns: number) {
@@ -623,11 +700,185 @@ describe('Chat memoization and callback stability', () => {
       expect(streamingCounts.chatListDropdown).toBe(0)
       expect(streamingCounts.chatUserInput).toBe(0)
 
+      expect(typingCounts.chatListDropdown).toBe(0)
+      expect(typingCounts.chatUserInput).toBe(0)
+      expect(typingCounts.userMessageItems).toBe(0)
+      expect(typingCounts.assistantGroups).toBe(0)
       expect(typingCounts.historicalUserMessageItems).toBe(0)
       expect(typingCounts.historicalAssistantGroups).toBe(0)
       expect(typingCounts.historicalAssistantTextRenderers).toBe(0)
     },
   )
+
+  it('keeps onChange and setMentionables stable across streaming chunks and triggers zero Chat re-renders on keystrokes', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const initialMessages = buildConversation(3)
+    activeAssistantId = 'assistant-2'
+    isStreamPending = true
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const initialOnChange = composerOnChange
+    const initialSetMentionables = composerSetMentionables
+    expect(initialOnChange).toBeDefined()
+    expect(initialSetMentionables).toBeDefined()
+
+    act(() => {
+      streamSetChatMessages?.(() => initialMessages)
+    })
+
+    for (let chunk = 1; chunk <= 5; chunk++) {
+      act(() => {
+        streamSetChatMessages?.((prev) => {
+          const next = prev.slice()
+          const last = next[next.length - 1] as ChatAssistantMessage
+          next[next.length - 1] = {
+            ...last,
+            content: `active-turn-2-chunk-${chunk}`,
+          }
+          return next
+        })
+      })
+      expect(composerOnChange).toBe(initialOnChange)
+      expect(composerSetMentionables).toBe(initialSetMentionables)
+    }
+
+    resetRenderCounts()
+
+    for (let i = 0; i < 20; i++) {
+      act(() => {
+        composerOnChange?.(makeEditorState(`draft text ${i}`))
+      })
+    }
+
+    expect(renderCounts.chatListDropdown).toBe(0)
+    expect(renderCounts.chatUserInput).toBe(0)
+    expect(renderCounts.userMessageItems).toBe(0)
+    expect(renderCounts.assistantGroups).toBe(0)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('persists and restores both ref-backed draft text and mentionables across conversation switches', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const conv1Messages = buildConversation(1)
+    const conv2Messages = buildConversation(1)
+    mockGetChatMessagesById.mockImplementation((id: string) =>
+      Promise.resolve(id === 'conv-1' ? conv1Messages : conv2Messages),
+    )
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-1')
+    })
+
+    const draftState = makeEditorState('unsent draft in conv-1')
+    const addedFileMentionable: Mentionable = {
+      type: 'file',
+      file: { name: 'spec.md', path: 'docs/spec.md' } as TFile,
+    }
+
+    // Type draft text (ref-only update, no Chat re-render)
+    resetRenderCounts()
+    act(() => {
+      composerOnChange?.(draftState)
+    })
+    expect(renderCounts.chatListDropdown).toBe(0)
+
+    // Add a mentionable after typing -> must preserve typed draft content
+    act(() => {
+      composerSetMentionables?.((prev) => [...prev, addedFileMentionable])
+    })
+    expect(composerInitialState).toBe(draftState)
+    expect(composerMentionables).toContainEqual(addedFileMentionable)
+
+    // Type more text after adding mentionable
+    const updatedDraftState = makeEditorState('unsent draft in conv-1 updated')
+    act(() => {
+      composerOnChange?.(updatedDraftState)
+    })
+
+    // Switch to conv-2 -> composer should be clean
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-2')
+    })
+    expect(composerInitialState).toBeNull()
+    expect(composerMentionables).not.toContainEqual(addedFileMentionable)
+
+    // Switch back to conv-1 -> both latest draft text and mentionables restored
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-1')
+    })
+    expect(composerInitialState).toEqual(updatedDraftState)
+    expect(composerMentionables).toContainEqual(addedFileMentionable)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('submits the current editor content and mentionables and clears the composer', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const addedFileMentionable: Mentionable = {
+      type: 'file',
+      file: { name: 'notes.md', path: 'notes.md' } as TFile,
+    }
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const submittedContent = makeEditorState('hello from composer')
+    act(() => {
+      composerOnChange?.(submittedContent)
+      composerSetMentionables?.((prev) => [...prev, addedFileMentionable])
+    })
+
+    expect(composerMentionables).toContainEqual(addedFileMentionable)
+
+    await act(async () => {
+      composerOnSubmit?.(submittedContent, false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Composer is cleared after submission
+    expect(composerInitialState).toBeNull()
+    expect(composerMentionables).not.toContainEqual(addedFileMentionable)
+
+    // Submitted message includes both editor content and mentionables
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    const mutateArg = mockMutate.mock.calls[0][0] as {
+      chatMessages: ChatMessage[]
+    }
+    const submittedUserMsg = mutateArg.chatMessages.find(
+      (m): m is ChatUserMessage => m.role === 'user',
+    )
+    expect(submittedUserMsg?.content).toEqual(submittedContent)
+    expect(submittedUserMsg?.mentionables).toContainEqual(addedFileMentionable)
+
+    act(() => {
+      root.unmount()
+    })
+  })
 
   it('lazily slices the exact message prefix when Apply is clicked on a historical or active block', async () => {
     const doc = installDomShim()

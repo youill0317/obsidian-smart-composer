@@ -69,47 +69,36 @@ export type AssistantToolMessageGroup = (
   | ChatToolMessage
 )[]
 
-type SerializedChatUserMessage = {
-  role: 'user'
-  content: SerializedEditorState | null
-  promptContent: string | ContentPart[] | null
-  id: string
+export type SerializedChatUserMessage = Pick<
+  ChatUserMessage,
+  | 'role'
+  | 'content'
+  | 'promptContent'
+  | 'id'
+  | 'similaritySearchResults'
+  | 'currentFile'
+  | 'liveVoice'
+> & {
   mentionables: SerializedMentionable[]
-  similaritySearchResults?: (Omit<SelectEmbedding, 'embedding'> & {
-    similarity: number
-  })[]
-  currentFile?: CurrentFileCapture
-  liveVoice?: true
 }
-type SerializedChatAssistantMessage = {
-  role: 'assistant'
-  content: string
-  reasoning?: string
-  annotations?: Annotation[]
-  toolCallRequests?: ToolCallRequest[]
-  id: string
-  metadata?: {
-    usage?: ResponseUsage
-    model?: ChatModel // TODO: migrate legacy data to new model type
-    // Time spent on the response, set on its last assistant message
-    durationMs?: number
-  }
-  providerMetadata?: RequestProviderMetadata
-  // First message of the history sent with the request that produced this
-  // message, when older messages were left out to fit the context window
-  requestStartId?: string
-  // Characters of the request that produced this message
-  requestChars?: number
-  liveVoice?: true
-}
-export type SerializedChatToolMessage = {
-  role: 'tool'
-  toolCalls: {
-    request: ToolCallRequest
-    response: ToolCallResponse
-  }[]
-  id: string
-}
+export type SerializedChatAssistantMessage = Pick<
+  ChatAssistantMessage,
+  | 'role'
+  | 'content'
+  | 'reasoning'
+  | 'annotations'
+  | 'toolCallRequests'
+  | 'id'
+  | 'metadata'
+  | 'providerMetadata'
+  | 'requestStartId'
+  | 'requestChars'
+  | 'liveVoice'
+>
+export type SerializedChatToolMessage = Pick<
+  ChatToolMessage,
+  'role' | 'id' | 'toolCalls'
+>
 export type SerializedChatMessage =
   | SerializedChatUserMessage
   | SerializedChatAssistantMessage
@@ -123,10 +112,7 @@ export type ChatConversation = {
   updatedAt: number
   messages: SerializedChatMessage[]
 }
-export type ChatConversationMeta = {
-  schemaVersion: number
-  id: string
-  title: string
-  createdAt: number
-  updatedAt: number
-}
+export type ChatConversationMeta = Pick<
+  ChatConversation,
+  'schemaVersion' | 'id' | 'title' | 'createdAt' | 'updatedAt'
+>

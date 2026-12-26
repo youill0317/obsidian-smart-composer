@@ -2,6 +2,7 @@ import { SerializedEditorState } from 'lexical'
 import { Book, CircleStop, Download, History, Plus } from 'lucide-react'
 import { App, Notice, apiVersion } from 'obsidian'
 import {
+  Dispatch,
   SetStateAction,
   forwardRef,
   useCallback,
@@ -255,6 +256,30 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     },
     [],
   )
+
+  const handleInputContentChange = useCallback(
+    (content: SerializedEditorState) => {
+      latestInputMessageRef.current = {
+        ...latestInputMessageRef.current,
+        content,
+      }
+    },
+    [],
+  )
+
+  const handleSetMentionables: Dispatch<SetStateAction<Mentionable[]>> =
+    useCallback(
+      (mentionablesOrUpdater) => {
+        updateInputMessage((prevInputMessage) => ({
+          ...prevInputMessage,
+          mentionables:
+            typeof mentionablesOrUpdater === 'function'
+              ? mentionablesOrUpdater(prevInputMessage.mentionables)
+              : mentionablesOrUpdater,
+        }))
+      },
+      [updateInputMessage],
+    )
 
   const sanitizeClassifiedError = useCallback(
     (classified: ClassifiedError): ClassifiedError => {
@@ -851,16 +876,6 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     [toggleArchiveConversation],
   )
 
-  const handleComposerChange = useCallback(
-    (content: SerializedEditorState) => {
-      updateInputMessage((prevInputMessage) => ({
-        ...prevInputMessage,
-        content,
-      }))
-    },
-    [updateInputMessage],
-  )
-
   const handleComposerSubmit = useCallback(
     (content: SerializedEditorState, useVaultSearch?: boolean) => {
       if (editorStateToPlainText(content).trim() === '') return
@@ -877,19 +892,6 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       updateInputMessage(getNewInputMessage(app))
     },
     [app, updateInputMessage],
-  )
-
-  const handleComposerSetMentionables = useCallback(
-    (mentionablesOrUpdater: SetStateAction<Mentionable[]>) => {
-      updateInputMessage((prevInputMessage) => ({
-        ...prevInputMessage,
-        mentionables:
-          typeof mentionablesOrUpdater === 'function'
-            ? mentionablesOrUpdater(prevInputMessage.mentionables)
-            : mentionablesOrUpdater,
-      }))
-    },
-    [updateInputMessage],
   )
 
   const handleToggleLiveVoice = useCallback(() => {
@@ -1302,10 +1304,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         key={inputMessage.id} // this is needed to clear the editor when the user submits a new message
         ref={bottomComposerRef}
         initialSerializedEditorState={inputMessage.content}
-        onChange={handleComposerChange}
+        onChange={handleInputContentChange}
         onSubmit={handleComposerSubmit}
         mentionables={inputMessage.mentionables}
-        setMentionables={handleComposerSetMentionables}
+        setMentionables={handleSetMentionables}
         autoFocus
         addedBlockKey={addedBlockKey}
         onToggleLiveVoice={handleToggleLiveVoice}
