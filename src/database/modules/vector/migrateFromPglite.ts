@@ -65,7 +65,7 @@ export async function migrateVectorsFromPglite(
   }
 }
 
-export async function copyLegacyEmbeddings(
+async function copyLegacyEmbeddings(
   db: PgliteDatabase,
   store: VectorStore,
 ): Promise<{ total: number; migrated: number }> {

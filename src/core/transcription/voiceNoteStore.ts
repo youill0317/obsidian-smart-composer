@@ -27,7 +27,7 @@ const storedVoiceNoteSchema = z.object({
 export type StoredVoiceNote = z.infer<typeof storedVoiceNoteSchema>
 
 /** Orders the audio part files of a voice note into its segments. */
-export function groupAudioParts(paths: string[]): string[][] {
+function groupAudioParts(paths: string[]): string[][] {
   const segments: { part: number; path: string }[][] = []
   for (const path of paths) {
     const match = PART_FILE_PATTERN.exec(path)

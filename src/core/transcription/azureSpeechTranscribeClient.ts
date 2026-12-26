@@ -17,7 +17,7 @@ type AzureTranscription = {
   phrases: { speaker?: number; text: string }[]
 }
 
-export function parseAzureTranscription({
+function parseAzureTranscription({
   combinedPhrases,
   phrases,
 }: AzureTranscription): string {

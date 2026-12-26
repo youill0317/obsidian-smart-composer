@@ -9,7 +9,7 @@ import {
   formatProviderDisplayName,
 } from './ragErrors'
 
-export function isEmbeddingProviderConfigured(provider: LLMProvider): boolean {
+function isEmbeddingProviderConfigured(provider: LLMProvider): boolean {
   const providerInfo = PROVIDER_TYPES_INFO[provider.type]
   if (!providerInfo.supportEmbedding) {
     return false
@@ -23,7 +23,7 @@ export function isEmbeddingProviderConfigured(provider: LLMProvider): boolean {
   return true
 }
 
-export function getDefaultEmbeddingModelForProvider(
+function getDefaultEmbeddingModelForProvider(
   settings: SmartComposerSettings,
   provider: LLMProvider,
 ): EmbeddingModel | undefined {

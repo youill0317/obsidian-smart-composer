@@ -27,10 +27,7 @@ function findWord(text: string, word: string, from: number): number {
  * Cuts the transcript where the speaker changes. Words are located in the full
  * text, which keeps its spacing and punctuation.
  */
-export function parseXaiTranscription({
-  text,
-  words = [],
-}: XaiTranscription): string {
+function parseXaiTranscription({ text, words = [] }: XaiTranscription): string {
   const segments: SpeakerSegment[] = []
   let speaker: number | undefined
   let start = 0

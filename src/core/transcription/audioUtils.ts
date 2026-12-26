@@ -18,7 +18,7 @@ export function formatDurationMs(durationMs: number): string {
 /**
  * Encodes mono Float32 PCM samples (-1..1) into a 16-bit PCM WAV ArrayBuffer.
  */
-export function encodePcmToWav(samples: Float32Array): ArrayBuffer {
+function encodePcmToWav(samples: Float32Array): ArrayBuffer {
   const sampleRate = WAV_SAMPLE_RATE
   const numChannels = 1
   const bitsPerSample = 16

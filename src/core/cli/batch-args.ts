@@ -1,7 +1,7 @@
 import { CliExecution } from '../../types/cli.types'
 
 const BATCH_FILE_PATTERN = /\.(cmd|bat)$/i
-export const UNSAFE_DIRECT_BATCH_ARG_PATTERN = /["&|<>%^!()]/
+const UNSAFE_DIRECT_BATCH_ARG_PATTERN = /["&|<>%^!()]/
 
 export function isBatchCommand(command: string): boolean {
   return BATCH_FILE_PATTERN.test(command)

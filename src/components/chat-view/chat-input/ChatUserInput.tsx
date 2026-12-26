@@ -39,7 +39,7 @@ export type ChatUserInputRef = {
   removeMentionables: (mentionables: Mentionable[]) => void
 }
 
-export type ChatUserInputProps = {
+type ChatUserInputProps = {
   initialSerializedEditorState: SerializedEditorState | null
   onChange: (content: SerializedEditorState) => void
   onSubmit: (content: SerializedEditorState, useVaultSearch?: boolean) => void

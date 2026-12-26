@@ -25,7 +25,7 @@ import {
   userMessageToPlainText,
 } from './user-message-content'
 
-export type UserMessageItemProps = {
+type UserMessageItemProps = {
   message: ChatUserMessage
   isEditing: boolean
   hasLaterMessages: boolean

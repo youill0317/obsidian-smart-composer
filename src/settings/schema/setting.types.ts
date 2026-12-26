@@ -35,7 +35,7 @@ const ocrOptionsSchema = z.object({
   enabled: z.boolean().catch(DEFAULT_OCR_OPTIONS.enabled),
 })
 
-export const DEFAULT_TRANSCRIPTION_OPTIONS = {
+const DEFAULT_TRANSCRIPTION_OPTIONS = {
   providerId: 'gemini',
   model: 'gemini-transcribe-1',
 } as const
@@ -45,7 +45,7 @@ const transcriptionOptionsSchema = z.object({
   model: z.string().catch(DEFAULT_TRANSCRIPTION_OPTIONS.model),
 })
 
-export const DEFAULT_LIVE_VOICE_OPTIONS = {
+const DEFAULT_LIVE_VOICE_OPTIONS = {
   providerId: 'gemini',
   model: 'gemini-live-1',
   voice: 'Puck',
