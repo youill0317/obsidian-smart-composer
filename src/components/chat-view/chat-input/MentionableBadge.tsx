@@ -1,4 +1,5 @@
 import { clsx } from 'clsx'
+import { Platform } from 'obsidian'
 import { PropsWithChildren, useCallback } from 'react'
 
 import { useSettings } from '../../../contexts/settings-context'
@@ -12,18 +13,21 @@ function BadgeBase({
   onDelete,
   deleteAriaLabel,
   onClick,
+  primaryAriaLabel,
   isFocused,
   visibilityToggle,
 }: PropsWithChildren<{
   onDelete?: () => void
   deleteAriaLabel?: string
   onClick: () => void
+  primaryAriaLabel?: string
   isFocused: boolean
   visibilityToggle?: ComposerBadgeVisibilityToggle
 }>) {
   return (
     <ComposerBadge
       onClick={onClick}
+      primaryAriaLabel={primaryAriaLabel}
       primaryAriaPressed={isFocused}
       isFocused={isFocused}
       visibilityToggle={visibilityToggle}
@@ -73,11 +77,16 @@ function StaticMentionableBadge({
 }) {
   const Icon = getMentionableIcon(mentionable)
   const { label, suffix } = getStaticMentionableBadgeText(mentionable)
+  const isDesktopOnlyUrl = mentionable.type === 'url' && !Platform.isDesktop
+  const displaySuffix = isDesktopOnlyUrl ? ' (Desktop only)' : suffix
   return (
     <BadgeBase
       onDelete={onDelete}
       deleteAriaLabel={`Remove ${label}${suffix ?? ''}`}
       onClick={onClick}
+      primaryAriaLabel={
+        isDesktopOnlyUrl ? `${label} (Desktop only)` : undefined
+      }
       isFocused={isFocused}
     >
       <span className="smtcmp-chat-user-input-file-badge-name">
@@ -88,11 +97,20 @@ function StaticMentionableBadge({
             aria-hidden="true"
           />
         )}
-        <span>{label}</span>
+        <span
+          className={isDesktopOnlyUrl ? 'smtcmp-excluded-content' : undefined}
+        >
+          {label}
+        </span>
       </span>
-      {suffix && (
-        <span className="smtcmp-chat-user-input-file-badge-name-suffix">
-          {suffix}
+      {displaySuffix && (
+        <span
+          className={clsx(
+            'smtcmp-chat-user-input-file-badge-name-suffix',
+            isDesktopOnlyUrl && 'smtcmp-excluded-content',
+          )}
+        >
+          {displaySuffix}
         </span>
       )}
     </BadgeBase>

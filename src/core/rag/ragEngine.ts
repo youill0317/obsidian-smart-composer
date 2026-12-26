@@ -117,11 +117,16 @@ export class RAGEngine {
     // TODO: Decide the vault index update strategy.
     // Current approach: Update on every query.
     // A scoped query only embeds the files it can return.
-    await this.updateVaultIndex(
+    const indexPromise = this.updateVaultIndex(
       { reindexAll: false, scope },
       onQueryProgressChange,
     )
-    const queryEmbedding = await this.getQueryEmbedding(query)
+    const queryEmbeddingPromise = this.getQueryEmbedding(query)
+    // Prevent unhandled rejection if indexPromise rejects before queryEmbeddingPromise is awaited.
+    queryEmbeddingPromise.catch(() => {})
+
+    await indexPromise
+    const queryEmbedding = await queryEmbeddingPromise
     onQueryProgressChange?.({
       type: 'querying',
     })

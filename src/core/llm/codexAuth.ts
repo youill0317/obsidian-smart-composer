@@ -54,7 +54,19 @@ type Jwk = JsonWebKey & { kid?: string; alg?: string }
 const CALLBACK_TIMEOUT_MS = 5 * 60 * 1000
 
 let codexCallbackServer: Server | undefined
+let cancelCodexCallbackServer: (() => void) | undefined
 let openIdConfiguration: Promise<OpenIdConfiguration> | undefined
+
+export class CodexCallbackCancelledError extends Error {
+  constructor(message = 'OAuth callback cancelled') {
+    super(message)
+    this.name = 'CodexCallbackCancelledError'
+  }
+}
+
+export function isCodexCallbackCancelledError(error: unknown): boolean {
+  return error instanceof CodexCallbackCancelledError
+}
 
 export class CodexOAuthError extends Error {
   constructor(
@@ -361,13 +373,22 @@ export async function startCodexCallbackServer(params: {
       })
     })
 
-    const finalize = (error?: Error, result?: CodexCallbackResult) => {
+    const finalize = (
+      error?: Error,
+      result?: CodexCallbackResult,
+      closeServer = true,
+    ) => {
       if (finalized) return
       finalized = true
       clearTimeout(timeout)
       if (codexCallbackServer === server) codexCallbackServer = undefined
-      // Other HTTP connections must not delay the OAuth result.
-      server.close()
+      if (cancelCodexCallbackServer === cancel) {
+        cancelCodexCallbackServer = undefined
+      }
+      if (closeServer) {
+        // Other HTTP connections must not delay the OAuth result.
+        server.close()
+      }
       if (error) {
         reject(error)
       } else if (result) {
@@ -376,6 +397,13 @@ export async function startCodexCallbackServer(params: {
         reject(new Error('OAuth callback failed'))
       }
     }
+
+    const cancel = () => {
+      finalize(new CodexCallbackCancelledError(), undefined, false)
+    }
+
+    codexCallbackServer = server
+    cancelCodexCallbackServer = cancel
 
     server.on('error', (error) => {
       finalize(
@@ -386,17 +414,29 @@ export async function startCodexCallbackServer(params: {
     })
 
     server.listen(port, hostname, () => {
-      codexCallbackServer = server
+      if (finalized) {
+        server.close()
+      }
     })
   })
 }
 
 export async function stopCodexCallbackServer(): Promise<void> {
-  if (!codexCallbackServer) return
-  await new Promise<void>((resolve) => {
-    codexCallbackServer?.close(() => resolve())
-  })
+  const server = codexCallbackServer
+  const cancel = cancelCodexCallbackServer
   codexCallbackServer = undefined
+  cancelCodexCallbackServer = undefined
+
+  cancel?.()
+
+  if (!server) return
+  await new Promise<void>((resolve) => {
+    try {
+      server.close(() => resolve())
+    } catch {
+      resolve()
+    }
+  })
 }
 
 function generateRandomString(length: number): string {

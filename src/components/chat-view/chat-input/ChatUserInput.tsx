@@ -83,6 +83,7 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
       handleCreateImageMentionables,
       removeMentionables,
       handleMentionableDelete,
+      handleConvertUrlToPlainText,
       handleMentionableClick,
     } = useMentionableHandlers({
       app,
@@ -195,6 +196,8 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
         <MentionableContentPreview
           displayedMentionableKey={displayedMentionableKey}
           mentionables={mentionables}
+          onConvertUrlToPlainText={handleConvertUrlToPlainText}
+          onRemoveMentionable={handleMentionableDelete}
         />
 
         <LexicalContentEditable

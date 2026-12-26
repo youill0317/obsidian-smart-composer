@@ -1,8 +1,10 @@
+import { QueryProgressState } from '../../components/chat-view/QueryProgress'
 import { VectorManager } from '../../database/modules/vector/VectorManager'
 import {
   SmartComposerSettings,
   smartComposerSettingsSchema,
 } from '../../settings/schema/setting.types'
+import { EmbeddingModelClient } from '../../types/embedding'
 import { LLMAPIKeyInvalidException } from '../llm/exception'
 
 import { RAGEngine } from './ragEngine'
@@ -17,8 +19,19 @@ function createSettings(
   }
 }
 
+function createOpenAISettings(apiKey = 'sk-test-key'): SmartComposerSettings {
+  const base = createSettings()
+  return {
+    ...base,
+    providers: base.providers.map((provider) =>
+      provider.id === 'openai' ? { ...provider, apiKey } : provider,
+    ),
+    embeddingModelId: 'openai/text-embedding-3-small',
+  }
+}
+
 describe('RAGEngine preflight validation and error propagation', () => {
-  it('throws RAGSetupException before updateVaultIndex when embedding provider key is missing', async () => {
+  it('throws RAGSetupException before updateVaultIndex and getQueryEmbedding when embedding provider key is missing', async () => {
     const settings = createSettings()
     const updateVaultIndex = jest.fn()
     const performSimilaritySearch = jest.fn()
@@ -28,25 +41,23 @@ describe('RAGEngine preflight validation and error propagation', () => {
     } as unknown as VectorManager
 
     const engine = new RAGEngine(settings, vectorManager)
+    const getQueryEmbeddingSpy = jest.spyOn(
+      engine as unknown as {
+        getQueryEmbedding: (query: string) => Promise<number[]>
+      },
+      'getQueryEmbedding',
+    )
 
     await expect(engine.processQuery({ query: 'test' })).rejects.toThrow(
       RAGSetupException,
     )
     expect(updateVaultIndex).not.toHaveBeenCalled()
+    expect(getQueryEmbeddingSpy).not.toHaveBeenCalled()
     expect(performSimilaritySearch).not.toHaveBeenCalled()
   })
 
-  it('propagates fatal indexing errors and stops before query embedding', async () => {
-    const base = createSettings()
-    const settings: SmartComposerSettings = {
-      ...base,
-      providers: base.providers.map((provider) =>
-        provider.id === 'openai'
-          ? { ...provider, apiKey: 'sk-invalid' }
-          : provider,
-      ),
-      embeddingModelId: 'openai/text-embedding-3-small',
-    }
+  it('propagates fatal indexing errors cleanly without unhandled rejections or similarity search', async () => {
+    const settings = createOpenAISettings('sk-invalid')
 
     const updateVaultIndex = jest
       .fn()
@@ -58,12 +69,158 @@ describe('RAGEngine preflight validation and error propagation', () => {
     } as unknown as VectorManager
 
     const engine = new RAGEngine(settings, vectorManager)
+    const embeddingModel = (
+      engine as unknown as { embeddingModel: EmbeddingModelClient }
+    ).embeddingModel
+    const getEmbeddingSpy = jest
+      .spyOn(embeddingModel, 'getEmbedding')
+      .mockImplementation(
+        () =>
+          new Promise((_, reject) => {
+            setTimeout(() => {
+              reject(new LLMAPIKeyInvalidException('Invalid API key'))
+            }, 10)
+          }),
+      )
 
-    await expect(engine.processQuery({ query: 'find notes' })).rejects.toThrow(
-      LLMAPIKeyInvalidException,
+    const unhandledRejections: unknown[] = []
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandledRejection)
+
+    try {
+      await expect(
+        engine.processQuery({ query: 'find notes' }),
+      ).rejects.toThrow(LLMAPIKeyInvalidException)
+      // Wait for the concurrent query embedding rejection timer to settle.
+      await new Promise((resolve) => setTimeout(resolve, 25))
+
+      expect(updateVaultIndex).toHaveBeenCalledTimes(1)
+      expect(getEmbeddingSpy).toHaveBeenCalledTimes(1)
+      expect(performSimilaritySearch).not.toHaveBeenCalled()
+      expect(unhandledRejections).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection)
+      getEmbeddingSpy.mockRestore()
+    }
+  })
+
+  it('starts getQueryEmbedding before updateVaultIndex resolves and preserves progress state order', async () => {
+    const settings = createOpenAISettings('sk-valid')
+
+    let resolveIndex!: () => void
+    let indexResolved = false
+    let queryEmbeddingStartedBeforeIndexResolved = false
+
+    const updateVaultIndex = jest.fn(
+      async (
+        _model: EmbeddingModelClient,
+        _options: unknown,
+        updateProgress?: (progress: {
+          completedChunks: number
+          totalChunks: number
+          totalFiles: number
+        }) => void,
+      ) => {
+        updateProgress?.({
+          completedChunks: 0,
+          totalChunks: 1,
+          totalFiles: 1,
+        })
+        await new Promise<void>((resolve) => {
+          resolveIndex = () => {
+            indexResolved = true
+            resolve()
+          }
+        })
+        updateProgress?.({
+          completedChunks: 1,
+          totalChunks: 1,
+          totalFiles: 1,
+        })
+        return { indexedFiles: 1, failedFiles: [] }
+      },
     )
-    expect(updateVaultIndex).toHaveBeenCalledTimes(1)
-    expect(performSimilaritySearch).not.toHaveBeenCalled()
+
+    const expectedResults = [
+      {
+        id: 1,
+        path: 'notes/a.md',
+        mtime: 1000,
+        content: 'hello',
+        model: 'openai/text-embedding-3-small',
+        dimension: 3,
+        metadata: { startLine: 1, endLine: 1 },
+        similarity: 0.95,
+      },
+    ]
+    const performSimilaritySearch = jest.fn().mockResolvedValue(expectedResults)
+    const vectorManager = {
+      updateVaultIndex,
+      performSimilaritySearch,
+    } as unknown as VectorManager
+
+    const engine = new RAGEngine(settings, vectorManager)
+    const embeddingModel = (
+      engine as unknown as { embeddingModel: EmbeddingModelClient }
+    ).embeddingModel
+
+    let resolveQueryEmbedding!: (vector: number[]) => void
+    const getEmbeddingSpy = jest
+      .spyOn(embeddingModel, 'getEmbedding')
+      .mockImplementation(() => {
+        queryEmbeddingStartedBeforeIndexResolved = !indexResolved
+        return new Promise<number[]>((resolve) => {
+          resolveQueryEmbedding = resolve
+        })
+      })
+
+    const progressTypes: QueryProgressState['type'][] = []
+    try {
+      const queryPromise = engine.processQuery({
+        query: 'search term',
+        onQueryProgressChange: (state) => {
+          progressTypes.push(state.type)
+        },
+      })
+
+      // Both operations should be in flight concurrently before either resolves.
+      expect(updateVaultIndex).toHaveBeenCalledTimes(1)
+      expect(getEmbeddingSpy).toHaveBeenCalledTimes(1)
+      expect(queryEmbeddingStartedBeforeIndexResolved).toBe(true)
+      expect(performSimilaritySearch).not.toHaveBeenCalled()
+      expect(progressTypes).toEqual(['indexing'])
+
+      // Resolving indexing alone must not emit 'querying' or call similarity search yet.
+      resolveIndex()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(performSimilaritySearch).not.toHaveBeenCalled()
+      expect(progressTypes).toEqual(['indexing', 'indexing'])
+
+      resolveQueryEmbedding([0.1, 0.2, 0.3])
+      const result = await queryPromise
+
+      expect(result).toEqual(expectedResults)
+      expect(performSimilaritySearch).toHaveBeenCalledTimes(1)
+      expect(performSimilaritySearch).toHaveBeenCalledWith(
+        [0.1, 0.2, 0.3],
+        embeddingModel,
+        expect.objectContaining({
+          minSimilarity: settings.ragOptions.minSimilarity,
+          limit: settings.ragOptions.limit,
+        }),
+      )
+      expect(progressTypes).toEqual([
+        'indexing',
+        'indexing',
+        'querying',
+        'querying-done',
+      ])
+    } finally {
+      getEmbeddingSpy.mockRestore()
+    }
   })
 
   it('clears embeddingModel and logs a warning in setSettings when the selected embedding model is missing', async () => {
