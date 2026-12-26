@@ -7,6 +7,7 @@ import {
   SetStateAction,
   act,
   forwardRef,
+  memo,
 } from 'react'
 import { createRoot } from 'react-dom/client'
 
@@ -392,19 +393,22 @@ jest.mock('../modals/TemplateSectionModal', () => ({
     .mockImplementation(() => ({ open: jest.fn() })),
 }))
 
-jest.mock('./ChatListDropdown', () => ({
-  ChatListDropdown: ({
+jest.mock('./ChatListDropdown', () => {
+  const MockChatListDropdown = memo(function MockChatListDropdown({
     children,
     onSelect,
   }: {
     children: ReactNode
     onSelect: (conversationId: string) => Promise<void>
-  }) => {
+  }) {
     renderCounts.chatListDropdown++
     chatDropdownOnSelect = onSelect
     return <div>{children}</div>
-  },
-}))
+  })
+  return {
+    ChatListDropdown: MockChatListDropdown,
+  }
+})
 
 jest.mock('./QueryProgress', () => ({
   __esModule: true,
@@ -421,28 +425,30 @@ jest.mock('./LiveVoicePanel', () => ({
 }))
 
 jest.mock('./chat-input/ChatUserInput', () => {
-  const MockChatUserInput = forwardRef(
-    (
-      props: {
-        initialSerializedEditorState: SerializedEditorState | null
-        onChange: (content: SerializedEditorState) => void
-        onSubmit: (
-          content: SerializedEditorState,
-          useVaultSearch?: boolean,
-        ) => void
-        mentionables: Mentionable[]
-        setMentionables: Dispatch<SetStateAction<Mentionable[]>>
+  const MockChatUserInput = memo(
+    forwardRef(
+      (
+        props: {
+          initialSerializedEditorState: SerializedEditorState | null
+          onChange: (content: SerializedEditorState) => void
+          onSubmit: (
+            content: SerializedEditorState,
+            useVaultSearch?: boolean,
+          ) => void
+          mentionables: Mentionable[]
+          setMentionables: Dispatch<SetStateAction<Mentionable[]>>
+        },
+        _ref: Ref<unknown>,
+      ) => {
+        renderCounts.chatUserInput++
+        composerInitialState = props.initialSerializedEditorState
+        composerMentionables = props.mentionables
+        composerOnChange = props.onChange
+        composerOnSubmit = props.onSubmit
+        composerSetMentionables = props.setMentionables
+        return <div />
       },
-      _ref: Ref<unknown>,
-    ) => {
-      renderCounts.chatUserInput++
-      composerInitialState = props.initialSerializedEditorState
-      composerMentionables = props.mentionables
-      composerOnChange = props.onChange
-      composerOnSubmit = props.onSubmit
-      composerSetMentionables = props.setMentionables
-      return <div />
-    },
+    ),
   )
   MockChatUserInput.displayName = 'MockChatUserInput'
   return {
@@ -691,6 +697,8 @@ describe('Chat memoization and callback stability', () => {
       expect(streamingCounts.historicalAssistantTextRenderers).toBe(0)
       expect(streamingCounts.assistantGroups).toBe(200)
       expect(streamingCounts.assistantTextRenderers).toBe(200)
+      expect(streamingCounts.chatListDropdown).toBe(0)
+      expect(streamingCounts.chatUserInput).toBe(0)
 
       expect(typingCounts.chatListDropdown).toBe(0)
       expect(typingCounts.chatUserInput).toBe(0)
@@ -1044,5 +1052,21 @@ describe('Chat memoization and callback stability', () => {
     act(() => {
       root.unmount()
     })
+  })
+
+  it('wraps actual ChatListDropdown and ChatUserInput exports with React.memo', () => {
+    const actualDropdownModule = jest.requireActual<{
+      ChatListDropdown: { $$typeof?: symbol }
+    }>('./ChatListDropdown')
+    const actualUserInputModule = jest.requireActual<{
+      default: { $$typeof?: symbol }
+    }>('./chat-input/ChatUserInput')
+
+    expect(actualDropdownModule.ChatListDropdown.$$typeof).toBe(
+      Symbol.for('react.memo'),
+    )
+    expect(actualUserInputModule.default.$$typeof).toBe(
+      Symbol.for('react.memo'),
+    )
   })
 })

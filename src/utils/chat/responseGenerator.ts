@@ -48,6 +48,12 @@ export class ResponseGenerator {
 
   private responseMessages: ChatMessage[] = [] // Response messages that are generated after the initial messages
   private subscribers: ((messages: ChatMessage[]) => void)[] = []
+  private hasPendingNotification = false
+  private isFrameScheduled = false
+  private pendingNotificationHandle:
+    | { kind: 'raf'; id: number }
+    | { kind: 'timeout'; id: ReturnType<typeof setTimeout> }
+    | null = null
 
   constructor(params: ResponseGeneratorParams) {
     this.providerClient = params.providerClient
@@ -66,6 +72,10 @@ export class ResponseGenerator {
 
     return () => {
       this.subscribers = this.subscribers.filter((cb) => cb !== callback)
+      if (this.subscribers.length === 0) {
+        this.cancelScheduledNotification()
+        this.hasPendingNotification = false
+      }
     }
   }
 
@@ -87,6 +97,8 @@ export class ResponseGenerator {
               : message,
           ),
         )
+      } else {
+        this.flushPendingNotification()
       }
     }
   }
@@ -348,30 +360,32 @@ export class ResponseGenerator {
 
     const providerMetadata = chunk.choices[0]?.delta?.providerMetadata
 
-    this.updateResponseMessages((messages) =>
-      messages.map((message) =>
-        message.id === responseMessageId && message.role === 'assistant'
-          ? {
-              ...message,
-              content: message.content + content,
-              reasoning: reasoning
-                ? (message.reasoning ?? '') + reasoning
-                : message.reasoning,
-              annotations: this.mergeAnnotations(
-                message.annotations,
-                annotations,
-              ),
-              metadata: {
-                ...message.metadata,
-                usage: chunk.usage ?? message.metadata?.usage,
-              },
-              providerMetadata: mergeProviderMetadata(
-                message.providerMetadata,
-                providerMetadata,
-              ),
-            }
-          : message,
-      ),
+    this.updateResponseMessages(
+      (messages) =>
+        messages.map((message) =>
+          message.id === responseMessageId && message.role === 'assistant'
+            ? {
+                ...message,
+                content: message.content + content,
+                reasoning: reasoning
+                  ? (message.reasoning ?? '') + reasoning
+                  : message.reasoning,
+                annotations: this.mergeAnnotations(
+                  message.annotations,
+                  annotations,
+                ),
+                metadata: {
+                  ...message.metadata,
+                  usage: chunk.usage ?? message.metadata?.usage,
+                },
+                providerMetadata: mergeProviderMetadata(
+                  message.providerMetadata,
+                  providerMetadata,
+                ),
+              }
+            : message,
+        ),
+      { batched: true },
     )
 
     return {
@@ -381,8 +395,63 @@ export class ResponseGenerator {
 
   private updateResponseMessages(
     updaterFunction: (messages: ChatMessage[]) => ChatMessage[],
+    options?: { batched?: boolean },
   ) {
     this.responseMessages = updaterFunction(this.responseMessages)
+    if (options?.batched) {
+      this.hasPendingNotification = true
+      if (this.subscribers.length > 0) {
+        this.scheduleNotification()
+      }
+      return
+    }
+    this.cancelScheduledNotification()
+    this.hasPendingNotification = false
+    this.notifySubscribers(this.responseMessages)
+  }
+
+  private scheduleNotification() {
+    if (this.isFrameScheduled) return
+    this.isFrameScheduled = true
+    const flush = () => {
+      this.isFrameScheduled = false
+      this.pendingNotificationHandle = null
+      if (!this.hasPendingNotification) return
+      this.hasPendingNotification = false
+      this.notifySubscribers(this.responseMessages)
+    }
+
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      const id = globalThis.requestAnimationFrame(flush)
+      if (this.isFrameScheduled) {
+        this.pendingNotificationHandle = { kind: 'raf', id }
+      }
+    } else {
+      const id = setTimeout(flush, 16)
+      if (this.isFrameScheduled) {
+        this.pendingNotificationHandle = { kind: 'timeout', id }
+      }
+    }
+  }
+
+  private cancelScheduledNotification() {
+    const handle = this.pendingNotificationHandle
+    this.pendingNotificationHandle = null
+    this.isFrameScheduled = false
+    if (!handle) return
+    if (handle.kind === 'raf') {
+      if (typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(handle.id)
+      }
+    } else {
+      clearTimeout(handle.id)
+    }
+  }
+
+  private flushPendingNotification() {
+    this.cancelScheduledNotification()
+    if (!this.hasPendingNotification) return
+    this.hasPendingNotification = false
     this.notifySubscribers(this.responseMessages)
   }
 
