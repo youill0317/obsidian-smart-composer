@@ -136,4 +136,37 @@ describe('redactText and buildDiagnosticsReport', () => {
     expect(report).not.toContain('/Users/alice')
     expect(report).not.toContain('arg-token-hidden')
   })
+
+  it('collects and redacts the configured web search API key', () => {
+    const baseSettings = smartComposerSettingsSchema.parse({})
+    const settings = {
+      ...baseSettings,
+      webSearch: {
+        ...baseSettings.webSearch,
+        provider: 'tavily' as const,
+        apiKey: 'web-search-secret-token-4242',
+      },
+    }
+
+    const secrets = collectKnownSecrets(settings)
+    expect(secrets).toContain('web-search-secret-token-4242')
+
+    const report = buildDiagnosticsReport({
+      pluginVersion: '1.3.64',
+      obsidianVersion: '1.11.4',
+      settings,
+      recentErrors: [
+        {
+          timestamp: '2026-12-26T00:00:00.000Z',
+          source: 'chat',
+          category: 'auth',
+          message: 'Search error with web-search-secret-token-4242',
+        },
+      ],
+    })
+
+    expect(report).toContain('Web search: tavily (apiKey: configured')
+    expect(report).not.toContain('web-search-secret-token-4242')
+    expect(report).toContain('[REDACTED]')
+  })
 })

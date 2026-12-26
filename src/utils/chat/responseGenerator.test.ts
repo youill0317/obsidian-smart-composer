@@ -171,3 +171,213 @@ describe('ResponseGenerator citation URL filtering', () => {
     expect(fetchTitlesSpy).not.toHaveBeenCalled()
   })
 })
+
+describe('ResponseGenerator built-in web search integration', () => {
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  const model = {
+    id: 'test-model',
+    providerId: 'openai',
+    providerType: 'openai',
+    model: 'gpt-4o',
+  } as ChatModel
+
+  const promptGenerator = {
+    generateRequestMessages: jest.fn().mockResolvedValue({
+      requestMessages: [{ role: 'user', content: 'latest news' }],
+      requestStartId: 'msg-1',
+      requestChars: 10,
+    }),
+  } as unknown as PromptGenerator
+
+  it('offers web_search even when enableTools is false and attaches url_citation annotations to the final answer', async () => {
+    const streamResponse = jest
+      .fn()
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield {
+            id: 'chunk-1',
+            model: 'gpt-4o',
+            object: 'chat.completion.chunk',
+            choices: [
+              {
+                finish_reason: 'tool_calls',
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'tc-web-1',
+                      type: 'function',
+                      function: {
+                        name: 'web_search',
+                        arguments: JSON.stringify({ query: 'obsidian news' }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          } satisfies LLMResponseStreaming
+        })(),
+      )
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield {
+            id: 'chunk-2',
+            model: 'gpt-4o',
+            object: 'chat.completion.chunk',
+            choices: [
+              {
+                finish_reason: 'stop',
+                delta: {
+                  content: 'According to Obsidian, version 1.11 is out.',
+                },
+              },
+            ],
+          } satisfies LLMResponseStreaming
+        })(),
+      )
+
+    const providerClient = {
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const listAvailableTools = jest.fn().mockResolvedValue([
+      {
+        name: 'web_search',
+        description: 'Search the web',
+        inputSchema: {
+          type: 'object',
+          properties: { query: { type: 'string' } },
+          required: ['query'],
+        },
+      },
+    ])
+    const prepareCall = jest.fn().mockResolvedValue({ status: 'running' })
+    const callTool = jest.fn().mockResolvedValue({
+      status: 'success',
+      data: {
+        type: 'text',
+        text: JSON.stringify({
+          query: 'obsidian news',
+          provider: 'tavily',
+          results: [
+            {
+              title: 'Obsidian Changelog',
+              url: 'https://obsidian.md/changelog/',
+              snippet: 'Version 1.11 released.',
+            },
+            {
+              title: 'Malicious',
+              url: 'javascript:alert(1)',
+              snippet: 'Should be ignored.',
+            },
+          ],
+        }),
+      },
+    })
+    const toolManager = {
+      listAvailableTools,
+      prepareCall,
+      callTool,
+    } as unknown as ToolManager
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [],
+      conversationId: 'conv-web-1',
+      enableTools: false,
+      enableWebSearch: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+
+    let latestMessages: ChatMessage[] = []
+    generator.subscribe((messages) => {
+      latestMessages = messages
+    })
+
+    await generator.run()
+
+    expect(listAvailableTools).toHaveBeenCalledWith({
+      includeGeneralTools: false,
+      includeWebSearch: true,
+    })
+    expect(prepareCall).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'web_search' }),
+      'conv-web-1',
+      { enableWebSearch: true },
+    )
+    expect(callTool).toHaveBeenCalledTimes(1)
+    expect(streamResponse).toHaveBeenCalledTimes(2)
+    expect(streamResponse.mock.calls[0][1].tools).toEqual([
+      expect.objectContaining({
+        type: 'function',
+        function: expect.objectContaining({ name: 'web_search' }),
+      }),
+    ])
+
+    const finalAssistant = [...latestMessages]
+      .reverse()
+      .find((m) => m.role === 'assistant')
+    expect(finalAssistant?.role).toBe('assistant')
+    if (finalAssistant?.role === 'assistant') {
+      expect(finalAssistant.content).toContain('version 1.11')
+      expect(finalAssistant.annotations).toEqual([
+        {
+          type: 'url_citation',
+          url_citation: {
+            url: 'https://obsidian.md/changelog/',
+            title: 'Obsidian Changelog',
+          },
+        },
+      ])
+    }
+  })
+
+  it('omits web_search and makes zero tool list calls when both enableTools and enableWebSearch are false', async () => {
+    const streamResponse = jest.fn().mockResolvedValue(
+      (async function* () {
+        yield {
+          id: 'chunk-1',
+          model: 'gpt-4o',
+          object: 'chat.completion.chunk',
+          choices: [
+            { finish_reason: 'stop', delta: { content: 'Private answer' } },
+          ],
+        } satisfies LLMResponseStreaming
+      })(),
+    )
+    const providerClient = {
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const listAvailableTools = jest.fn().mockResolvedValue([])
+    const toolManager = {
+      listAvailableTools,
+    } as unknown as ToolManager
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [],
+      conversationId: 'conv-private',
+      enableTools: false,
+      enableWebSearch: false,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+
+    await generator.run()
+
+    expect(listAvailableTools).not.toHaveBeenCalled()
+    expect(streamResponse.mock.calls[0][1].tools).toBeUndefined()
+  })
+})

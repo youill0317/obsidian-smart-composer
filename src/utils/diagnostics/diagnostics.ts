@@ -79,6 +79,8 @@ export function collectKnownSecrets(
     }
   }
 
+  addSecret(settings.webSearch?.apiKey)
+
   return Array.from(secrets).sort((a, b) => b.length - a.length)
 }
 
@@ -214,6 +216,7 @@ export function buildDiagnosticsReport({
     `- Include current file content: ${settings.chatOptions.includeCurrentFileContent ? 'yes' : 'no'}`,
     `- Tools enabled: ${settings.chatOptions.enableTools ? 'yes' : 'no'}`,
     `- Max auto iterations: ${settings.chatOptions.maxAutoIterations}`,
+    `- Web search: ${settings.webSearch?.provider ?? 'tavily'} (apiKey: ${settings.webSearch?.apiKey?.trim() ? 'configured' : 'unset'}, defaultEnabled: ${settings.webSearch?.defaultEnabled ? 'yes' : 'no'})`,
     '',
     `### Providers (${configuredProviders.length})`,
     ...configuredProviders,

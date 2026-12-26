@@ -185,6 +185,16 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [currentConversationId, setCurrentConversationId] =
     useState<string>(uuidv4())
+  const hasWebSearchApiKey = Boolean(settings.webSearch?.apiKey?.trim())
+  const defaultWebSearchEnabled = Boolean(
+    settings.webSearch?.defaultEnabled && hasWebSearchApiKey,
+  )
+  const [isWebSearchEnabled, setIsWebSearchEnabled] = useState<boolean>(
+    defaultWebSearchEnabled,
+  )
+  const effectiveWebSearchEnabled = isWebSearchEnabled && hasWebSearchApiKey
+  const effectiveWebSearchEnabledRef = useRef(effectiveWebSearchEnabled)
+  effectiveWebSearchEnabledRef.current = effectiveWebSearchEnabled
   const [queryProgress, setQueryProgress] = useState<QueryProgressState>({
     type: 'idle',
   })
@@ -265,6 +275,16 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     },
     [settings],
   )
+
+  const handleToggleWebSearch = useCallback(() => {
+    if (!effectiveWebSearchEnabled && !hasWebSearchApiKey) {
+      new Notice(
+        'Web search requires an API key. Configure a search provider in Chat settings.',
+      )
+      return
+    }
+    setIsWebSearchEnabled((prev) => !prev)
+  }, [effectiveWebSearchEnabled, hasWebSearchApiKey])
 
   const handleOpenSettings = useCallback(() => {
     // @ts-expect-error: setting property exists in Obsidian's App but is not typed
@@ -507,6 +527,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setQueryProgress({
       type: 'idle',
     })
+    setIsWebSearchEnabled(defaultWebSearchEnabled)
     setFailedSubmission(null)
     setInlineError(null)
   }
@@ -628,6 +649,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     submitChatMutation.mutate({
       chatMessages: requestMessages,
       conversationId: currentConversationIdRef.current,
+      enableWebSearch: effectiveWebSearchEnabledRef.current,
     })
   }
 
@@ -878,6 +900,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       submitChatMutateRef.current({
         chatMessages: continuation,
         conversationId: currentConversationIdRef.current,
+        enableWebSearch: effectiveWebSearchEnabledRef.current,
       })
       requestAnimationFrame(() => {
         forceScrollToBottom()
@@ -919,6 +942,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         chatMessages.indexOf(lastRequestMessage) + 1,
       ),
       conversationId: currentConversationId,
+      enableWebSearch: effectiveWebSearchEnabledRef.current,
     })
   }, [
     submitChatMutation,
@@ -1264,6 +1288,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           liveVoice.toggle()
         }}
         isLiveVoiceActive={liveVoice.isActive}
+        onToggleWebSearch={handleToggleWebSearch}
+        isWebSearchActive={effectiveWebSearchEnabled}
       />
     </div>
   )

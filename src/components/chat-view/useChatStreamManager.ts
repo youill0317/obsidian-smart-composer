@@ -32,6 +32,7 @@ import { reportChatError } from './chatErrorReporting'
 export type SubmitChatVariables = {
   chatMessages: ChatMessage[]
   conversationId: string
+  enableWebSearch?: boolean
 }
 
 type UseChatStreamManagerParams = {
@@ -197,6 +198,7 @@ export function useChatStreamManager({
     mutationFn: async ({
       chatMessages,
       conversationId,
+      enableWebSearch,
     }: SubmitChatVariables): Promise<ChatMessage[]> => {
       if (chatMessages.length === 0) return []
 
@@ -216,6 +218,7 @@ export function useChatStreamManager({
             messages,
             conversationId,
             enableTools: settings.chatOptions.enableTools,
+            enableWebSearch: Boolean(enableWebSearch),
             maxAutoIterations: settings.chatOptions.maxAutoIterations,
             promptGenerator,
             toolManager,

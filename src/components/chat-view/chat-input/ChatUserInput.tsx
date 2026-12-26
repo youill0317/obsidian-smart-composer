@@ -33,6 +33,7 @@ import { SubmitButton } from './SubmitButton'
 import ToolBadge from './ToolBadge'
 import { useMentionableHandlers } from './useMentionableHandlers'
 import { VaultChatButton } from './VaultChatButton'
+import { WebSearchButton } from './WebSearchButton'
 
 export type ChatUserInputRef = {
   focus: () => void
@@ -50,6 +51,8 @@ export type ChatUserInputProps = {
   addedBlockKey?: string | null
   onToggleLiveVoice?: () => void
   isLiveVoiceActive?: boolean
+  onToggleWebSearch?: () => void
+  isWebSearchActive?: boolean
 }
 
 const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
@@ -65,6 +68,8 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
       addedBlockKey,
       onToggleLiveVoice,
       isLiveVoiceActive = false,
+      onToggleWebSearch,
+      isWebSearchActive = false,
     },
     ref,
   ) => {
@@ -232,6 +237,12 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
             <ModelSelect />
           </div>
           <div className="smtcmp-chat-user-input-controls__buttons">
+            {onToggleWebSearch && (
+              <WebSearchButton
+                isActive={isWebSearchActive}
+                onClick={onToggleWebSearch}
+              />
+            )}
             {onToggleLiveVoice && (
               <LiveVoiceButton
                 isActive={isLiveVoiceActive}

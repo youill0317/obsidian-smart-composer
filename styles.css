@@ -2883,6 +2883,11 @@ button.smtcmp-voice-note__btn--discard {
   color: var(--text-error);
 }
 
+.smtcmp-chat-user-input-controls button.smtcmp-web-search-button--active,
+.smtcmp-chat-user-input-controls button.smtcmp-web-search-button--active:hover {
+  color: var(--interactive-accent);
+}
+
 .smtcmp-live-panel {
   display: flex;
   flex-direction: column;

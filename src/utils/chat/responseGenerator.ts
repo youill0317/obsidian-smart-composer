@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { BaseLLMProvider } from '../../core/llm/base'
 import { needsContextWindowLookup } from '../../core/llm/modelCompatibility'
 import { ToolManager } from '../../core/tools/toolManager'
+import { parseWebSearchToolAnnotations } from '../../core/tools/webSearchTool'
 import { ChatMessage, ChatToolMessage } from '../../types/chat'
 import { ChatModel } from '../../types/chat-model.types'
 import { RequestTool } from '../../types/llm/request'
@@ -17,6 +18,7 @@ import {
   ToolCallRequest,
   ToolCallResponseStatus,
 } from '../../types/tool-call.types'
+import { WEB_SEARCH_TOOL_NAME } from '../../types/web-search.types'
 import { isHttpUrl } from '../fetch-utils'
 
 import { fetchAnnotationTitles } from './fetch-annotation-titles'
@@ -29,6 +31,7 @@ export type ResponseGeneratorParams = {
   messages: ChatMessage[]
   conversationId: string
   enableTools: boolean
+  enableWebSearch?: boolean
   maxAutoIterations: number
   promptGenerator: PromptGenerator
   toolManager: ToolManager
@@ -40,6 +43,7 @@ export class ResponseGenerator {
   private readonly model: ChatModel
   private readonly conversationId: string
   private readonly enableTools: boolean
+  private readonly enableWebSearch: boolean
   private readonly promptGenerator: PromptGenerator
   private readonly toolManager: ToolManager
   private readonly abortSignal?: AbortSignal
@@ -54,7 +58,11 @@ export class ResponseGenerator {
     this.model = params.model
     this.conversationId = params.conversationId
     this.enableTools = params.enableTools
-    this.maxAutoIterations = Math.max(1, params.maxAutoIterations) // Ensure maxAutoIterations is at least 1
+    this.enableWebSearch = Boolean(params.enableWebSearch)
+    this.maxAutoIterations = Math.max(
+      this.enableWebSearch ? 2 : 1,
+      params.maxAutoIterations,
+    ) // Ensure at least 2 iterations when web search is enabled so the model can synthesize results
     this.receivedMessages = params.messages
     this.promptGenerator = params.promptGenerator
     this.toolManager = params.toolManager
@@ -118,6 +126,7 @@ export class ResponseGenerator {
                 : await this.toolManager.prepareCall(
                     toolCall,
                     this.conversationId,
+                    { enableWebSearch: this.enableWebSearch },
                   ),
           })),
         ),
@@ -205,9 +214,13 @@ export class ResponseGenerator {
           : undefined,
       })
 
-    const availableTools = this.enableTools
-      ? await this.toolManager.listAvailableTools()
-      : []
+    const availableTools =
+      this.enableTools || this.enableWebSearch
+        ? await this.toolManager.listAvailableTools({
+            includeGeneralTools: this.enableTools,
+            includeWebSearch: this.enableWebSearch,
+          })
+        : []
 
     // Set tools to undefined when no tools are available since some providers
     // reject empty tools arrays.
@@ -282,6 +295,11 @@ export class ResponseGenerator {
       })
       .filter((toolCall) => toolCall !== null)
 
+    const webSearchAnnotations =
+      toolCallRequests.length === 0
+        ? this.collectWebSearchAnnotations()
+        : undefined
+
     this.updateResponseMessages((messages) =>
       messages.map((message) =>
         message.id === responseMessageId && message.role === 'assistant'
@@ -289,6 +307,10 @@ export class ResponseGenerator {
               ...message,
               toolCallRequests:
                 toolCallRequests.length > 0 ? toolCallRequests : undefined,
+              annotations: this.mergeAnnotations(
+                message.annotations,
+                webSearchAnnotations,
+              ),
             }
           : message,
       ),
@@ -427,6 +449,34 @@ export class ResponseGenerator {
     }
 
     return merged
+  }
+
+  private collectWebSearchAnnotations(): Annotation[] {
+    const allMessages = [...this.receivedMessages, ...this.responseMessages]
+    let lastUserIndex = -1
+    for (let i = allMessages.length - 1; i >= 0; i--) {
+      if (allMessages[i].role === 'user') {
+        lastUserIndex = i
+        break
+      }
+    }
+
+    const turnMessages = allMessages.slice(lastUserIndex + 1)
+    const collected: Annotation[] = []
+    for (const message of turnMessages) {
+      if (message.role !== 'tool') continue
+      for (const toolCall of message.toolCalls) {
+        if (
+          toolCall.request.name === WEB_SEARCH_TOOL_NAME &&
+          toolCall.response.status === ToolCallResponseStatus.Success
+        ) {
+          collected.push(
+            ...parseWebSearchToolAnnotations(toolCall.response.data.text),
+          )
+        }
+      }
+    }
+    return collected
   }
 
   private mergeAnnotations(

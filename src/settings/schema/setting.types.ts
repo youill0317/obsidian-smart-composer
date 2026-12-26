@@ -57,6 +57,36 @@ const liveVoiceOptionsSchema = z.object({
   voice: z.string().catch(DEFAULT_LIVE_VOICE_OPTIONS.voice),
 })
 
+export const WEB_SEARCH_PROVIDERS = [
+  'tavily',
+  'exa',
+  'brave',
+  'perplexity',
+] as const
+export type WebSearchProvider = (typeof WEB_SEARCH_PROVIDERS)[number]
+
+export const DEFAULT_WEB_SEARCH_OPTIONS = {
+  provider: 'tavily' as WebSearchProvider,
+  apiKey: '',
+  maxResults: 5,
+  defaultEnabled: false,
+} as const
+
+const webSearchOptionsSchema = z.object({
+  provider: z
+    .enum(WEB_SEARCH_PROVIDERS)
+    .catch(DEFAULT_WEB_SEARCH_OPTIONS.provider),
+  apiKey: z.string().catch(DEFAULT_WEB_SEARCH_OPTIONS.apiKey),
+  maxResults: z
+    .number()
+    .int()
+    .min(1)
+    .max(10)
+    .catch(DEFAULT_WEB_SEARCH_OPTIONS.maxResults),
+  defaultEnabled: z.boolean().catch(DEFAULT_WEB_SEARCH_OPTIONS.defaultEnabled),
+})
+export type WebSearchSettings = z.infer<typeof webSearchOptionsSchema>
+
 /**
  * Settings
  */
@@ -140,6 +170,11 @@ export const smartComposerSettingsSchema = z.object({
   // Real-time Live voice conversation options
   liveVoice: liveVoiceOptionsSchema.catch(() => ({
     ...DEFAULT_LIVE_VOICE_OPTIONS,
+  })),
+
+  // Built-in BYOK web search options
+  webSearch: webSearchOptionsSchema.catch(() => ({
+    ...DEFAULT_WEB_SEARCH_OPTIONS,
   })),
 })
 export type SmartComposerSettings = z.infer<typeof smartComposerSettingsSchema>

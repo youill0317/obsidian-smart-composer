@@ -13,6 +13,7 @@ import {
   ToolCallResponse,
   ToolCallResponseStatus,
 } from '../../types/tool-call.types'
+import { WEB_SEARCH_TOOL_NAME } from '../../types/web-search.types'
 import { getToolCallExecutionId } from '../../utils/chat/tool-calls'
 import { Disclosure } from '../common/Disclosure'
 import { SplitButton } from '../common/SplitButton'
@@ -136,19 +137,34 @@ function ToolCallItem({
       throw error
     }
   }, [request.name])
-  // What a CLI call does, as the model put it
+  // What a CLI or web_search call does, as the model put it
   const description = useMemo(() => {
-    if (request.name !== CLI_TOOL_NAME || !request.arguments) return null
-    try {
-      const { description } = JSON.parse(request.arguments) as {
-        description?: unknown
+    if (!request.arguments) return null
+    if (request.name === CLI_TOOL_NAME) {
+      try {
+        const { description } = JSON.parse(request.arguments) as {
+          description?: unknown
+        }
+        return typeof description === 'string' && description.trim()
+          ? description
+          : null
+      } catch {
+        return null
       }
-      return typeof description === 'string' && description.trim()
-        ? description
-        : null
-    } catch {
-      return null
     }
+    if (request.name === WEB_SEARCH_TOOL_NAME) {
+      try {
+        const { query } = JSON.parse(request.arguments) as {
+          query?: unknown
+        }
+        return typeof query === 'string' && query.trim()
+          ? `web_search: ${query.trim()}`
+          : null
+      } catch {
+        return null
+      }
+    }
+    return null
   }, [request.name, request.arguments])
   const parameters = useMemo(() => {
     if (!request.arguments) {
@@ -225,7 +241,8 @@ function ToolCallItem({
         <div className="smtcmp-toolcall-footer">
           {response.status === ToolCallResponseStatus.PendingApproval && (
             <div className="smtcmp-toolcall-footer-actions">
-              {request.name === CLI_TOOL_NAME ? (
+              {request.name === CLI_TOOL_NAME ||
+              request.name === WEB_SEARCH_TOOL_NAME ? (
                 <button
                   onClick={() => {
                     void handleToolCall()

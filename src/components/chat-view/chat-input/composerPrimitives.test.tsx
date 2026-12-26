@@ -6,6 +6,7 @@ import { ImageUploadButton } from './ImageUploadButton'
 import { LiveVoiceButton } from './LiveVoiceButton'
 import { SubmitButton } from './SubmitButton'
 import { VaultChatButton } from './VaultChatButton'
+import { WebSearchButton } from './WebSearchButton'
 
 jest.mock('obsidian', () => ({
   Platform: {
@@ -73,6 +74,22 @@ describe('Composer accessible primitives', () => {
     )
     expect(uploadHtml).toContain('smtcmp-chat-user-input-compact-action')
     expect(uploadHtml).toContain('aria-label="Upload image"')
+
+    const webInactiveHtml = renderToStaticMarkup(
+      <WebSearchButton isActive={false} onClick={() => {}} />,
+    )
+    expect(webInactiveHtml).toMatch(/^<button type="button"/)
+    expect(webInactiveHtml).toContain('smtcmp-chat-user-input-compact-action')
+    expect(webInactiveHtml).toContain('aria-pressed="false"')
+    expect(webInactiveHtml).toContain('aria-label="Enable web search"')
+    expect(webInactiveHtml).not.toContain('smtcmp-web-search-button--active')
+
+    const webActiveHtml = renderToStaticMarkup(
+      <WebSearchButton isActive={true} onClick={() => {}} />,
+    )
+    expect(webActiveHtml).toContain('aria-pressed="true"')
+    expect(webActiveHtml).toContain('aria-label="Disable web search"')
+    expect(webActiveHtml).toContain('smtcmp-web-search-button--active')
   })
 
   it('renders ComposerBadge with sibling native buttons and no nested buttons', () => {

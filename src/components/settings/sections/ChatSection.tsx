@@ -1,16 +1,50 @@
+import { Notice } from 'obsidian'
+import { useState } from 'react'
+
 import {
   RECOMMENDED_MODELS_FOR_APPLY,
   RECOMMENDED_MODELS_FOR_CHAT,
 } from '../../../constants'
 import { useSettings } from '../../../contexts/settings-context'
+import { testWebSearchConnection } from '../../../core/tools/webSearchTool'
+import { WebSearchProvider } from '../../../settings/schema/setting.types'
+import { ObsidianButton } from '../../common/ObsidianButton'
 import { ObsidianDropdown } from '../../common/ObsidianDropdown'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
 import { ObsidianTextArea } from '../../common/ObsidianTextArea'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { ObsidianToggle } from '../../common/ObsidianToggle'
 
+const WEB_SEARCH_PROVIDER_OPTIONS: Record<WebSearchProvider, string> = {
+  tavily: 'Tavily',
+  exa: 'Exa',
+  brave: 'Brave Search',
+  perplexity: 'Perplexity Sonar',
+}
+
 export function ChatSection() {
   const { settings, setSettings } = useSettings()
+  const [isTestingWebSearch, setIsTestingWebSearch] = useState(false)
+
+  const handleTestWebSearch = async () => {
+    if (!settings.webSearch.apiKey.trim()) {
+      new Notice('Enter a web search API key before testing the connection.')
+      return
+    }
+    setIsTestingWebSearch(true)
+    try {
+      const result = await testWebSearchConnection(settings.webSearch)
+      if (result.ok) {
+        new Notice(
+          `Web search connection succeeded (${WEB_SEARCH_PROVIDER_OPTIONS[settings.webSearch.provider]}).`,
+        )
+      } else {
+        new Notice(`Web search connection failed: ${result.error}`)
+      }
+    } finally {
+      setIsTestingWebSearch(false)
+    }
+  }
 
   return (
     <div className="smtcmp-settings-section">
@@ -169,6 +203,99 @@ export function ChatSection() {
               chatOptions: {
                 ...current.chatOptions,
                 includeThinkingInExport: value,
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
+        name="Web search"
+        desc="Configure a BYOK web search provider for desktop and mobile chats."
+        heading
+      />
+
+      <ObsidianSetting
+        name="Web search provider"
+        desc="Choose the search API used when web search is enabled in chat."
+      >
+        <ObsidianDropdown
+          value={settings.webSearch.provider}
+          options={WEB_SEARCH_PROVIDER_OPTIONS}
+          onChange={async (value) => {
+            await setSettings((current) => ({
+              ...current,
+              webSearch: {
+                ...current.webSearch,
+                provider: value as WebSearchProvider,
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
+        name="Web search API key"
+        desc="API key for the selected web search provider."
+      >
+        <ObsidianTextInput
+          type="password"
+          value={settings.webSearch.apiKey}
+          placeholder="Paste your search API key"
+          onChange={async (value) => {
+            await setSettings((current) => ({
+              ...current,
+              webSearch: {
+                ...current.webSearch,
+                apiKey: value.trim(),
+              },
+            }))
+          }}
+        />
+        <ObsidianButton
+          text={isTestingWebSearch ? 'Testing...' : 'Test'}
+          disabled={isTestingWebSearch || !settings.webSearch.apiKey.trim()}
+          onClick={() => {
+            void handleTestWebSearch()
+          }}
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
+        name="Max web search results"
+        desc="Maximum number of web results returned per search (1–10)."
+      >
+        <ObsidianTextInput
+          type="number"
+          value={settings.webSearch.maxResults.toString()}
+          onChange={async (value) => {
+            const parsedValue = parseInt(value, 10)
+            if (isNaN(parsedValue) || parsedValue < 1 || parsedValue > 10) {
+              return
+            }
+            await setSettings((current) => ({
+              ...current,
+              webSearch: {
+                ...current.webSearch,
+                maxResults: parsedValue,
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
+        name="Enable web search by default"
+        desc="Start new chats with web search toggled on when an API key is configured."
+      >
+        <ObsidianToggle
+          value={settings.webSearch.defaultEnabled}
+          onChange={async (value) => {
+            await setSettings((current) => ({
+              ...current,
+              webSearch: {
+                ...current.webSearch,
+                defaultEnabled: value,
               },
             }))
           }}
