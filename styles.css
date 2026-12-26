@@ -161,17 +161,6 @@ button.smtcmp-disclosure-trigger {
   height: 100%;
   container-type: inline-size;
   container-name: smtcmp-chat;
-
-  .smtcmp-stop-gen-btn {
-    z-index: 10;
-    position: absolute;
-    bottom: var(--size-4-2);
-    left: 50%;
-    transform: translateX(-50%);
-    display: flex;
-    align-items: center;
-    gap: var(--size-4-1);
-  }
 }
 
 .smtcmp-chat-messages-container {
@@ -181,11 +170,41 @@ button.smtcmp-disclosure-trigger {
   flex-grow: 1;
   min-height: 0;
 
-  button.smtcmp-scroll-to-bottom-btn {
+  .smtcmp-chat-floating-controls {
     position: absolute;
-    bottom: var(--size-4-2);
+    left: var(--size-4-3);
     right: var(--size-4-3);
-    z-index: 1000;
+    bottom: var(--size-4-2);
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--size-4-2);
+    pointer-events: none;
+  }
+
+  .smtcmp-stop-gen-btn {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: var(--size-4-1);
+    min-width: 0;
+    max-width: 100%;
+
+    svg {
+      flex-shrink: 0;
+    }
+
+    > div {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  button.smtcmp-scroll-to-bottom-btn {
+    pointer-events: auto;
+    flex-shrink: 0;
     width: var(--size-4-8);
     height: var(--size-4-8);
     padding: 0;
@@ -198,6 +217,10 @@ button.smtcmp-disclosure-trigger {
     border: 1px solid var(--background-modifier-border);
     box-shadow: var(--shadow-s);
     cursor: pointer;
+
+    &:only-child {
+      margin-left: auto;
+    }
 
     &:hover {
       color: var(--text-normal);
@@ -219,7 +242,8 @@ button.smtcmp-disclosure-trigger {
   display: flex;
   flex-direction: column;
   gap: var(--size-4-1);
-  padding: var(--size-4-1);
+  padding: var(--size-4-1) var(--size-4-1)
+    calc(var(--size-4-8) + var(--size-4-6));
   margin: calc(var(--size-4-1) * -1);
 
   .smtcmp-chat-messages-user {
@@ -507,6 +531,17 @@ button.smtcmp-disclosure-trigger {
 }
 
 @container smtcmp-chat (max-width: 360px) {
+  .smtcmp-chat-messages-container .smtcmp-chat-floating-controls {
+    left: var(--size-4-2);
+    right: var(--size-4-2);
+    gap: var(--size-4-1);
+  }
+
+  .smtcmp-chat-messages-container .smtcmp-stop-gen-btn {
+    padding-left: var(--size-4-2);
+    padding-right: var(--size-4-2);
+  }
+
   .smtcmp-chat-user-input-controls .smtcmp-chat-user-input-controls__buttons {
     gap: var(--size-4-1);
   }

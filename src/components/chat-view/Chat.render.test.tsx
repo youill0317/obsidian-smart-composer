@@ -1,11 +1,12 @@
 import { SerializedEditorState } from 'lexical'
-import { TFile } from 'obsidian'
+import { TFile, TFolder } from 'obsidian'
 import {
   Dispatch,
   ReactNode,
   Ref,
   SetStateAction,
   act,
+  createRef,
   forwardRef,
   memo,
 } from 'react'
@@ -29,7 +30,7 @@ import {
 } from '../../utils/chat/apply'
 import { readTFileContent } from '../../utils/obsidian'
 
-import Chat from './Chat'
+import Chat, { ChatRef } from './Chat'
 import { plainTextToEditorState } from './chat-input/utils/plain-text-to-editor-state'
 import { ToolCallUpdateHandler } from './ToolMessage'
 
@@ -1381,7 +1382,13 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
     expect(messagesEl).not.toBeNull()
     if (!messagesEl) return
 
-    // Initially hidden
+    // Initially hidden (wrapper unmounted when idle at the bottom)
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+      ),
+    ).toBeNull()
     expect(
       findNode(
         container,
@@ -1399,6 +1406,12 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
     expect(
       findNode(
         container,
+        (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+      ),
+    ).toBeNull()
+    expect(
+      findNode(
+        container,
         (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
       ),
     ).toBeNull()
@@ -1408,14 +1421,21 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
       dispatchScroll(messagesEl)
     })
 
-    const jumpBtn = findNode(
+    const floatingControls = findNode(
       container,
-      (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
     )
+    expect(floatingControls).not.toBeNull()
+    const jumpBtn = floatingControls
+      ? findNode(
+          floatingControls,
+          (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+        )
+      : null
     expect(jumpBtn).not.toBeNull()
     expect(jumpBtn?.attributes.get('aria-label')).toBe('Scroll to bottom')
 
-    // Clicking the button scrolls to maxScrollTop and hides the button
+    // Clicking the button scrolls to maxScrollTop and unmounts the wrapper
     act(() => {
       if (jumpBtn) triggerReactClick(jumpBtn)
     })
@@ -1424,6 +1444,106 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
     expect(
       findNode(
         container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+      ),
+    ).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('groups stop-generation and jump-to-bottom buttons inside .smtcmp-chat-floating-controls during streaming scroll-away', () => {
+    isStreamPending = true
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const messagesEl = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-messages',
+    )
+    expect(messagesEl).not.toBeNull()
+    if (!messagesEl) return
+
+    // Streaming at the bottom: wrapper mounts with only Stop Generation
+    const initialWrapper = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+    )
+    expect(initialWrapper).not.toBeNull()
+    if (!initialWrapper) return
+    expect(
+      findNode(
+        initialWrapper,
+        (n) => getClassName(n) === 'smtcmp-stop-gen-btn',
+      ),
+    ).not.toBeNull()
+    expect(
+      findNode(
+        initialWrapper,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    // Scroll away during streaming: both buttons mount inside the shared wrapper
+    messagesEl.clientHeight = 400
+    messagesEl.scrollHeight = 1200
+    messagesEl.scrollTop = 250
+    act(() => {
+      dispatchScroll(messagesEl)
+    })
+
+    const streamingWrapper = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+    )
+    expect(streamingWrapper).not.toBeNull()
+    if (!streamingWrapper) return
+
+    const stopBtn = findNode(
+      streamingWrapper,
+      (n) => getClassName(n) === 'smtcmp-stop-gen-btn',
+    )
+    const jumpBtn = findNode(
+      streamingWrapper,
+      (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+    )
+    expect(stopBtn).not.toBeNull()
+    expect(jumpBtn).not.toBeNull()
+    expect(jumpBtn?.attributes.get('aria-label')).toBe('Scroll to bottom')
+
+    // Clicking scroll-to-bottom returns to bottom and hides jumpBtn while keeping stopBtn in the wrapper
+    act(() => {
+      if (jumpBtn) triggerReactClick(jumpBtn)
+    })
+
+    expect(messagesEl.scrollTop).toBe(800)
+    const afterJumpWrapper = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+    )
+    expect(afterJumpWrapper).not.toBeNull()
+    if (!afterJumpWrapper) return
+    expect(
+      findNode(
+        afterJumpWrapper,
+        (n) => getClassName(n) === 'smtcmp-stop-gen-btn',
+      ),
+    ).not.toBeNull()
+    expect(
+      findNode(
+        afterJumpWrapper,
         (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
       ),
     ).toBeNull()
@@ -1598,6 +1718,65 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
         (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
       ),
     ).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('merges initialMentionables and deduplicates addMentionablesToChat calls', () => {
+    const container = document.createElement('div') as unknown as HTMLElement
+    const root = createRoot(container)
+    const chatRef = createRef<ChatRef>()
+
+    const noteA = Object.assign(Object.create(TFile.prototype) as TFile, {
+      path: 'Notes/A.md',
+      name: 'A.md',
+      extension: 'md',
+    })
+    const noteB = Object.assign(Object.create(TFile.prototype) as TFile, {
+      path: 'Notes/B.md',
+      name: 'B.md',
+      extension: 'md',
+    })
+    const folder = Object.assign(Object.create(TFolder.prototype) as TFolder, {
+      path: 'Projects',
+      name: 'Projects',
+      children: [],
+    })
+
+    act(() => {
+      root.render(
+        <Chat
+          ref={chatRef}
+          initialMentionables={[
+            { type: 'file', file: noteA },
+            { type: 'file', file: noteA },
+          ]}
+        />,
+      )
+    })
+
+    expect(composerMentionables).toEqual([
+      { type: 'current-file', file: null },
+      { type: 'file', file: noteA },
+    ])
+
+    act(() => {
+      chatRef.current?.addMentionablesToChat([
+        { type: 'file', file: noteA },
+        { type: 'folder', folder },
+        { type: 'file', file: noteB },
+        { type: 'folder', folder },
+      ])
+    })
+
+    expect(composerMentionables).toEqual([
+      { type: 'current-file', file: null },
+      { type: 'file', file: noteA },
+      { type: 'folder', folder },
+      { type: 'file', file: noteB },
+    ])
 
     act(() => {
       root.unmount()

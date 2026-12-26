@@ -407,4 +407,77 @@ describe('AddEmbeddingModelModalComponent', () => {
     })
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it('sorts discovered models alphabetically, filters case-insensitively, and resets filter on provider switch or re-fetch', async () => {
+    const listModels = jest
+      .fn()
+      .mockResolvedValue([
+        { id: 'z-embed' },
+        { id: 'Alpha-Embed' },
+        { id: 'bge-large' },
+      ])
+
+    mockGetProviderClient.mockReturnValue({
+      listModels,
+      getEmbedding: jest.fn(),
+    })
+
+    const plugin = createMockPlugin()
+    act(() => {
+      root.render(
+        <AddEmbeddingModelModalComponent plugin={plugin} onClose={jest.fn()} />,
+      )
+    })
+
+    act(() => {
+      mockDropdowns.get('Provider ID')?.onChange('ollama')
+    })
+    act(() => {
+      mockButtons.get('Fetch models')?.onClick()
+    })
+    await flushPromises()
+
+    expect(
+      Object.keys(mockDropdowns.get('Discovered Models')?.options ?? {}),
+    ).toEqual(['', 'Alpha-Embed', 'bge-large', 'z-embed'])
+
+    // Case-insensitive substring filter
+    act(() => {
+      mockInputs.get('Discovered Models')?.onChange('EMBED')
+    })
+    expect(
+      Object.keys(mockDropdowns.get('Discovered Models')?.options ?? {}),
+    ).toEqual(['', 'Alpha-Embed', 'z-embed'])
+
+    // Zero matches shows clear placeholder
+    act(() => {
+      mockInputs.get('Discovered Models')?.onChange('no-such-model')
+    })
+    expect(mockDropdowns.get('Discovered Models')?.options).toEqual({
+      '': 'No matching models',
+    })
+
+    // Re-fetch resets filter
+    act(() => {
+      mockButtons.get('Fetch models')?.onClick()
+    })
+    await flushPromises()
+    expect(mockInputs.get('Discovered Models')?.value).toBe('')
+    expect(
+      Object.keys(mockDropdowns.get('Discovered Models')?.options ?? {}),
+    ).toEqual(['', 'Alpha-Embed', 'bge-large', 'z-embed'])
+
+    // Provider switch resets filter
+    act(() => {
+      mockInputs.get('Discovered Models')?.onChange('bge')
+    })
+    act(() => {
+      mockDropdowns.get('Provider ID')?.onChange('lm-studio')
+    })
+    act(() => {
+      mockButtons.get('Fetch models')?.onClick()
+    })
+    await flushPromises()
+    expect(mockInputs.get('Discovered Models')?.value).toBe('')
+  })
 })

@@ -1,5 +1,7 @@
 import { Notice } from 'obsidian'
-import React from 'react'
+import type React from 'react'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { ChatConversationMetadata } from '../../database/json/chat/types'
@@ -16,6 +18,30 @@ import {
   handleTitleInputKeyDown,
 } from './ChatListDropdown'
 
+let mockPencilRenderCount = 0
+
+jest.mock('lucide-react', () => {
+  const react = jest.requireActual<typeof import('react')>('react')
+  const actual =
+    jest.requireActual<
+      Record<string, React.ComponentType<Record<string, unknown>>>
+    >('lucide-react')
+  const ActualPencil = actual.Pencil
+  return {
+    ...actual,
+    Pencil: (props: Record<string, unknown>) => {
+      mockPencilRenderCount += 1
+      return react.createElement(ActualPencil, props)
+    },
+  }
+})
+
+type MockPopoverRootProps = {
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  children?: React.ReactNode
+}
+
 type MockPopoverContentProps = {
   children?: React.ReactNode
   onKeyDown?: (e: React.KeyboardEvent) => void
@@ -23,10 +49,14 @@ type MockPopoverContentProps = {
   onOpenAutoFocus?: (e: { preventDefault: () => void }) => void
 }
 
+let lastPopoverRootProps: MockPopoverRootProps | null = null
 let lastPopoverContentProps: MockPopoverContentProps | null = null
 
 jest.mock('@radix-ui/react-popover', () => ({
-  Root: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  Root: (props: MockPopoverRootProps) => {
+    lastPopoverRootProps = props
+    return <div>{props.children}</div>
+  },
   Trigger: ({ children }: { children?: React.ReactNode }) => (
     <div>{children}</div>
   ),
@@ -52,7 +82,9 @@ const sampleChats: ChatConversationMetadata[] = [
 
 describe('ChatListDropdown accessibility', () => {
   beforeEach(() => {
+    lastPopoverRootProps = null
     lastPopoverContentProps = null
+    mockPencilRenderCount = 0
   })
 
   it('renders semantic list markup, accessible button names, hidden icons, and aria-current', () => {
@@ -121,6 +153,8 @@ describe('ChatListDropdown accessibility', () => {
   it('renders TitleInput inside ChatListItem when editing and preserves action buttons', () => {
     const html = renderToStaticMarkup(
       <ChatListItem
+        id="chat-1"
+        index={0}
         title="Editable chat"
         isCurrent={false}
         isFocused={true}
@@ -452,6 +486,395 @@ describe('ChatListDropdown accessibility', () => {
       expect(noticeMock).toHaveBeenCalledWith('Failed to rename conversation')
     } finally {
       consoleErrorSpy.mockRestore()
+    }
+  })
+})
+
+class NodeShim {
+  nodeType: number
+  nodeName: string
+  tagName?: string
+  nodeValue: string | null = null
+  childNodes: NodeShim[] = []
+  parentNode: NodeShim | null = null
+  ownerDocument: DocumentShim | null = null
+  style: Record<string, string> = {}
+  attributes = new Map<string, string>()
+  className = ''
+  value = ''
+  _listeners: Record<string, ((...args: unknown[]) => void)[]> = {}
+  _text = ''
+  focused = false
+
+  constructor(nodeType: number, nodeName: string) {
+    this.nodeType = nodeType
+    this.nodeName = nodeName
+  }
+
+  get firstChild() {
+    return this.childNodes[0] ?? null
+  }
+
+  get nextSibling(): NodeShim | null {
+    if (!this.parentNode) return null
+    const i = this.parentNode.childNodes.indexOf(this)
+    return this.parentNode.childNodes[i + 1] ?? null
+  }
+
+  appendChild(child: NodeShim) {
+    if (child.parentNode) child.parentNode.removeChild(child)
+    child.parentNode = this
+    this.childNodes.push(child)
+    return child
+  }
+
+  insertBefore(child: NodeShim, before: NodeShim | null) {
+    if (child.parentNode) child.parentNode.removeChild(child)
+    child.parentNode = this
+    const idx = before ? this.childNodes.indexOf(before) : -1
+    if (idx === -1) this.childNodes.push(child)
+    else this.childNodes.splice(idx, 0, child)
+    return child
+  }
+
+  removeChild(child: NodeShim) {
+    const idx = this.childNodes.indexOf(child)
+    if (idx !== -1) this.childNodes.splice(idx, 1)
+    child.parentNode = null
+    return child
+  }
+
+  setAttribute(k: string, v: string) {
+    this.attributes.set(k, String(v))
+    if (k === 'class') this.className = String(v)
+  }
+
+  setAttributeNS(_ns: string | null, k: string, v: string) {
+    this.setAttribute(k, v)
+  }
+
+  removeAttribute(k: string) {
+    this.attributes.delete(k)
+  }
+
+  addEventListener(type: string, fn: (...args: unknown[]) => void) {
+    ;(this._listeners[type] ||= []).push(fn)
+  }
+
+  removeEventListener(type: string, fn: (...args: unknown[]) => void) {
+    if (!this._listeners[type]) return
+    this._listeners[type] = this._listeners[type].filter((f) => f !== fn)
+  }
+
+  focus() {
+    this.focused = true
+    if (this.ownerDocument) {
+      this.ownerDocument.activeElement = this
+    }
+  }
+
+  scrollIntoView() {}
+
+  set textContent(v: string) {
+    this.childNodes = []
+    this._text = v
+  }
+
+  get textContent(): string {
+    return (
+      this._text ||
+      this.childNodes
+        .map((c) =>
+          c.textContent !== '' ? c.textContent : (c.nodeValue ?? ''),
+        )
+        .join('')
+    )
+  }
+}
+
+class DocumentShim extends NodeShim {
+  documentElement: NodeShim
+  body: NodeShim
+  activeElement: NodeShim
+  defaultView: typeof globalThis
+
+  constructor() {
+    super(9, '#document')
+    this.documentElement = new NodeShim(1, 'HTML')
+    this.body = new NodeShim(1, 'BODY')
+    this.documentElement.ownerDocument = this
+    this.body.ownerDocument = this
+    this.activeElement = this.body
+    this.defaultView = globalThis
+  }
+
+  createElement(tag: string) {
+    const el = new NodeShim(1, tag.toUpperCase())
+    el.ownerDocument = this
+    el.tagName = tag.toUpperCase()
+    return el
+  }
+
+  createElementNS(_ns: string, tag: string) {
+    return this.createElement(tag)
+  }
+
+  createTextNode(text: string) {
+    const node = new NodeShim(3, '#text')
+    node.ownerDocument = this
+    node.nodeValue = text
+    return node
+  }
+
+  createComment(text: string) {
+    const node = new NodeShim(8, '#comment')
+    node.ownerDocument = this
+    node.nodeValue = text
+    return node
+  }
+}
+
+class HTMLIFrameElementShim extends NodeShim {}
+
+function findNodes(
+  root: NodeShim,
+  predicate: (node: NodeShim) => boolean,
+  results: NodeShim[] = [],
+): NodeShim[] {
+  if (predicate(root)) {
+    results.push(root)
+  }
+  for (const child of root.childNodes) {
+    findNodes(child, predicate, results)
+  }
+  return results
+}
+
+function installDomShim() {
+  const prevWindow = (globalThis as Record<string, unknown>).window
+  const prevDocument = (globalThis as Record<string, unknown>).document
+  const prevHTMLElement = (globalThis as Record<string, unknown>).HTMLElement
+  const prevElement = (globalThis as Record<string, unknown>).Element
+  const prevNode = (globalThis as Record<string, unknown>).Node
+  const prevHTMLIFrameElement = (globalThis as Record<string, unknown>)
+    .HTMLIFrameElement
+  const prevActEnv = (globalThis as Record<string, unknown>)
+    .IS_REACT_ACT_ENVIRONMENT
+
+  const doc = new DocumentShim()
+  Object.assign(globalThis, {
+    window: globalThis,
+    document: doc,
+    HTMLElement: NodeShim,
+    Element: NodeShim,
+    Node: NodeShim,
+    HTMLIFrameElement: HTMLIFrameElementShim,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+
+  return {
+    doc,
+    restore: () => {
+      Object.assign(globalThis, {
+        window: prevWindow,
+        document: prevDocument,
+        HTMLElement: prevHTMLElement,
+        Element: prevElement,
+        Node: prevNode,
+        HTMLIFrameElement: prevHTMLIFrameElement,
+        IS_REACT_ACT_ENVIRONMENT: prevActEnv,
+      })
+    },
+  }
+}
+
+describe('ChatListDropdown memoization and handler stability', () => {
+  beforeEach(() => {
+    lastPopoverRootProps = null
+    lastPopoverContentProps = null
+    mockPencilRenderCount = 0
+  })
+
+  it('wraps ChatListItem in React.memo', () => {
+    expect((ChatListItem as unknown as { $$typeof?: symbol }).$$typeof).toBe(
+      Symbol.for('react.memo'),
+    )
+  })
+
+  it('re-renders only the two rows whose focus changes and avoids titleButtonRefs churn', () => {
+    const { doc, restore } = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const chats: ChatConversationMetadata[] = Array.from(
+      { length: 20 },
+      (_, i) => ({
+        id: `chat-${i}`,
+        title: `Conversation ${i}`,
+        updatedAt: Date.UTC(2026, 5, 1, 12, i),
+        schemaVersion: 1,
+      }),
+    )
+
+    const onSelect = jest.fn().mockResolvedValue(undefined)
+    const onDelete = jest.fn().mockResolvedValue(true)
+    const onUpdateTitle = jest.fn().mockResolvedValue(undefined)
+    const onTogglePin = jest.fn().mockResolvedValue(undefined)
+    const onToggleArchive = jest.fn().mockResolvedValue(undefined)
+
+    const mapSetSpy = jest.spyOn(Map.prototype, 'set')
+    const mapDeleteSpy = jest.spyOn(Map.prototype, 'delete')
+
+    try {
+      act(() => {
+        root.render(
+          <ChatListDropdown
+            chatList={chats}
+            currentConversationId="chat-0"
+            onSelect={onSelect}
+            onDelete={onDelete}
+            onUpdateTitle={onUpdateTitle}
+            onTogglePin={onTogglePin}
+            onToggleArchive={onToggleArchive}
+          >
+            <span>History</span>
+          </ChatListDropdown>,
+        )
+      })
+
+      expect(mockPencilRenderCount).toBe(chats.length)
+
+      // Open the dropdown so focus moves operate on an open popover
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+
+      mockPencilRenderCount = 0
+      mapSetSpy.mockClear()
+      mapDeleteSpy.mockClear()
+
+      // Move focus from index 0 to index 1 via ArrowDown
+      act(() => {
+        lastPopoverContentProps?.onKeyDown?.({
+          key: 'ArrowDown',
+          preventDefault: jest.fn(),
+          target: null,
+        } as unknown as React.KeyboardEvent)
+      })
+
+      // Only the previously focused row (0) and newly focused row (1) re-render
+      expect(mockPencilRenderCount).toBe(2)
+
+      // No titleButtonRefs Map mutations should occur on focus changes
+      const refSetCalls = mapSetSpy.mock.calls.filter(
+        ([key]) => typeof key === 'string' && key.startsWith('chat-'),
+      )
+      const refDeleteCalls = mapDeleteSpy.mock.calls.filter(
+        ([key]) => typeof key === 'string' && key.startsWith('chat-'),
+      )
+      expect(refSetCalls).toHaveLength(0)
+      expect(refDeleteCalls).toHaveLength(0)
+
+      // Verify selected class moved to index 1
+      const listItems = findNodes(container, (n) => n.tagName === 'LI')
+      expect(listItems[0].className).not.toContain('selected')
+      expect(listItems[1].className).toContain('selected')
+
+      // Move focus again via ArrowDown (index 1 -> index 2)
+      mockPencilRenderCount = 0
+      act(() => {
+        lastPopoverContentProps?.onKeyDown?.({
+          key: 'ArrowDown',
+          preventDefault: jest.fn(),
+          target: null,
+        } as unknown as React.KeyboardEvent)
+      })
+      expect(mockPencilRenderCount).toBe(2)
+      expect(listItems[1].className).not.toContain('selected')
+      expect(listItems[2].className).toContain('selected')
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+      mapSetSpy.mockRestore()
+      mapDeleteSpy.mockRestore()
+      restore()
+    }
+  })
+
+  it('refreshes openTimestamp when reopening the dropdown so relative timestamps stay accurate', () => {
+    const { doc, restore } = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const initialNow = new Date(2026, 11, 25, 14, 0, 0).getTime()
+    const chatUpdatedAt = initialNow - 10_000 // 10 seconds ago -> "Just now"
+    let currentNow = initialNow
+    const dateNowSpy = jest
+      .spyOn(Date, 'now')
+      .mockImplementation(() => currentNow)
+
+    const chats: ChatConversationMetadata[] = [
+      {
+        id: 'chat-1',
+        title: 'Recent chat',
+        updatedAt: chatUpdatedAt,
+        schemaVersion: 1,
+      },
+    ]
+
+    try {
+      act(() => {
+        root.render(
+          <ChatListDropdown
+            chatList={chats}
+            currentConversationId="chat-1"
+            onSelect={jest.fn().mockResolvedValue(undefined)}
+            onDelete={jest.fn().mockResolvedValue(true)}
+            onUpdateTitle={jest.fn().mockResolvedValue(undefined)}
+          >
+            <span>History</span>
+          </ChatListDropdown>,
+        )
+      })
+
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+
+      const getTimestampText = () => {
+        const spans = findNodes(
+          container,
+          (n) =>
+            n.tagName === 'SPAN' &&
+            n.className.includes('smtcmp-chat-list-dropdown-item-timestamp'),
+        )
+        return spans[0]?.textContent ?? ''
+      }
+
+      expect(getTimestampText()).toBe('Just now')
+
+      // Advance clock by 5 minutes, close and reopen dropdown
+      currentNow = initialNow + 5 * 60_000
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(false)
+      })
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+
+      expect(getTimestampText()).toBe(
+        formatChatTimestamp(chatUpdatedAt, currentNow),
+      )
+      expect(getTimestampText()).not.toBe('Just now')
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+      dateNowSpy.mockRestore()
+      restore()
     }
   })
 })

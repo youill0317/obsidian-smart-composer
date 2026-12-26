@@ -43,6 +43,8 @@ import {
   MentionableBlock,
   MentionableBlockData,
   MentionableCurrentFile,
+  MentionableFile,
+  MentionableFolder,
 } from '../../types/mentionable'
 import {
   applyChangesToFile,
@@ -57,6 +59,7 @@ import {
 } from '../../utils/chat/compaction'
 import {
   getMentionableKey,
+  mergeUniqueMentionables,
   serializeMentionable,
 } from '../../utils/chat/mentionable'
 import {
@@ -149,11 +152,15 @@ const getNewInputMessage = (app: App): ChatUserMessage => {
 export type ChatRef = {
   openNewChat: (selectedBlock?: MentionableBlockData) => void
   addSelectionToChat: (selectedBlock: MentionableBlockData) => void
+  addMentionablesToChat: (
+    mentionables: (MentionableFile | MentionableFolder)[],
+  ) => void
   focusMessage: () => void
 }
 
 export type ChatProps = {
   selectedBlock?: MentionableBlockData
+  initialMentionables?: (MentionableFile | MentionableFolder)[]
 }
 
 const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
@@ -187,6 +194,12 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           ...props.selectedBlock,
         },
       ]
+    }
+    if (props.initialMentionables?.length) {
+      newMessage.mentionables = mergeUniqueMentionables(
+        newMessage.mentionables,
+        props.initialMentionables,
+      )
     }
     return newMessage
   })
@@ -323,11 +336,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   )
 
   const handleOpenSettings = useCallback(() => {
-    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
-    app.setting.open()
-    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
-    app.setting.openTabById('smart-composer')
-  }, [app])
+    plugin.openSettings()
+  }, [plugin])
 
   const handleCopyDiagnostics = useCallback(async () => {
     const report = buildDiagnosticsReport({
@@ -1299,6 +1309,27 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         }
       })
     },
+    addMentionablesToChat: (
+      mentionables: (MentionableFile | MentionableFolder)[],
+    ) => {
+      if (mentionables.length === 0) return
+
+      updateInputMessage((prevInputMessage) => {
+        const mergedMentionables = mergeUniqueMentionables(
+          prevInputMessage.mentionables,
+          mentionables,
+        )
+        if (
+          mergedMentionables.length === prevInputMessage.mentionables.length
+        ) {
+          return prevInputMessage
+        }
+        return {
+          ...prevInputMessage,
+          mentionables: mergedMentionables,
+        }
+      })
+    },
     focusMessage: () => {
       bottomComposerRef.current?.focus()
     },
@@ -1587,27 +1618,33 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             </div>
           )}
         </div>
-        {(submitChatMutation.isPending || isManualCompacting) && (
-          <button
-            onClick={() => {
-              cancelActiveManualCompaction()
-              stopActiveStreams()
-            }}
-            className="smtcmp-stop-gen-btn"
-          >
-            <CircleStop size={16} />
-            <div>Stop Generation</div>
-          </button>
-        )}
-        {isScrolledAway && (
-          <button
-            type="button"
-            onClick={forceScrollToBottom}
-            className="smtcmp-scroll-to-bottom-btn"
-            aria-label="Scroll to bottom"
-          >
-            <ArrowDown size={16} />
-          </button>
+        {(submitChatMutation.isPending ||
+          isManualCompacting ||
+          isScrolledAway) && (
+          <div className="smtcmp-chat-floating-controls">
+            {(submitChatMutation.isPending || isManualCompacting) && (
+              <button
+                onClick={() => {
+                  cancelActiveManualCompaction()
+                  stopActiveStreams()
+                }}
+                className="smtcmp-stop-gen-btn"
+              >
+                <CircleStop size={16} />
+                <div>Stop Generation</div>
+              </button>
+            )}
+            {isScrolledAway && (
+              <button
+                type="button"
+                onClick={forceScrollToBottom}
+                className="smtcmp-scroll-to-bottom-btn"
+                aria-label="Scroll to bottom"
+              >
+                <ArrowDown size={16} />
+              </button>
+            )}
+          </div>
         )}
       </div>
       {liveVoice.isActive && <LiveVoicePanel {...liveVoice.panelProps} />}

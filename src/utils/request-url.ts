@@ -1,6 +1,10 @@
-import { RequestUrlResponse } from 'obsidian'
+import { RequestUrlParam, RequestUrlResponse, requestUrl } from 'obsidian'
 
 const MAX_ERROR_BODY_LENGTH = 500
+
+export function isOkResponse(response: RequestUrlResponse): boolean {
+  return response.status >= 200 && response.status < 300
+}
 
 /** The error of a failed requestUrl call, with the start of the response. */
 export function createRequestError(
@@ -17,6 +21,61 @@ export function createRequestError(
   return new Error(
     `${action} failed (HTTP ${response.status})${detail ? `: ${detail}` : ''}`,
   )
+}
+
+/**
+ * Wraps Obsidian's requestUrl with a timeout and `throw: false`.
+ * requestUrl cannot be cancelled, so this only stops waiting and suppresses
+ * late rejections if the underlying request settles after timing out.
+ */
+export async function requestUrlWithTimeout(
+  action: string,
+  params: Omit<RequestUrlParam, 'throw'>,
+  timeoutMs: number,
+): Promise<RequestUrlResponse> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const requestPromise = requestUrl({ ...params, throw: false })
+  // Prevent unhandled rejection if requestUrl rejects after timeout wins.
+  void requestPromise.catch(() => undefined)
+
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new Error(
+          `${action} timed out after ${Math.round(timeoutMs / 1000)} seconds.`,
+        ),
+      )
+    }, timeoutMs)
+  })
+
+  try {
+    return await Promise.race([requestPromise, timeoutPromise])
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+    }
+  }
+}
+
+export async function requestJsonWithTimeout<T>(
+  action: string,
+  params: Omit<RequestUrlParam, 'throw'>,
+  timeoutMs: number,
+): Promise<T> {
+  const response = await requestUrlWithTimeout(action, params, timeoutMs)
+
+  if (!isOkResponse(response)) {
+    throw createRequestError(action, response)
+  }
+
+  try {
+    if (typeof response.text === 'string' && response.text.length > 0) {
+      return JSON.parse(response.text) as T
+    }
+    return response.json as T
+  } catch {
+    throw new Error(`${action} returned an invalid JSON response.`)
+  }
 }
 
 export type MultipartField = { name: string; value: string }

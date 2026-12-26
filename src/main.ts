@@ -1,5 +1,6 @@
 import {
   Editor,
+  MarkdownFileInfo,
   MarkdownView,
   Menu,
   Notice,
@@ -39,7 +40,9 @@ import {
 } from './settings/schema/setting.types'
 import { SmartComposerSettingTab } from './settings/SettingTab'
 import { UpdateVaultIndexResult } from './types/embedding'
-import { getMentionableBlockData } from './utils/obsidian'
+import { MentionableFile, MentionableFolder } from './types/mentionable'
+import { filterContextMenuMentionables } from './utils/chat/mentionable'
+import { getMentionableBlockData, openPluginSettings } from './utils/obsidian'
 
 export default class SmartComposerPlugin extends Plugin {
   private credentialStore: CredentialSettingsStore
@@ -106,8 +109,11 @@ export default class SmartComposerPlugin extends Plugin {
     this.addCommand({
       id: 'add-selection-to-chat',
       name: 'Add selection to chat',
-      editorCallback: (editor: Editor, view: MarkdownView) => {
-        this.addSelectionToChat(editor, view)
+      editorCallback: (
+        editor: Editor,
+        view: MarkdownView | MarkdownFileInfo,
+      ) => {
+        void this.addSelectionToChat(editor, view)
       },
     })
 
@@ -218,6 +224,7 @@ export default class SmartComposerPlugin extends Plugin {
       },
     })
 
+    this.registerChatContextMenus()
     this.registerOcrEntryPoints()
     this.registerTranscriptionEntryPoints()
     this.registerEditorExtension(this.voiceRecordingController.editorExtension)
@@ -319,10 +326,7 @@ export default class SmartComposerPlugin extends Plugin {
 
   openSettings(section?: 'rag') {
     this.pendingSettingsSection = section ?? null
-    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
-    this.app.setting.open()
-    // @ts-expect-error: setting property exists in Obsidian's App but is not typed
-    this.app.setting.openTabById('smart-composer')
+    openPluginSettings(this.app, this.manifest.id)
     if (section === 'rag') {
       requestAnimationFrame(() => {
         const el = document.getElementById('smtcmp-rag-section')
@@ -444,7 +448,10 @@ export default class SmartComposerPlugin extends Plugin {
     )
   }
 
-  async addSelectionToChat(editor: Editor, view: MarkdownView) {
+  async addSelectionToChat(
+    editor: Editor,
+    view: MarkdownView | MarkdownFileInfo,
+  ) {
     const data = await getMentionableBlockData(editor, view)
     if (!data) return
 
@@ -462,6 +469,89 @@ export default class SmartComposerPlugin extends Plugin {
     const chatView = leaves[0].view
     chatView.addSelectionToChat(data)
     chatView.focusMessage()
+  }
+
+  async addMentionablesToChat(
+    mentionables: (MentionableFile | MentionableFolder)[],
+  ) {
+    if (mentionables.length === 0) return
+
+    const leaves = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)
+    if (leaves.length === 0 || !(leaves[0].view instanceof ChatView)) {
+      await this.activateChatView({
+        initialMentionables: mentionables,
+      })
+      return
+    }
+
+    // bring leaf to foreground (uncollapse sidebar if it's collapsed)
+    await this.app.workspace.revealLeaf(leaves[0])
+
+    const chatView = leaves[0].view
+    chatView.addMentionablesToChat(mentionables)
+    chatView.focusMessage()
+  }
+
+  private registerChatContextMenus() {
+    this.registerEvent(
+      this.app.workspace.on(
+        'editor-menu',
+        (menu: Menu, editor: Editor, info: MarkdownView | MarkdownFileInfo) => {
+          if (!info.file || editor.getSelection().trim().length === 0) return
+          menu.addItem((item) =>
+            item
+              .setTitle('Add selection to chat')
+              .setIcon('wand-sparkles')
+              .setSection('selection')
+              .onClick(() => {
+                void this.addSelectionToChat(editor, info)
+              }),
+          )
+        },
+      ),
+    )
+
+    this.registerEvent(
+      this.app.workspace.on('file-menu', (menu: Menu, file: TAbstractFile) => {
+        const mentionables = filterContextMenuMentionables([file])
+        if (mentionables.length === 0) return
+        const isFolder = mentionables[0].type === 'folder'
+        menu.addItem((item) =>
+          item
+            .setTitle(isFolder ? 'Add folder to chat' : 'Add file to chat')
+            .setIcon('wand-sparkles')
+            .setSection('action')
+            .onClick(() => {
+              void this.addMentionablesToChat(mentionables)
+            }),
+        )
+      }),
+    )
+
+    this.registerEvent(
+      this.app.workspace.on(
+        'files-menu',
+        (menu: Menu, files: TAbstractFile[]) => {
+          const mentionables = filterContextMenuMentionables(files)
+          if (mentionables.length === 0) return
+          const title =
+            mentionables.length === 1
+              ? mentionables[0].type === 'folder'
+                ? 'Add folder to chat'
+                : 'Add file to chat'
+              : `Add ${mentionables.length} items to chat`
+          menu.addItem((item) =>
+            item
+              .setTitle(title)
+              .setIcon('wand-sparkles')
+              .setSection('action')
+              .onClick(() => {
+                void this.addMentionablesToChat(mentionables)
+              }),
+          )
+        },
+      ),
+    )
   }
 
   private registerOcrEntryPoints() {
@@ -580,6 +670,21 @@ export default class SmartComposerPlugin extends Plugin {
         const run = this.voiceRecordingController.getRunToCancel()
         if (!run) return false
         if (!checking) void this.voiceRecordingController.cancel(run)
+        return true
+      },
+    })
+
+    this.addCommand({
+      id: 'show-voice-note-controls',
+      name: 'Show voice note controls',
+      checkCallback: (checking) => {
+        if (
+          !Platform.isMobile ||
+          !this.voiceRecordingController.hasActiveRuns()
+        ) {
+          return false
+        }
+        if (!checking) this.voiceRecordingController.showNotice()
         return true
       },
     })
