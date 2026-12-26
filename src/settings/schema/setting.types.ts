@@ -28,11 +28,13 @@ const ragOptionsSchema = z.object({
 export const DEFAULT_OCR_OPTIONS = {
   providerId: 'mistral',
   enabled: true,
+  moveOriginalPdf: true,
 } as const
 
 const ocrOptionsSchema = z.object({
   providerId: z.string().catch(DEFAULT_OCR_OPTIONS.providerId), // id of a provider whose type is 'mistral'
   enabled: z.boolean().catch(DEFAULT_OCR_OPTIONS.enabled),
+  moveOriginalPdf: z.boolean().catch(DEFAULT_OCR_OPTIONS.moveOriginalPdf),
 })
 
 export const DEFAULT_TRANSCRIPTION_OPTIONS = {

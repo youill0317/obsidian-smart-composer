@@ -64,6 +64,8 @@ export function useAutoScroll({ scrollContainerRef }: UseAutoScrollProps) {
     }
   }, [])
 
+  useEffect(() => cancelScheduledScroll, [cancelScheduledScroll])
+
   useEffect(() => {
     const scrollContainer = scrollContainerRef.current
     if (!scrollContainer) return
@@ -200,6 +202,11 @@ export function useAutoScroll({ scrollContainerRef }: UseAutoScrollProps) {
     }
 
     if (rafIdRef.current !== null) {
+      return
+    }
+
+    if (typeof requestAnimationFrame !== 'function') {
+      scrollToBottom()
       return
     }
 

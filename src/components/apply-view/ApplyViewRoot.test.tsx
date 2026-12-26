@@ -1,4 +1,4 @@
-import { TFile } from 'obsidian'
+import { TFile, getIcon } from 'obsidian'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 
@@ -28,6 +28,10 @@ class NodeShim {
   }
   scrollIntoView = jest.fn()
   _listeners: Record<string, ((...args: unknown[]) => void)[]> = {}
+  _listenerOptions: Record<
+    string,
+    (AddEventListenerOptions | boolean | undefined)[]
+  > = {}
   _text = ''
 
   constructor(nodeType: number, nodeName: string) {
@@ -98,8 +102,13 @@ class NodeShim {
     this.attributes.delete(k)
   }
 
-  addEventListener(type: string, fn: (...args: unknown[]) => void) {
+  addEventListener(
+    type: string,
+    fn: (...args: unknown[]) => void,
+    options?: AddEventListenerOptions | boolean,
+  ) {
     ;(this._listeners[type] ||= []).push(fn)
+    ;(this._listenerOptions[type] ||= []).push(options)
   }
 
   removeEventListener(type: string, fn: (...args: unknown[]) => void) {
@@ -465,6 +474,474 @@ describe('ApplyViewRoot diff initialization', () => {
       latestDiskContent,
       newContent,
     )
+
+    act(() => {
+      root.unmount()
+    })
+  })
+})
+
+describe('ApplyViewRoot scroll throttling and diff block memoization', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    vaultListeners = {}
+    vaultFiles = {}
+    fileContents = {}
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it('registers a passive scroll listener, coalesces burst scrolls via requestAnimationFrame, and cancels pending frame on unmount', async () => {
+    const originalContent = [
+      '# Note',
+      'First original paragraph.',
+      'Middle unchanged section.',
+      'Second original paragraph.',
+      'Second unchanged section.',
+      'Third original paragraph.',
+    ].join('\n')
+
+    const newContent = [
+      '# Note',
+      'First incoming paragraph.',
+      'Middle unchanged section.',
+      'Second incoming paragraph.',
+      'Second unchanged section.',
+      'Third incoming paragraph.',
+    ].join('\n')
+
+    const file = makeTFile('notes/scroll-raf.md')
+    vaultFiles = { 'notes/scroll-raf.md': file }
+    fileContents = { 'notes/scroll-raf.md': originalContent }
+
+    const doc = installDomShim()
+    const g = globalThis as Record<string, unknown>
+    let nextFrameId = 1
+    const pendingFrames = new Map<number, () => void>()
+    const rafMock = jest.fn((cb: () => void) => {
+      const id = nextFrameId++
+      pendingFrames.set(id, cb)
+      return id
+    })
+    const cafMock = jest.fn((id: number) => {
+      pendingFrames.delete(id)
+    })
+    g.requestAnimationFrame = rafMock
+    g.cancelAnimationFrame = cafMock
+
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const scroller = findNodes(container, (n) =>
+      n.classList.contains('cm-scroller'),
+    )[0]
+    expect(scroller).toBeDefined()
+    expect(scroller._listenerOptions.scroll).toEqual([{ passive: true }])
+
+    const getNavCounterText = () => {
+      const nav = findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-navigation'),
+      )[0]
+      return nav?.textContent ?? ''
+    }
+
+    const diffContainers = findNodes(container, (n) =>
+      n.classList.contains('smtcmp-diff-block-container'),
+    )
+    expect(diffContainers.length).toBe(3)
+    scroller.rectTop = 0
+    diffContainers[0].rectTop = -120
+    diffContainers[1].rectTop = 5
+    diffContainers[2].rectTop = 120
+
+    const getRectSpy = jest.spyOn(NodeShim.prototype, 'getBoundingClientRect')
+    rafMock.mockClear()
+    cafMock.mockClear()
+
+    // Burst of 5 scroll events should schedule only a single animation frame
+    act(() => {
+      for (let i = 0; i < 5; i++) {
+        scroller.dispatchListeners('scroll')
+      }
+    })
+
+    expect(rafMock).toHaveBeenCalledTimes(1)
+    expect(getRectSpy).not.toHaveBeenCalled()
+    expect(getNavCounterText()).toContain('1 of 3')
+
+    // Flush the single scheduled frame
+    act(() => {
+      const callbacks = [...pendingFrames.values()]
+      pendingFrames.clear()
+      for (const cb of callbacks) {
+        cb()
+      }
+    })
+
+    expect(getNavCounterText()).toContain('2 of 3')
+    expect(getRectSpy.mock.calls.length).toBeGreaterThan(0)
+
+    // Schedule another frame and unmount before it runs
+    act(() => {
+      scroller.dispatchListeners('scroll')
+    })
+    expect(rafMock).toHaveBeenCalledTimes(2)
+    const pendingId = [...pendingFrames.keys()][0]
+    expect(pendingId).toBeDefined()
+
+    act(() => {
+      root.unmount()
+    })
+
+    expect(cafMock).toHaveBeenCalledWith(pendingId)
+    expect(pendingFrames.size).toBe(0)
+
+    // Also verify unmount succeeds when cancelAnimationFrame is absent
+    g.cancelAnimationFrame = undefined
+    const container2 = doc.createElement('div')
+    const root2 = createRoot(container2 as unknown as Element)
+
+    await act(async () => {
+      root2.render(
+        <ApplyViewRoot
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const scroller2 = findNodes(container2, (n) =>
+      n.classList.contains('cm-scroller'),
+    )[0]
+    act(() => {
+      scroller2.dispatchListeners('scroll')
+    })
+
+    expect(() => {
+      act(() => {
+        root2.unmount()
+      })
+    }).not.toThrow()
+  })
+
+  it('avoids DiffBlockView re-renders and extra getIcon() calls when scrolling across diff blocks', async () => {
+    const originalContent = [
+      '# Note',
+      'First original paragraph.',
+      'Middle unchanged section.',
+      'Second original paragraph.',
+      'Second unchanged section.',
+      'Third original paragraph.',
+    ].join('\n')
+
+    const newContent = [
+      '# Note',
+      'First incoming paragraph.',
+      'Middle unchanged section.',
+      'Second incoming paragraph.',
+      'Second unchanged section.',
+      'Third incoming paragraph.',
+    ].join('\n')
+
+    const file = makeTFile('notes/memo.md')
+    vaultFiles = { 'notes/memo.md': file }
+    fileContents = { 'notes/memo.md': originalContent }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    // getIcon('check') and getIcon('x') run once each on initial mount
+    expect(getIcon).toHaveBeenCalledTimes(2)
+
+    const diffContainers = findNodes(container, (n) =>
+      n.classList.contains('smtcmp-diff-block-container'),
+    )
+    const diffBlocks = findNodes(container, (n) =>
+      n.classList.contains('smtcmp-diff-block'),
+    )
+    const acceptButtons = findNodes(
+      container,
+      (n) => n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-accept'),
+    )
+
+    expect(diffContainers.length).toBe(3)
+    expect(diffBlocks.length).toBeGreaterThan(3)
+    expect(acceptButtons.length).toBe(3)
+
+    const initialContainerProps = diffContainers.map((n) => getReactProps(n))
+    const initialBlockProps = diffBlocks.map((n) => getReactProps(n))
+    const initialButtonProps = acceptButtons.map((n) => getReactProps(n))
+
+    const scroller = findNodes(container, (n) =>
+      n.classList.contains('cm-scroller'),
+    )[0]
+    scroller.rectTop = 0
+
+    const getNavCounterText = () => {
+      const nav = findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-navigation'),
+      )[0]
+      return nav?.textContent ?? ''
+    }
+
+    // Scroll to block 2, then block 3, then back to block 1
+    diffContainers[0].rectTop = -120
+    diffContainers[1].rectTop = 5
+    diffContainers[2].rectTop = 120
+    act(() => {
+      scroller.dispatchListeners('scroll')
+    })
+    expect(getNavCounterText()).toContain('2 of 3')
+
+    diffContainers[0].rectTop = -240
+    diffContainers[1].rectTop = -120
+    diffContainers[2].rectTop = 0
+    act(() => {
+      scroller.dispatchListeners('scroll')
+    })
+    expect(getNavCounterText()).toContain('3 of 3')
+
+    diffContainers[0].rectTop = 0
+    diffContainers[1].rectTop = 120
+    diffContainers[2].rectTop = 240
+    act(() => {
+      scroller.dispatchListeners('scroll')
+    })
+    expect(getNavCounterText()).toContain('1 of 3')
+
+    // Zero extra getIcon() calls across all scroll-driven re-renders
+    expect(getIcon).toHaveBeenCalledTimes(2)
+
+    // React.memo skipped re-rendering all DiffBlockView children, so __reactProps$ references are unchanged
+    diffContainers.forEach((node, i) => {
+      expect(getReactProps(node)).toBe(initialContainerProps[i])
+    })
+    diffBlocks.forEach((node, i) => {
+      expect(getReactProps(node)).toBe(initialBlockProps[i])
+    })
+    acceptButtons.forEach((node, i) => {
+      expect(getReactProps(node)).toBe(initialButtonProps[i])
+    })
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('uses binary search for logarithmic getBoundingClientRect() reads on large diffs', async () => {
+    const originalLines: string[] = []
+    const newLines: string[] = []
+    for (let i = 0; i < 100; i++) {
+      originalLines.push(`Unchanged section ${i}`)
+      newLines.push(`Unchanged section ${i}`)
+      originalLines.push(`Original line ${i}`)
+      newLines.push(`Modified line ${i}`)
+    }
+
+    const originalContent = originalLines.join('\n')
+    const newContent = newLines.join('\n')
+
+    const file = makeTFile('notes/large-diff.md')
+    vaultFiles = { 'notes/large-diff.md': file }
+    fileContents = { 'notes/large-diff.md': originalContent }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const scroller = findNodes(container, (n) =>
+      n.classList.contains('cm-scroller'),
+    )[0]
+    const diffContainers = findNodes(container, (n) =>
+      n.classList.contains('smtcmp-diff-block-container'),
+    )
+    expect(diffContainers.length).toBe(100)
+
+    const getNavCounterText = () => {
+      const nav = findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-navigation'),
+      )[0]
+      return nav?.textContent ?? ''
+    }
+
+    // Position block index 74 (75 of 100) as the first visible block
+    scroller.rectTop = 0
+    diffContainers.forEach((node, i) => {
+      node.rectTop = (i - 74) * 100 + 5
+    })
+
+    const getRectSpy = jest.spyOn(NodeShim.prototype, 'getBoundingClientRect')
+
+    act(() => {
+      scroller.dispatchListeners('scroll')
+    })
+
+    expect(getNavCounterText()).toContain('75 of 100')
+    // 1 scroller read + <= ceil(log2(100)) + 1 element reads (far fewer than linear 76)
+    expect(getRectSpy.mock.calls.length).toBeLessThanOrEqual(9)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('skips getBoundingClientRect() when scrolling a diff with zero modified blocks', async () => {
+    const content = '# Unchanged\nEverything matches.'
+    const file = makeTFile('notes/unchanged.md')
+    vaultFiles = { 'notes/unchanged.md': file }
+    fileContents = { 'notes/unchanged.md': content }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{ file, originalContent: content, newContent: content }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const nav = findNodes(container, (n) =>
+      n.classList.contains('smtcmp-diff-navigation'),
+    )[0]
+    expect(nav?.textContent).toContain('0 of 0')
+
+    const scroller = findNodes(container, (n) =>
+      n.classList.contains('cm-scroller'),
+    )[0]
+    const getRectSpy = jest.spyOn(NodeShim.prototype, 'getBoundingClientRect')
+
+    act(() => {
+      scroller.dispatchListeners('scroll')
+    })
+
+    expect(getRectSpy).not.toHaveBeenCalled()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('updates refs and indices cleanly when accepting a pure addition hunk shrinks the diff', async () => {
+    const originalContent = [
+      'Section one',
+      'Section two',
+      'Old section three',
+    ].join('\n')
+
+    const newContent = [
+      'Section one',
+      'Purely added line',
+      'Section two',
+      'New section three',
+    ].join('\n')
+
+    const file = makeTFile('notes/shrink.md')
+    vaultFiles = { 'notes/shrink.md': file }
+    fileContents = { 'notes/shrink.md': originalContent }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const getNavCounterText = () => {
+      const nav = findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-navigation'),
+      )[0]
+      return nav?.textContent ?? ''
+    }
+
+    expect(getNavCounterText()).toContain('1 of 2')
+
+    // Reject the pure addition (Accept Current) so the block is removed and diff shrinks
+    const acceptCurrentButtons = findNodes(
+      container,
+      (n) => n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-exclude'),
+    )
+    expect(acceptCurrentButtons.length).toBe(2)
+
+    act(() => {
+      clickNode(acceptCurrentButtons[0])
+    })
+
+    expect(getNavCounterText()).toContain('1 of 1')
+
+    const remainingContainers = findNodes(container, (n) =>
+      n.classList.contains('smtcmp-diff-block-container'),
+    )
+    expect(remainingContainers.length).toBe(1)
+
+    // Scroll tracking still works on the shifted ref
+    const scroller = findNodes(container, (n) =>
+      n.classList.contains('cm-scroller'),
+    )[0]
+    scroller.rectTop = 0
+    remainingContainers[0].rectTop = 5
+
+    act(() => {
+      scroller.dispatchListeners('scroll')
+    })
+    expect(getNavCounterText()).toContain('1 of 1')
+
+    // Accepting the remaining shifted hunk works cleanly
+    const remainingAcceptIncoming = findNodes(
+      container,
+      (n) => n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-accept'),
+    )[0]
+    expect(remainingAcceptIncoming).toBeDefined()
+
+    act(() => {
+      clickNode(remainingAcceptIncoming)
+    })
+    expect(getNavCounterText()).toContain('0 of 0')
 
     act(() => {
       root.unmount()

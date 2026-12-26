@@ -131,6 +131,7 @@ type HookResult = ReturnType<typeof useAutoScroll>
 function createRafController() {
   let nextId = 1
   const callbacks = new Map<number, () => void>()
+  const cancelledIds: number[] = []
 
   const requestAnimationFrame = jest.fn((cb: () => void) => {
     const id = nextId++
@@ -139,6 +140,7 @@ function createRafController() {
   })
 
   const cancelAnimationFrame = jest.fn((id: number) => {
+    cancelledIds.push(id)
     callbacks.delete(id)
   })
 
@@ -155,6 +157,8 @@ function createRafController() {
     cancelAnimationFrame,
     flushFrame,
     pendingCount: () => callbacks.size,
+    pendingIds: () => [...callbacks.keys()],
+    cancelledIds,
   }
 }
 
@@ -414,6 +418,74 @@ describe('useAutoScroll', () => {
     })
     expect(scrollEl.scrollTopWrites).toBe(1)
     expect(scrollEl.scrollTop).toBe(850)
+
+    unmount()
+  })
+
+  it('cancels any pending animation frame on unmount', () => {
+    const { raf, scrollEl, getHook, unmount } = setupUseAutoScrollTest()
+
+    scrollEl.clientHeight = 400
+    scrollEl.scrollHeight = 1000
+    scrollEl._scrollTop = 200
+    scrollEl.scrollTopWrites = 0
+
+    act(() => {
+      getHook().autoScrollToBottom()
+    })
+    expect(raf.pendingCount()).toBe(1)
+    const scheduledId = raf.pendingIds()[0]
+
+    unmount()
+
+    expect(raf.cancelledIds).toContain(scheduledId)
+    expect(raf.pendingCount()).toBe(0)
+    expect(scrollEl.scrollTopWrites).toBe(0)
+  })
+
+  it('cancels a scheduled frame when the user scrolls away before it executes and resumes on forceScrollToBottom', () => {
+    const { raf, scrollEl, getHook, unmount } = setupUseAutoScrollTest()
+
+    scrollEl.clientHeight = 400
+    scrollEl.scrollHeight = 1000
+    act(() => {
+      getHook().forceScrollToBottom()
+    })
+    expect(scrollEl.scrollTop).toBe(600)
+
+    // Schedule auto-scroll, then user scrolls up before the frame fires
+    scrollEl.scrollHeight = 1200
+    act(() => {
+      getHook().autoScrollToBottom()
+    })
+    expect(raf.pendingCount()).toBe(1)
+
+    act(() => {
+      scrollEl.scrollTop = 100
+      scrollEl.dispatch('scroll')
+    })
+    scrollEl.scrollTopWrites = 0
+
+    act(() => {
+      raf.flushFrame()
+    })
+    expect(scrollEl.scrollTopWrites).toBe(0)
+    expect(scrollEl.scrollTop).toBe(100)
+    expect(getHook().isScrolledAway).toBe(true)
+
+    // Further autoScrollToBottom calls remain paused
+    act(() => {
+      getHook().autoScrollToBottom()
+    })
+    expect(raf.pendingCount()).toBe(0)
+
+    // forceScrollToBottom overrides pause and scrolls immediately
+    act(() => {
+      getHook().forceScrollToBottom()
+    })
+    expect(scrollEl.scrollTopWrites).toBe(1)
+    expect(scrollEl.scrollTop).toBe(800)
+    expect(getHook().isScrolledAway).toBe(false)
 
     unmount()
   })
