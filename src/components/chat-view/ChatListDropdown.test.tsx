@@ -14,6 +14,12 @@ import {
   handleTitleInputKeyDown,
 } from './ChatListDropdown'
 
+type MockPopoverRootProps = {
+  children?: React.ReactNode
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+}
+
 type MockPopoverContentProps = {
   children?: React.ReactNode
   onKeyDown?: (e: React.KeyboardEvent) => void
@@ -21,10 +27,14 @@ type MockPopoverContentProps = {
   onOpenAutoFocus?: (e: { preventDefault: () => void }) => void
 }
 
+let lastPopoverRootProps: MockPopoverRootProps | null = null
 let lastPopoverContentProps: MockPopoverContentProps | null = null
 
 jest.mock('@radix-ui/react-popover', () => ({
-  Root: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  Root: (props: MockPopoverRootProps) => {
+    lastPopoverRootProps = props
+    return <div>{props.children}</div>
+  },
   Trigger: ({ children }: { children?: React.ReactNode }) => (
     <div>{children}</div>
   ),
@@ -50,6 +60,7 @@ const sampleChats: ChatConversationMetadata[] = [
 
 describe('ChatListDropdown accessibility', () => {
   beforeEach(() => {
+    lastPopoverRootProps = null
     lastPopoverContentProps = null
   })
 
@@ -364,5 +375,27 @@ describe('ChatListDropdown accessibility', () => {
     expect(
       formatChatTimestamp(new Date(2025, 0, 3, 12, 0, 0).getTime(), now),
     ).toBe('Jan 3, 2025')
+  })
+
+  it('invokes onOpen when the dropdown opens and not when it closes', () => {
+    const onOpen = jest.fn().mockResolvedValue(undefined)
+    renderToStaticMarkup(
+      <ChatListDropdown
+        chatList={sampleChats}
+        currentConversationId="chat-1"
+        onOpen={onOpen}
+        onSelect={jest.fn()}
+        onDelete={jest.fn()}
+        onUpdateTitle={jest.fn()}
+      >
+        <span>History</span>
+      </ChatListDropdown>,
+    )
+
+    lastPopoverRootProps?.onOpenChange?.(false)
+    expect(onOpen).not.toHaveBeenCalled()
+
+    lastPopoverRootProps?.onOpenChange?.(true)
+    expect(onOpen).toHaveBeenCalledTimes(1)
   })
 })

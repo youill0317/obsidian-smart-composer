@@ -201,10 +201,24 @@ it('writes steady-state message updates in place with 1 write and 0 scans/reads/
     expect(files.has(initialFilePath ?? '')).toBe(true)
     expect(secondUpdate?.updatedAt).toBeGreaterThan(firstUpdate?.updatedAt ?? 0)
 
-    const cachedList = await manager.listChats()
-    expect(counts.list).toBe(0)
-    expect(cachedList.map((c) => c.id)).toEqual([active.id, other.id])
-    expect(cachedList[0].updatedAt).toBe(secondUpdate?.updatedAt)
+    const reconciledList = await manager.listChats()
+    expect(counts.list).toBe(1)
+    expect(reconciledList.map((c) => c.id)).toEqual([active.id, other.id])
+    expect(reconciledList[0].updatedAt).toBe(secondUpdate?.updatedAt)
+
+    // Unchanged files remain warm in the conversation cache after listChats().
+    resetCounts()
+    const thirdUpdate = await manager.updateChat(active.id, {
+      messages: [message, secondMessage],
+    })
+    expect(thirdUpdate?.updatedAt).toBeGreaterThan(secondUpdate?.updatedAt ?? 0)
+    expect(counts).toEqual({
+      exists: 0,
+      read: 0,
+      write: 1,
+      remove: 0,
+      list: 0,
+    })
 
     manager.invalidateCache()
     await manager.listChats()
@@ -322,4 +336,82 @@ it('discovers an externally created chat file on cache miss with a single rescan
   expect(found?.title).toBe('Remote Chat')
   expect(found?.messages).toEqual([message])
   expect(counts.list).toBe(1)
+})
+
+it('reflects externally created, renamed, and deleted files in listChats() and evicts stale conversations', async () => {
+  const { app, files } = createMemoryApp({ throwOnMissingRead: true })
+  const manager = new ChatManager(app)
+
+  const keep = await manager.createChat({ title: 'Keep' })
+  const toRename = await manager.createChat({ title: 'Before Rename' })
+  const toDelete = await manager.createChat({ title: 'To Delete' })
+
+  // Warm cache.
+  expect((await manager.listChats()).map((c) => c.id).sort()).toEqual(
+    [keep.id, toRename.id, toDelete.id].sort(),
+  )
+
+  // Simulate another synced device creating a new chat, renaming one, and deleting one.
+  const syncedNewId = '44444444-4444-4444-4444-444444444444'
+  files.set(
+    `.smtcmp_json_db/chats/v1_From%20Phone_${keep.updatedAt + 5000}_${syncedNewId}.json`,
+    JSON.stringify({
+      id: syncedNewId,
+      title: 'From Phone',
+      messages: [],
+      createdAt: keep.updatedAt + 5000,
+      updatedAt: keep.updatedAt + 5000,
+      schemaVersion: 1,
+    }),
+  )
+
+  const oldRenamePath = [...files.keys()].find((p) => p.includes(toRename.id))
+  expect(oldRenamePath).toBeDefined()
+  const renameBody = JSON.parse(files.get(oldRenamePath ?? '') ?? '{}')
+  files.delete(oldRenamePath ?? '')
+  const newRenamePath = `.smtcmp_json_db/chats/v1_After%20Sync_${toRename.updatedAt + 2000}_p_${toRename.id}.json`
+  files.set(
+    newRenamePath,
+    JSON.stringify({
+      ...renameBody,
+      title: 'After Sync',
+      pinned: true,
+      updatedAt: toRename.updatedAt + 2000,
+    }),
+  )
+
+  const deletePath = [...files.keys()].find((p) => p.includes(toDelete.id))
+  expect(deletePath).toBeDefined()
+  files.delete(deletePath ?? '')
+
+  const updatedList = await manager.listChats()
+  expect(updatedList.map((c) => c.id)).toEqual([
+    toRename.id,
+    syncedNewId,
+    keep.id,
+  ])
+  expect(updatedList[0]).toMatchObject({
+    id: toRename.id,
+    title: 'After Sync',
+    pinned: true,
+  })
+  expect(updatedList[1]).toMatchObject({
+    id: syncedNewId,
+    title: 'From Phone',
+  })
+
+  // Stale cached conversations were evicted: updating the renamed chat preserves
+  // the synced title/pin, and updating the deleted chat returns null.
+  const savedRenamed = await manager.updateChat(toRename.id, {
+    messages: [message],
+  })
+  expect(savedRenamed).toMatchObject({
+    id: toRename.id,
+    title: 'After Sync',
+    pinned: true,
+    messages: [message],
+  })
+  expect(
+    await manager.updateChat(toDelete.id, { messages: [message] }),
+  ).toBeNull()
 })

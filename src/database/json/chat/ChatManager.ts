@@ -255,7 +255,7 @@ export class ChatManager extends AbstractJsonRepository<
   public async listChats(): Promise<ChatConversationMetadata[]> {
     return this.enqueue(async () => {
       const state = this.getCacheState()
-      await this.ensureCacheLoaded(state)
+      await this.syncCacheFromDisk(state)
       return Array.from(state.entries.values(), (entry) => ({
         ...entry.metadata,
       })).sort(compareChatMetadata)
@@ -289,17 +289,46 @@ export class ChatManager extends AbstractJsonRepository<
     }
   }
 
-  private async refreshCache(state: ChatCacheState): Promise<void> {
+  private async syncCacheFromDisk(state: ChatCacheState): Promise<void> {
     const allMetadata = await this.listMetadata()
-    state.entries.clear()
-    state.conversations.clear()
+    const prevEntries = state.entries
+    const nextEntries = new Map<string, ChatCacheEntry>()
+
     for (const { fileName, ...metadata } of allMetadata) {
-      const existing = state.entries.get(metadata.id)
+      const existing = nextEntries.get(metadata.id)
       if (!existing || metadata.updatedAt >= existing.metadata.updatedAt) {
-        state.entries.set(metadata.id, { metadata, fileName })
+        nextEntries.set(metadata.id, { metadata, fileName })
       }
     }
+
+    for (const [id, nextEntry] of nextEntries) {
+      const prevEntry = prevEntries.get(id)
+      if (prevEntry && prevEntry.fileName === nextEntry.fileName) {
+        // Keep newer updatedAt from in-place saves and keep cached conversation warm.
+        if (prevEntry.metadata.updatedAt > nextEntry.metadata.updatedAt) {
+          nextEntry.metadata = {
+            ...nextEntry.metadata,
+            updatedAt: prevEntry.metadata.updatedAt,
+          }
+        }
+      } else {
+        // File was externally created or renamed; drop any stale conversation body.
+        state.conversations.delete(id)
+      }
+    }
+
+    for (const id of state.conversations.keys()) {
+      if (!nextEntries.has(id)) {
+        state.conversations.delete(id)
+      }
+    }
+
+    state.entries = nextEntries
     state.loaded = true
+  }
+
+  private async refreshCache(state: ChatCacheState): Promise<void> {
+    await this.syncCacheFromDisk(state)
   }
 
   private async ensureCacheLoaded(state: ChatCacheState): Promise<boolean> {

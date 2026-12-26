@@ -340,6 +340,7 @@ const FILTER_TABS: { id: ChatListFilterTab; label: string }[] = [
 export function ChatListDropdown({
   chatList,
   currentConversationId,
+  onOpen,
   onSelect,
   onDelete,
   onUpdateTitle,
@@ -349,6 +350,7 @@ export function ChatListDropdown({
 }: {
   chatList: ChatConversationMetadata[]
   currentConversationId: string
+  onOpen?: () => void | Promise<void>
   onSelect: (conversationId: string) => Promise<void>
   onDelete: (conversationId: string) => Promise<boolean> | Promise<void>
   onUpdateTitle: (conversationId: string, newTitle: string) => Promise<void>
@@ -459,8 +461,20 @@ export function ChatListDropdown({
       ? 'No conversations'
       : 'No matching conversations'
 
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      setOpen(nextOpen)
+      if (nextOpen) {
+        void Promise.resolve(onOpen?.()).catch((error) => {
+          console.error('Failed to refresh chat list', error)
+        })
+      }
+    },
+    [onOpen],
+  )
+
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={open} onOpenChange={handleOpenChange}>
       <Popover.Trigger asChild>
         <button
           type="button"

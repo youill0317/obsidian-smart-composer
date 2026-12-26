@@ -52,6 +52,7 @@ type UseChatHistory = {
     id: string,
     options?: ExportConversationOptions,
   ) => Promise<TFile | null>
+  refreshChatList: () => Promise<void>
   chatList: ChatConversationMetadata[]
 }
 
@@ -276,6 +277,7 @@ export function useChatHistory(): UseChatHistory {
     togglePinConversation,
     toggleArchiveConversation,
     exportConversationToMarkdown,
+    refreshChatList: fetchChatList,
     chatList,
   }
 }

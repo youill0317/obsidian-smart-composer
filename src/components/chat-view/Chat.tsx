@@ -143,6 +143,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     togglePinConversation,
     toggleArchiveConversation,
     exportConversationToMarkdown,
+    refreshChatList,
     chatList,
   } = useChatHistory()
   const promptGenerator = useMemo(() => {
@@ -965,6 +966,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           <ChatListDropdown
             chatList={chatList}
             currentConversationId={currentConversationId}
+            onOpen={refreshChatList}
             onSelect={async (conversationId) => {
               if (conversationId === currentConversationId) return
               await handleLoadConversation(conversationId)
