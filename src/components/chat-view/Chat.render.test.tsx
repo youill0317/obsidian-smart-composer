@@ -1381,7 +1381,13 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
     expect(messagesEl).not.toBeNull()
     if (!messagesEl) return
 
-    // Initially hidden
+    // Initially hidden (wrapper unmounted when idle at the bottom)
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+      ),
+    ).toBeNull()
     expect(
       findNode(
         container,
@@ -1399,6 +1405,12 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
     expect(
       findNode(
         container,
+        (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+      ),
+    ).toBeNull()
+    expect(
+      findNode(
+        container,
         (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
       ),
     ).toBeNull()
@@ -1408,14 +1420,21 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
       dispatchScroll(messagesEl)
     })
 
-    const jumpBtn = findNode(
+    const floatingControls = findNode(
       container,
-      (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
     )
+    expect(floatingControls).not.toBeNull()
+    const jumpBtn = floatingControls
+      ? findNode(
+          floatingControls,
+          (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+        )
+      : null
     expect(jumpBtn).not.toBeNull()
     expect(jumpBtn?.attributes.get('aria-label')).toBe('Scroll to bottom')
 
-    // Clicking the button scrolls to maxScrollTop and hides the button
+    // Clicking the button scrolls to maxScrollTop and unmounts the wrapper
     act(() => {
       if (jumpBtn) triggerReactClick(jumpBtn)
     })
@@ -1424,6 +1443,106 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
     expect(
       findNode(
         container,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+    expect(
+      findNode(
+        container,
+        (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+      ),
+    ).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('groups stop-generation and jump-to-bottom buttons inside .smtcmp-chat-floating-controls during streaming scroll-away', () => {
+    isStreamPending = true
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const messagesEl = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-messages',
+    )
+    expect(messagesEl).not.toBeNull()
+    if (!messagesEl) return
+
+    // Streaming at the bottom: wrapper mounts with only Stop Generation
+    const initialWrapper = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+    )
+    expect(initialWrapper).not.toBeNull()
+    if (!initialWrapper) return
+    expect(
+      findNode(
+        initialWrapper,
+        (n) => getClassName(n) === 'smtcmp-stop-gen-btn',
+      ),
+    ).not.toBeNull()
+    expect(
+      findNode(
+        initialWrapper,
+        (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+      ),
+    ).toBeNull()
+
+    // Scroll away during streaming: both buttons mount inside the shared wrapper
+    messagesEl.clientHeight = 400
+    messagesEl.scrollHeight = 1200
+    messagesEl.scrollTop = 250
+    act(() => {
+      dispatchScroll(messagesEl)
+    })
+
+    const streamingWrapper = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+    )
+    expect(streamingWrapper).not.toBeNull()
+    if (!streamingWrapper) return
+
+    const stopBtn = findNode(
+      streamingWrapper,
+      (n) => getClassName(n) === 'smtcmp-stop-gen-btn',
+    )
+    const jumpBtn = findNode(
+      streamingWrapper,
+      (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
+    )
+    expect(stopBtn).not.toBeNull()
+    expect(jumpBtn).not.toBeNull()
+    expect(jumpBtn?.attributes.get('aria-label')).toBe('Scroll to bottom')
+
+    // Clicking scroll-to-bottom returns to bottom and hides jumpBtn while keeping stopBtn in the wrapper
+    act(() => {
+      if (jumpBtn) triggerReactClick(jumpBtn)
+    })
+
+    expect(messagesEl.scrollTop).toBe(800)
+    const afterJumpWrapper = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-floating-controls',
+    )
+    expect(afterJumpWrapper).not.toBeNull()
+    if (!afterJumpWrapper) return
+    expect(
+      findNode(
+        afterJumpWrapper,
+        (n) => getClassName(n) === 'smtcmp-stop-gen-btn',
+      ),
+    ).not.toBeNull()
+    expect(
+      findNode(
+        afterJumpWrapper,
         (n) => getClassName(n) === 'smtcmp-scroll-to-bottom-btn',
       ),
     ).toBeNull()
