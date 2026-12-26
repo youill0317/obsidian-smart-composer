@@ -489,6 +489,21 @@ export default class SmartComposerPlugin extends Plugin {
         return true
       },
     })
+
+    this.addCommand({
+      id: 'show-voice-note-controls',
+      name: 'Show voice note controls',
+      checkCallback: (checking) => {
+        if (
+          !Platform.isMobile ||
+          !this.voiceRecordingController.hasActiveRuns()
+        ) {
+          return false
+        }
+        if (!checking) this.voiceRecordingController.showNotice()
+        return true
+      },
+    })
   }
 
   // Converts sequentially; opens the result when a single PDF was converted.
