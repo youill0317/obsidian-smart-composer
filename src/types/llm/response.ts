@@ -7,7 +7,7 @@ import {
   XaiProviderMetadata,
 } from './request'
 
-export type LLMResponseBase = {
+type LLMResponseBase = {
   id: string
   created?: number
   model: string
@@ -23,8 +23,6 @@ export type LLMResponseStreaming = LLMResponseBase & {
   choices: StreamingChoice[]
   object: 'chat.completion.chunk'
 }
-
-export type LLMResponse = LLMResponseNonStreaming | LLMResponseStreaming
 
 export type ResponseUsage = {
   // All input tokens of the request, including cached ones
