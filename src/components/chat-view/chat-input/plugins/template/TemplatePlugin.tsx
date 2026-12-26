@@ -2,6 +2,8 @@ import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext
 import { clsx } from 'clsx'
 import {
   $getNodeByKey,
+  $getSelection,
+  $isRangeSelection,
   $parseSerializedNode,
   COMMAND_PRIORITY_NORMAL,
   TextNode,
@@ -16,6 +18,47 @@ import {
   LexicalTypeaheadMenuPlugin,
   useBasicTypeaheadTriggerMatch,
 } from '../typeahead-menu/LexicalTypeaheadMenuPlugin'
+
+type RangeSelectionSnapshot = {
+  anchorKey: string
+  anchorOffset: number
+  anchorType: 'text' | 'element'
+  focusKey: string
+  focusOffset: number
+  focusType: 'text' | 'element'
+}
+
+function $captureRangeSelectionSnapshot(): RangeSelectionSnapshot | null {
+  const selection = $getSelection()
+  if (!$isRangeSelection(selection)) {
+    return null
+  }
+  return {
+    anchorKey: selection.anchor.key,
+    anchorOffset: selection.anchor.offset,
+    anchorType: selection.anchor.type,
+    focusKey: selection.focus.key,
+    focusOffset: selection.focus.offset,
+    focusType: selection.focus.type,
+  }
+}
+
+function isSameSelectionSnapshot(
+  a: RangeSelectionSnapshot | null,
+  b: RangeSelectionSnapshot | null,
+): boolean {
+  if (!a || !b) {
+    return false
+  }
+  return (
+    a.anchorKey === b.anchorKey &&
+    a.anchorOffset === b.anchorOffset &&
+    a.anchorType === b.anchorType &&
+    a.focusKey === b.focusKey &&
+    a.focusOffset === b.focusOffset &&
+    a.focusType === b.focusType
+  )
+}
 
 export class TemplateTypeaheadOption extends MenuOption {
   id: string
@@ -130,6 +173,7 @@ export default function TemplatePlugin() {
         // being read asynchronously.
         nodeToRemove.setMode('token')
       }
+      const originalSelection = $captureRangeSelectionSnapshot()
       closeMenu()
 
       if (!nodeToRemoveKey) {
@@ -176,9 +220,15 @@ export default function TemplatePlugin() {
               }
               return
             }
+            const shouldMoveSelection = isSameSelectionSnapshot(
+              originalSelection,
+              $captureRangeSelectionSnapshot(),
+            )
             parent.splice(targetNode.getIndexWithinParent(), 1, parsedNodes)
-            const lastNode = parsedNodes[parsedNodes.length - 1]
-            lastNode.selectEnd()
+            if (shouldMoveSelection) {
+              const lastNode = parsedNodes[parsedNodes.length - 1]
+              lastNode.selectEnd()
+            }
           })
         })
         .catch((error) => {

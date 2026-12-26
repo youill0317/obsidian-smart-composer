@@ -2,9 +2,11 @@ import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext
 import {
   $createParagraphNode,
   $createTextNode,
+  $getNodeByKey,
   $getRoot,
   $getSelection,
   $isRangeSelection,
+  $setSelection,
   LexicalEditor,
   SerializedTextNode,
   TextNode,
@@ -275,6 +277,7 @@ describe('TemplatePlugin', () => {
         throw error
       },
     })
+    editor._headless = true
     mockUseLexicalComposerContext.mockReset()
     mockUseLexicalComposerContext.mockReturnValue([editor])
     mockUseTemplateManager.mockReset()
@@ -644,5 +647,274 @@ describe('TemplatePlugin', () => {
     editor.getEditorState().read(() => {
       expect($getRoot().getTextContent()).toBe('User typed something else')
     })
+  })
+
+  it('preserves caret when user moves elsewhere, continues typing, or blurs while template read is in flight', async () => {
+    const meetingTemplate = makeTemplate(
+      '11111111-1111-1111-1111-111111111111',
+      'Meeting Notes',
+      ['Hello ', 'Meeting Notes!'],
+    )
+    const adapter = createVaultAdapter([meetingTemplate])
+    const manager = new TemplateManager({
+      vault: { adapter },
+    } as unknown as App)
+    await flushMicrotasks()
+    jest.clearAllMocks()
+
+    mockUseTemplateManager.mockReturnValue(manager)
+    act(() => {
+      root.render(<TemplatePlugin />)
+    })
+
+    await act(async () => {
+      getCapturedProps().onQueryChange('')
+    })
+    await flushMicrotasks()
+
+    const option = getCapturedProps().options[0]
+
+    // 1. User moves caret to another paragraph while read is in flight
+    {
+      const deferredRead = createDeferred<string>()
+      adapter.read.mockReturnValueOnce(deferredRead.promise)
+
+      let fullTextNode!: TextNode
+      let secondLineNode!: TextNode
+      editor.update(
+        () => {
+          const rootNode = $getRoot()
+          rootNode.clear()
+          const p1 = $createParagraphNode()
+          fullTextNode = $createTextNode('Prefix /meet suffix')
+          p1.append(fullTextNode)
+          const p2 = $createParagraphNode()
+          secondLineNode = $createTextNode('Second line')
+          p2.append(secondLineNode)
+          rootNode.append(p1, p2)
+          fullTextNode.select(12, 12)
+        },
+        { discrete: true },
+      )
+
+      await act(async () => {
+        editor.update(
+          () => {
+            const [, queryNode] = fullTextNode.splitText(7, 12)
+            getCapturedProps().onSelectOption(
+              option,
+              queryNode,
+              jest.fn(),
+              'meet',
+            )
+          },
+          { discrete: true },
+        )
+      })
+
+      // User moves caret to second paragraph before template read resolves
+      const secondLineKey = secondLineNode.getKey()
+      editor.update(
+        () => {
+          const target = $getNodeByKey(secondLineKey)
+          if (target instanceof TextNode) {
+            target.select(6, 6)
+          }
+        },
+        { discrete: true },
+      )
+
+      deferredRead.resolve(JSON.stringify(meetingTemplate))
+      await flushMicrotasks()
+
+      editor.getEditorState().read(() => {
+        expect($getRoot().getTextContent()).toBe(
+          'Prefix Hello Meeting Notes! suffix\n\nSecond line',
+        )
+        const selection = $getSelection()
+        expect($isRangeSelection(selection)).toBe(true)
+        if ($isRangeSelection(selection)) {
+          expect(selection.anchor.key).toBe(secondLineKey)
+          expect(selection.anchor.offset).toBe(6)
+          expect(selection.focus.key).toBe(secondLineKey)
+          expect(selection.focus.offset).toBe(6)
+        }
+      })
+    }
+
+    // 2. User continues typing right after the query token while read is in flight
+    {
+      const deferredRead = createDeferred<string>()
+      adapter.read.mockReturnValueOnce(deferredRead.promise)
+
+      let fullTextNode!: TextNode
+      editor.update(
+        () => {
+          const rootNode = $getRoot()
+          rootNode.clear()
+          const p = $createParagraphNode()
+          fullTextNode = $createTextNode('Prefix /meet')
+          p.append(fullTextNode)
+          rootNode.append(p)
+          fullTextNode.select(12, 12)
+        },
+        { discrete: true },
+      )
+
+      await act(async () => {
+        editor.update(
+          () => {
+            const [, queryNode] = fullTextNode.splitText(7, 12)
+            getCapturedProps().onSelectOption(
+              option,
+              queryNode,
+              jest.fn(),
+              'meet',
+            )
+          },
+          { discrete: true },
+        )
+      })
+
+      // User keeps typing after selecting the template
+      editor.update(
+        () => {
+          const selection = $getSelection()
+          if ($isRangeSelection(selection)) {
+            selection.insertText(' extra')
+          }
+        },
+        { discrete: true },
+      )
+
+      deferredRead.resolve(JSON.stringify(meetingTemplate))
+      await flushMicrotasks()
+
+      editor.getEditorState().read(() => {
+        const expected = 'Prefix Hello Meeting Notes! extra'
+        expect($getRoot().getTextContent()).toBe(expected)
+        const selection = $getSelection()
+        expect($isRangeSelection(selection)).toBe(true)
+        if ($isRangeSelection(selection)) {
+          expect(selection.anchor.offset).toBe(expected.length)
+          expect(selection.focus.offset).toBe(expected.length)
+        }
+      })
+    }
+
+    // 3. User moves caret into sibling text in the same paragraph while read is in flight
+    {
+      const deferredRead = createDeferred<string>()
+      adapter.read.mockReturnValueOnce(deferredRead.promise)
+
+      let fullTextNode!: TextNode
+      let prefixKey = ''
+      editor.update(
+        () => {
+          const rootNode = $getRoot()
+          rootNode.clear()
+          const p = $createParagraphNode()
+          fullTextNode = $createTextNode('Prefix /meet suffix')
+          p.append(fullTextNode)
+          rootNode.append(p)
+          fullTextNode.select(12, 12)
+        },
+        { discrete: true },
+      )
+
+      await act(async () => {
+        editor.update(
+          () => {
+            const [prefixNode, queryNode] = fullTextNode.splitText(7, 12)
+            prefixKey = prefixNode.getKey()
+            getCapturedProps().onSelectOption(
+              option,
+              queryNode,
+              jest.fn(),
+              'meet',
+            )
+          },
+          { discrete: true },
+        )
+      })
+
+      // User moves caret to "Pre|fix "
+      editor.update(
+        () => {
+          const prefixNode = $getNodeByKey(prefixKey)
+          if (prefixNode instanceof TextNode) {
+            prefixNode.select(3, 3)
+          }
+        },
+        { discrete: true },
+      )
+
+      deferredRead.resolve(JSON.stringify(meetingTemplate))
+      await flushMicrotasks()
+
+      editor.getEditorState().read(() => {
+        expect($getRoot().getTextContent()).toBe(
+          'Prefix Hello Meeting Notes! suffix',
+        )
+        const selection = $getSelection()
+        expect($isRangeSelection(selection)).toBe(true)
+        if ($isRangeSelection(selection)) {
+          expect(selection.anchor.offset).toBe(3)
+          expect(selection.focus.offset).toBe(3)
+        }
+      })
+    }
+
+    // 4. Editor selection is cleared (blurred) while read is in flight
+    {
+      const deferredRead = createDeferred<string>()
+      adapter.read.mockReturnValueOnce(deferredRead.promise)
+
+      let fullTextNode!: TextNode
+      editor.update(
+        () => {
+          const rootNode = $getRoot()
+          rootNode.clear()
+          const p = $createParagraphNode()
+          fullTextNode = $createTextNode('Prefix /meet suffix')
+          p.append(fullTextNode)
+          rootNode.append(p)
+          fullTextNode.select(12, 12)
+        },
+        { discrete: true },
+      )
+
+      await act(async () => {
+        editor.update(
+          () => {
+            const [, queryNode] = fullTextNode.splitText(7, 12)
+            getCapturedProps().onSelectOption(
+              option,
+              queryNode,
+              jest.fn(),
+              'meet',
+            )
+          },
+          { discrete: true },
+        )
+      })
+
+      editor.update(
+        () => {
+          $setSelection(null)
+        },
+        { discrete: true },
+      )
+
+      deferredRead.resolve(JSON.stringify(meetingTemplate))
+      await flushMicrotasks()
+
+      editor.getEditorState().read(() => {
+        expect($getRoot().getTextContent()).toBe(
+          'Prefix Hello Meeting Notes! suffix',
+        )
+        expect($getSelection()).toBeNull()
+      })
+    }
   })
 })
