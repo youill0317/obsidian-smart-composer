@@ -134,7 +134,7 @@ export function ChatSection() {
 
       <ObsidianSetting
         name="Enable tools"
-        desc="Allow the AI to use MCP and CLI tools."
+        desc="Allow the AI to use MCP, CLI, and web search tools."
       >
         <ObsidianToggle
           value={settings.chatOptions.enableTools}
@@ -286,7 +286,7 @@ export function ChatSection() {
 
       <ObsidianSetting
         name="Enable web search by default"
-        desc="Start new chats with web search toggled on when an API key is configured."
+        desc="Start new chats with web search toggled on when tools are enabled and an API key is configured."
       >
         <ObsidianToggle
           value={settings.webSearch.defaultEnabled}

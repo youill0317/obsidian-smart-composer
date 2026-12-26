@@ -185,6 +185,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [currentConversationId, setCurrentConversationId] =
     useState<string>(uuidv4())
+  const isToolsEnabled = settings.chatOptions.enableTools
   const hasWebSearchApiKey = Boolean(settings.webSearch?.apiKey?.trim())
   const defaultWebSearchEnabled = Boolean(
     settings.webSearch?.defaultEnabled && hasWebSearchApiKey,
@@ -192,7 +193,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const [isWebSearchEnabled, setIsWebSearchEnabled] = useState<boolean>(
     defaultWebSearchEnabled,
   )
-  const effectiveWebSearchEnabled = isWebSearchEnabled && hasWebSearchApiKey
+  const effectiveWebSearchEnabled =
+    isToolsEnabled && isWebSearchEnabled && hasWebSearchApiKey
   const effectiveWebSearchEnabledRef = useRef(effectiveWebSearchEnabled)
   effectiveWebSearchEnabledRef.current = effectiveWebSearchEnabled
   const [queryProgress, setQueryProgress] = useState<QueryProgressState>({
@@ -277,14 +279,22 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   )
 
   const handleToggleWebSearch = useCallback(() => {
-    if (!effectiveWebSearchEnabled && !hasWebSearchApiKey) {
-      new Notice(
-        'Web search requires an API key. Configure a search provider in Chat settings.',
-      )
-      return
+    if (!effectiveWebSearchEnabled) {
+      if (!hasWebSearchApiKey) {
+        new Notice(
+          'Web search requires an API key. Configure a search provider in Chat settings.',
+        )
+        return
+      }
+      if (!isToolsEnabled) {
+        new Notice(
+          'Web search requires Tools to be enabled. Enable Tools in the composer or Chat settings.',
+        )
+        return
+      }
     }
     setIsWebSearchEnabled((prev) => !prev)
-  }, [effectiveWebSearchEnabled, hasWebSearchApiKey])
+  }, [effectiveWebSearchEnabled, hasWebSearchApiKey, isToolsEnabled])
 
   const handleOpenSettings = useCallback(() => {
     // @ts-expect-error: setting property exists in Obsidian's App but is not typed

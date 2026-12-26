@@ -326,6 +326,98 @@ export function parseWebSearchToolAnnotations(text: string): Annotation[] {
   }
 }
 
+function stripTrailingUrlPunctuation(rawUrl: string): string {
+  let candidate = rawUrl
+  let prev = ''
+  while (candidate !== prev) {
+    prev = candidate
+    candidate = candidate.replace(/[.,;:!?'"`]+$/, '')
+    while (candidate.endsWith(')')) {
+      const opens = (candidate.match(/\(/g) ?? []).length
+      const closes = (candidate.match(/\)/g) ?? []).length
+      if (closes > opens) {
+        candidate = candidate.slice(0, -1)
+      } else {
+        break
+      }
+    }
+    while (candidate.endsWith(']')) {
+      const opens = (candidate.match(/\[/g) ?? []).length
+      const closes = (candidate.match(/\]/g) ?? []).length
+      if (closes > opens) {
+        candidate = candidate.slice(0, -1)
+      } else {
+        break
+      }
+    }
+  }
+  return candidate
+}
+
+function normalizeUrlForCitationMatch(
+  safeUrl: string,
+  stripHash: boolean,
+): string {
+  const parsed = new URL(safeUrl)
+  const pathname = parsed.pathname.replace(/\/+$/, '')
+  const hash = stripHash ? '' : parsed.hash
+  return `${parsed.origin}${pathname}${parsed.search}${hash}`
+}
+
+function extractCitedUrlsFromAnswer(answerContent: string): string[] {
+  if (!answerContent) return []
+  const matches = answerContent.match(/https?:\/\/[^\s<>"'`]+/gi)
+  if (!matches) return []
+  const urls: string[] = []
+  for (const rawMatch of matches) {
+    const cleaned = stripTrailingUrlPunctuation(rawMatch)
+    const safeUrl = toSafeHttpUrl(cleaned)
+    if (safeUrl) {
+      urls.push(safeUrl)
+    }
+  }
+  return urls
+}
+
+export function filterCitedWebSearchAnnotations(
+  answerContent: string,
+  candidateAnnotations: Annotation[],
+): Annotation[] {
+  if (!answerContent.trim() || candidateAnnotations.length === 0) {
+    return []
+  }
+
+  const byExactKey = new Map<string, Annotation>()
+  const byNoHashKey = new Map<string, Annotation>()
+  for (const annotation of candidateAnnotations) {
+    if (annotation.type !== 'url_citation') continue
+    const safeUrl = toSafeHttpUrl(annotation.url_citation.url)
+    if (!safeUrl) continue
+    const exactKey = normalizeUrlForCitationMatch(safeUrl, false)
+    if (!byExactKey.has(exactKey)) {
+      byExactKey.set(exactKey, annotation)
+    }
+    const noHashKey = normalizeUrlForCitationMatch(safeUrl, true)
+    if (!byNoHashKey.has(noHashKey)) {
+      byNoHashKey.set(noHashKey, annotation)
+    }
+  }
+
+  const cited: Annotation[] = []
+  const seenUrls = new Set<string>()
+  for (const answerUrl of extractCitedUrlsFromAnswer(answerContent)) {
+    const matched =
+      byExactKey.get(normalizeUrlForCitationMatch(answerUrl, false)) ??
+      byNoHashKey.get(normalizeUrlForCitationMatch(answerUrl, true))
+    if (!matched) continue
+    if (seenUrls.has(matched.url_citation.url)) continue
+    seenUrls.add(matched.url_citation.url)
+    cited.push(matched)
+  }
+
+  return cited
+}
+
 class WebSearchAbortedError extends Error {
   constructor() {
     super('Web search aborted')
@@ -537,7 +629,7 @@ export class WebSearchTool {
       {
         name: WEB_SEARCH_TOOL_NAME,
         description:
-          'Search the live web for current information, news, documentation, and facts. Returns JSON results with title, url, snippet, and optional publishedDate. Cite the returned URLs in your answer.',
+          'Search the live web for current information, news, documentation, and facts. Returns JSON results with title, url, snippet, and optional publishedDate. Cite the exact URLs you use in your answer.',
         inputSchema: {
           type: 'object',
           properties: {

@@ -9,6 +9,7 @@ import {
   MAX_WEB_SEARCH_SNIPPET_CHARS,
   WebSearchTool,
   buildWebSearchRequest,
+  filterCitedWebSearchAnnotations,
   parseWebSearchResponse,
   parseWebSearchToolAnnotations,
   serializeWebSearchPayload,
@@ -244,6 +245,72 @@ describe('WebSearchTool adapters and parsers', () => {
         },
       },
     ])
+  })
+
+  it('filters web search annotations to only URLs actually cited in the final answer', () => {
+    const candidates = parseWebSearchToolAnnotations(
+      JSON.stringify({
+        query: 'obsidian',
+        provider: 'tavily',
+        results: [
+          {
+            title: 'Obsidian Changelog',
+            url: 'https://obsidian.md/changelog/',
+          },
+          {
+            title: 'Uncited Blog',
+            url: 'https://blog.example.com/unrelated',
+          },
+          {
+            title: 'Obsidian Wikipedia',
+            url: 'https://en.wikipedia.org/wiki/Obsidian_(software)',
+          },
+          {
+            title: 'Obsidian Help',
+            url: 'https://help.obsidian.md/Home',
+          },
+        ],
+      }),
+    )
+
+    const cited = filterCitedWebSearchAnnotations(
+      [
+        'According to [Wikipedia](https://en.wikipedia.org/wiki/Obsidian_(software)) and the changelog (https://obsidian.md/changelog).',
+        'Also see https://help.obsidian.md/Home#getting-started and https://other.example.com/not-from-search.',
+      ].join(' '),
+      candidates,
+    )
+
+    expect(cited).toEqual([
+      {
+        type: 'url_citation',
+        url_citation: {
+          url: 'https://en.wikipedia.org/wiki/Obsidian_(software)',
+          title: 'Obsidian Wikipedia',
+        },
+      },
+      {
+        type: 'url_citation',
+        url_citation: {
+          url: 'https://obsidian.md/changelog/',
+          title: 'Obsidian Changelog',
+        },
+      },
+      {
+        type: 'url_citation',
+        url_citation: {
+          url: 'https://help.obsidian.md/Home',
+          title: 'Obsidian Help',
+        },
+      },
+    ])
+
+    expect(
+      filterCitedWebSearchAnnotations(
+        'No external sources were needed for this answer.',
+        candidates,
+      ),
+    ).toEqual([])
   })
 })
 

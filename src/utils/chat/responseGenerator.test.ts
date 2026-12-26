@@ -192,7 +192,7 @@ describe('ResponseGenerator built-in web search integration', () => {
     }),
   } as unknown as PromptGenerator
 
-  it('offers web_search even when enableTools is false and attaches url_citation annotations to the final answer', async () => {
+  it('runs web_search when tools and web search are enabled and only attaches url_citation annotations for cited links', async () => {
     const streamResponse = jest
       .fn()
       .mockResolvedValueOnce(
@@ -232,7 +232,8 @@ describe('ResponseGenerator built-in web search integration', () => {
               {
                 finish_reason: 'stop',
                 delta: {
-                  content: 'According to Obsidian, version 1.11 is out.',
+                  content:
+                    'According to the [Obsidian Changelog](https://obsidian.md/changelog/), version 1.11 is out.',
                 },
               },
             ],
@@ -271,6 +272,11 @@ describe('ResponseGenerator built-in web search integration', () => {
               snippet: 'Version 1.11 released.',
             },
             {
+              title: 'Uncited Result',
+              url: 'https://example.com/uncited',
+              snippet: 'Not referenced in the final answer.',
+            },
+            {
               title: 'Malicious',
               url: 'javascript:alert(1)',
               snippet: 'Should be ignored.',
@@ -290,7 +296,7 @@ describe('ResponseGenerator built-in web search integration', () => {
       model,
       messages: [],
       conversationId: 'conv-web-1',
-      enableTools: false,
+      enableTools: true,
       enableWebSearch: true,
       maxAutoIterations: 1,
       promptGenerator,
@@ -305,7 +311,7 @@ describe('ResponseGenerator built-in web search integration', () => {
     await generator.run()
 
     expect(listAvailableTools).toHaveBeenCalledWith({
-      includeGeneralTools: false,
+      includeGeneralTools: true,
       includeWebSearch: true,
     })
     expect(prepareCall).toHaveBeenCalledWith(
@@ -338,6 +344,166 @@ describe('ResponseGenerator built-in web search integration', () => {
         },
       ])
     }
+  })
+
+  it('does not label returned web_search links as annotations when the final answer cites none of them', async () => {
+    const streamResponse = jest
+      .fn()
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield {
+            id: 'chunk-1',
+            model: 'gpt-4o',
+            object: 'chat.completion.chunk',
+            choices: [
+              {
+                finish_reason: 'tool_calls',
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'tc-web-uncited',
+                      type: 'function',
+                      function: {
+                        name: 'web_search',
+                        arguments: JSON.stringify({ query: 'obscure topic' }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          } satisfies LLMResponseStreaming
+        })(),
+      )
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield {
+            id: 'chunk-2',
+            model: 'gpt-4o',
+            object: 'chat.completion.chunk',
+            choices: [
+              {
+                finish_reason: 'stop',
+                delta: {
+                  content: 'I could not find relevant information.',
+                },
+              },
+            ],
+          } satisfies LLMResponseStreaming
+        })(),
+      )
+
+    const providerClient = {
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([
+        {
+          name: 'web_search',
+          description: 'Search the web',
+          inputSchema: {
+            type: 'object',
+            properties: { query: { type: 'string' } },
+            required: ['query'],
+          },
+        },
+      ]),
+      prepareCall: jest.fn().mockResolvedValue({ status: 'running' }),
+      callTool: jest.fn().mockResolvedValue({
+        status: 'success',
+        data: {
+          type: 'text',
+          text: JSON.stringify({
+            query: 'obscure topic',
+            provider: 'tavily',
+            results: [
+              {
+                title: 'Unrelated Page',
+                url: 'https://example.com/unrelated',
+                snippet: 'Irrelevant snippet.',
+              },
+            ],
+          }),
+        },
+      }),
+    } as unknown as ToolManager
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [],
+      conversationId: 'conv-web-uncited',
+      enableTools: true,
+      enableWebSearch: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+
+    let latestMessages: ChatMessage[] = []
+    generator.subscribe((messages) => {
+      latestMessages = messages
+    })
+
+    await generator.run()
+
+    const finalAssistant = [...latestMessages]
+      .reverse()
+      .find((m) => m.role === 'assistant')
+    expect(finalAssistant?.role).toBe('assistant')
+    if (finalAssistant?.role === 'assistant') {
+      expect(finalAssistant.annotations).toBeUndefined()
+    }
+  })
+
+  it('omits web_search and executes zero external queries when global enableTools is false even if enableWebSearch is true', async () => {
+    const streamResponse = jest.fn().mockResolvedValue(
+      (async function* () {
+        yield {
+          id: 'chunk-1',
+          model: 'gpt-4o',
+          object: 'chat.completion.chunk',
+          choices: [
+            { finish_reason: 'stop', delta: { content: 'Private answer' } },
+          ],
+        } satisfies LLMResponseStreaming
+      })(),
+    )
+    const providerClient = {
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const listAvailableTools = jest.fn().mockResolvedValue([])
+    const prepareCall = jest.fn()
+    const callTool = jest.fn()
+    const toolManager = {
+      listAvailableTools,
+      prepareCall,
+      callTool,
+    } as unknown as ToolManager
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [],
+      conversationId: 'conv-tools-off',
+      enableTools: false,
+      enableWebSearch: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+
+    await generator.run()
+
+    expect(listAvailableTools).not.toHaveBeenCalled()
+    expect(prepareCall).not.toHaveBeenCalled()
+    expect(callTool).not.toHaveBeenCalled()
+    expect(streamResponse.mock.calls[0][1].tools).toBeUndefined()
   })
 
   it('omits web_search and makes zero tool list calls when both enableTools and enableWebSearch are false', async () => {

@@ -3,7 +3,10 @@ import { v4 as uuidv4 } from 'uuid'
 import { BaseLLMProvider } from '../../core/llm/base'
 import { needsContextWindowLookup } from '../../core/llm/modelCompatibility'
 import { ToolManager } from '../../core/tools/toolManager'
-import { parseWebSearchToolAnnotations } from '../../core/tools/webSearchTool'
+import {
+  filterCitedWebSearchAnnotations,
+  parseWebSearchToolAnnotations,
+} from '../../core/tools/webSearchTool'
 import { ChatMessage, ChatToolMessage } from '../../types/chat'
 import { ChatModel } from '../../types/chat-model.types'
 import { RequestTool } from '../../types/llm/request'
@@ -58,7 +61,7 @@ export class ResponseGenerator {
     this.model = params.model
     this.conversationId = params.conversationId
     this.enableTools = params.enableTools
-    this.enableWebSearch = Boolean(params.enableWebSearch)
+    this.enableWebSearch = Boolean(params.enableTools && params.enableWebSearch)
     this.maxAutoIterations = Math.max(
       this.enableWebSearch ? 2 : 1,
       params.maxAutoIterations,
@@ -214,13 +217,12 @@ export class ResponseGenerator {
           : undefined,
       })
 
-    const availableTools =
-      this.enableTools || this.enableWebSearch
-        ? await this.toolManager.listAvailableTools({
-            includeGeneralTools: this.enableTools,
-            includeWebSearch: this.enableWebSearch,
-          })
-        : []
+    const availableTools = this.enableTools
+      ? await this.toolManager.listAvailableTools({
+          includeGeneralTools: true,
+          includeWebSearch: this.enableWebSearch,
+        })
+      : []
 
     // Set tools to undefined when no tools are available since some providers
     // reject empty tools arrays.
@@ -295,9 +297,14 @@ export class ResponseGenerator {
       })
       .filter((toolCall) => toolCall !== null)
 
+    const finalAssistantMessage = this.responseMessages.find(
+      (message) =>
+        message.id === responseMessageId && message.role === 'assistant',
+    )
     const webSearchAnnotations =
-      toolCallRequests.length === 0
-        ? this.collectWebSearchAnnotations()
+      toolCallRequests.length === 0 &&
+      finalAssistantMessage?.role === 'assistant'
+        ? this.collectWebSearchAnnotations(finalAssistantMessage.content)
         : undefined
 
     this.updateResponseMessages((messages) =>
@@ -451,7 +458,10 @@ export class ResponseGenerator {
     return merged
   }
 
-  private collectWebSearchAnnotations(): Annotation[] {
+  private collectWebSearchAnnotations(answerContent: string): Annotation[] {
+    if (!answerContent.trim()) {
+      return []
+    }
     const allMessages = [...this.receivedMessages, ...this.responseMessages]
     let lastUserIndex = -1
     for (let i = allMessages.length - 1; i >= 0; i--) {
@@ -462,7 +472,7 @@ export class ResponseGenerator {
     }
 
     const turnMessages = allMessages.slice(lastUserIndex + 1)
-    const collected: Annotation[] = []
+    const candidates: Annotation[] = []
     for (const message of turnMessages) {
       if (message.role !== 'tool') continue
       for (const toolCall of message.toolCalls) {
@@ -470,13 +480,13 @@ export class ResponseGenerator {
           toolCall.request.name === WEB_SEARCH_TOOL_NAME &&
           toolCall.response.status === ToolCallResponseStatus.Success
         ) {
-          collected.push(
+          candidates.push(
             ...parseWebSearchToolAnnotations(toolCall.response.data.text),
           )
         }
       }
     }
-    return collected
+    return filterCitedWebSearchAnnotations(answerContent, candidates)
   }
 
   private mergeAnnotations(
