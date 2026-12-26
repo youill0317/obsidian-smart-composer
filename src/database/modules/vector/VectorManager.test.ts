@@ -585,3 +585,203 @@ describe('VectorManager empty-file handling in getFilesToIndex', () => {
     )
   })
 })
+
+describe('VectorManager.updateIncrementalIndex and per-model serialization', () => {
+  it('updates only dirty and deleted paths without scanning all markdown files and rewrites only affected shards', async () => {
+    const fileContents: Record<string, string> = {
+      'notes/a.md': 'Note A v1',
+      'notes/b.md': 'Note B v1',
+      'notes/c.md': 'Note C v1',
+    }
+    const files: TFile[] = Object.keys(fileContents).map(
+      (path, idx) =>
+        ({
+          path,
+          stat: { mtime: 1000 + idx, size: fileContents[path].length },
+        }) as unknown as TFile,
+    )
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+    const getMarkdownFiles = jest.fn(() => [...fileMap.values()])
+    const app = {
+      vault: {
+        getMarkdownFiles,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead: async (file: TFile) => fileContents[file.path] ?? '',
+      },
+    } as unknown as App
+
+    const adapter = memoryAdapter()
+    const writeBinarySpy = jest.spyOn(adapter, 'writeBinary')
+    const store = new VectorStore(adapter)
+    const manager = new VectorManager(app, store)
+    const getEmbedding = jest.fn(async () => [0.2, 0.3, 0.4])
+    const model = createModel({ getEmbedding })
+
+    // Initial full index
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(getMarkdownFiles).toHaveBeenCalledTimes(1)
+
+    // Modify notes/a.md and delete notes/c.md
+    fileContents['notes/a.md'] = 'Note A v2'
+    const fileA = fileMap.get('notes/a.md')
+    if (fileA) {
+      ;(fileA.stat as { mtime: number }).mtime = 2000
+    }
+    fileMap.delete('notes/c.md')
+
+    getMarkdownFiles.mockClear()
+    getEmbedding.mockClear()
+    writeBinarySpy.mockClear()
+
+    const result = await manager.updateIncrementalIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      dirtyPaths: ['notes/a.md'],
+      deletedPaths: ['notes/c.md'],
+    })
+
+    // Zero full-vault scans; only notes/a.md was embedded.
+    expect(getMarkdownFiles).not.toHaveBeenCalled()
+    expect(getEmbedding).toHaveBeenCalledTimes(1)
+    expect(result.indexedFiles).toBe(1)
+    expect(result.failedFiles).toEqual([])
+    // Only the shard containing notes/a.md was rewritten (at most 1 writeBinary).
+    expect(writeBinarySpy).toHaveBeenCalledTimes(1)
+
+    const index = await store.getIndex(model)
+    expect(index.paths().sort()).toEqual(['notes/a.md', 'notes/b.md'])
+    expect(index.getMtime('notes/a.md')).toBe(2000)
+  })
+
+  it('serializes overlapping background incremental updates and manual updateVaultIndex without duplicate embeddings', async () => {
+    const fileContents: Record<string, string> = {
+      'notes/a.md': 'Updated note A',
+    }
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    let resolveFirstEmbedding!: (vec: number[]) => void
+    let notifyEmbeddingStarted!: () => void
+    const firstEmbeddingStarted = new Promise<void>((resolve) => {
+      notifyEmbeddingStarted = resolve
+    })
+    let inFlightCount = 0
+    let maxConcurrent = 0
+    const getEmbedding = jest.fn(async () => {
+      inFlightCount += 1
+      maxConcurrent = Math.max(maxConcurrent, inFlightCount)
+      notifyEmbeddingStarted()
+      const vec = await new Promise<number[]>((resolve) => {
+        resolveFirstEmbedding = resolve
+      })
+      inFlightCount -= 1
+      return vec
+    })
+    const model = createModel({ getEmbedding })
+
+    // Start background incremental run
+    const bgPromise = manager.updateIncrementalIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      dirtyPaths: ['notes/a.md'],
+      deletedPaths: [],
+    })
+
+    // Wait deterministically until the first embedding call is in-flight
+    await firstEmbeddingStarted
+    expect(getEmbedding).toHaveBeenCalledTimes(1)
+
+    // Trigger manual update-vault-index while background run is active
+    const manualPromise = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: false,
+    })
+
+    // Manual run must wait for background run before starting
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(getEmbedding).toHaveBeenCalledTimes(1)
+
+    // Complete background run
+    resolveFirstEmbedding([0.5, 0.5, 0.5])
+    const [bgResult, manualResult] = await Promise.all([
+      bgPromise,
+      manualPromise,
+    ])
+
+    expect(maxConcurrent).toBe(1)
+    expect(bgResult.indexedFiles).toBe(1)
+    // Because background run already indexed notes/a.md at current mtime,
+    // the serialized manual update makes zero duplicate embedding calls.
+    expect(manualResult.indexedFiles).toBe(0)
+    expect(getEmbedding).toHaveBeenCalledTimes(1)
+
+    const index = await store.getIndex(model)
+    expect(index.paths()).toEqual(['notes/a.md'])
+  })
+
+  it('serializes overlapping background update and rebuild-vault-index without corrupting the index', async () => {
+    const fileContents: Record<string, string> = {
+      'notes/a.md': 'Note A',
+      'notes/b.md': 'Note B',
+    }
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    let releaseBg!: () => void
+    let notifyBgStarted!: () => void
+    const bgStarted = new Promise<void>((resolve) => {
+      notifyBgStarted = resolve
+    })
+    let callCount = 0
+    const getEmbedding = jest.fn(async () => {
+      callCount += 1
+      if (callCount === 1) {
+        notifyBgStarted()
+        await new Promise<void>((resolve) => {
+          releaseBg = resolve
+        })
+      }
+      return [0.1, 0.2, 0.3]
+    })
+    const model = createModel({ getEmbedding })
+
+    const bgPromise = manager.updateIncrementalIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      dirtyPaths: ['notes/a.md'],
+      deletedPaths: [],
+    })
+
+    await bgStarted
+
+    const rebuildPromise = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: true,
+    })
+
+    releaseBg()
+    const [bgResult, rebuildResult] = await Promise.all([
+      bgPromise,
+      rebuildPromise,
+    ])
+
+    expect(bgResult.indexedFiles).toBe(1)
+    expect(rebuildResult.indexedFiles).toBe(2)
+
+    const index = await store.getIndex(model)
+    expect(index.paths().sort()).toEqual(['notes/a.md', 'notes/b.md'])
+  })
+})

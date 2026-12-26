@@ -20,6 +20,7 @@ import { CliManager } from './core/cli/cliManager'
 import { McpManager } from './core/mcp/mcpManager'
 import { OcrBatchController } from './core/ocr/ocrBatch'
 import { OcrConverter, isPdf } from './core/ocr/ocrConverter'
+import { BackgroundVaultIndexer } from './core/rag/backgroundVaultIndexer'
 import { RAGEngine } from './core/rag/ragEngine'
 import { RAGErrorSummary, classifyRAGError } from './core/rag/ragErrors'
 import { ToolManager } from './core/tools/toolManager'
@@ -61,14 +62,30 @@ export default class SmartComposerPlugin extends Plugin {
   dbManager: DatabaseManager | null = null
   vectorManager: VectorManager | null = null
   ragEngine: RAGEngine | null = null
+  backgroundVaultIndexer: BackgroundVaultIndexer | null = null
   private dbManagerInitPromise: Promise<DatabaseManager | null> | null = null
   private vectorManagerInitPromise: Promise<VectorManager> | null = null
   private ragEngineInitPromise: Promise<RAGEngine> | null = null
   private timeoutIds: ReturnType<typeof setTimeout>[] = [] // Use ReturnType instead of number
   private pendingSettingsSection: 'rag' | null = null
+  private isUnloaded = false
 
   async onload() {
+    this.isUnloaded = false
     await this.loadSettings()
+    this.backgroundVaultIndexer = new BackgroundVaultIndexer({
+      getSettings: () => this.settings,
+      hasExistingIndex: async (modelId) => {
+        if (this.vectorManager) {
+          return this.vectorManager.hasIndex(modelId)
+        }
+        return VectorStore.hasStoredIndex(this.app.vault.adapter, modelId)
+      },
+      runIncrementalIndex: async (paths) => {
+        const ragEngine = await this.getRAGEngine()
+        return ragEngine.updateIncrementalIndex(paths)
+      },
+    })
     this.toolManager = new ToolManager(
       new CliManager(this.app, () => this.settings),
       () => this.getMcpManager(),
@@ -131,8 +148,12 @@ export default class SmartComposerPlugin extends Plugin {
     this.registerTranscriptionEntryPoints()
     this.registerEditorExtension(this.voiceRecordingController.editorExtension)
     // Voice notes of earlier sessions, once their notes can be found.
+    // Register RAG vault watchers after layout is ready so startup file events
+    // do not trigger indexing bursts.
     this.app.workspace.onLayoutReady(() => {
+      if (this.isUnloaded) return
       void this.voiceRecordingController.restore()
+      this.registerBackgroundIndexingListeners()
     })
     // The stored voice notes keep the paths of their notes.
     this.registerEvent(
@@ -148,11 +169,16 @@ export default class SmartComposerPlugin extends Plugin {
   }
 
   onunload() {
+    this.isUnloaded = true
+
     // clear all timers
     this.timeoutIds.forEach((id) => clearTimeout(id))
     this.timeoutIds = []
 
     this.voiceRecordingController?.cleanup()
+
+    this.backgroundVaultIndexer?.cleanup()
+    this.backgroundVaultIndexer = null
 
     // RagEngine cleanup
     this.ragEngine?.cleanup()
@@ -190,6 +216,7 @@ export default class SmartComposerPlugin extends Plugin {
       },
       (settings) => {
         try {
+          this.backgroundVaultIndexer?.onSettingsChange(settings)
           this.ragEngine?.setSettings(settings)
         } catch (error) {
           console.error('Failed to update RAG engine settings:', error)
@@ -371,6 +398,29 @@ export default class SmartComposerPlugin extends Plugin {
     const chatView = leaves[0].view
     chatView.addSelectionToChat(data)
     chatView.focusMessage()
+  }
+
+  private registerBackgroundIndexingListeners() {
+    this.registerEvent(
+      this.app.vault.on('create', (file) => {
+        this.backgroundVaultIndexer?.onFileCreate(file)
+      }),
+    )
+    this.registerEvent(
+      this.app.vault.on('modify', (file) => {
+        this.backgroundVaultIndexer?.onFileModify(file)
+      }),
+    )
+    this.registerEvent(
+      this.app.vault.on('delete', (file) => {
+        this.backgroundVaultIndexer?.onFileDelete(file)
+      }),
+    )
+    this.registerEvent(
+      this.app.vault.on('rename', (file, oldPath) => {
+        this.backgroundVaultIndexer?.onFileRename(file, oldPath)
+      }),
+    )
   }
 
   private registerOcrEntryPoints() {
@@ -559,6 +609,7 @@ export default class SmartComposerPlugin extends Plugin {
           this.ragEngine = new RAGEngine(
             this.settings,
             await this.getVectorManager(),
+            this.backgroundVaultIndexer ?? undefined,
           )
           return this.ragEngine
         } catch (error) {

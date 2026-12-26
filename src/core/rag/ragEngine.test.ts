@@ -1,3 +1,5 @@
+import { TFile } from 'obsidian'
+
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
 import { VectorManager } from '../../database/modules/vector/VectorManager'
 import {
@@ -7,6 +9,7 @@ import {
 import { EmbeddingModelClient } from '../../types/embedding'
 import { LLMAPIKeyInvalidException } from '../llm/exception'
 
+import { BackgroundVaultIndexer } from './backgroundVaultIndexer'
 import { RAGEngine } from './ragEngine'
 import { RAGSetupException } from './ragErrors'
 
@@ -255,6 +258,274 @@ describe('RAGEngine preflight validation and error propagation', () => {
       expect(performSimilaritySearch).not.toHaveBeenCalled()
     } finally {
       warnSpy.mockRestore()
+    }
+  })
+})
+
+describe('RAGEngine background indexing and dirty-file query integration', () => {
+  beforeEach(() => {
+    jest.useFakeTimers()
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  it('skips full-vault scans after session reconciliation and background indexing completes', async () => {
+    const settings = createOpenAISettings('sk-valid')
+    const updateVaultIndex = jest
+      .fn()
+      .mockResolvedValue({ indexedFiles: 1, failedFiles: [] })
+    const updateIncrementalIndex = jest
+      .fn()
+      .mockResolvedValue({ indexedFiles: 1, failedFiles: [] })
+    const waitForModelIdle = jest.fn().mockResolvedValue(undefined)
+    const performSimilaritySearch = jest.fn().mockResolvedValue([])
+    const vectorManager = {
+      updateVaultIndex,
+      updateIncrementalIndex,
+      waitForModelIdle,
+      performSimilaritySearch,
+    } as unknown as VectorManager
+
+    const engineRef: { current?: RAGEngine } = {}
+    const backgroundIndexer = new BackgroundVaultIndexer({
+      getSettings: () => settings,
+      hasExistingIndex: jest.fn().mockResolvedValue(true),
+      runIncrementalIndex: async (paths) => {
+        if (!engineRef.current) {
+          throw new Error('RAGEngine not initialized')
+        }
+        return engineRef.current.updateIncrementalIndex(paths)
+      },
+      debounceMs: 200,
+      isMobile: () => false,
+    })
+
+    const engine = new RAGEngine(settings, vectorManager, backgroundIndexer)
+    engineRef.current = engine
+    const embeddingModel = (
+      engine as unknown as { embeddingModel: EmbeddingModelClient }
+    ).embeddingModel
+    const getEmbeddingSpy = jest
+      .spyOn(embeddingModel, 'getEmbedding')
+      .mockResolvedValue([0.1, 0.2, 0.3])
+
+    try {
+      // First unscoped query performs one-time session reconciliation.
+      await engine.processQuery({ query: 'initial query' })
+      expect(updateVaultIndex).toHaveBeenCalledTimes(1)
+
+      // User edits a note and waits past the debounce window for background indexing.
+      backgroundIndexer.onFileModify({ path: 'notes/a.md' } as unknown as TFile)
+      jest.advanceTimersByTime(200)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(updateIncrementalIndex).toHaveBeenCalledTimes(1)
+      expect(updateIncrementalIndex).toHaveBeenCalledWith(
+        embeddingModel,
+        expect.objectContaining({
+          dirtyPaths: ['notes/a.md'],
+          deletedPaths: [],
+        }),
+        expect.any(Function),
+      )
+
+      // Subsequent query performs zero full-vault scans and zero extra incremental calls.
+      updateVaultIndex.mockClear()
+      updateIncrementalIndex.mockClear()
+
+      await engine.processQuery({ query: 'follow-up query' })
+      expect(updateVaultIndex).not.toHaveBeenCalled()
+      expect(updateIncrementalIndex).not.toHaveBeenCalled()
+      expect(waitForModelIdle).toHaveBeenCalledWith(embeddingModel.id)
+      expect(performSimilaritySearch).toHaveBeenCalledTimes(2)
+    } finally {
+      backgroundIndexer.cleanup()
+      getEmbeddingSpy.mockRestore()
+    }
+  })
+
+  it('flushes only dirty notes matching query scope before debounce fires and cancels duplicate background work', async () => {
+    const settings = createOpenAISettings('sk-valid')
+    const updateVaultIndex = jest
+      .fn()
+      .mockResolvedValue({ indexedFiles: 0, failedFiles: [] })
+    let resolveIncremental!: () => void
+    let queryEmbeddingStartedDuringIncremental = false
+    let incrementalResolved = false
+
+    const updateIncrementalIndex = jest.fn(async () => {
+      await new Promise<void>((resolve) => {
+        resolveIncremental = () => {
+          incrementalResolved = true
+          resolve()
+        }
+      })
+      return { indexedFiles: 1, failedFiles: [] }
+    })
+    const waitForModelIdle = jest.fn().mockResolvedValue(undefined)
+    const performSimilaritySearch = jest.fn().mockResolvedValue([])
+    const vectorManager = {
+      updateVaultIndex,
+      updateIncrementalIndex,
+      waitForModelIdle,
+      performSimilaritySearch,
+    } as unknown as VectorManager
+
+    const engineRef: { current?: RAGEngine } = {}
+    const backgroundIndexer = new BackgroundVaultIndexer({
+      getSettings: () => settings,
+      hasExistingIndex: jest.fn().mockResolvedValue(true),
+      runIncrementalIndex: async (paths) => {
+        if (!engineRef.current) {
+          throw new Error('RAGEngine not initialized')
+        }
+        return engineRef.current.updateIncrementalIndex(paths)
+      },
+      debounceMs: 500,
+      isMobile: () => false,
+    })
+
+    const engine = new RAGEngine(settings, vectorManager, backgroundIndexer)
+    engineRef.current = engine
+    const embeddingModel = (
+      engine as unknown as { embeddingModel: EmbeddingModelClient }
+    ).embeddingModel
+    const getEmbeddingSpy = jest
+      .spyOn(embeddingModel, 'getEmbedding')
+      .mockImplementation(async () => {
+        queryEmbeddingStartedDuringIncremental = !incrementalResolved
+        return [0.1, 0.2, 0.3]
+      })
+
+    try {
+      // Complete initial reconciliation.
+      await engine.processQuery({ query: 'bootstrap' })
+      updateVaultIndex.mockClear()
+
+      // Edit two notes in different folders; debounce timer has not fired yet.
+      backgroundIndexer.onFileModify({
+        path: 'work/spec.md',
+      } as unknown as TFile)
+      backgroundIndexer.onFileModify({
+        path: 'personal/diary.md',
+      } as unknown as TFile)
+
+      // Scoped query for 'work' folder runs before debounce finishes.
+      const scopedQueryPromise = engine.processQuery({
+        query: 'spec details',
+        scope: { files: [], folders: ['work'] },
+      })
+
+      expect(updateVaultIndex).not.toHaveBeenCalled()
+      expect(updateIncrementalIndex).toHaveBeenCalledTimes(1)
+      expect(updateIncrementalIndex).toHaveBeenCalledWith(
+        embeddingModel,
+        expect.objectContaining({
+          dirtyPaths: ['work/spec.md'],
+          deletedPaths: [],
+        }),
+        expect.any(Function),
+      )
+      // Query embedding overlapped with incremental dirty flush (PR #203).
+      expect(queryEmbeddingStartedDuringIncremental).toBe(true)
+
+      resolveIncremental()
+      await scopedQueryPromise
+
+      // When debounce timer fires later, only personal/diary.md remains queued.
+      updateIncrementalIndex.mockResolvedValueOnce({
+        indexedFiles: 1,
+        failedFiles: [],
+      })
+      jest.advanceTimersByTime(500)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(updateIncrementalIndex).toHaveBeenCalledTimes(2)
+      expect(updateIncrementalIndex).toHaveBeenLastCalledWith(
+        embeddingModel,
+        expect.objectContaining({
+          dirtyPaths: ['personal/diary.md'],
+          deletedPaths: [],
+        }),
+        expect.any(Function),
+      )
+    } finally {
+      backgroundIndexer.cleanup()
+      getEmbeddingSpy.mockRestore()
+    }
+  })
+
+  it('re-runs reconciliation on the next query after RAG settings change', async () => {
+    const settings = createOpenAISettings('sk-valid')
+    const updateVaultIndex = jest
+      .fn()
+      .mockResolvedValue({ indexedFiles: 0, failedFiles: [] })
+    const updateIncrementalIndex = jest
+      .fn()
+      .mockResolvedValue({ indexedFiles: 0, failedFiles: [] })
+    const waitForModelIdle = jest.fn().mockResolvedValue(undefined)
+    const performSimilaritySearch = jest.fn().mockResolvedValue([])
+    const vectorManager = {
+      updateVaultIndex,
+      updateIncrementalIndex,
+      waitForModelIdle,
+      performSimilaritySearch,
+    } as unknown as VectorManager
+
+    const backgroundIndexer = new BackgroundVaultIndexer({
+      getSettings: () => settings,
+      hasExistingIndex: jest.fn().mockResolvedValue(true),
+      runIncrementalIndex: jest.fn(),
+      debounceMs: 200,
+      isMobile: () => false,
+    })
+
+    const engine = new RAGEngine(settings, vectorManager, backgroundIndexer)
+    const getEmbeddingSpy = jest
+      .spyOn(
+        (engine as unknown as { embeddingModel: EmbeddingModelClient })
+          .embeddingModel,
+        'getEmbedding',
+      )
+      .mockResolvedValue([0.1, 0.2, 0.3])
+
+    try {
+      await engine.processQuery({ query: 'q1' })
+      expect(updateVaultIndex).toHaveBeenCalledTimes(1)
+
+      await engine.processQuery({ query: 'q2' })
+      expect(updateVaultIndex).toHaveBeenCalledTimes(1)
+
+      // Updating excludePatterns invalidates reconciliation without firing immediately.
+      engine.setSettings({
+        ...settings,
+        ragOptions: {
+          ...settings.ragOptions,
+          excludePatterns: ['drafts/**'],
+        },
+      })
+      expect(updateVaultIndex).toHaveBeenCalledTimes(1)
+
+      // Re-spy on the newly created embeddingModel client after setSettings.
+      jest
+        .spyOn(
+          (engine as unknown as { embeddingModel: EmbeddingModelClient })
+            .embeddingModel,
+          'getEmbedding',
+        )
+        .mockResolvedValue([0.1, 0.2, 0.3])
+
+      await engine.processQuery({ query: 'q3' })
+      expect(updateVaultIndex).toHaveBeenCalledTimes(2)
+    } finally {
+      backgroundIndexer.cleanup()
+      getEmbeddingSpy.mockRestore()
     }
   })
 })

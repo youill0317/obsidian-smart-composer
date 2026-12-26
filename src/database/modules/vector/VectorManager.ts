@@ -75,6 +75,34 @@ function isFatalEmbeddingError(error: unknown): boolean {
 export class VectorManager {
   private app: App
   private store: VectorStore
+  private modelOperationQueues = new Map<string, Promise<void>>()
+
+  private runSerializedForModel<T>(
+    modelId: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const previous = this.modelOperationQueues.get(modelId) ?? Promise.resolve()
+    const run = previous.then(operation, operation)
+    const cleanup = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.modelOperationQueues.set(modelId, cleanup)
+    void cleanup.then(() => {
+      if (this.modelOperationQueues.get(modelId) === cleanup) {
+        this.modelOperationQueues.delete(modelId)
+      }
+    })
+    return run
+  }
+
+  async waitForModelIdle(modelId: string): Promise<void> {
+    await (this.modelOperationQueues.get(modelId) ?? Promise.resolve())
+  }
+
+  async hasIndex(modelId: string): Promise<boolean> {
+    return this.store.hasIndex(modelId)
+  }
 
   private async requestSave(
     index: ModelVectorIndex,
@@ -144,32 +172,127 @@ export class VectorManager {
     },
     updateProgress?: (indexProgress: IndexProgress) => void,
   ): Promise<UpdateVaultIndexResult> {
+    return this.runSerializedForModel(embeddingModel.id, async () => {
+      const index = await this.store.getIndex(embeddingModel)
+      const compiledPatterns = compileIndexPatterns(
+        options.excludePatterns,
+        options.includePatterns,
+      )
+      let filesToIndex: TFile[]
+      if (options.reindexAll) {
+        filesToIndex = await this.getFilesToIndex({
+          index,
+          compiledPatterns,
+          reindexAll: true,
+        })
+        index.clear()
+      } else {
+        this.deleteStaleVectors(index, compiledPatterns)
+        filesToIndex = await this.getFilesToIndex({
+          index,
+          compiledPatterns,
+          scope: options.scope,
+        })
+        index.deleteFiles(filesToIndex.map((file) => file.path))
+      }
+
+      return this.indexFiles(
+        index,
+        embeddingModel,
+        filesToIndex,
+        options.chunkSize,
+        updateProgress,
+      )
+    })
+  }
+
+  async updateIncrementalIndex(
+    embeddingModel: EmbeddingModelClient,
+    options: {
+      chunkSize: number
+      excludePatterns: string[]
+      includePatterns: string[]
+      dirtyPaths: string[]
+      deletedPaths: string[]
+    },
+    updateProgress?: (indexProgress: IndexProgress) => void,
+  ): Promise<UpdateVaultIndexResult> {
+    return this.runSerializedForModel(embeddingModel.id, async () => {
+      const index = await this.store.getIndex(embeddingModel)
+      const compiledPatterns = compileIndexPatterns(
+        options.excludePatterns,
+        options.includePatterns,
+      )
+
+      if (options.deletedPaths.length > 0) {
+        index.deleteFiles(options.deletedPaths)
+      }
+
+      const uniqueDirtyPaths = [...new Set(options.dirtyPaths)]
+      const pathsToDelete: string[] = []
+      const filesToIndex: TFile[] = []
+
+      for (const filePath of uniqueDirtyPaths) {
+        const abstractFile = this.app.vault.getAbstractFileByPath(filePath)
+        if (
+          !abstractFile ||
+          'children' in abstractFile ||
+          !filePath.endsWith('.md') ||
+          !matchesIndexPatterns(filePath, compiledPatterns)
+        ) {
+          pathsToDelete.push(filePath)
+          continue
+        }
+
+        const file = abstractFile as TFile
+        const indexedMtime = index.getMtime(file.path)
+        if (indexedMtime !== undefined && file.stat.mtime <= indexedMtime) {
+          continue
+        }
+
+        if (file.stat?.size === 0) {
+          pathsToDelete.push(file.path)
+          continue
+        }
+        if (file.stat?.size === undefined) {
+          const content = await this.app.vault.cachedRead(file)
+          if (content.length === 0) {
+            pathsToDelete.push(file.path)
+            continue
+          }
+        }
+
+        filesToIndex.push(file)
+      }
+
+      if (pathsToDelete.length > 0) {
+        index.deleteFiles(pathsToDelete)
+      }
+      if (filesToIndex.length > 0) {
+        index.deleteFiles(filesToIndex.map((file) => file.path))
+      }
+
+      return this.indexFiles(
+        index,
+        embeddingModel,
+        filesToIndex,
+        options.chunkSize,
+        updateProgress,
+      )
+    })
+  }
+
+  private async indexFiles(
+    index: ModelVectorIndex,
+    embeddingModel: EmbeddingModelClient,
+    filesToIndex: TFile[],
+    chunkSize: number,
+    updateProgress?: (indexProgress: IndexProgress) => void,
+  ): Promise<UpdateVaultIndexResult> {
     const errorContext = {
       providerId: embeddingModel.providerId,
       providerLabel: embeddingModel.providerLabel,
       modelId: embeddingModel.id,
-    }
-    const index = await this.store.getIndex(embeddingModel)
-    const compiledPatterns: CompiledIndexPatterns = {
-      excludeMatchers: compileGlobPatterns(options.excludePatterns),
-      includeMatchers: compileGlobPatterns(options.includePatterns),
-    }
-    let filesToIndex: TFile[]
-    if (options.reindexAll) {
-      filesToIndex = await this.getFilesToIndex({
-        index,
-        compiledPatterns,
-        reindexAll: true,
-      })
-      index.clear()
-    } else {
-      this.deleteStaleVectors(index, compiledPatterns)
-      filesToIndex = await this.getFilesToIndex({
-        index,
-        compiledPatterns,
-        scope: options.scope,
-      })
-      index.deleteFiles(filesToIndex.map((file) => file.path))
     }
 
     if (filesToIndex.length === 0) {
@@ -182,7 +305,7 @@ export class VectorManager {
     }
 
     const textSplitter = new MarkdownTextSplitter({
-      chunkSize: options.chunkSize,
+      chunkSize,
     })
 
     const failedFiles: RAGFailedFile[] = []
@@ -589,9 +712,11 @@ export class VectorManager {
   }
 
   async clearAllVectors(embeddingModel: EmbeddingModelClient) {
-    const index = await this.store.getIndex(embeddingModel)
-    index.clear()
-    await this.requestSave(index, embeddingModel)
+    return this.runSerializedForModel(embeddingModel.id, async () => {
+      const index = await this.store.getIndex(embeddingModel)
+      index.clear()
+      await this.requestSave(index, embeddingModel)
+    })
   }
 
   // Remove vectors of deleted files and of files the current include/exclude
@@ -670,12 +795,22 @@ export class VectorManager {
   }
 }
 
-type CompiledIndexPatterns = {
+export type CompiledIndexPatterns = {
   excludeMatchers: Minimatch[]
   includeMatchers: Minimatch[]
 }
 
-function matchesIndexPatterns(
+export function compileIndexPatterns(
+  excludePatterns: string[],
+  includePatterns: string[],
+): CompiledIndexPatterns {
+  return {
+    excludeMatchers: compileGlobPatterns(excludePatterns),
+    includeMatchers: compileGlobPatterns(includePatterns),
+  }
+}
+
+export function matchesIndexPatterns(
   filePath: string,
   { excludeMatchers, includeMatchers }: CompiledIndexPatterns,
 ): boolean {

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { RECOMMENDED_MODELS_FOR_EMBEDDING } from '../../../constants'
 import { useSettings } from '../../../contexts/settings-context'
+import { isBackgroundIndexingEnabled } from '../../../core/rag/backgroundVaultIndexer'
 import { getEmbeddingProviderReadiness } from '../../../core/rag/embeddingProvider'
 import {
   RAGErrorSummary,
@@ -17,6 +18,7 @@ import { ObsidianDropdown } from '../../common/ObsidianDropdown'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
 import { ObsidianTextArea } from '../../common/ObsidianTextArea'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
+import { ObsidianToggle } from '../../common/ObsidianToggle'
 import { EmbeddingDbManageModal } from '../modals/EmbeddingDbManageModal'
 import { ExcludedFilesModal } from '../modals/ExcludedFilesModal'
 import { IncludedFilesModal } from '../modals/IncludedFilesModal'
@@ -268,6 +270,24 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
           </div>
         )}
       </div>
+
+      <ObsidianSetting
+        name="Background indexing"
+        desc="Automatically index modified notes in the background after you pause editing."
+      >
+        <ObsidianToggle
+          value={isBackgroundIndexingEnabled(settings.ragOptions)}
+          onChange={async (value) => {
+            await setSettings((current) => ({
+              ...current,
+              ragOptions: {
+                ...current.ragOptions,
+                backgroundIndexing: value,
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
 
       <ObsidianSetting
         name="Include patterns"

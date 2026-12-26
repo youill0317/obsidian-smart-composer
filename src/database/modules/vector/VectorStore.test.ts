@@ -329,3 +329,31 @@ describe('ModelVectorIndex.flush', () => {
     expect(reloaded.chunkCount).toBe(20)
   })
 })
+
+describe('VectorStore.hasIndex and hasStoredIndex', () => {
+  it('detects stored shards without reading binary shard contents into memory', async () => {
+    const { adapter } = memoryAdapter()
+    const readBinarySpy = jest.spyOn(adapter, 'readBinary')
+
+    expect(await VectorStore.hasStoredIndex(adapter, model.id)).toBe(false)
+    expect(readBinarySpy).not.toHaveBeenCalled()
+
+    const writerStore = new VectorStore(adapter)
+    const index = await writerStore.getIndex(model)
+    index.setFile('notes/a.md', 100, [chunk('hello', [1, 0, 0])])
+    await index.flush()
+
+    // Fresh VectorStore instance has not loaded the index yet.
+    const coldStore = new VectorStore(adapter)
+    readBinarySpy.mockClear()
+
+    expect(await coldStore.hasIndex(model.id)).toBe(true)
+    expect(readBinarySpy).not.toHaveBeenCalled()
+
+    // Clearing and flushing removes all shard files, so hasIndex returns false.
+    index.clear()
+    await index.flush()
+    expect(await writerStore.hasIndex(model.id)).toBe(false)
+    expect(await VectorStore.hasStoredIndex(adapter, model.id)).toBe(false)
+  })
+})

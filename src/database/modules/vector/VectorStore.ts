@@ -576,6 +576,32 @@ export class VectorStore {
     this.rootDir = normalizePath(rootDir)
   }
 
+  // Checks whether any shard files exist on disk for a model without reading
+  // or decoding them into memory.
+  static async hasStoredIndex(
+    adapter: VectorStorageAdapter,
+    modelId: string,
+    rootDir = VECTOR_STORE_DIR,
+  ): Promise<boolean> {
+    const dir = normalizePath(
+      `${normalizePath(rootDir)}/${modelDirName(modelId)}`,
+    )
+    if (!(await adapter.exists(dir))) {
+      return false
+    }
+    const { files } = await adapter.list(dir)
+    return files.some((filePath) => /(?:^|\/)(\d{2})\.bin$/.test(filePath))
+  }
+
+  async hasIndex(modelId: string): Promise<boolean> {
+    const cached = this.indexes.get(modelId)
+    if (cached) {
+      const index = await cached
+      return index.chunkCount > 0
+    }
+    return VectorStore.hasStoredIndex(this.adapter, modelId, this.rootDir)
+  }
+
   // Loads the model's embeddings on first use. Stored vectors of another
   // dimension are discarded, as the model's configured dimension changed.
   async getIndex(model: {
