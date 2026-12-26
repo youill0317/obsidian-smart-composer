@@ -13,7 +13,11 @@ import {
   ChatAssistantMessage,
   ChatMessage,
   ChatToolMessage,
+  ChatUserMessage,
+  SerializedChatAssistantMessage,
   SerializedChatMessage,
+  SerializedChatToolMessage,
+  SerializedChatUserMessage,
 } from '../types/chat'
 import { Mentionable } from '../types/mentionable'
 import { ToolCallResponseStatus } from '../types/tool-call.types'
@@ -278,16 +282,47 @@ const snapshotToolCalls = (toolCalls: ChatToolMessage['toolCalls']) =>
       : call,
   )
 
-const cloneNonUserMessage = (
-  message: ChatAssistantMessage | ChatToolMessage,
-): ChatAssistantMessage | ChatToolMessage => {
+const projectUserMessage = <TMentionable>(
+  message: ChatUserMessage | SerializedChatUserMessage,
+  mentionables: TMentionable[],
+) => ({
+  role: 'user' as const,
+  content: message.content,
+  promptContent: message.promptContent,
+  id: message.id,
+  mentionables,
+  similaritySearchResults: message.similaritySearchResults,
+  currentFile: message.currentFile,
+  liveVoice: message.liveVoice,
+})
+
+const projectNonUserMessage = (
+  message:
+    | ChatAssistantMessage
+    | SerializedChatAssistantMessage
+    | ChatToolMessage
+    | SerializedChatToolMessage,
+): SerializedChatAssistantMessage | SerializedChatToolMessage => {
   switch (message.role) {
     case 'assistant':
-      return { ...message }
+      return {
+        role: 'assistant',
+        content: message.content,
+        reasoning: message.reasoning,
+        annotations: message.annotations,
+        toolCallRequests: message.toolCallRequests,
+        id: message.id,
+        metadata: message.metadata,
+        providerMetadata: message.providerMetadata,
+        requestStartId: message.requestStartId,
+        requestChars: message.requestChars,
+        liveVoice: message.liveVoice,
+      }
     case 'tool':
       return {
-        ...message,
+        role: 'tool',
         toolCalls: snapshotToolCalls(message.toolCalls),
+        id: message.id,
       }
   }
 }
@@ -297,13 +332,13 @@ export const serializeChatMessage = (
 ): SerializedChatMessage => {
   switch (message.role) {
     case 'user':
-      return {
-        ...message,
-        mentionables: message.mentionables.map(serializeMentionable),
-      }
+      return projectUserMessage(
+        message,
+        message.mentionables.map(serializeMentionable),
+      )
     case 'assistant':
     case 'tool':
-      return cloneNonUserMessage(message)
+      return projectNonUserMessage(message)
   }
 }
 
@@ -313,14 +348,14 @@ export const deserializeChatMessage = (
 ): ChatMessage => {
   switch (message.role) {
     case 'user':
-      return {
-        ...message,
-        mentionables: message.mentionables
+      return projectUserMessage(
+        message,
+        message.mentionables
           .map((m) => deserializeMentionable(m, app))
           .filter((m): m is Mentionable => m !== null),
-      }
+      )
     case 'assistant':
     case 'tool':
-      return cloneNonUserMessage(message)
+      return projectNonUserMessage(message)
   }
 }

@@ -69,11 +69,36 @@ export type AssistantToolMessageGroup = (
   | ChatToolMessage
 )[]
 
-type SerializedChatUserMessage = Omit<ChatUserMessage, 'mentionables'> & {
+export type SerializedChatUserMessage = Pick<
+  ChatUserMessage,
+  | 'role'
+  | 'content'
+  | 'promptContent'
+  | 'id'
+  | 'similaritySearchResults'
+  | 'currentFile'
+  | 'liveVoice'
+> & {
   mentionables: SerializedMentionable[]
 }
-type SerializedChatAssistantMessage = ChatAssistantMessage
-export type SerializedChatToolMessage = ChatToolMessage
+export type SerializedChatAssistantMessage = Pick<
+  ChatAssistantMessage,
+  | 'role'
+  | 'content'
+  | 'reasoning'
+  | 'annotations'
+  | 'toolCallRequests'
+  | 'id'
+  | 'metadata'
+  | 'providerMetadata'
+  | 'requestStartId'
+  | 'requestChars'
+  | 'liveVoice'
+>
+export type SerializedChatToolMessage = Pick<
+  ChatToolMessage,
+  'role' | 'id' | 'toolCalls'
+>
 export type SerializedChatMessage =
   | SerializedChatUserMessage
   | SerializedChatAssistantMessage
@@ -87,4 +112,7 @@ export type ChatConversation = {
   updatedAt: number
   messages: SerializedChatMessage[]
 }
-export type ChatConversationMeta = Omit<ChatConversation, 'messages'>
+export type ChatConversationMeta = Pick<
+  ChatConversation,
+  'schemaVersion' | 'id' | 'title' | 'createdAt' | 'updatedAt'
+>

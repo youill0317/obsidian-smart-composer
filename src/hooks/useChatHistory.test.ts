@@ -255,4 +255,83 @@ describe('serializeChatMessage and deserializeChatMessage', () => {
       )
     })
   })
+
+  describe('persisted-field allowlist', () => {
+    it('strips transient runtime fields during serializeChatMessage for all message roles', () => {
+      const userWithExtra = {
+        role: 'user' as const,
+        id: 'user-extra',
+        content: null,
+        promptContent: 'hello',
+        mentionables: [],
+        transientUiFlag: true,
+      } as ChatUserMessage
+
+      const assistantWithExtra = {
+        role: 'assistant' as const,
+        id: 'assistant-extra',
+        content: 'hi',
+        isStreaming: true,
+      } as ChatAssistantMessage
+
+      const toolWithExtra = {
+        role: 'tool' as const,
+        id: 'tool-extra',
+        toolCalls: [],
+        ephemeralDebugInfo: { traceId: 'abc' },
+      } as ChatToolMessage
+
+      const serializedUser = serializeChatMessage(userWithExtra)
+      const serializedAssistant = serializeChatMessage(assistantWithExtra)
+      const serializedTool = serializeChatMessage(toolWithExtra)
+
+      expect('transientUiFlag' in serializedUser).toBe(false)
+      expect('isStreaming' in serializedAssistant).toBe(false)
+      expect('ephemeralDebugInfo' in serializedTool).toBe(false)
+    })
+
+    it('strips unknown fields read from storage during deserializeChatMessage for all message roles', () => {
+      const app = createMockApp()
+
+      const serializedUserWithExtra = {
+        role: 'user' as const,
+        id: 'user-unknown',
+        content: null,
+        promptContent: 'hello',
+        mentionables: [],
+        unknownPersistedField: 'legacy',
+      } as SerializedChatMessage
+
+      const serializedAssistantWithExtra = {
+        role: 'assistant' as const,
+        id: 'assistant-unknown',
+        content: 'hi',
+        unknownPersistedField: 42,
+      } as SerializedChatMessage
+
+      const serializedToolWithExtra = {
+        role: 'tool' as const,
+        id: 'tool-unknown',
+        toolCalls: [],
+        unknownPersistedField: ['a', 'b'],
+      } as SerializedChatMessage
+
+      const deserializedUser = deserializeChatMessage(
+        serializedUserWithExtra,
+        app,
+      )
+      const deserializedAssistant = deserializeChatMessage(
+        serializedAssistantWithExtra,
+        app,
+      )
+      const deserializedTool = deserializeChatMessage(
+        serializedToolWithExtra,
+        app,
+      )
+
+      expect('unknownPersistedField' in deserializedUser).toBe(false)
+      expect('unknownPersistedField' in deserializedAssistant).toBe(false)
+      expect('unknownPersistedField' in deserializedTool).toBe(false)
+    })
+  })
 })
