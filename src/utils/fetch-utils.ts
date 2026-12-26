@@ -3,12 +3,7 @@ import type { ClientRequest, IncomingHttpHeaders, IncomingMessage } from 'http'
 import type { RequestOptions as HttpsRequestOptions } from 'https'
 import type { Readable, Transform } from 'stream'
 
-import {
-  Platform,
-  RequestUrlParam,
-  RequestUrlResponse,
-  requestUrl,
-} from 'obsidian'
+import { Platform, RequestUrlParam, RequestUrlResponse } from 'obsidian'
 
 export const MAX_FETCHED_TEXT_LENGTH = 500_000
 export const MAX_RESPONSE_BYTES = MAX_FETCHED_TEXT_LENGTH + 64 * 1024
@@ -611,25 +606,13 @@ export async function requestPublicUrl(
     throw new Error(`Refusing to fetch non-public URL: ${request.url}`)
   }
 
-  if (Platform.isDesktop) {
-    return requestPublicUrlDesktop(request)
+  if (!Platform.isDesktop) {
+    throw new Error(
+      'Fetching external URLs is only supported on desktop for security reasons.',
+    )
   }
 
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    // On mobile, Obsidian's requestUrl cannot be aborted, so the timeout only stops waiting.
-    return await Promise.race([
-      requestUrl(request),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`Request timed out: ${request.url}`)),
-          REQUEST_TIMEOUT_MS,
-        )
-      }),
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
+  return requestPublicUrlDesktop(request)
 }
 
 export async function fetchUrlTitle(url: string): Promise<string | null> {
