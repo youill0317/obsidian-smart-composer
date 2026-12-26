@@ -1,4 +1,4 @@
-import { ReactNode, Ref, act, forwardRef } from 'react'
+import { ReactNode, Ref, SetStateAction, act, forwardRef } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import {
@@ -11,6 +11,7 @@ import {
   ChatToolMessage,
   ChatUserMessage,
 } from '../../types/chat'
+import { Mentionable, MentionableImage } from '../../types/mentionable'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
 import {
   applyChangesToFile,
@@ -191,6 +192,13 @@ let streamSetChatMessages:
   | ((updater: (messages: ChatMessage[]) => ChatMessage[]) => void)
   | null = null
 let composerOnChange: ((content: unknown) => void) | null = null
+let composerOnSubmit:
+  | ((content: unknown, useVaultSearch?: boolean) => void)
+  | null = null
+let composerMentionables: Mentionable[] = []
+let composerSetMentionables:
+  | ((value: SetStateAction<Mentionable[]>) => void)
+  | null = null
 let isStreamPending = false
 let chatDropdownOnSelect: ((conversationId: string) => Promise<void>) | null =
   null
@@ -249,6 +257,9 @@ jest.mock('../../contexts/settings-context', () => {
         exportFolder: '',
         includeThinkingInExport: false,
       },
+      mcp: {
+        servers: [],
+      },
     },
     setSettings: jest.fn(),
   }
@@ -272,7 +283,9 @@ jest.mock('../../utils/chat/apply', () => ({
 }))
 
 jest.mock('../../utils/obsidian', () => ({
+  isMarkdownFile: jest.fn(() => true),
   openMarkdownFile: jest.fn(),
+  readMultipleTFiles: jest.fn().mockResolvedValue([]),
   readTFileContent: jest.fn().mockResolvedValue('original content'),
 }))
 
@@ -391,8 +404,19 @@ jest.mock('./LiveVoicePanel', () => ({
 
 jest.mock('./chat-input/ChatUserInput', () => {
   const MockChatUserInput = forwardRef(
-    (props: { onChange: (content: unknown) => void }, _ref: Ref<unknown>) => {
+    (
+      props: {
+        onChange: (content: unknown) => void
+        onSubmit: (content: unknown, useVaultSearch?: boolean) => void
+        mentionables: Mentionable[]
+        setMentionables: (value: SetStateAction<Mentionable[]>) => void
+      },
+      _ref: Ref<unknown>,
+    ) => {
       composerOnChange = props.onChange
+      composerOnSubmit = props.onSubmit
+      composerMentionables = props.mentionables
+      composerSetMentionables = props.setMentionables
       return <div />
     },
   )
@@ -784,6 +808,114 @@ describe('Chat memoization and callback stability', () => {
 
     expect(seenValues.length).toBeGreaterThanOrEqual(2)
     expect(seenValues[0]).toBe(seenValues[seenValues.length - 1])
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('ignores stale setMentionables calls after submitting a message', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const staleSetMentionables = composerSetMentionables
+    expect(staleSetMentionables).not.toBeNull()
+
+    const submittedContent = {
+      root: {
+        children: [
+          {
+            children: [
+              {
+                detail: 0,
+                format: 0,
+                mode: 'normal',
+                style: '',
+                text: 'hello',
+                type: 'text',
+                version: 1,
+              },
+            ],
+            direction: null,
+            format: '',
+            indent: 0,
+            type: 'paragraph',
+            version: 1,
+          },
+        ],
+        direction: null,
+        format: '',
+        indent: 0,
+        type: 'root',
+        version: 1,
+      },
+    }
+
+    act(() => {
+      composerOnSubmit?.(submittedContent)
+    })
+
+    const lateImage: MentionableImage = {
+      type: 'image',
+      name: 'late.png',
+      mimeType: 'image/png',
+      data: 'data:image/png;base64,AA==',
+    }
+
+    act(() => {
+      staleSetMentionables?.((prev) => [...prev, lateImage])
+    })
+
+    expect(
+      composerMentionables.some(
+        (m) => m.type === 'image' && m.name === 'late.png',
+      ),
+    ).toBe(false)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('ignores stale setMentionables calls after switching conversations', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    mockGetChatMessagesById.mockResolvedValue([])
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const staleSetMentionables = composerSetMentionables
+    expect(staleSetMentionables).not.toBeNull()
+
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-2')
+    })
+
+    const lateImage: MentionableImage = {
+      type: 'image',
+      name: 'other-chat.png',
+      mimeType: 'image/png',
+      data: 'data:image/png;base64,BB==',
+    }
+
+    act(() => {
+      staleSetMentionables?.((prev) => [...prev, lateImage])
+    })
+
+    expect(
+      composerMentionables.some(
+        (m) => m.type === 'image' && m.name === 'other-chat.png',
+      ),
+    ).toBe(false)
 
     act(() => {
       root.unmount()

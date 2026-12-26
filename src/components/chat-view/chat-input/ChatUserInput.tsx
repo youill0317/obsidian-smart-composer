@@ -1,4 +1,4 @@
-import clsx from 'clsx'
+import { clsx } from 'clsx'
 import { LexicalEditor, SerializedEditorState } from 'lexical'
 import { Notice } from 'obsidian'
 import {
@@ -6,6 +6,7 @@ import {
   DragEvent,
   SetStateAction,
   forwardRef,
+  useEffect,
   useImperativeHandle,
   useRef,
   useState,
@@ -78,6 +79,7 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
     const contentEditableRef = useRef<HTMLDivElement>(null)
     const containerRef = useRef<HTMLDivElement>(null)
     const dragCounterRef = useRef(0)
+    const isMountedRef = useRef(true)
 
     const [isDragOver, setIsDragOver] = useState(false)
     const {
@@ -96,6 +98,18 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
       addedBlockKey,
     })
 
+    const handleCreateImageMentionablesRef = useRef(
+      handleCreateImageMentionables,
+    )
+    handleCreateImageMentionablesRef.current = handleCreateImageMentionables
+
+    useEffect(() => {
+      isMountedRef.current = true
+      return () => {
+        isMountedRef.current = false
+      }
+    }, [])
+
     useImperativeHandle(
       ref,
       () => ({
@@ -110,10 +124,12 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
     const handleUploadImages = async (images: File[]) => {
       try {
         const mentionableImages = await filesToMentionableImages(images)
+        if (!isMountedRef.current) return
         if (mentionableImages.length > 0) {
-          handleCreateImageMentionables(mentionableImages)
+          handleCreateImageMentionablesRef.current(mentionableImages)
         }
       } catch (error) {
+        if (!isMountedRef.current) return
         console.error('Failed to read uploaded images', error)
         new Notice('Failed to attach image.')
       }
@@ -198,10 +214,12 @@ const ChatUserInput = forwardRef<ChatUserInputRef, ChatUserInputProps>(
               imageFiles,
               app,
             )
+            if (!isMountedRef.current) return
             if (mentionableImages.length > 0) {
-              handleCreateImageMentionables(mentionableImages)
+              handleCreateImageMentionablesRef.current(mentionableImages)
             }
           } catch (error) {
+            if (!isMountedRef.current) return
             console.error('Failed to read dropped vault images', error)
             new Notice('Failed to attach dropped image.')
           }

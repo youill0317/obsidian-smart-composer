@@ -2,7 +2,7 @@ import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext
 import { DRAG_DROP_PASTE } from '@lexical/rich-text'
 import { COMMAND_PRIORITY_LOW } from 'lexical'
 import { Notice } from 'obsidian'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { MentionableImage } from '../../../../../types/mentionable'
 import { filesToMentionableImages } from '../../../../../utils/llm/image'
@@ -13,6 +13,14 @@ export default function DragDropPaste({
   onCreateImageMentionables?: (mentionables: MentionableImage[]) => void
 }): null {
   const [editor] = useLexicalComposerContext()
+  const isMountedRef = useRef(true)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     return editor.registerCommand(
@@ -37,10 +45,12 @@ export default function DragDropPaste({
 
           try {
             const mentionableImages = await filesToMentionableImages(images)
+            if (!isMountedRef.current) return
             if (mentionableImages.length > 0) {
               onCreateImageMentionables?.(mentionableImages)
             }
           } catch (error) {
+            if (!isMountedRef.current) return
             console.error('Failed to read dropped images', error)
             new Notice('Failed to attach dropped image.')
           }

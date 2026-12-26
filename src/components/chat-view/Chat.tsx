@@ -1249,13 +1249,24 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         }}
         mentionables={inputMessage.mentionables}
         setMentionables={(mentionablesOrUpdater) => {
-          updateInputMessage((prevInputMessage) => ({
-            ...prevInputMessage,
-            mentionables:
-              typeof mentionablesOrUpdater === 'function'
-                ? mentionablesOrUpdater(prevInputMessage.mentionables)
-                : mentionablesOrUpdater,
-          }))
+          if (
+            currentConversationIdRef.current !== currentConversationId ||
+            latestInputMessageRef.current.id !== inputMessage.id
+          ) {
+            return
+          }
+          updateInputMessage((prevInputMessage) => {
+            if (prevInputMessage.id !== inputMessage.id) {
+              return prevInputMessage
+            }
+            return {
+              ...prevInputMessage,
+              mentionables:
+                typeof mentionablesOrUpdater === 'function'
+                  ? mentionablesOrUpdater(prevInputMessage.mentionables)
+                  : mentionablesOrUpdater,
+            }
+          })
         }}
         autoFocus
         addedBlockKey={addedBlockKey}

@@ -1,7 +1,7 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import { COMMAND_PRIORITY_LOW, PASTE_COMMAND, PasteCommandType } from 'lexical'
 import { Notice } from 'obsidian'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { MentionableImage } from '../../../../../types/mentionable'
 import { filesToMentionableImages } from '../../../../../utils/llm/image'
@@ -12,6 +12,14 @@ export default function ImagePastePlugin({
   onCreateImageMentionables?: (mentionables: MentionableImage[]) => void
 }) {
   const [editor] = useLexicalComposerContext()
+  const isMountedRef = useRef(true)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     const handlePaste = (event: PasteCommandType) => {
@@ -26,11 +34,13 @@ export default function ImagePastePlugin({
 
       void filesToMentionableImages(images)
         .then((mentionableImages) => {
+          if (!isMountedRef.current) return
           if (mentionableImages.length > 0) {
             onCreateImageMentionables?.(mentionableImages)
           }
         })
         .catch((error) => {
+          if (!isMountedRef.current) return
           console.error('Failed to read pasted images', error)
           new Notice('Failed to attach pasted image.')
         })
