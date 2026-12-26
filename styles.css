@@ -85,11 +85,11 @@ button.smtcmp-disclosure-trigger {
   }
 
   h5 {
-    font-size: var(--font-ui-smallest);
+    font-size: var(--font-smallest);
   }
 
   h6 {
-    font-size: var(--font-ui-smallest);
+    font-size: var(--font-smallest);
   }
 
   p {
@@ -121,7 +121,6 @@ button.smtcmp-disclosure-trigger {
   }
 
   code {
-    font-size: var(--font-ui-small);
     border-radius: var(--code-radius);
     padding: 0.1em 0.25em;
     color: var(--code-normal);
@@ -164,7 +163,7 @@ button.smtcmp-disclosure-trigger {
   container-name: smtcmp-chat;
 
   .smtcmp-stop-gen-btn {
-    z-index: 1000;
+    z-index: 10;
     position: absolute;
     bottom: var(--size-4-2);
     left: 50%;
@@ -686,7 +685,7 @@ button.smtcmp-chat-user-input-file-badge-eye {
 }
 
 .smtcmp-popover {
-  z-index: 1000;
+  z-index: var(--layer-popover);
   background: var(--background-primary);
   box-shadow: var(--shadow-s);
   border-radius: var(--radius-m);
@@ -695,15 +694,11 @@ button.smtcmp-chat-user-input-file-badge-eye {
 }
 
 .smtcmp-popover ul {
-  padding: 0;
+  padding: var(--size-4-1) 0;
   list-style: none;
   margin: 0;
   max-height: 200px;
-  overflow-y: scroll;
-}
-
-.smtcmp-popover ul {
-  padding: var(--size-4-1) 0;
+  overflow-y: auto;
 }
 
 .smtcmp-popover ul li {
@@ -720,11 +715,9 @@ button.smtcmp-chat-user-input-file-badge-eye {
 }
 
 .smtcmp-popover li {
-  z-index: 1000;
   max-height: 300px;
   overflow-y: auto;
   background-color: var(--background-primary);
-  border: 1px solid var(--background-modifier-border);
   margin: 0 8px 0 8px;
   padding: var(--size-2-3) var(--size-4-2);
   color: var(--text-normal);
@@ -735,11 +728,9 @@ button.smtcmp-chat-user-input-file-badge-eye {
   align-content: center;
   flex-direction: row;
   flex-shrink: 0;
-  background-color: var(--background-primary);
   border-radius: 8px;
   border: 0;
   min-height: 20px;
-  align-items: center;
   gap: var(--size-4-1);
   align-items: start;
 }
@@ -892,7 +883,7 @@ input[type='search'].smtcmp-chat-list-dropdown-search-input {
 }
 
 .smtcmp-chat-list-dropdown-item-timestamp {
-  font-size: var(--font-ui-smallest);
+  font-size: var(--font-smallest);
   color: var(--text-muted);
   line-height: 1.2;
 }
@@ -978,7 +969,7 @@ input[type='text'].smtcmp-chat-list-dropdown-item-title-input {
 .smtcmp-code-block-header .smtcmp-code-block-header-filename {
   flex: 1 1 auto;
   padding: 0 var(--size-4-1) 0 var(--size-4-2);
-  font-size: var(--font-medium);
+  font-size: var(--font-small);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1009,7 +1000,7 @@ input[type='text'].smtcmp-chat-list-dropdown-item-title-input {
 
   /* Override clickable-icon color */
   .smtcmp-code-block-header-button.clickable-icon {
-    color: var(--text-color) !important;
+    color: var(--text-normal) !important;
   }
 }
 
@@ -1566,7 +1557,7 @@ button.smtcmp-chat-input-model-select {
 }
 
 .smtcmp-popover-content {
-  z-index: 1000;
+  z-index: var(--layer-popover);
   background-color: var(--background-primary);
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
@@ -2462,7 +2453,7 @@ button.smtcmp-chat-input-model-select {
 .smtcmp-plan-connect-waiting {
   margin: var(--size-4-3) 0;
   padding: var(--size-4-3);
-  background: var(--background-modifier-info);
+  background: var(--background-secondary);
   border: 1px solid var(--background-modifier-border);
   border-left: 3px solid var(--interactive-accent);
   border-radius: var(--radius-s);
