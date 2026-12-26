@@ -42,28 +42,28 @@ export type Mentionable =
   | MentionableBlock
   | MentionableUrl
   | MentionableImage
-export type SerializedMentionableFile = {
+type SerializedMentionableFile = {
   type: 'file'
   file: string
 }
-export type SerializedMentionableFolder = {
+type SerializedMentionableFolder = {
   type: 'folder'
   folder: string
 }
-export type SerializedMentionableVault = MentionableVault
-export type SerializedMentionableCurrentFile = {
+type SerializedMentionableVault = MentionableVault
+type SerializedMentionableCurrentFile = {
   type: 'current-file'
   file: string | null
 }
-export type SerializedMentionableBlock = {
+type SerializedMentionableBlock = {
   type: 'block'
   content: string
   file: string
   startLine: number
   endLine: number
 }
-export type SerializedMentionableUrl = MentionableUrl
-export type SerializedMentionableImage = MentionableImage
+type SerializedMentionableUrl = MentionableUrl
+type SerializedMentionableImage = MentionableImage
 export type SerializedMentionable =
   | SerializedMentionableFile
   | SerializedMentionableFolder

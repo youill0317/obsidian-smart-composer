@@ -456,12 +456,23 @@ export default class SmartComposerPlugin extends Plugin {
     })
 
     this.addCommand({
+      id: 'insert-voice-note-transcript',
+      name: 'Insert voice note transcript',
+      checkCallback: (checking) => {
+        const run = this.voiceRecordingController.getRunToInsertTranscript()
+        if (!run) return false
+        if (!checking) this.voiceRecordingController.insertTranscript(run)
+        return true
+      },
+    })
+
+    this.addCommand({
       id: 'cancel-voice-note',
       name: 'Cancel voice note',
       checkCallback: (checking) => {
         const run = this.voiceRecordingController.getRunToCancel()
         if (!run) return false
-        if (!checking) this.voiceRecordingController.cancel(run)
+        if (!checking) void this.voiceRecordingController.cancel(run)
         return true
       },
     })

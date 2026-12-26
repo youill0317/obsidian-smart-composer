@@ -40,20 +40,30 @@ type VoiceNoteMarkerCallbacks<T extends VoiceNote> = {
   onTargetMoved: (voiceNote: T, offset: number) => void
 }
 
-/** Builds the state and controls shown in the note and in the status bar. */
+export type VoiceNoteElementOptions = {
+  showError?: boolean
+}
+
+/** Builds the state and controls shown in the note, status bar, and notice. */
 export function createVoiceNoteElement(
   doc: Document,
   className: string,
   { phase, label, startedAt, error }: VoiceNoteState,
   { onStop, onCancel, onRetry, onInsertTranscript }: VoiceNoteActions,
+  options?: VoiceNoteElementOptions,
 ): HTMLElement {
   const container = doc.createElement('span')
   container.className = `smtcmp-voice-note ${className}`
 
   const addSpan = (name: string, text = '') =>
     container.createSpan({ cls: `smtcmp-voice-note__${name}`, text })
-  const addButton = (text: string, onClick: () => void, modifier?: string) => {
-    const button = container.createEl('button', {
+  const addButton = (
+    parent: HTMLElement,
+    text: string,
+    onClick: () => void,
+    modifier?: string,
+  ) => {
+    const button = parent.createEl('button', {
       cls: `smtcmp-voice-note__btn${
         modifier ? ` smtcmp-voice-note__btn--${modifier}` : ''
       }`,
@@ -62,15 +72,24 @@ export function createVoiceNoteElement(
     })
     // Keeps the focus and the cursor in the editor.
     button.addEventListener('mousedown', (event) => event.preventDefault())
-    button.addEventListener('click', onClick)
+    button.addEventListener('click', (event) => {
+      event.stopPropagation()
+      onClick()
+    })
   }
 
   if (phase === 'failed') {
     addSpan('label', label).classList.add('smtcmp-voice-note__label--failed')
     container.title = error ?? ''
-    addButton('Retry', onRetry)
-    if (onInsertTranscript) addButton('Insert transcript', onInsertTranscript)
-    addButton('Discard', onCancel)
+    if (options?.showError && error) {
+      addSpan('error', error)
+    }
+    const actions = addSpan('actions')
+    addButton(actions, 'Retry', onRetry)
+    if (onInsertTranscript) {
+      addButton(actions, 'Insert transcript', onInsertTranscript)
+    }
+    addButton(actions, 'Discard', onCancel, 'discard')
     return container
   }
 
@@ -87,9 +106,12 @@ export function createVoiceNoteElement(
       if (container.isConnected) timer.textContent = getElapsed()
       else clearInterval(interval)
     }, 500)
-    addButton('Stop', onStop, 'stop')
   }
-  if (phase !== 'inserting') addButton('Cancel', onCancel)
+  if (phase !== 'inserting') {
+    const actions = addSpan('actions')
+    if (phase === 'recording') addButton(actions, 'Stop', onStop, 'stop')
+    addButton(actions, 'Cancel', onCancel)
+  }
   return container
 }
 

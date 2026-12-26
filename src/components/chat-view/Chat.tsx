@@ -62,11 +62,9 @@ import {
 import {
   ClassifiedError,
   classifyError,
-  isAuthConfigException,
 } from '../../utils/diagnostics/error-classifier'
 import { openMarkdownFile, readTFileContent } from '../../utils/obsidian'
 import { confirmAsync } from '../modals/ConfirmModal'
-import { ErrorModal } from '../modals/ErrorModal'
 import { TemplateSectionModal } from '../modals/TemplateSectionModal'
 
 import { ApplyBlockRequest } from './AssistantMessageContent'
@@ -79,6 +77,7 @@ import {
   saveConversationDraft,
 } from './chatDrafts'
 import ChatErrorCard from './ChatErrorCard'
+import { reportChatError } from './chatErrorReporting'
 import { ChatListDropdown } from './ChatListDropdown'
 import { LiveVoicePanel } from './LiveVoicePanel'
 import QueryProgress, { QueryProgressState } from './QueryProgress'
@@ -599,40 +598,22 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         return
       }
       setQueryProgress({ type: 'idle' })
-      const activeChatModel = settings.chatModels.find(
-        (m) => m.id === settings.chatModelId,
-      )
-      diagnosticsBuffer.recordError(
-        {
-          source: 'chat',
-          category: classified.category,
-          providerType: activeChatModel?.providerType,
-          modelId: settings.chatModelId,
-          message:
-            error instanceof Error ? error.message : String(error ?? 'Unknown'),
+      reportChatError({
+        app,
+        settings,
+        error,
+        source: 'chat',
+        modelId: settings.chatModelId,
+        classified,
+        logMessage: 'Failed to compile message',
+        onNonAuthError: (resolvedClassified) => {
+          setInlineError({
+            kind: 'chat',
+            classified: sanitizeClassifiedError(resolvedClassified),
+            retryUserMessage: { message, useVaultSearch },
+          })
         },
-        collectKnownSecrets(settings),
-      )
-      if (isAuthConfigException(error) && error instanceof Error) {
-        new ErrorModal(
-          app,
-          'Error',
-          error.message,
-          'rawError' in error && error.rawError instanceof Error
-            ? error.rawError.message
-            : undefined,
-          {
-            showSettingsButton: true,
-          },
-        ).open()
-      } else {
-        console.error('Failed to compile message', error)
-        setInlineError({
-          kind: 'chat',
-          classified: sanitizeClassifiedError(classified),
-          retryUserMessage: { message, useVaultSearch },
-        })
-      }
+      })
       return
     }
 
@@ -732,51 +713,29 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         if (!isCurrent() || isAbortError(error)) {
           return
         }
-        const classified = classifyError(error)
-        const applyModel = settings.chatModels.find(
-          (m) => m.id === settings.applyModelId,
-        )
-        diagnosticsBuffer.recordError(
-          {
-            source: 'apply',
-            category: classified.category,
-            providerType: applyModel?.providerType,
-            modelId: settings.applyModelId,
-            message:
-              error instanceof Error
-                ? error.message
-                : String(error ?? 'Unknown'),
+        reportChatError({
+          app,
+          settings,
+          error,
+          source: 'apply',
+          modelId: settings.applyModelId,
+          logMessage: 'Failed to apply changes',
+          onNonAuthError: (classified) => {
+            setInlineError({
+              kind: 'apply',
+              classified: sanitizeClassifiedError(classified),
+              retryPayload: {
+                messageId,
+                blockId,
+                blockToApply,
+                filename,
+              },
+            })
+            requestAnimationFrame(() => {
+              autoScrollToBottom()
+            })
           },
-          collectKnownSecrets(settings),
-        )
-        if (isAuthConfigException(error) && error instanceof Error) {
-          new ErrorModal(
-            app,
-            'Error',
-            error.message,
-            'rawError' in error && error.rawError instanceof Error
-              ? error.rawError.message
-              : undefined,
-            {
-              showSettingsButton: true,
-            },
-          ).open()
-        } else {
-          console.error('Failed to apply changes', error)
-          setInlineError({
-            kind: 'apply',
-            classified: sanitizeClassifiedError(classified),
-            retryPayload: {
-              messageId,
-              blockId,
-              blockToApply,
-              filename,
-            },
-          })
-          requestAnimationFrame(() => {
-            autoScrollToBottom()
-          })
-        }
+        })
       } finally {
         if (activeApplyRef.current?.id === requestId) {
           activeApplyRef.current = null

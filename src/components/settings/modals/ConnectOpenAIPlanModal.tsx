@@ -1,4 +1,4 @@
-import { App, Notice } from 'obsidian'
+import { App, Notice, Platform } from 'obsidian'
 import { useEffect, useRef, useState } from 'react'
 
 import { PROVIDER_TYPES_INFO } from '../../../constants'
@@ -8,6 +8,7 @@ import {
   generateCodexPkce,
   generateCodexState,
   hasCodexPlanUsageScope,
+  isCodexCallbackCancelledError,
   startCodexCallbackServer,
   stopCodexCallbackServer,
   verifyCodexIdToken,
@@ -35,6 +36,8 @@ type AuthAttempt = {
   authorizeUrl: string
   // Issued client id when reauthorizing an existing registration.
   clientId?: string
+  isCompleting?: boolean
+  isCompleted?: boolean
 }
 
 const OPENAI_PLAN_PROVIDER_ID = PROVIDER_TYPES_INFO['openai-plan']
@@ -71,7 +74,7 @@ export class ConnectOpenAIPlanModal extends ReactModal<ConnectOpenAIPlanModalPro
   }
 }
 
-function ConnectOpenAIPlanModalComponent({
+export function ConnectOpenAIPlanModalComponent({
   plugin,
   onClose,
   forceConsent,
@@ -90,6 +93,7 @@ function ConnectOpenAIPlanModalComponent({
   }
 
   const attemptRef = useRef<AuthAttempt>()
+  const isMountedRef = useRef(true)
   const [redirectUrl, setRedirectUrl] = useState('')
   const [isWaitingForCallback, setIsWaitingForCallback] = useState(false)
   const [isManualConnecting, setIsManualConnecting] = useState(false)
@@ -100,7 +104,9 @@ function ConnectOpenAIPlanModalComponent({
   const isBusy = isWaitingForCallback || isManualConnecting
 
   useEffect(() => {
+    isMountedRef.current = true
     return () => {
+      isMountedRef.current = false
       void stopCodexCallbackServer()
     }
   }, [])
@@ -139,74 +145,81 @@ function ConnectOpenAIPlanModalComponent({
     code: string,
     callbackClientId: string | undefined,
   ) => {
-    if (
-      attempt.clientId &&
-      callbackClientId &&
-      callbackClientId !== attempt.clientId
-    ) {
-      throw new Error('ChatGPT returned a different client registration.')
-    }
-    const clientId = attempt.clientId ?? callbackClientId
-    if (!clientId) {
-      throw new Error('ChatGPT did not return a client registration.')
-    }
-    // Keep a new registration even if the code exchange below fails.
-    attempt.clientId = clientId
+    if (attempt.isCompleting || attempt.isCompleted) return
+    attempt.isCompleting = true
+    try {
+      if (
+        attempt.clientId &&
+        callbackClientId &&
+        callbackClientId !== attempt.clientId
+      ) {
+        throw new Error('ChatGPT returned a different client registration.')
+      }
+      const clientId = attempt.clientId ?? callbackClientId
+      if (!clientId) {
+        throw new Error('ChatGPT did not return a client registration.')
+      }
+      // Keep a new registration even if the code exchange below fails.
+      attempt.clientId = clientId
 
-    const tokens = await exchangeCodexCodeForTokens({
-      code,
-      pkceVerifier: attempt.pkceVerifier,
-      clientId,
-    })
-    const identity = await verifyCodexIdToken(tokens.id_token, {
-      clientId,
-      nonce: attempt.nonce,
-    })
-    const previous = getOpenAIPlanProvider(plugin)?.registration
-    if (
-      previous?.clientId === clientId &&
-      previous.subject !== identity.subject
-    ) {
-      throw new Error('Signed in with a different ChatGPT account.')
-    }
+      const tokens = await exchangeCodexCodeForTokens({
+        code,
+        pkceVerifier: attempt.pkceVerifier,
+        clientId,
+      })
+      const identity = await verifyCodexIdToken(tokens.id_token, {
+        clientId,
+        nonce: attempt.nonce,
+      })
+      const previous = getOpenAIPlanProvider(plugin)?.registration
+      if (
+        previous?.clientId === clientId &&
+        previous.subject !== identity.subject
+      ) {
+        throw new Error('Signed in with a different ChatGPT account.')
+      }
 
-    const scopes = tokens.scope?.split(' ') ?? []
-    if (!getOpenAIPlanProvider(plugin)) {
-      throw new Error('OpenAI Plan provider not found.')
-    }
-    await plugin.setSettings((current) => ({
-      ...current,
-      providers: current.providers.map((p) => {
-        if (p.type === 'openai-plan' && p.id === OPENAI_PLAN_PROVIDER_ID) {
-          return {
-            ...p,
-            registration: {
-              clientId,
-              subject: identity.subject,
-            },
-            oauth: {
-              accessToken: tokens.access_token,
-              refreshToken: tokens.refresh_token,
-              expiresAt: Date.now() + (tokens.expires_in ?? 3600) * 1000,
-              idToken: tokens.id_token,
-              scopes,
-            },
+      const scopes = tokens.scope?.split(' ') ?? []
+      if (!getOpenAIPlanProvider(plugin)) {
+        throw new Error('OpenAI Plan provider not found.')
+      }
+      await plugin.setSettings((current) => ({
+        ...current,
+        providers: current.providers.map((p) => {
+          if (p.type === 'openai-plan' && p.id === OPENAI_PLAN_PROVIDER_ID) {
+            return {
+              ...p,
+              registration: {
+                clientId,
+                subject: identity.subject,
+              },
+              oauth: {
+                accessToken: tokens.access_token,
+                refreshToken: tokens.refresh_token,
+                expiresAt: Date.now() + (tokens.expires_in ?? 3600) * 1000,
+                idToken: tokens.id_token,
+                scopes,
+              },
+            }
           }
-        }
-        return p
-      }),
-    }))
-    if (!getOpenAIPlanProvider(plugin)?.oauth) {
-      // The credential store refused to save the tokens (no Keychain).
-      throw new Error('ChatGPT sign-in could not be saved securely.')
-    }
+          return p
+        }),
+      }))
+      if (!getOpenAIPlanProvider(plugin)?.oauth) {
+        // The credential store refused to save the tokens (no Keychain).
+        throw new Error('ChatGPT sign-in could not be saved securely.')
+      }
 
-    if (hasCodexPlanUsageScope(scopes)) {
-      new Notice('ChatGPT subscription connected')
-    } else {
-      new Notice('Signed in, but ChatGPT plan usage was not allowed.')
+      attempt.isCompleted = true
+      if (hasCodexPlanUsageScope(scopes)) {
+        new Notice('ChatGPT subscription connected')
+      } else {
+        new Notice('Signed in, but ChatGPT plan usage was not allowed.')
+      }
+      onClose()
+    } finally {
+      attempt.isCompleting = false
     }
-    onClose()
   }
 
   const openLogin = async () => {
@@ -219,25 +232,37 @@ function ConnectOpenAIPlanModalComponent({
     }
 
     const attempt = await createAttempt()
+    if (!isMountedRef.current) return
+    if (!Platform.isDesktop) {
+      window.open(attempt.authorizeUrl, '_blank')
+      return
+    }
+
     setIsWaitingForCallback(true)
     try {
       const callback = startCodexCallbackServer({ state: attempt.state })
+      // Prevent transient unhandled rejections if the server fails before await.
+      callback.catch(() => undefined)
       // Give the listener a chance to bind before the browser redirects.
       await new Promise((resolve) => setTimeout(resolve, 0))
       window.open(attempt.authorizeUrl, '_blank')
       const result = await callback
       await completeAuthorization(attempt, result.code, result.clientId)
     } catch (error) {
-      setAutoError(
-        error instanceof Error ? error.message : 'Automatic connect failed.',
-      )
+      if (!isCodexCallbackCancelledError(error) && isMountedRef.current) {
+        setAutoError(
+          error instanceof Error ? error.message : 'Automatic connect failed.',
+        )
+      }
     } finally {
-      setIsWaitingForCallback(false)
+      if (isMountedRef.current) {
+        setIsWaitingForCallback(false)
+      }
     }
   }
 
   const connectWithRedirectUrl = async () => {
-    if (isBusy) return
+    if (isManualConnecting) return
     setAutoError('')
     const attempt = attemptRef.current
     if (!attempt) {
@@ -273,11 +298,15 @@ function ConnectOpenAIPlanModalComponent({
         extractParamFromRedirectUrl(redirectUrl, 'client_id') || undefined,
       )
     } catch (error) {
-      setManualError(
-        error instanceof Error ? error.message : 'Manual connect failed.',
-      )
+      if (isMountedRef.current) {
+        setManualError(
+          error instanceof Error ? error.message : 'Manual connect failed.',
+        )
+      }
     } finally {
-      setIsManualConnecting(false)
+      if (isMountedRef.current) {
+        setIsManualConnecting(false)
+      }
     }
   }
 
@@ -339,7 +368,7 @@ function ConnectOpenAIPlanModalComponent({
           />
           <ObsidianButton
             text="Connect with URL"
-            disabled={!redirectCode || isBusy}
+            disabled={!redirectCode || isManualConnecting}
             onClick={() => void connectWithRedirectUrl()}
           />
           {manualError && (

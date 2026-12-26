@@ -100,14 +100,14 @@ const scrollIntoViewIfNeeded = (target: HTMLElement) => {
  * Walk backwards along user input and forward through entity title to try
  * and replace more of the user's text with entity.
  */
-function getFullMatchOffset(
+export function getFullMatchOffset(
   documentText: string,
   entryText: string,
   offset: number,
 ): number {
   let triggerOffset = offset
   for (let i = triggerOffset; i <= entryText.length; i++) {
-    if (documentText.substr(-i) === entryText.substr(0, i)) {
+    if (documentText.endsWith(entryText.slice(0, i))) {
       triggerOffset = i
     }
   }
@@ -519,9 +519,9 @@ export function useMenuAnchorRef(
         top +
         anchorHeight +
         3 +
-        (shouldIncludePageYOffset__EXPERIMENTAL ? window.pageYOffset : 0)
+        (shouldIncludePageYOffset__EXPERIMENTAL ? window.scrollY : 0)
       }px`
-      containerDiv.style.left = `${Math.max(8, left) + window.pageXOffset}px`
+      containerDiv.style.left = `${Math.max(8, left) + window.scrollX}px`
       containerDiv.style.height = `${height}px`
       containerDiv.style.width = `${width}px`
       if (menuEle !== null) {
@@ -537,7 +537,7 @@ export function useMenuAnchorRef(
           menuWidth,
           rootRight: rootElementRect.right,
           viewportWidth: window.innerWidth,
-          pageXOffset: window.pageXOffset,
+          pageXOffset: window.scrollX,
         })}px`
         if (
           // If it exceeds the window height, it should always be displayed above, but the original code checks if it doesn't exceed the editor's top as well. So I modified it.
@@ -551,7 +551,7 @@ export function useMenuAnchorRef(
             top -
             menuHeight -
             height +
-            (shouldIncludePageYOffset__EXPERIMENTAL ? window.pageYOffset : 0)
+            (shouldIncludePageYOffset__EXPERIMENTAL ? window.scrollY : 0)
           }px`
         }
       }

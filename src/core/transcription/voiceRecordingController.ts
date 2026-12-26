@@ -3,6 +3,7 @@ import debounce from 'lodash.debounce'
 import { App, MarkdownView, Notice, TFile } from 'obsidian'
 import { v4 as uuidv4 } from 'uuid'
 
+import { confirmAsync } from '../../components/modals/ConfirmModal'
 import { ErrorModal } from '../../components/modals/ErrorModal'
 import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralize-executable-blocks'
 import {
@@ -15,7 +16,7 @@ import {
   LLMBaseUrlNotSetException,
 } from '../llm/exception'
 
-import { AudioRecorder, formatDurationMs } from './audioUtils'
+import { AudioRecorder } from './audioUtils'
 import { SEGMENT_LIMIT, TranscriptionService } from './transcriptionService'
 import { VoiceNoteGenerator } from './voiceNoteGenerator'
 import {
@@ -86,9 +87,10 @@ export class VoiceRecordingController {
     null
   // Stopped runs, being processed or failed, oldest first.
   private runs: VoiceNoteRun[] = []
+  // Runs currently awaiting user confirmation to cancel/discard.
+  private readonly confirmingCancel = new Set<VoiceNoteRun>()
   // Shows the runs on mobile, which has no status bar.
   private notice: Notice | null = null
-  private noticeInterval: ReturnType<typeof setInterval> | null = null
   /**
    * Saves the stopped runs once changes pause: positions move with every edit,
    * and renaming a folder renames all notes in it.
@@ -132,6 +134,21 @@ export class VoiceRecordingController {
   }
 
   /**
+   * The failed run whose raw transcript can be inserted: the one in the active
+   * note, else the latest.
+   */
+  getRunToInsertTranscript(): VoiceNoteRun | undefined {
+    return this.pickRun(
+      this.runs.filter(
+        (run) =>
+          run.phase === 'failed' &&
+          run.transcript !== null &&
+          run.note === null,
+      ),
+    )
+  }
+
+  /**
    * The run to cancel: the recording, else the one in the active note, else
    * the latest.
    */
@@ -151,6 +168,7 @@ export class VoiceRecordingController {
         file: this.deps.app.vault.getFileByPath(stored.path),
         phase: 'failed',
         label: `${getFailedStep(stored)} failed`,
+        error: 'Obsidian closed or reloaded before processing finished.',
         segments: null,
         abortController: new AbortController(),
         writes: Promise.resolve(),
@@ -235,8 +253,37 @@ export class VoiceRecordingController {
     await this.process(run)
   }
 
-  /** Discards a run, unless it is being written into its note. */
-  cancel(run: VoiceNoteRun): void {
+  /**
+   * Discards a run, unless it is being written into its note. Prompts for
+   * confirmation whenever the run has active or saved audio.
+   */
+  async cancel(run: VoiceNoteRun): Promise<void> {
+    if (run.phase === 'inserting' || !this.isActive(run)) return
+    if (run.phase === 'starting') {
+      this.performCancel(run)
+      return
+    }
+    if (this.confirmingCancel.has(run)) return
+    this.confirmingCancel.add(run)
+    try {
+      const isFailed = run.phase === 'failed'
+      const confirmed = await confirmAsync(this.deps.app, {
+        title: isFailed ? 'Discard voice note?' : 'Cancel voice note?',
+        message: isFailed
+          ? `Discard the voice note for "${getNoteName(run)}"? The saved recording${
+              run.transcript !== null ? ' and transcript' : ''
+            } will be permanently deleted.`
+          : `Cancel the voice note for "${getNoteName(run)}"? The recording will be permanently deleted.`,
+        ctaText: isFailed ? 'Discard' : 'Cancel voice note',
+      })
+      if (!confirmed) return
+      this.performCancel(run)
+    } finally {
+      this.confirmingCancel.delete(run)
+    }
+  }
+
+  private performCancel(run: VoiceNoteRun): void {
     if (run.phase === 'inserting' || !this.isActive(run)) return
     if (this.recording?.run === run) {
       this.recording.recorder.cancel()
@@ -257,6 +304,7 @@ export class VoiceRecordingController {
       Object.assign(run, target)
       this.save(run)
     }
+    run.error = undefined
     this.setState(run, 'processing', 'Retrying...')
     await this.process(run)
   }
@@ -277,8 +325,16 @@ export class VoiceRecordingController {
     this.render()
   }
 
-  private insertTranscript(run: VoiceNoteRun): void {
-    if (run.phase !== 'failed' || !this.isActive(run)) return
+  insertTranscript(run: VoiceNoteRun): void {
+    if (
+      run.phase !== 'failed' ||
+      run.transcript === null ||
+      run.note !== null ||
+      !this.isActive(run)
+    ) {
+      return
+    }
+    run.error = undefined
     run.note = run.transcript
     this.save(run)
     this.setState(run, 'processing', 'Inserting...')
@@ -482,7 +538,7 @@ export class VoiceRecordingController {
   private getActions(run: VoiceNoteRun): VoiceNoteActions {
     return {
       onStop: () => void this.stopAndInsert(),
-      onCancel: () => this.cancel(run),
+      onCancel: () => void this.cancel(run),
       onRetry: () => void this.retry(run),
       onInsertTranscript:
         run.phase === 'failed' && run.transcript !== null && run.note === null
@@ -573,32 +629,29 @@ export class VoiceRecordingController {
   }
 
   private renderNotice(): void {
-    if (this.noticeInterval !== null) clearInterval(this.noticeInterval)
-    this.noticeInterval = null
-    if (this.getRuns().length === 0) {
+    const runs = this.getRuns()
+    if (runs.length === 0) {
       this.notice?.hide()
       this.notice = null
       return
     }
     this.notice ??= new Notice('', 0)
-    this.updateNotice()
-    // The elapsed time of a recording changes between renders.
-    if (this.recording?.run.phase === 'recording') {
-      this.noticeInterval = setInterval(() => this.updateNotice(), 500)
+    const doc =
+      this.notice.messageEl?.ownerDocument ??
+      (typeof document !== 'undefined' ? document : null)
+    if (!doc) return
+    const fragment = doc.createDocumentFragment()
+    for (const run of runs) {
+      fragment.appendChild(
+        createVoiceNoteElement(
+          doc,
+          'smtcmp-voice-note--notice',
+          { ...run, label: `${run.label} (${getNoteName(run)})` },
+          this.getActions(run),
+          { showError: true },
+        ),
+      )
     }
-  }
-
-  private updateNotice(): void {
-    this.notice?.setMessage(
-      this.getRuns()
-        .map((run) => {
-          const elapsed =
-            run.phase === 'recording'
-              ? ` ${formatDurationMs(Date.now() - run.startedAt)}`
-              : ''
-          return `${run.label}${elapsed} (${getNoteName(run)})`
-        })
-        .join('\n'),
-    )
+    this.notice.setMessage(fragment)
   }
 }
