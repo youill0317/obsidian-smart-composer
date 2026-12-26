@@ -61,20 +61,20 @@ it('keeps selected custom models when upgrades introduce the same ids', () => {
   ).toMatchObject(embedding)
 })
 
-it('defaults systemPromptsFolder to empty and useVaultAgentsFile to true, and preserves custom values', () => {
+it('defaults systemPromptsFolder to empty and useVaultAgentsFile to false, and preserves custom values', () => {
   const defaults = parseSmartComposerSettings({
     version: SETTINGS_SCHEMA_VERSION,
   })
   expect(defaults.chatOptions.systemPromptsFolder).toBe('')
-  expect(defaults.chatOptions.useVaultAgentsFile).toBe(true)
+  expect(defaults.chatOptions.useVaultAgentsFile).toBe(false)
 
   const custom = parseSmartComposerSettings({
     version: SETTINGS_SCHEMA_VERSION,
     chatOptions: {
       systemPromptsFolder: 'Prompts/System',
-      useVaultAgentsFile: false,
+      useVaultAgentsFile: true,
     },
   })
   expect(custom.chatOptions.systemPromptsFolder).toBe('Prompts/System')
-  expect(custom.chatOptions.useVaultAgentsFile).toBe(false)
+  expect(custom.chatOptions.useVaultAgentsFile).toBe(true)
 })

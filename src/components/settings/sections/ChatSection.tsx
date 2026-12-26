@@ -101,7 +101,7 @@ export function ChatSection() {
 
       <ObsidianSetting
         name="Use vault AGENTS.md"
-        desc="Automatically load instructions from AGENTS.md at the vault root for chats using the default system prompt."
+        desc="Include instructions from AGENTS.md at the vault root in chats using the default system prompt."
       >
         <ObsidianToggle
           value={settings.chatOptions.useVaultAgentsFile}

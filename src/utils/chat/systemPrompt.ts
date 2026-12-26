@@ -149,7 +149,7 @@ async function resolveDefaultCustomInstruction({
 }): Promise<string | null> {
   const parts: string[] = []
 
-  if (settings.chatOptions?.useVaultAgentsFile ?? true) {
+  if (settings.chatOptions?.useVaultAgentsFile) {
     const agentsContent = await readVaultMarkdownFile(
       app,
       VAULT_AGENTS_FILE_PATH,

@@ -207,13 +207,12 @@ describe('PromptGenerator per-chat system prompt and AGENTS.md resolution', () =
     )
   })
 
-  it('excludes vault-root AGENTS.md when useVaultAgentsFile is false', async () => {
+  it('excludes vault-root AGENTS.md by default until explicitly enabled', async () => {
     const app = createVaultApp({
       'AGENTS.md': 'Always cite vault notes.',
     })
     const settings = smartComposerSettingsSchema.parse({
       systemPrompt: 'Prefer formal tone.',
-      chatOptions: { useVaultAgentsFile: false },
     })
     const generator = new PromptGenerator(jest.fn(), app, settings)
 
@@ -284,6 +283,7 @@ describe('PromptGenerator per-chat system prompt and AGENTS.md resolution', () =
     })
     const settings = smartComposerSettingsSchema.parse({
       systemPrompt: 'Global instructions',
+      chatOptions: { useVaultAgentsFile: true },
     })
     const generator = new PromptGenerator(jest.fn(), app, settings)
 
@@ -342,6 +342,7 @@ describe('PromptGenerator per-chat system prompt and AGENTS.md resolution', () =
     })
     const settings = smartComposerSettingsSchema.parse({
       systemPrompt: 'Deterministic global instructions.',
+      chatOptions: { useVaultAgentsFile: true },
     })
     const generator = new PromptGenerator(jest.fn(), app, settings)
 
