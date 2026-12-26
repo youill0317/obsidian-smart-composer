@@ -10,8 +10,7 @@ export const MAX_RESPONSE_BYTES = MAX_FETCHED_TEXT_LENGTH + 64 * 1024
 export const MAX_TITLE_SCAN_BYTES = 64 * 1024
 export const MAX_REDIRECTS = 5
 const REQUEST_TIMEOUT_MS = 30_000
-const TITLE_REGEX = /<title[^>]*>([^<]+)<\/title>/i
-const HEAD_CLOSE_REGEX = /<\/head>/i
+const RAW_TEXT_TAGS = new Set(['title', 'script', 'style', 'textarea', 'xmp'])
 
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308])
 const CROSS_ORIGIN_SENSITIVE_HEADERS = new Set([
@@ -419,6 +418,248 @@ function readBoundedResponseBody(
   })
 }
 
+type HtmlTitleScanResult = {
+  done: boolean
+  title: string | null
+}
+
+type HtmlTitleScannerState =
+  | { mode: 'data' }
+  | { mode: 'comment'; searchPos: number }
+  | { mode: 'cdata'; searchPos: number }
+  | { mode: 'declaration'; searchPos: number }
+  | {
+      mode: 'tag'
+      tagName: string
+      isClosing: boolean
+      scanPos: number
+      quote: '"' | "'" | null
+    }
+  | {
+      mode: 'raw'
+      tagName: string
+      contentStart: number
+      searchPos: number
+    }
+
+function createHtmlTitleScanner(): {
+  push: (chunk: string) => HtmlTitleScanResult
+} {
+  let text = ''
+  let pos = 0
+  let state: HtmlTitleScannerState = { mode: 'data' }
+  let result: HtmlTitleScanResult = { done: false, title: null }
+
+  const scan = (): HtmlTitleScanResult => {
+    while (!result.done) {
+      if (state.mode === 'data') {
+        const lt = text.indexOf('<', pos)
+        if (lt === -1) {
+          pos = text.length
+          break
+        }
+        pos = lt
+        if (pos + 1 >= text.length) {
+          break
+        }
+
+        const nextChar = text[pos + 1]
+        if (nextChar === '!') {
+          if (text.startsWith('<!--', pos)) {
+            state = { mode: 'comment', searchPos: pos + 2 }
+            continue
+          }
+          if ('<!--'.startsWith(text.slice(pos))) {
+            break
+          }
+          if (text.startsWith('<![CDATA[', pos)) {
+            state = { mode: 'cdata', searchPos: pos + 9 }
+            continue
+          }
+          if ('<![CDATA['.startsWith(text.slice(pos))) {
+            break
+          }
+          state = { mode: 'declaration', searchPos: pos + 2 }
+          continue
+        }
+
+        if (nextChar === '?') {
+          state = { mode: 'declaration', searchPos: pos + 2 }
+          continue
+        }
+
+        const isClosing = nextChar === '/'
+        const nameStart = isClosing ? pos + 2 : pos + 1
+        if (nameStart >= text.length) {
+          break
+        }
+        if (!/[a-zA-Z]/.test(text[nameStart])) {
+          pos += 1
+          continue
+        }
+
+        let nameEnd = nameStart + 1
+        while (nameEnd < text.length && !/[\s/>]/.test(text[nameEnd])) {
+          nameEnd++
+        }
+        if (nameEnd >= text.length) {
+          break
+        }
+
+        const tagName = text.slice(nameStart, nameEnd).toLowerCase()
+        state = {
+          mode: 'tag',
+          tagName,
+          isClosing,
+          scanPos: nameEnd,
+          quote: null,
+        }
+        continue
+      }
+
+      if (state.mode === 'comment') {
+        const endIdx = text.indexOf('-->', state.searchPos)
+        if (endIdx === -1) {
+          state.searchPos = Math.max(state.searchPos, text.length - 2)
+          break
+        }
+        pos = endIdx + 3
+        state = { mode: 'data' }
+        continue
+      }
+
+      if (state.mode === 'cdata') {
+        const endIdx = text.indexOf(']]>', state.searchPos)
+        if (endIdx === -1) {
+          state.searchPos = Math.max(state.searchPos, text.length - 2)
+          break
+        }
+        pos = endIdx + 3
+        state = { mode: 'data' }
+        continue
+      }
+
+      if (state.mode === 'declaration') {
+        const endIdx = text.indexOf('>', state.searchPos)
+        if (endIdx === -1) {
+          state.searchPos = text.length
+          break
+        }
+        pos = endIdx + 1
+        state = { mode: 'data' }
+        continue
+      }
+
+      if (state.mode === 'tag') {
+        while (state.scanPos < text.length) {
+          const ch = text[state.scanPos]
+          if (state.quote !== null) {
+            if (ch === state.quote) {
+              state.quote = null
+            }
+            state.scanPos++
+          } else if (ch === '"' || ch === "'") {
+            state.quote = ch
+            state.scanPos++
+          } else if (ch === '>') {
+            break
+          } else {
+            state.scanPos++
+          }
+        }
+
+        if (state.scanPos >= text.length) {
+          break
+        }
+
+        const tagEnd = state.scanPos + 1
+        const { tagName, isClosing } = state
+        if (isClosing && tagName === 'head') {
+          result = { done: true, title: null }
+          break
+        }
+        if (!isClosing && RAW_TEXT_TAGS.has(tagName)) {
+          state = {
+            mode: 'raw',
+            tagName,
+            contentStart: tagEnd,
+            searchPos: tagEnd,
+          }
+          continue
+        }
+        pos = tagEnd
+        state = { mode: 'data' }
+        continue
+      }
+
+      // state.mode === 'raw'
+      const closePrefix = `</${state.tagName}`
+      let needMoreData = false
+      while (!needMoreData && state.mode === 'raw' && !result.done) {
+        const lt = text.indexOf('<', state.searchPos)
+        if (lt === -1) {
+          state.searchPos = text.length
+          needMoreData = true
+          break
+        }
+
+        const afterName = lt + closePrefix.length
+        if (afterName >= text.length) {
+          if (closePrefix.startsWith(text.slice(lt).toLowerCase())) {
+            state.searchPos = lt
+            needMoreData = true
+            break
+          }
+          state.searchPos = lt + 1
+          continue
+        }
+
+        if (
+          text.slice(lt, afterName).toLowerCase() === closePrefix &&
+          /[\s/>]/.test(text[afterName])
+        ) {
+          const gt = text.indexOf('>', afterName)
+          if (gt === -1) {
+            state.searchPos = lt
+            needMoreData = true
+            break
+          }
+
+          if (state.tagName === 'title') {
+            const title = text.slice(state.contentStart, lt).trim()
+            if (title.length > 0) {
+              result = { done: true, title }
+              break
+            }
+          }
+
+          pos = gt + 1
+          state = { mode: 'data' }
+          break
+        }
+
+        state.searchPos = lt + 1
+      }
+
+      if (needMoreData) {
+        break
+      }
+    }
+
+    return result
+  }
+
+  return {
+    push: (chunk: string): HtmlTitleScanResult => {
+      if (result.done) return result
+      if (chunk.length > 0) {
+        text += chunk
+      }
+      return scan()
+    },
+  }
+}
+
 function readBoundedTitleFromResponse(
   response: IncomingMessage,
   req: ClientRequest,
@@ -432,8 +673,8 @@ function readBoundedTitleFromResponse(
   return new Promise((resolve, reject) => {
     const { stream, decompressor } = createDecompressedStream(response)
     const decoder = new StringDecoder('utf8')
+    const scanner = createHtmlTitleScanner()
 
-    let accumulatedText = ''
     let totalBytes = 0
     let settled = false
 
@@ -470,17 +711,13 @@ function readBoundedTitleFromResponse(
       Math.max(1, remainingMs),
     )
 
-    const checkTextAndMaybeFinish = (shouldAbortOnMatch: boolean): boolean => {
-      const titleMatch = accumulatedText.match(TITLE_REGEX)
-      if (titleMatch) {
-        finish(null, titleMatch[1].trim())
-        if (shouldAbortOnMatch) {
-          abortStreams()
-        }
-        return true
-      }
-      if (HEAD_CLOSE_REGEX.test(accumulatedText)) {
-        finish(null, null)
+    const pushAndMaybeFinish = (
+      decodedChunk: string,
+      shouldAbortOnMatch: boolean,
+    ): boolean => {
+      const scanResult = scanner.push(decodedChunk)
+      if (scanResult.done) {
+        finish(null, scanResult.title)
         if (shouldAbortOnMatch) {
           abortStreams()
         }
@@ -501,34 +738,32 @@ function readBoundedTitleFromResponse(
         : buf
 
       totalBytes += slice.length
-      if (slice.length > 0) {
-        accumulatedText += decoder.write(slice)
-      }
+      let decoded = slice.length > 0 ? decoder.write(slice) : ''
 
       if (reachedCap) {
-        accumulatedText += decoder.end()
-        if (!checkTextAndMaybeFinish(true)) {
+        decoded += decoder.end()
+        if (!pushAndMaybeFinish(decoded, true)) {
           finish(null, null)
           abortStreams()
         }
         return
       }
 
-      checkTextAndMaybeFinish(true)
+      pushAndMaybeFinish(decoded, true)
     })
 
     stream.on('end', () => {
       if (settled) return
-      accumulatedText += decoder.end()
-      if (!checkTextAndMaybeFinish(false)) {
+      const trailing = decoder.end()
+      if (!pushAndMaybeFinish(trailing, false)) {
         finish(null, null)
       }
     })
 
     stream.on('close', () => {
       if (settled) return
-      accumulatedText += decoder.end()
-      if (!checkTextAndMaybeFinish(false)) {
+      const trailing = decoder.end()
+      if (!pushAndMaybeFinish(trailing, false)) {
         finish(null, null)
       }
     })

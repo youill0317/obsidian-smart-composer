@@ -692,6 +692,37 @@ describe('fetchUrlTitle bounded streaming GET', () => {
         return
       }
 
+      if (req.url?.startsWith('/custom-chunks?')) {
+        const parsed = new URL(req.url, 'http://localhost')
+        const mode = parsed.searchParams.get('mode')
+        const html = parsed.searchParams.get('html') ?? ''
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        const raw = Buffer.from(html, 'utf8')
+        let chunks: Buffer[]
+        if (mode === 'single') {
+          chunks = [raw]
+        } else if (mode === 'byte') {
+          chunks = Array.from({ length: raw.length }, (_, i) =>
+            raw.subarray(i, i + 1),
+          )
+        } else {
+          const splitAt = Number(parsed.searchParams.get('splitAt') ?? '0')
+          chunks = [raw.subarray(0, splitAt), raw.subarray(splitAt)]
+        }
+
+        let idx = 0
+        const writeNext = () => {
+          if (res.destroyed || idx >= chunks.length) {
+            if (!res.destroyed) res.end()
+            return
+          }
+          res.write(chunks[idx++])
+          setImmediate(writeNext)
+        }
+        writeNext()
+        return
+      }
+
       res.writeHead(404)
       res.end()
     })
@@ -893,5 +924,65 @@ describe('fetchUrlTitle bounded streaming GET', () => {
     expect(reqDestroyMock).toHaveBeenCalledTimes(1)
     expect(warnSpy).toHaveBeenCalledTimes(1)
     warnSpy.mockRestore()
+  })
+
+  it('ignores </head> and <title> inside HTML comments, scripts, styles, and attributes regardless of chunk splits', async () => {
+    stubPublicHostToServer()
+
+    const cases = [
+      {
+        name: 'comment containing </head> and fake <title>',
+        html: '<html><head><!-- </head><title>Comment Title</title> --><title>Real Comment Title</title></head></html>',
+        splitAfter: '<!-- </head><title>Comment Title</title> -->',
+        expected: 'Real Comment Title',
+      },
+      {
+        name: 'script containing </head> and fake <title>',
+        html: '<html><head><script>const s = "</head><title>Script Title</title>"; const t = "</script";</script><title>Real Script Title</title></head></html>',
+        splitAfter: 'const s = "</head><title>Script Title</title>";',
+        expected: 'Real Script Title',
+      },
+      {
+        name: 'style and meta attribute containing </head>',
+        html: '<html><head><style>/* </head> */</style><meta name="desc" content="</head>"><title>Real Style Title</title></head></html>',
+        splitAfter: 'content="</head>">',
+        expected: 'Real Style Title',
+      },
+      {
+        name: 'real </head> before body <title> returns null consistently',
+        html: '<html><head><meta charset="utf-8"></head><body><title>Body Title</title></body></html>',
+        splitAfter: '</head>',
+        expected: null,
+      },
+    ]
+
+    for (const testCase of cases) {
+      const splitAt = Buffer.byteLength(
+        testCase.html.slice(
+          0,
+          testCase.html.indexOf(testCase.splitAfter) +
+            testCase.splitAfter.length,
+        ),
+        'utf8',
+      )
+
+      const encodedHtml = encodeURIComponent(testCase.html)
+      const single = await fetchUrlTitle(
+        `http://public.example.test:${serverPort}/custom-chunks?mode=single&html=${encodedHtml}`,
+      )
+      const split = await fetchUrlTitle(
+        `http://public.example.test:${serverPort}/custom-chunks?mode=split&splitAt=${splitAt}&html=${encodedHtml}`,
+      )
+      const byteByByte = await fetchUrlTitle(
+        `http://public.example.test:${serverPort}/custom-chunks?mode=byte&html=${encodedHtml}`,
+      )
+
+      expect({ case: testCase.name, single, split, byteByByte }).toEqual({
+        case: testCase.name,
+        single: testCase.expected,
+        split: testCase.expected,
+        byteByByte: testCase.expected,
+      })
+    }
   })
 })
