@@ -14,6 +14,7 @@ jest.mock('../../../contexts/settings-context', () => ({
 const mockUseSettings = useSettings as jest.Mock
 
 const mockFile = { name: 'notes.md', path: 'notes.md' } as TFile
+const mockPdf = { name: 'paper.pdf', path: 'papers/paper.pdf' } as TFile
 const mockFolder = { name: 'projects', path: 'projects' } as TFolder
 
 describe('MentionableBadge static variants', () => {
@@ -74,6 +75,18 @@ describe('MentionableBadge static variants', () => {
       },
       expectedLabel: 'diagram.png',
       expectedDeleteAriaLabel: 'Remove diagram.png',
+    },
+    {
+      name: 'tag',
+      mentionable: { type: 'tag', tag: '#project/alpha' },
+      expectedLabel: '#project/alpha',
+      expectedDeleteAriaLabel: 'Remove #project/alpha',
+    },
+    {
+      name: 'pdf',
+      mentionable: { type: 'pdf', file: mockPdf },
+      expectedLabel: 'paper.pdf',
+      expectedDeleteAriaLabel: 'Remove paper.pdf',
     },
   ]
 

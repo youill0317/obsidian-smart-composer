@@ -57,6 +57,10 @@ function getStaticMentionableBadgeText(mentionable: StaticMentionable): {
       return { label: mentionable.url }
     case 'image':
       return { label: mentionable.name }
+    case 'tag':
+      return { label: mentionable.tag }
+    case 'pdf':
+      return { label: mentionable.file.name }
   }
 }
 

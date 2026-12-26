@@ -34,6 +34,15 @@ export type MentionableImage = {
   mimeType: string
   data: string // base64
 }
+export type MentionableTag = {
+  type: 'tag'
+  tag: string
+  noteCount?: number
+}
+export type MentionablePdf = {
+  type: 'pdf'
+  file: TFile
+}
 export type Mentionable =
   | MentionableFile
   | MentionableFolder
@@ -42,6 +51,8 @@ export type Mentionable =
   | MentionableBlock
   | MentionableUrl
   | MentionableImage
+  | MentionableTag
+  | MentionablePdf
 export type SerializedMentionableFile = {
   type: 'file'
   file: string
@@ -64,6 +75,14 @@ export type SerializedMentionableBlock = {
 }
 export type SerializedMentionableUrl = MentionableUrl
 export type SerializedMentionableImage = MentionableImage
+export type SerializedMentionableTag = {
+  type: 'tag'
+  tag: string
+}
+export type SerializedMentionablePdf = {
+  type: 'pdf'
+  file: string
+}
 export type SerializedMentionable =
   | SerializedMentionableFile
   | SerializedMentionableFolder
@@ -72,3 +91,5 @@ export type SerializedMentionable =
   | SerializedMentionableBlock
   | SerializedMentionableUrl
   | SerializedMentionableImage
+  | SerializedMentionableTag
+  | SerializedMentionablePdf

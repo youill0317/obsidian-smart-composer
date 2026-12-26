@@ -86,6 +86,42 @@ describe('resolveVaultDropMentionables', () => {
     expect(hasDraggableVaultItems(app)).toBe(true)
   })
 
+  it('classifies dragged PDF files as pdf mentionables across dragManager, URI, and wikilink drops', () => {
+    const pdf = createMockFile('Papers/Attention.pdf')
+    const appFromManager = createMockApp({
+      draggable: { type: 'file', file: pdf },
+    })
+    expect(
+      resolveVaultDropMentionables(appFromManager, createMockDataTransfer()),
+    ).toEqual([{ type: 'pdf', file: pdf }])
+
+    const appFromUri = createMockApp({
+      vaultName: 'My Vault',
+      filesByPath: { 'Papers/Attention.pdf': pdf },
+      omitDragManager: true,
+    })
+    expect(
+      resolveVaultDropMentionables(
+        appFromUri,
+        createMockDataTransfer({
+          'text/uri-list':
+            'obsidian://open?vault=My%20Vault&file=Papers%2FAttention.pdf',
+        }),
+      ),
+    ).toEqual([{ type: 'pdf', file: pdf }])
+
+    const appFromLink = createMockApp({
+      linkTargets: { 'Attention.pdf': pdf },
+      omitDragManager: true,
+    })
+    expect(
+      resolveVaultDropMentionables(
+        appFromLink,
+        createMockDataTransfer({ 'text/plain': '![[Attention.pdf]]' }),
+      ),
+    ).toEqual([{ type: 'pdf', file: pdf }])
+  })
+
   it('resolves a single TFolder from app.dragManager.draggable', () => {
     const folder = createMockFolder('Projects/Alpha')
     const app = createMockApp({

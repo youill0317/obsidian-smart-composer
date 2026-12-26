@@ -50,6 +50,8 @@ export async function waitForCodexRefresh(providerId: string) {
 export class OpenAICodexProvider extends BaseLLMProvider<
   Extract<LLMProvider, { type: 'openai-plan' }>
 > {
+  override readonly supportsNativePdf = true
+
   private adapter: CodexMessageAdapter
   private onProviderUpdate?: (
     providerId: string,

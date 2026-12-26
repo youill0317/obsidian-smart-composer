@@ -4,6 +4,7 @@ import {
   ToolChoice as AnthropicToolChoice,
   Base64ImageSource,
   ContentBlockParam,
+  DocumentBlockParam,
   ImageBlockParam,
   MessageCreateParamsBase,
   MessageParam,
@@ -52,6 +53,8 @@ type UsageIteration = {
 export class AnthropicProvider extends BaseLLMProvider<
   Extract<LLMProvider, { type: 'anthropic' }>
 > {
+  override readonly supportsNativePdf = true
+
   private client: Anthropic
 
   private static readonly DEFAULT_MAX_TOKENS = 8192
@@ -414,7 +417,7 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
       case 'user': {
         if (Array.isArray(message.content)) {
           const content = message.content.map(
-            (part): TextBlockParam | ImageBlockParam => {
+            (part): TextBlockParam | ImageBlockParam | DocumentBlockParam => {
               switch (part.type) {
                 case 'text':
                   return { type: 'text', text: part.text }
@@ -429,6 +432,22 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
                       data: base64Data,
                       media_type: mimeType as Base64ImageSource['media_type'],
                       type: 'base64',
+                    },
+                  }
+                }
+                case 'file': {
+                  if (part.file.mimeType !== 'application/pdf') {
+                    throw new Error(
+                      `Anthropic does not support document MIME type: ${part.file.mimeType}`,
+                    )
+                  }
+                  return {
+                    type: 'document',
+                    title: part.file.filename,
+                    source: {
+                      type: 'base64',
+                      media_type: 'application/pdf',
+                      data: part.file.data,
                     },
                   }
                 }

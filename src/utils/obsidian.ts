@@ -1,5 +1,6 @@
 import { App, Editor, MarkdownView, TFile, TFolder, Vault } from 'obsidian'
 
+import { isPdf } from '../core/ocr/ocrConverter'
 import { MentionableBlockData } from '../types/mentionable'
 
 // Includes edits in an open editor that are not saved yet.
@@ -25,7 +26,9 @@ export function getNestedFiles(folder: TFolder, vault: Vault): TFile[] {
   const files: TFile[] = []
   for (const child of folder.children) {
     if (child instanceof TFile) {
-      files.push(child)
+      if (!isPdf(child)) {
+        files.push(child)
+      }
     } else if (child instanceof TFolder) {
       files.push(...getNestedFiles(child, vault))
     }
@@ -121,6 +124,22 @@ export function openMarkdownFile(
   const file = app.vault.getFileByPath(filePath)
   if (!file) return
 
+  if (file.extension.toLowerCase() === 'pdf') {
+    const existingPdfLeaf = app.workspace
+      .getLeavesOfType('pdf')
+      .find(
+        (leaf) =>
+          (leaf.view as { file?: TFile | null })?.file?.path === file.path,
+      )
+    if (existingPdfLeaf) {
+      app.workspace.setActiveLeaf(existingPdfLeaf, { focus: true })
+    } else {
+      const leaf = app.workspace.getLeaf('tab')
+      void leaf.openFile(file)
+    }
+    return
+  }
+
   const existingLeaf = app.workspace
     .getLeavesOfType('markdown')
     .find(
@@ -137,7 +156,7 @@ export function openMarkdownFile(
     }
   } else {
     const leaf = app.workspace.getLeaf('tab')
-    leaf.openFile(file, {
+    void leaf.openFile(file, {
       eState: startLine ? { line: startLine - 1 } : undefined, // -1 because line is 0-indexed
     })
   }

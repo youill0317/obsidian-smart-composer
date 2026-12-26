@@ -91,15 +91,22 @@ export class PerplexityMessageAdapter {
         content:
           typeof message.content === 'string'
             ? message.content
-            : message.content.map((part) =>
-                part.type === 'text'
-                  ? { type: 'input_text', text: part.text }
-                  : {
-                      type: 'input_image',
-                      image_url: part.image_url.url,
-                      detail: 'auto' as const,
-                    },
-              ),
+            : message.content.map((part) => {
+                if (part.type === 'text') {
+                  return { type: 'input_text', text: part.text }
+                }
+                if (part.type === 'image_url') {
+                  return {
+                    type: 'input_image',
+                    image_url: part.image_url.url,
+                    detail: 'auto' as const,
+                  }
+                }
+                return {
+                  type: 'input_text',
+                  text: `[Attached file: ${part.file.filename}]`,
+                }
+              }),
       })
       if (message.role === 'assistant') {
         for (const call of message.tool_calls ?? []) {

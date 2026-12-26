@@ -1,8 +1,13 @@
-import { App, Platform, htmlToMarkdown } from 'obsidian'
+import { App, Notice, Platform, TFile, htmlToMarkdown } from 'obsidian'
 
 import { editorStateToPlainText } from '../../components/chat-view/chat-input/utils/editor-state-to-plain-text'
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
-import { getClientHistoryLimit } from '../../core/llm/modelCompatibility'
+import {
+  getClientHistoryLimit,
+  getNativePdfMaxBytes,
+  supportsNativePdf,
+} from '../../core/llm/modelCompatibility'
+import { isPdf } from '../../core/ocr/ocrConverter'
 import { RAGEngine } from '../../core/rag/ragEngine'
 import { SelectEmbedding } from '../../database/schema'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
@@ -14,12 +19,18 @@ import {
   CurrentFileCapture,
 } from '../../types/chat'
 import { ChatModel } from '../../types/chat-model.types'
-import { ContentPart, RequestMessage } from '../../types/llm/request'
+import {
+  ContentPart,
+  FileContentPart,
+  RequestMessage,
+} from '../../types/llm/request'
 import {
   MentionableBlock,
   MentionableFile,
   MentionableFolder,
   MentionableImage,
+  MentionablePdf,
+  MentionableTag,
   MentionableUrl,
   MentionableVault,
 } from '../../types/mentionable'
@@ -37,6 +48,8 @@ import {
   readTFileContent,
 } from '../obsidian'
 
+import { extractPdfText, readPdfAsBase64 } from './pdf'
+import { resolveFilesForTags } from './tag'
 import { YoutubeTranscript, isYoutubeUrl } from './youtube-transcript'
 
 export class PromptGenerator {
@@ -82,6 +95,7 @@ export class PromptGenerator {
           const { promptContent, similaritySearchResults } =
             await this.compileUserMessagePrompt({
               message,
+              model,
             })
           return {
             ...message,
@@ -437,10 +451,12 @@ ${message.annotations
     message,
     useVaultSearch,
     onQueryProgressChange,
+    model,
   }: {
     message: ChatUserMessage
     useVaultSearch?: boolean
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
+    model?: Pick<ChatModel, 'providerType' | 'model'>
   }): Promise<{
     promptContent: ChatUserMessage['promptContent']
     shouldUseRAG: boolean
@@ -468,16 +484,22 @@ ${message.annotations
       onQueryProgressChange?.({
         type: 'reading-mentionables',
       })
-      const files = message.mentionables
+      const rawMentionedFiles = message.mentionables
         .filter((m): m is MentionableFile => m.type === 'file')
         .map((m) => m.file)
+      const files = rawMentionedFiles.filter((file) => !isPdf(file))
       const folders = message.mentionables
         .filter((m): m is MentionableFolder => m.type === 'folder')
         .map((m) => m.folder)
-      const nestedFiles = folders.flatMap((folder) =>
-        getNestedFiles(folder, this.app.vault),
-      )
-      const allFiles = [...files, ...nestedFiles]
+      const nestedFiles = folders
+        .flatMap((folder) => getNestedFiles(folder, this.app.vault))
+        .filter((file) => !isPdf(file))
+      const tags = message.mentionables
+        .filter((m): m is MentionableTag => m.type === 'tag')
+        .map((m) => m.tag)
+      const tagFiles = resolveFilesForTags(this.app, tags)
+
+      const allFiles = deduplicateFiles([...files, ...nestedFiles, ...tagFiles])
       const fileContents = await readMultipleTFiles(allFiles, this.app)
 
       // Count tokens incrementally to avoid long processing times on large content sets
@@ -496,6 +518,7 @@ ${message.annotations
 
       let filePrompt: string
       if (shouldUseRAG) {
+        const scopedFiles = deduplicateFiles([...files, ...tagFiles])
         similaritySearchResults = useVaultSearch
           ? await (
               await this.getRagEngine()
@@ -508,7 +531,7 @@ ${message.annotations
             ).processQuery({
               query,
               scope: {
-                files: files.map((f) => f.path),
+                files: scopedFiles.map((f) => f.path),
                 folders: folders.map((f) => f.path),
               },
               onQueryProgressChange: onQueryProgressChange,
@@ -537,6 +560,17 @@ ${similaritySearchResults
           })
           .join('')
       }
+
+      const pdfFiles = deduplicateFiles([
+        ...message.mentionables
+          .filter((m): m is MentionablePdf => m.type === 'pdf')
+          .map((m) => m.file),
+        ...rawMentionedFiles.filter((file) => isPdf(file)),
+      ])
+      const { pdfContentParts, pdfTextPrompt } = await this.compilePdfFiles(
+        pdfFiles,
+        model,
+      )
 
       const blocks = message.mentionables.filter(
         (m): m is MentionableBlock => m.type === 'block',
@@ -587,9 +621,10 @@ ${await this.getWebsiteContent(url)}
               },
             }),
           ),
+          ...pdfContentParts,
           {
             type: 'text',
-            text: `${filePrompt}${blockPrompt}${urlPrompt}\n\n${query}\n\n`,
+            text: `${filePrompt}${pdfTextPrompt}${blockPrompt}${urlPrompt}\n\n${query}\n\n`,
           },
         ],
         shouldUseRAG,
@@ -601,6 +636,75 @@ ${await this.getWebsiteContent(url)}
         type: 'idle',
       })
       throw error
+    }
+  }
+
+  private async compilePdfFiles(
+    pdfFiles: TFile[],
+    explicitModel?: Pick<ChatModel, 'providerType' | 'model'>,
+  ): Promise<{
+    pdfContentParts: FileContentPart[]
+    pdfTextPrompt: string
+  }> {
+    if (pdfFiles.length === 0) {
+      return { pdfContentParts: [], pdfTextPrompt: '' }
+    }
+
+    const activeModel =
+      explicitModel ??
+      this.settings.chatModels.find(
+        (model) => model.id === this.settings.chatModelId,
+      )
+    const providerType = activeModel?.providerType
+    const canSendNative = providerType ? supportsNativePdf(providerType) : false
+    const maxBytes = providerType ? getNativePdfMaxBytes(providerType) : 0
+
+    const pdfContentParts: FileContentPart[] = []
+    const pdfTextBlocks: string[] = []
+
+    for (const file of pdfFiles) {
+      const fileSize = file.stat?.size ?? 0
+      if (canSendNative && (maxBytes <= 0 || fileSize <= maxBytes)) {
+        const base64Data = await readPdfAsBase64(file, this.app)
+        pdfContentParts.push({
+          type: 'file',
+          file: {
+            filename: file.name,
+            mimeType: 'application/pdf',
+            data: base64Data,
+          },
+        })
+        continue
+      }
+
+      if (canSendNative && maxBytes > 0 && fileSize > maxBytes) {
+        const maxMb = Math.round(maxBytes / (1024 * 1024))
+        new Notice(
+          `${file.name} exceeds the ${maxMb} MB native PDF limit for this provider. Falling back to local text extraction.`,
+          8000,
+        )
+      }
+
+      const extracted = await extractPdfText(file, this.app)
+      if (!extracted.hasText) {
+        new Notice(
+          `No extractable text found in ${file.name}. Run "Convert PDF to Markdown (OCR)" for scanned PDFs.`,
+          8000,
+        )
+        continue
+      }
+
+      const truncationNote = extracted.truncated
+        ? '\n\n[PDF text truncated to fit length limit]'
+        : ''
+      pdfTextBlocks.push(
+        `\`\`\`${file.path}\n${extracted.text}${truncationNote}\n\`\`\`\n`,
+      )
+    }
+
+    return {
+      pdfContentParts,
+      pdfTextPrompt: pdfTextBlocks.join(''),
     }
   }
 
@@ -760,6 +864,17 @@ ${transcript
     )
     return chatModel?.promptLevel ?? PromptLevel.Default
   }
+}
+
+function deduplicateFiles(files: TFile[]): TFile[] {
+  const seen = new Set<string>()
+  const unique: TFile[] = []
+  for (const file of files) {
+    if (seen.has(file.path)) continue
+    seen.add(file.path)
+    unique.push(file)
+  }
+  return unique
 }
 
 // The compaction the provider's adapter resumes from, if the message has one

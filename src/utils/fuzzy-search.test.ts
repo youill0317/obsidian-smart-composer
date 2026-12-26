@@ -91,8 +91,12 @@ function mentionableKey(item: SearchableMentionable): string {
   switch (item.type) {
     case 'file':
       return `file:${item.file.path}`
+    case 'pdf':
+      return `pdf:${item.file.path}`
     case 'folder':
       return `folder:${item.folder.path}`
+    case 'tag':
+      return `tag:${item.tag.toLowerCase()}`
     case 'vault':
       return 'vault'
   }
@@ -367,23 +371,94 @@ describe('fuzzySearch', () => {
     }
   })
 
-  it('uses getMarkdownFiles() and excludes non-markdown files', () => {
-    const { app, spies } = buildFixtureVault()
+  it('indexes PDFs via getFiles() and excludes other non-markdown attachments', () => {
+    const pdfFile = Object.assign(Object.create(TFile.prototype) as TFile, {
+      path: 'Projects/Alpha/specs/diagram.pdf',
+      name: 'diagram.pdf',
+      extension: 'pdf',
+      stat: { ctime: fixedNow, mtime: fixedNow, size: 100 },
+    })
+    const pngFile = Object.assign(Object.create(TFile.prototype) as TFile, {
+      path: 'Projects/Alpha/screenshot.png',
+      name: 'screenshot.png',
+      extension: 'png',
+      stat: { ctime: fixedNow, mtime: fixedNow, size: 100 },
+    })
+    const mdFile = createMockFile({
+      path: 'Notes/summary.md',
+      mtime: fixedNow - 10 * MS_PER_DAY,
+    })
 
-    const emptyResults = fuzzySearch(app, '')
+    const { app, spies } = createMockApp({
+      files: [mdFile, pdfFile, pngFile],
+      folders: [],
+    })
+
     const pdfResults = fuzzySearch(app, 'diagram')
     const pngResults = fuzzySearch(app, 'screenshot')
 
-    expect(spies.getMarkdownFiles).toHaveBeenCalledTimes(3)
-    expect(spies.getFiles).not.toHaveBeenCalled()
+    expect(spies.getMarkdownFiles).toHaveBeenCalledTimes(2)
+    expect(spies.getFiles).toHaveBeenCalledTimes(2)
 
-    const allReturnedKeys = [...emptyResults, ...pdfResults, ...pngResults].map(
-      mentionableKey,
+    expect(pdfResults.map(mentionableKey)).toContain(
+      'pdf:Projects/Alpha/specs/diagram.pdf',
     )
-    expect(allReturnedKeys).not.toContain(
-      'file:Projects/Alpha/specs/diagram.pdf',
+    expect(pngResults.map(mentionableKey)).not.toContain(
+      'file:Projects/Alpha/screenshot.png',
     )
-    expect(allReturnedKeys).not.toContain('file:Projects/Alpha/screenshot.png')
+    expect(pngResults.map(mentionableKey)).not.toContain(
+      'pdf:Projects/Alpha/screenshot.png',
+    )
+  })
+
+  it('indexes vault tags with live note counts including nested subtags', () => {
+    const noteA = createMockFile({
+      path: 'Notes/a.md',
+      mtime: fixedNow,
+    })
+    const noteB = createMockFile({
+      path: 'Notes/b.md',
+      mtime: fixedNow,
+    })
+
+    const { app } = createMockApp({
+      files: [noteA, noteB],
+      folders: [],
+    })
+    ;(
+      app as unknown as {
+        metadataCache: { getFileCache: jest.Mock }
+      }
+    ).metadataCache = {
+      getFileCache: jest.fn((file: TFile) => {
+        if (file === noteA) {
+          return { tags: [{ tag: '#project' }] }
+        }
+        if (file === noteB) {
+          return { frontmatter: { tags: ['project/alpha'] } }
+        }
+        return null
+      }),
+    }
+
+    const results = fuzzySearch(app, '#project')
+    const projectTag = results.find(
+      (item) => item.type === 'tag' && item.tag === '#project',
+    )
+    const subTag = results.find(
+      (item) => item.type === 'tag' && item.tag === '#project/alpha',
+    )
+
+    expect(projectTag).toEqual({
+      type: 'tag',
+      tag: '#project',
+      noteCount: 2,
+    })
+    expect(subTag).toEqual({
+      type: 'tag',
+      tag: '#project/alpha',
+      noteCount: 1,
+    })
   })
 
   it('preserves open, recent, nearby file, nearby folder, and vault boosts', () => {

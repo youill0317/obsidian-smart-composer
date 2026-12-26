@@ -1,9 +1,11 @@
 import {
   FileIcon,
+  FileTextIcon,
   FolderClosedIcon,
   FoldersIcon,
   ImageIcon,
   LinkIcon,
+  TagIcon,
 } from 'lucide-react'
 
 import { Mentionable } from '../../../../types/mentionable'
@@ -24,6 +26,10 @@ export const getMentionableIcon = (mentionable: Mentionable) => {
       return LinkIcon
     case 'image':
       return ImageIcon
+    case 'tag':
+      return TagIcon
+    case 'pdf':
+      return FileTextIcon
     default:
       return null
   }

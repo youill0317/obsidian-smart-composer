@@ -27,8 +27,7 @@ import {
 
 import { $createMentionNode } from './MentionNode'
 
-const PUNCTUATION =
-  '\\.,\\+\\*\\?\\$\\@\\|#{}\\(\\)\\^\\-\\[\\]\\\\/!%\'"~=<>_:;'
+const PUNCTUATION = '\\.,\\+\\*\\?\\$\\@\\|{}\\(\\)\\^\\-\\[\\]\\\\!%\'"~=<>_:;'
 const NAME = '\\b[A-Z][^\\s' + PUNCTUATION + ']'
 
 const DocumentMentionsRegex = {
@@ -71,7 +70,7 @@ const AtSignMentionsRegexAliasRegex = new RegExp(
 // At most, 20 suggestions are shown in the popup.
 const SUGGESTION_LIST_LENGTH_LIMIT = 20
 
-function checkForAtSignMentions(
+export function checkForAtSignMentions(
   text: string,
   minMatchLength: number,
 ): MenuTextMatch | null {
@@ -113,9 +112,19 @@ class MentionTypeaheadOption extends MenuOption {
         this.name = result.file.name
         this.mentionable = result
         break
+      case 'pdf':
+        super(`pdf:${result.file.path}`)
+        this.name = result.file.name
+        this.mentionable = result
+        break
       case 'folder':
         super(result.folder.path)
         this.name = result.folder.name
+        this.mentionable = result
+        break
+      case 'tag':
+        super(`tag:${result.tag.toLowerCase()}`)
+        this.name = result.tag
         this.mentionable = result
         break
       case 'vault':
@@ -165,6 +174,13 @@ function MentionsTypeaheadMenuItem({
           {option.mentionable.folder.path}
         </span>
       )}
+      {option.mentionable.type === 'tag' &&
+        typeof option.mentionable.noteCount === 'number' && (
+          <span className="text smtcmp-mention-popover-meta">
+            {option.mentionable.noteCount}{' '}
+            {option.mentionable.noteCount === 1 ? 'note' : 'notes'}
+          </span>
+        )}
     </li>
   )
 }

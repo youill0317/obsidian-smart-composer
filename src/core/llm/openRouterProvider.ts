@@ -56,6 +56,8 @@ class OpenRouterMessageAdapter extends OpenAIMessageAdapter {
 export class OpenRouterProvider extends BaseLLMProvider<
   Extract<LLMProvider, { type: 'openrouter' }>
 > {
+  override readonly supportsNativePdf = true
+
   private adapter: OpenRouterMessageAdapter
   private client: OpenAI
 

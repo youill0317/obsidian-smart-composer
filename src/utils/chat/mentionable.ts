@@ -2,6 +2,8 @@ import { App } from 'obsidian'
 
 import { Mentionable, SerializedMentionable } from '../../types/mentionable'
 
+import { normalizeTag } from './tag'
+
 export const serializeMentionable = (
   mentionable: Mentionable,
 ): SerializedMentionable => {
@@ -44,6 +46,16 @@ export const serializeMentionable = (
         name: mentionable.name,
         mimeType: mentionable.mimeType,
         data: mentionable.data,
+      }
+    case 'tag':
+      return {
+        type: 'tag',
+        tag: normalizeTag(mentionable.tag),
+      }
+    case 'pdf':
+      return {
+        type: 'pdf',
+        file: mentionable.file.path,
       }
   }
 }
@@ -118,6 +130,22 @@ export const deserializeMentionable = (
           data: mentionable.data,
         }
       }
+      case 'tag': {
+        return {
+          type: 'tag',
+          tag: normalizeTag(mentionable.tag),
+        }
+      }
+      case 'pdf': {
+        const file = app.vault.getFileByPath(mentionable.file)
+        if (!file) {
+          return null
+        }
+        return {
+          type: 'pdf',
+          file,
+        }
+      }
     }
   } catch (e) {
     console.error('Error deserializing mentionable', e)
@@ -141,6 +169,10 @@ export function getMentionableKey(mentionable: SerializedMentionable): string {
       return `url:${mentionable.url}`
     case 'image':
       return `image:${mentionable.name}:${mentionable.data.length}:${mentionable.data.slice(-32)}`
+    case 'tag':
+      return `tag:${normalizeTag(mentionable.tag).toLowerCase()}`
+    case 'pdf':
+      return `pdf:${mentionable.file}`
   }
 }
 
@@ -160,5 +192,9 @@ export function getMentionableName(mentionable: Mentionable): string {
       return mentionable.url
     case 'image':
       return mentionable.name
+    case 'tag':
+      return normalizeTag(mentionable.tag)
+    case 'pdf':
+      return mentionable.file.name
   }
 }

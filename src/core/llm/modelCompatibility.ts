@@ -103,3 +103,36 @@ export function getClientHistoryLimit(
     getKnownContextWindow(model) ?? lookedUpWindow ?? DEFAULT_CONTEXT_WINDOW
   return { limit: contextWindow, target: contextWindow * 0.7 }
 }
+
+const MB = 1024 * 1024
+
+export function supportsNativePdf(
+  providerType: ChatModel['providerType'],
+): boolean {
+  switch (providerType) {
+    case 'anthropic':
+    case 'gemini':
+    case 'openai':
+    case 'openai-plan':
+    case 'openrouter':
+      return true
+    default:
+      return false
+  }
+}
+
+export function getNativePdfMaxBytes(
+  providerType: ChatModel['providerType'],
+): number {
+  switch (providerType) {
+    case 'gemini':
+      return 20 * MB
+    case 'anthropic':
+    case 'openai':
+    case 'openai-plan':
+    case 'openrouter':
+      return 32 * MB
+    default:
+      return 0
+  }
+}

@@ -225,6 +225,14 @@ export class OpenAIMessageAdapter {
                   return { type: 'text', text: part.text }
                 case 'image_url':
                   return { type: 'image_url', image_url: part.image_url }
+                case 'file':
+                  return {
+                    type: 'file',
+                    file: {
+                      filename: part.file.filename,
+                      file_data: `data:${part.file.mimeType};base64,${part.file.data}`,
+                    },
+                  }
               }
             })
           : message.content

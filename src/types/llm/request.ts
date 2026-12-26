@@ -61,7 +61,16 @@ type ImageContentPart = {
   }
 }
 
-export type ContentPart = TextContent | ImageContentPart
+export type FileContentPart = {
+  type: 'file'
+  file: {
+    filename: string
+    mimeType: string
+    data: string // base64 encoded file data
+  }
+}
+
+export type ContentPart = TextContent | ImageContentPart | FileContentPart
 
 type RequestSystemMessage = {
   role: 'system'

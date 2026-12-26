@@ -25,6 +25,8 @@ import { REASONING_EFFORTS } from './modelCompatibility'
 export class OpenAIAuthenticatedProvider extends BaseLLMProvider<
   Extract<LLMProvider, { type: 'openai' }>
 > {
+  override readonly supportsNativePdf = true
+
   private client: OpenAI
   private responsesAdapter: CodexMessageAdapter
 

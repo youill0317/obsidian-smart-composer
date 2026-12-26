@@ -1,10 +1,20 @@
-import { App, Platform, TFile, requestUrl } from 'obsidian'
+import {
+  App,
+  CachedMetadata,
+  Notice,
+  Platform,
+  TFile,
+  TFolder,
+  loadPdfJs,
+  requestUrl,
+} from 'obsidian'
 
 import { plainTextToEditorState } from '../../components/chat-view/chat-input/utils/plain-text-to-editor-state'
 import { smartComposerSettingsSchema } from '../../settings/schema/setting.types'
 import { ChatMessage, ChatUserMessage } from '../../types/chat'
 import * as fetchUtils from '../fetch-utils'
 
+import { clearPdfExtractionCache } from './pdf'
 import { PromptGenerator } from './promptGenerator'
 import { YoutubeTranscript } from './youtube-transcript'
 
@@ -107,5 +117,309 @@ describe('PromptGenerator mobile URL handling', () => {
     expect(requestPublicUrlSpy).not.toHaveBeenCalled()
     expect(youtubeSpy).not.toHaveBeenCalled()
     expect(requestUrlMock).not.toHaveBeenCalled()
+  })
+})
+
+function createTFile(
+  path: string,
+  options?: { extension?: string; size?: number; mtime?: number },
+): TFile {
+  const file = Object.create(TFile.prototype) as TFile
+  const name = path.split('/').pop() ?? path
+  const extension =
+    options?.extension ?? (name.includes('.') ? name.split('.').pop() : '')
+  Object.assign(file, {
+    path,
+    name,
+    basename: name.replace(/\.[^.]+$/, ''),
+    extension,
+    stat: {
+      ctime: options?.mtime ?? 1000,
+      mtime: options?.mtime ?? 1000,
+      size: options?.size ?? 100,
+    },
+  })
+  return file
+}
+
+describe('PromptGenerator tag and PDF mentionables', () => {
+  const mockLoadPdfJs = loadPdfJs as jest.Mock
+  const mockNotice = Notice as jest.Mock
+
+  beforeEach(() => {
+    clearPdfExtractionCache()
+    mockLoadPdfJs.mockReset()
+    mockNotice.mockClear()
+  })
+
+  it('resolves tag mentionables across frontmatter and nested subtags without duplicates and runs file-scoped RAG above threshold', async () => {
+    const noteA = createTFile('Notes/a.md')
+    const noteB = createTFile('Notes/b.md')
+    const noteC = createTFile('Notes/c.md')
+    const contents: Record<string, string> = {
+      'Notes/a.md': 'Alpha note content '.repeat(40),
+      'Notes/b.md': 'Beta subtag content '.repeat(40),
+      'Notes/c.md': 'Unrelated note',
+    }
+    const caches = new Map<TFile, CachedMetadata>([
+      [noteA, { tags: [{ tag: '#project' }] } as unknown as CachedMetadata],
+      [
+        noteB,
+        {
+          frontmatter: { tags: ['PROJECT/alpha'] },
+        } as unknown as CachedMetadata,
+      ],
+      [noteC, { tags: [{ tag: '#other' }] } as unknown as CachedMetadata],
+    ])
+
+    const app = {
+      vault: {
+        getMarkdownFiles: jest.fn(() => [noteA, noteB, noteC]),
+        cachedRead: jest.fn(async (file: TFile) => contents[file.path] ?? ''),
+      },
+      metadataCache: {
+        getFileCache: jest.fn((file: TFile) => caches.get(file) ?? null),
+      },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const processQuery = jest.fn().mockResolvedValue([
+      {
+        path: 'Notes/a.md',
+        content: 'Relevant snippet',
+        metadata: { startLine: 1, endLine: 2 },
+        similarity: 0.95,
+      },
+    ])
+    const settings = smartComposerSettingsSchema.parse({
+      ragOptions: { thresholdTokens: 10 },
+    })
+    const generator = new PromptGenerator(
+      async () => ({ processQuery }) as never,
+      app,
+      settings,
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'tag-msg',
+      content: plainTextToEditorState('Summarize project status'),
+      promptContent: null,
+      mentionables: [
+        { type: 'file', file: noteA },
+        { type: 'tag', tag: '#project' },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessagePrompt({ message })
+
+    expect(compiled.shouldUseRAG).toBe(true)
+    expect(processQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: {
+          files: ['Notes/a.md', 'Notes/b.md'],
+          folders: [],
+        },
+      }),
+    )
+  })
+
+  it('routes PDF mentionables to native file ContentPart for supporting providers and never calls cachedRead', async () => {
+    const pdf = createTFile('Papers/paper.pdf', {
+      extension: 'pdf',
+      size: 1024,
+    })
+    const folder = Object.assign(Object.create(TFolder.prototype) as TFolder, {
+      path: 'Papers',
+      name: 'Papers',
+      children: [pdf],
+    })
+    const cachedRead = jest.fn(async () => 'should not be called')
+    const readBinary = jest
+      .fn()
+      .mockResolvedValue(new Uint8Array([37, 80, 68, 70]).buffer)
+
+    const app = {
+      vault: {
+        cachedRead,
+        readBinary,
+        getMarkdownFiles: () => [],
+      },
+      metadataCache: { getFileCache: () => null },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const settings = smartComposerSettingsSchema.parse({})
+    const generator = new PromptGenerator(jest.fn(), app, settings)
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'native-pdf-msg',
+      content: plainTextToEditorState('Explain figure 1'),
+      promptContent: null,
+      mentionables: [
+        { type: 'pdf', file: pdf },
+        { type: 'folder', folder },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessagePrompt({
+      message,
+      model: { providerType: 'anthropic', model: 'claude-sonnet-4' },
+    })
+
+    expect(cachedRead).not.toHaveBeenCalled()
+    expect(readBinary).toHaveBeenCalledWith(pdf)
+    expect(Array.isArray(compiled.promptContent)).toBe(true)
+    if (Array.isArray(compiled.promptContent)) {
+      expect(compiled.promptContent[0]).toEqual({
+        type: 'file',
+        file: {
+          filename: 'paper.pdf',
+          mimeType: 'application/pdf',
+          data: Buffer.from([37, 80, 68, 70]).toString('base64'),
+        },
+      })
+    }
+  })
+
+  it('falls back to local loadPdfJs extraction for non-native providers and shows OCR notice on zero text', async () => {
+    const textPdf = createTFile('Papers/text.pdf', {
+      extension: 'pdf',
+      size: 1024,
+      mtime: 100,
+    })
+    const scannedPdf = createTFile('Papers/scanned.pdf', {
+      extension: 'pdf',
+      size: 1024,
+      mtime: 200,
+    })
+
+    let callIndex = 0
+    mockLoadPdfJs.mockResolvedValue({
+      getDocument: jest.fn(() => {
+        const isFirst = callIndex++ === 0
+        return {
+          promise: Promise.resolve({
+            numPages: 1,
+            getPage: async () => ({
+              getTextContent: async () => ({
+                items: isFirst
+                  ? [{ str: 'Extracted PDF text', hasEOL: true }]
+                  : [],
+              }),
+            }),
+            destroy: jest.fn(),
+          }),
+        }
+      }),
+    })
+
+    const cachedRead = jest.fn()
+    const app = {
+      vault: {
+        cachedRead,
+        readBinary: jest.fn().mockResolvedValue(new ArrayBuffer(8)),
+        getMarkdownFiles: () => [],
+      },
+      metadataCache: { getFileCache: () => null },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const compiled = await generator.compileUserMessagePrompt({
+      message: {
+        role: 'user',
+        id: 'ollama-pdf-msg',
+        content: plainTextToEditorState('Read these PDFs'),
+        promptContent: null,
+        mentionables: [
+          { type: 'pdf', file: textPdf },
+          { type: 'pdf', file: scannedPdf },
+        ],
+      },
+      model: { providerType: 'ollama', model: 'llama3.2' },
+    })
+
+    expect(cachedRead).not.toHaveBeenCalled()
+    expect(Array.isArray(compiled.promptContent)).toBe(true)
+    if (Array.isArray(compiled.promptContent)) {
+      expect(compiled.promptContent.some((part) => part.type === 'file')).toBe(
+        false,
+      )
+      const textPart = compiled.promptContent.find((p) => p.type === 'text')
+      expect(
+        textPart && textPart.type === 'text' ? textPart.text : '',
+      ).toContain('--- Page 1 ---\nExtracted PDF text')
+    }
+    expect(mockNotice).toHaveBeenCalledWith(
+      expect.stringContaining('Convert PDF to Markdown (OCR)'),
+      expect.any(Number),
+    )
+  })
+
+  it('shows a size limit notice and avoids sending oversized native PDF payloads', async () => {
+    const hugePdf = createTFile('Papers/huge.pdf', {
+      extension: 'pdf',
+      size: 25 * 1024 * 1024, // 25 MB > Gemini 20 MB limit
+      mtime: 300,
+    })
+
+    mockLoadPdfJs.mockResolvedValue({
+      getDocument: jest.fn(() => ({
+        promise: Promise.resolve({
+          numPages: 1,
+          getPage: async () => ({
+            getTextContent: async () => ({
+              items: [{ str: 'Fallback text', hasEOL: true }],
+            }),
+          }),
+          destroy: jest.fn(),
+        }),
+      })),
+    })
+
+    const app = {
+      vault: {
+        cachedRead: jest.fn(),
+        readBinary: jest.fn().mockResolvedValue(new ArrayBuffer(8)),
+        getMarkdownFiles: () => [],
+      },
+      metadataCache: { getFileCache: () => null },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const compiled = await generator.compileUserMessagePrompt({
+      message: {
+        role: 'user',
+        id: 'huge-pdf-msg',
+        content: plainTextToEditorState('Summarize huge PDF'),
+        promptContent: null,
+        mentionables: [{ type: 'pdf', file: hugePdf }],
+      },
+      model: { providerType: 'gemini', model: 'gemini-2.5-pro' },
+    })
+
+    expect(mockNotice).toHaveBeenCalledWith(
+      expect.stringContaining('20 MB native PDF limit'),
+      expect.any(Number),
+    )
+    expect(Array.isArray(compiled.promptContent)).toBe(true)
+    if (Array.isArray(compiled.promptContent)) {
+      expect(compiled.promptContent.some((part) => part.type === 'file')).toBe(
+        false,
+      )
+    }
   })
 })

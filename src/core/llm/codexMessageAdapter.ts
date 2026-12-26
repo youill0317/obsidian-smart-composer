@@ -712,6 +712,13 @@ function normalizeUserContent(
         detail: 'auto',
       }
     }
+    if (part.type === 'file') {
+      return {
+        type: 'input_file',
+        filename: part.file.filename,
+        file_data: `data:${part.file.mimeType};base64,${part.file.data}`,
+      }
+    }
     return { type: 'input_text', text: '' }
   })
 }

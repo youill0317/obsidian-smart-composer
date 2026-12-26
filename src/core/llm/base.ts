@@ -22,6 +22,8 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
   protected static readonly MODEL_LIMIT_LOOKUP_TIMEOUT_MS = 3000
   protected static readonly DEFAULT_EMBEDDING_CONCURRENCY = 4
 
+  readonly supportsNativePdf: boolean = false
+
   protected readonly provider: P
   constructor(provider: P) {
     this.provider = provider

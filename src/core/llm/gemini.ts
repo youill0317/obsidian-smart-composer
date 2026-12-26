@@ -48,6 +48,8 @@ import { GEMINI_THINKING_LEVELS } from './modelCompatibility'
 export class GeminiProvider extends BaseLLMProvider<
   Extract<LLMProvider, { type: 'gemini' }>
 > {
+  override readonly supportsNativePdf = true
+
   private client: GoogleGenAI
   private apiKey: string
 
@@ -208,6 +210,14 @@ export class GeminiProvider extends BaseLLMProvider<
                     inlineData: {
                       data: base64Data,
                       mimeType,
+                    },
+                  }
+                }
+                case 'file': {
+                  return {
+                    inlineData: {
+                      data: part.file.data,
+                      mimeType: part.file.mimeType,
                     },
                   }
                 }

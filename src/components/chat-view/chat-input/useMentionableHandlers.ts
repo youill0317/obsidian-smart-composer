@@ -79,6 +79,7 @@ export function useMentionablePreview({
       if (
         (mentionable.type === 'current-file' ||
           mentionable.type === 'file' ||
+          mentionable.type === 'pdf' ||
           mentionable.type === 'block') &&
         mentionable.file &&
         mentionableKey === displayedMentionableKey

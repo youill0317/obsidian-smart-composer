@@ -1,10 +1,18 @@
 import { App, TAbstractFile, TFile, TFolder, normalizePath } from 'obsidian'
 
-import { MentionableFile, MentionableFolder } from '../../types/mentionable'
+import { isPdf } from '../../core/ocr/ocrConverter'
+import {
+  MentionableFile,
+  MentionableFolder,
+  MentionablePdf,
+} from '../../types/mentionable'
 
 import { getMentionableKey, serializeMentionable } from './mentionable'
 
-export type VaultDropMentionable = MentionableFile | MentionableFolder
+export type VaultDropMentionable =
+  | MentionableFile
+  | MentionableFolder
+  | MentionablePdf
 
 type ObsidianDraggable = {
   type?: unknown
@@ -29,6 +37,12 @@ const WIKILINK_LINE_REGEX = /^!?\[\[([^\]]+)\]\]$/
 
 function toVaultMentionable(item: unknown): VaultDropMentionable | null {
   if (item instanceof TFile) {
+    if (isPdf(item)) {
+      return {
+        type: 'pdf',
+        file: item,
+      }
+    }
     return {
       type: 'file',
       file: item,
