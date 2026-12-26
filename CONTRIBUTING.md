@@ -110,7 +110,7 @@ The core team is monitoring for pull requests. We will review your pull request 
 
 1. Fork the repository and create your branch from `main`.
 2. Run `npm install` in the repository root. This also activates the repository Git hooks via Husky:
-   - `pre-commit` runs `lint-staged` (Prettier and ESLint checks) on staged files.
+   - `pre-commit` runs `lint-staged` (Prettier checks on staged files and `eslint --max-warnings=0` on staged TypeScript files).
    - `pre-push` runs `npm run type:check`.
 3. If you've fixed a bug or added code that should be tested, add tests!
 4. Ensure the test suite passes (`npm test`).
