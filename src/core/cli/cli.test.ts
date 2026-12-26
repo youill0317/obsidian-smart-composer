@@ -1,5 +1,8 @@
 import * as childProcess from 'child_process'
 import { EventEmitter } from 'events'
+import { promises as fs } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
 
 import { CliExecution } from '../../types/cli.types'
 
@@ -147,3 +150,27 @@ it('rejects unsafe direct Windows batch arguments and escapes safe/forwarded arg
     spawnSpy.mockRestore()
   }
 })
+
+if (process.platform === 'win32') {
+  it('keeps the Internet zone on NTFS through managed creation and replacement', async () => {
+    const dir = await fs.mkdtemp(join(tmpdir(), 'cli-zone-'))
+    const stage = join(dir, 'stage')
+    const target = join(dir, 'target')
+    try {
+      for (const version of ['first', 'second']) {
+        const zone = `[ZoneTransfer]\r\nZoneId=3\r\n[SmartComposer]\r\nInstallId=${version}\r\n`
+        await fs.writeFile(stage, version, { flag: 'wx' })
+        await fs.writeFile(stage + ':Zone.Identifier', zone, { flag: 'wx' })
+        if (version === 'first') {
+          await fs.link(stage, target)
+          await fs.unlink(stage)
+        } else await fs.rename(stage, target)
+        expect(await fs.readFile(target + ':Zone.Identifier', 'utf8')).toBe(
+          zone,
+        )
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  })
+}

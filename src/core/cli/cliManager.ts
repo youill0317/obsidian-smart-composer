@@ -13,6 +13,7 @@ import {
 } from '../../types/tool-call.types'
 
 import { validateBatchArgs } from './batch-args'
+import { InstallAction, changeGwscli, managedGwscli } from './gwscli-install'
 import { isObsidianReadOnly, validateObsidianArgs } from './obsidian-policy'
 
 // CLI output can be large. Keep only recent results for other open views.
@@ -32,6 +33,16 @@ export class CliManager {
     private app: App,
     private settings: () => SmartComposerSettings,
   ) {}
+
+  changeWorkspaceCli(action: InstallAction) {
+    if (this.disabled || this.active.size)
+      return Promise.reject(
+        new Error('CLI unavailable or in use. Try again when idle.'),
+      )
+    const operation = this.queue.then(() => changeGwscli(this.app, action))
+    this.queue = operation.catch(() => {})
+    return operation
+  }
 
   listAvailableTools(): McpTool[] {
     const connections = this.settings().cli.connections.filter((c) => c.enabled)
@@ -86,12 +97,17 @@ export class CliManager {
     const fs = (require('fs') as typeof import('fs')).promises
     const vaultPath = this.app.vault.adapter.getBasePath()
     const cwd =
-      connection.preset === 'obsidian' ? vaultPath : connection.cwd || vaultPath
+      connection.preset !== 'custom' ? vaultPath : connection.cwd || vaultPath
     if (!path.isAbsolute(cwd) || !(await fs.stat(cwd)).isDirectory()) {
       throw new Error('Working folder must be an existing absolute directory.')
     }
 
-    let command = connection.command
+    const managed =
+      connection.preset === 'gwscli' &&
+      connection.command.toLowerCase() === 'gwscli.exe'
+        ? await managedGwscli(this.app)
+        : null
+    let command = managed?.file ?? connection.command
     if (
       connection.preset === 'obsidian' &&
       command.toLowerCase() === 'obsidian.com'
@@ -121,6 +137,37 @@ export class CliManager {
       )
     }
 
+    if (connection.preset === 'gwscli') {
+      if (path.basename(command).toLowerCase() !== 'gwscli.exe') {
+        throw new Error(
+          'The Google Workspace preset requires the official gwscli.exe.',
+        )
+      }
+      // Google can request human approval over stdin. Never let chat answer it.
+      if (connection.args.length || request.stdin !== undefined) {
+        throw new Error(
+          'Google Workspace does not accept fixed arguments or stdin.',
+        )
+      }
+      if (
+        testing &&
+        (request.args.length !== 1 || request.args[0] !== 'version')
+      ) {
+        throw new Error('Google Workspace Test only runs gwscli version.')
+      }
+      if (
+        request.args.find((arg) => !arg.startsWith('-'))?.toLowerCase() ===
+          'auth' ||
+        request.args.some((arg) =>
+          /^--?oauth[_-](token|client[_-]file)(=|$)/i.test(arg),
+        )
+      ) {
+        throw new Error(
+          'Manage Google Workspace authentication outside Smart Composer.',
+        )
+      }
+    }
+
     const fullArgs = [...connection.args, ...request.args]
     if (fullArgs.some((arg) => arg.includes('\0'))) {
       throw new Error('NUL is not allowed.')
@@ -142,7 +189,7 @@ export class CliManager {
       automatic:
         connection.preset === 'obsidian' &&
         isObsidianReadOnly(request.args, request.stdin),
-      configuration: JSON.stringify(connection),
+      configuration: JSON.stringify(connection) + (managed?.digest ?? ''),
     }
   }
 

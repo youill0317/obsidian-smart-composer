@@ -13,7 +13,7 @@
 > 
 > **🔍 Embeddings** — Voyage AI embedding models, and faster vault search with embeddings stored in sharded files
 > 
-> **💻 CLI Tools** — Run CLI tools from chat with per-run approval, including an Obsidian CLI preset
+> **💻 CLI Tools** — Run CLI tools from chat with per-run approval, with Obsidian and Google Workspace presets
 > 
 > **v1.2.7** — Connect your OpenAI account directly (no API key required)
 > 
@@ -83,6 +83,19 @@ Smart Composer **suggests edits to your document.** You can apply with a single 
 
 Connect Smart Composer to external MCP servers.
 MCP lets you use powerful third-party tools and data sources right inside your chat.
+
+### Google Workspace CLI (Windows desktop)
+
+Under **Smart Composer → CLI Connections**, add the Google Workspace preset if missing. It uses Google's [official Workspace CLI](https://developers.google.com/workspace/guides/workspace-cli) (`gwscli.exe`, distinct from `gws`). Choose either setup.
+
+- **Managed** (Windows x64 or ARM64, NTFS, Obsidian 1.8.7+). With the default command, click **Install**. **Update** fetches the build supported by this plugin. **Uninstall** removes only this vault's managed copy under `%LOCALAPPDATA%\SmartComposer-gwscli-…` and restores PATH lookup. These actions leave the enable switch and Google credentials alone.
+- **External**. Install manually using Google's guide. Restart Obsidian after changing PATH or set the absolute executable path, which takes precedence over any managed copy.
+
+Set up authentication and choose services and scopes in your terminal. **Test** runs `gwscli version` to check the installation. Enable the preset to make it available to chat.
+
+Downloads happen only on Install or Update. Smart Composer preserves the Windows Internet zone and requires an exact SHA-256 match before probing the version. If Google changes the download, use manual installation or wait for an updated plugin. For maintainers, verify both Windows binaries' Google LLC Authenticode signatures, trusted chains and timestamps before adding their locally computed hashes and version at the top of `src/core/cli/gwscli-release.ts`. Keep previous pins for existing copies.
+
+Review each command before allowing it. The working directory is your vault and CLI results go back to chat. Keep credentials out of chat. If Google requires interactive confirmation, review the action separately in a terminal. The preset cannot answer prompts.
 
 ### Document OCR
 
