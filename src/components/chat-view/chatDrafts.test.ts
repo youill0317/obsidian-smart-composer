@@ -5,6 +5,7 @@ import { ChatUserMessage } from '../../types/chat'
 import {
   clearConversationDraft,
   hasDraftContent,
+  mergeTemplateIntoEditorState,
   restoreConversationDraft,
   saveConversationDraft,
 } from './chatDrafts'
@@ -139,5 +140,42 @@ describe('chatDrafts', () => {
     )
     clearConversationDraft(drafts, 'conv-a')
     expect(drafts.has('conv-a')).toBe(false)
+  })
+
+  describe('mergeTemplateIntoEditorState', () => {
+    it('returns template state when existing draft is null or whitespace-only', () => {
+      const templateState = makeEditorState('Summarize this note')
+
+      expect(mergeTemplateIntoEditorState(null, templateState)).toBe(
+        templateState,
+      )
+      expect(
+        mergeTemplateIntoEditorState(makeEditorState('   \n '), templateState),
+      ).toBe(templateState)
+    })
+
+    it('appends template blocks after existing draft content without mutating inputs', () => {
+      const existingState = makeEditorState('Existing composer draft')
+      const templateState = makeEditorState('Template prompt')
+      const originalExistingChildren = [...existingState.root.children]
+      const originalTemplateChildren = [...templateState.root.children]
+
+      const merged = mergeTemplateIntoEditorState(existingState, templateState)
+
+      expect(merged.root.children).toHaveLength(2)
+      expect(merged.root.children[0]).toEqual(originalExistingChildren[0])
+      expect(merged.root.children[1]).toEqual(originalTemplateChildren[0])
+      expect(existingState.root.children).toEqual(originalExistingChildren)
+      expect(templateState.root.children).toEqual(originalTemplateChildren)
+    })
+
+    it('preserves existing draft unchanged when resolved template is empty', () => {
+      const existingState = makeEditorState('Existing composer draft')
+      const emptyTemplate = makeEditorState('')
+
+      expect(mergeTemplateIntoEditorState(existingState, emptyTemplate)).toBe(
+        existingState,
+      )
+    })
   })
 })

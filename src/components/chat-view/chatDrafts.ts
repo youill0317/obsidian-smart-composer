@@ -1,8 +1,33 @@
+import { SerializedEditorState } from 'lexical'
 import { v4 as uuidv4 } from 'uuid'
 
 import { ChatUserMessage } from '../../types/chat'
 
 import { editorStateToPlainText } from './chat-input/utils/editor-state-to-plain-text'
+
+export function mergeTemplateIntoEditorState(
+  existing: SerializedEditorState | null,
+  template: SerializedEditorState,
+): SerializedEditorState {
+  const hasExistingContent =
+    existing !== null && editorStateToPlainText(existing).trim().length > 0
+  if (!hasExistingContent) {
+    return template
+  }
+
+  const hasTemplateContent = editorStateToPlainText(template).trim().length > 0
+  if (!hasTemplateContent) {
+    return existing
+  }
+
+  return {
+    ...existing,
+    root: {
+      ...existing.root,
+      children: [...existing.root.children, ...template.root.children],
+    },
+  }
+}
 
 export function hasDraftContent(message: ChatUserMessage): boolean {
   const hasText =

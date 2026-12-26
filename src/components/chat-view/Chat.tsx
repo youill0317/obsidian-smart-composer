@@ -75,6 +75,7 @@ import ChatUserInput, { ChatUserInputRef } from './chat-input/ChatUserInput'
 import { editorStateToPlainText } from './chat-input/utils/editor-state-to-plain-text'
 import {
   clearConversationDraft,
+  mergeTemplateIntoEditorState,
   restoreConversationDraft,
   saveConversationDraft,
 } from './chatDrafts'
@@ -1094,7 +1095,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         const baseMessage = getNewInputMessage(app)
         return {
           ...baseMessage,
-          content: template.editorState,
+          content: mergeTemplateIntoEditorState(
+            prevInputMessage.content,
+            template.editorState,
+          ),
           mentionables: mergeTemplateMentionables(
             prevInputMessage.mentionables,
             template.mentionables,
