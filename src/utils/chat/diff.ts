@@ -73,28 +73,6 @@ export function getResolvedHunkValue(
   }
 }
 
-export function countHunkStates(blocks: DiffBlock[]): {
-  total: number
-  pending: number
-  resolved: number
-} {
-  let total = 0
-  let pending = 0
-  for (const block of blocks) {
-    if (block.type === 'modified') {
-      total += 1
-      if (getHunkDecision(block) === 'pending') {
-        pending += 1
-      }
-    }
-  }
-  return {
-    total,
-    pending,
-    resolved: total - pending,
-  }
-}
-
 type TextRange = {
   startLineNumber: number
   startColumn: number

@@ -2,7 +2,6 @@ import { AdvancedLinesDiffComputer } from 'vscode-diff'
 
 import {
   DiffBlock,
-  countHunkStates,
   createDiffBlocks,
   getHunkDecision,
   getResolvedHunkValue,
@@ -299,33 +298,5 @@ describe('non-destructive hunk review state', () => {
         decision: 'accepted',
       }),
     ).toBeUndefined()
-  })
-
-  it('counts total, pending, and resolved hunks accurately', () => {
-    const blocks: DiffBlock[] = [
-      { type: 'unchanged', value: 'Header' },
-      {
-        type: 'modified',
-        originalValue: 'a',
-        modifiedValue: 'b',
-        decision: 'accepted',
-      },
-      { type: 'unchanged', value: 'Middle' },
-      {
-        type: 'modified',
-        originalValue: 'c',
-        modifiedValue: 'd',
-      },
-    ]
-    expect(countHunkStates(blocks)).toEqual({
-      total: 2,
-      pending: 1,
-      resolved: 1,
-    })
-    expect(countHunkStates([{ type: 'unchanged', value: 'Only' }])).toEqual({
-      total: 0,
-      pending: 0,
-      resolved: 0,
-    })
   })
 })

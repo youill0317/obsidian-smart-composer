@@ -1,15 +1,11 @@
 import { TFile } from 'obsidian'
-import { act, createElement } from 'react'
+import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { renderToStaticMarkup } from 'react-dom/server'
 
 import { ApplyViewState } from '../../ApplyView'
 import * as diffModule from '../../utils/chat/diff'
 
-import ApplyViewRoot, {
-  getDecisionBadgeLabel,
-  getPrimaryActionLabel,
-} from './ApplyViewRoot'
+import ApplyViewRoot from './ApplyViewRoot'
 
 // Minimal DOM shim so React 18 createRoot can run in Jest's node environment.
 class NodeShim {
@@ -99,6 +95,9 @@ class NodeShim {
   }
 
   removeAttribute(k: string) {
+    if (k === 'class') {
+      this.className = ''
+    }
     this.attributes.delete(k)
   }
 
@@ -299,77 +298,6 @@ async function flushMicrotasks() {
   await Promise.resolve()
 }
 
-describe('ApplyViewRoot helpers', () => {
-  it('maps resolved hunk decisions to plain-language badge labels', () => {
-    expect(getDecisionBadgeLabel('accepted')).toBe('Used AI Edit')
-    expect(getDecisionBadgeLabel('rejected')).toBe('Kept Original')
-    expect(getDecisionBadgeLabel('both')).toBe('Kept Both')
-  })
-
-  it('switches primary action label based on pending hunks and saving state', () => {
-    expect(getPrimaryActionLabel(2, false)).toBe('Apply All Remaining')
-    expect(getPrimaryActionLabel(1, false)).toBe('Apply All Remaining')
-    expect(getPrimaryActionLabel(0, false)).toBe('Save Changes')
-    expect(getPrimaryActionLabel(2, true)).toBe('Saving...')
-    expect(getPrimaryActionLabel(0, true)).toBe('Saving...')
-  })
-})
-
-describe('ApplyViewRoot rendering', () => {
-  it('renders plain-language hunk controls and pending count for multi-hunk diffs', () => {
-    const html = renderToStaticMarkup(
-      createElement(ApplyViewRoot, {
-        state: {
-          file: makeTFile('Project Notes.md'),
-          originalContent:
-            'Intro\n\nOld paragraph 1\n\nMiddle\n\nOld paragraph 2',
-          newContent: 'Intro\n\nNew paragraph 1\n\nMiddle\n\nNew paragraph 2',
-        },
-        close: jest.fn(),
-      }),
-    )
-
-    expect(html).toContain('Applying: Project Notes.md')
-    expect(html).toContain('2 of 2 pending')
-    expect(html).toContain('Apply All Remaining')
-    expect(html).toContain('Discard')
-    expect(html).toContain('Use AI Edit')
-    expect(html).toContain('Keep Original')
-    expect(html).toContain('Keep Both')
-    expect(html).not.toContain('Accept Incoming')
-    expect(html).not.toContain('Accept Current')
-    expect(html).not.toContain('Accept Both')
-    expect(html).not.toContain('No changes to apply')
-  })
-
-  it('renders No changes to apply empty state and disables save and navigation when content is identical', () => {
-    const html = renderToStaticMarkup(
-      createElement(ApplyViewRoot, {
-        state: {
-          file: makeTFile('Project Notes.md'),
-          originalContent: 'Unchanged content',
-          newContent: 'Unchanged content',
-        },
-        close: jest.fn(),
-      }),
-    )
-
-    expect(html).toContain('No changes to apply')
-    expect(html).toContain('0 of 0 pending')
-    expect(html).toContain('Save Changes')
-    expect(html).toContain('Close')
-    expect(html).toMatch(
-      /<button[^>]*class="smtcmp-apply-primary-btn"[^>]*disabled=""/,
-    )
-    expect(html).toMatch(
-      /<button[^>]*disabled=""[^>]*aria-label="Previous pending hunk"/,
-    )
-    expect(html).toMatch(
-      /<button[^>]*disabled=""[^>]*aria-label="Next pending hunk"/,
-    )
-  })
-})
-
 describe('ApplyViewRoot diff initialization', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -435,35 +363,33 @@ describe('ApplyViewRoot diff initialization', () => {
       originalContent,
       newContent,
     )
-    expect(getNavCounterText()).toContain('3 of 3 pending')
+    expect(getNavCounterText()).toContain('1 of 3')
 
-    // 1. Trigger diff navigation re-renders (Next pending hunk -> Previous pending hunk)
+    // 1. Trigger diff navigation re-renders (Next diff -> Previous diff)
     const nextButton = findNodes(
       container,
       (n) =>
-        n.nodeName === 'BUTTON' &&
-        n.getAttribute('aria-label') === 'Next pending hunk',
+        n.nodeName === 'BUTTON' && n.getAttribute('aria-label') === 'Next diff',
     )[0]
     expect(nextButton).toBeDefined()
+
+    act(() => {
+      clickNode(nextButton)
+    })
+    expect(getNavCounterText()).toContain('2 of 3')
 
     const prevButton = findNodes(
       container,
       (n) =>
         n.nodeName === 'BUTTON' &&
-        n.getAttribute('aria-label') === 'Previous pending hunk',
+        n.getAttribute('aria-label') === 'Previous diff',
     )[0]
     expect(prevButton).toBeDefined()
-    expect(getReactProps(prevButton).disabled).toBe(true)
-
-    act(() => {
-      clickNode(nextButton)
-    })
-    expect(getReactProps(prevButton).disabled).toBe(false)
 
     act(() => {
       clickNode(prevButton)
     })
-    expect(getReactProps(prevButton).disabled).toBe(true)
+    expect(getNavCounterText()).toContain('1 of 3')
 
     expect(createDiffBlocksSpy).toHaveBeenCalledTimes(1)
 
@@ -485,7 +411,7 @@ describe('ApplyViewRoot diff initialization', () => {
     act(() => {
       scroller.dispatchListeners('scroll')
     })
-    expect(getReactProps(prevButton).disabled).toBe(false)
+    expect(getNavCounterText()).toContain('2 of 3')
 
     expect(createDiffBlocksSpy).toHaveBeenCalledTimes(1)
 
@@ -499,7 +425,7 @@ describe('ApplyViewRoot diff initialization', () => {
     act(() => {
       clickNode(acceptIncomingButtons[0])
     })
-    expect(getNavCounterText()).toContain('2 of 3 pending')
+    expect(getNavCounterText()).toContain('of 2')
 
     expect(createDiffBlocksSpy).toHaveBeenCalledTimes(1)
 
@@ -542,6 +468,173 @@ describe('ApplyViewRoot diff initialization', () => {
       latestDiskContent,
       newContent,
     )
+
+    act(() => {
+      root.unmount()
+    })
+  })
+})
+
+describe('ApplyViewRoot per-change undo', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    vaultListeners = {}
+    vaultFiles = {}
+    fileContents = {}
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it('allows undoing resolved hunks and restores pending diff controls and navigation', async () => {
+    const originalContent = [
+      '# Note',
+      'First original paragraph.',
+      'Middle unchanged section.',
+      'Second original paragraph.',
+    ].join('\n')
+
+    const newContent = [
+      '# Note',
+      'First incoming paragraph.',
+      'Middle unchanged section.',
+      'Second incoming paragraph.',
+    ].join('\n')
+
+    const file = makeTFile('notes/undo.md')
+    vaultFiles = { 'notes/undo.md': file }
+    fileContents = { 'notes/undo.md': originalContent }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const getNavCounterText = () => {
+      const nav = findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-navigation'),
+      )[0]
+      return nav?.textContent ?? ''
+    }
+
+    expect(getNavCounterText()).toContain('1 of 2')
+
+    const acceptIncomingButtons = findNodes(
+      container,
+      (n) => n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-accept'),
+    )
+    expect(acceptIncomingButtons).toHaveLength(2)
+
+    // Resolve first hunk -> shows Undo button and decrements pending diff count
+    act(() => {
+      clickNode(acceptIncomingButtons[0])
+    })
+
+    expect(getNavCounterText()).toContain('1 of 1')
+    const undoButtons = findNodes(
+      container,
+      (n) => n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-undo'),
+    )
+    expect(undoButtons).toHaveLength(1)
+    expect(
+      findNodes(
+        container,
+        (n) => n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-accept'),
+      ),
+    ).toHaveLength(1)
+
+    // Undo first hunk -> restores pending diff controls and original count
+    act(() => {
+      clickNode(undoButtons[0])
+    })
+
+    expect(getNavCounterText()).toContain('1 of 2')
+    expect(
+      findNodes(
+        container,
+        (n) => n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-undo'),
+      ),
+    ).toHaveLength(0)
+    expect(
+      findNodes(
+        container,
+        (n) => n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-accept'),
+      ),
+    ).toHaveLength(2)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('shows a removed note with Undo when a pure deletion is accepted', async () => {
+    const originalContent = ['Line 1', 'Deleted line', 'Line 3'].join('\n')
+    const newContent = ['Line 1', 'Line 3'].join('\n')
+
+    const file = makeTFile('notes/delete-undo.md')
+    vaultFiles = { 'notes/delete-undo.md': file }
+    fileContents = { 'notes/delete-undo.md': originalContent }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const acceptIncomingButton = findNodes(
+      container,
+      (n) => n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-accept'),
+    )[0]
+    expect(acceptIncomingButton).toBeDefined()
+
+    act(() => {
+      clickNode(acceptIncomingButton)
+    })
+
+    const removedNote = findNodes(container, (n) =>
+      n.classList.contains('smtcmp-diff-block-removed-note'),
+    )[0]
+    expect(removedNote?.textContent).toBe('Lines removed')
+
+    const undoButton = findNodes(
+      container,
+      (n) => n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-undo'),
+    )[0]
+    expect(undoButton).toBeDefined()
+
+    act(() => {
+      clickNode(undoButton)
+    })
+
+    expect(
+      findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-block-removed-note'),
+      ),
+    ).toHaveLength(0)
+    expect(
+      findNodes(
+        container,
+        (n) => n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-accept'),
+      ),
+    ).toHaveLength(1)
 
     act(() => {
       root.unmount()
