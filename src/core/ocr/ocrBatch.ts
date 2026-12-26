@@ -1,8 +1,10 @@
 import { App, Notice, TFile } from 'obsidian'
 
+import { ErrorModal } from '../../components/modals/ErrorModal'
 import { openMarkdownFile } from '../../utils/obsidian'
 
 import { OcrConvertFileOptions } from './ocrConverter'
+import { OcrConfigurationError } from './ocrErrors'
 
 export const MAX_OCR_SUMMARY_LINKS = 3
 
@@ -11,6 +13,7 @@ type OcrConverterLike = {
     pdf: TFile,
     options?: OcrConvertFileOptions,
   ) => Promise<TFile | null>
+  validateConfiguration?: () => void
 }
 
 type ActiveOcrBatch = {
@@ -85,6 +88,17 @@ export class OcrBatchController {
       return
     }
 
+    try {
+      this.converter.validateConfiguration?.()
+    } catch (error) {
+      if (error instanceof OcrConfigurationError) {
+        this.openConfigurationErrorModal(error)
+        console.error('OCR batch preflight validation failed', error)
+        return
+      }
+      throw error
+    }
+
     const notice = new Notice('', 0)
     const batch: ActiveOcrBatch = {
       total: pdfs.length,
@@ -98,6 +112,7 @@ export class OcrBatchController {
     this.activeBatches.add(batch)
     const convertedFiles: TFile[] = []
     let processedCount = 0
+    let configurationError: OcrConfigurationError | null = null
 
     try {
       for (let i = 0; i < pdfs.length; i++) {
@@ -115,13 +130,17 @@ export class OcrBatchController {
               batch.render()
             },
             suppressCompletionNotice: true,
+            suppressConfigurationErrorModal: true,
           })
           if (md) {
             convertedFiles.push(md)
           }
         } catch (error) {
-          // The converter already showed an error Notice.
           console.error(`OCR conversion failed for ${pdf.path}`, error)
+          if (error instanceof OcrConfigurationError) {
+            configurationError = error
+            break
+          }
         }
         processedCount++
       }
@@ -130,8 +149,19 @@ export class OcrBatchController {
       notice.hide()
     }
 
+    if (configurationError) {
+      this.openConfigurationErrorModal(configurationError)
+      return
+    }
+
     const skippedCount = batch.cancelled ? pdfs.length - processedCount : 0
     this.showSummaryNotice(convertedFiles, pdfs.length, skippedCount)
+  }
+
+  private openConfigurationErrorModal(error: OcrConfigurationError): void {
+    new ErrorModal(this.app, 'Error', error.message, error.rawError?.message, {
+      showSettingsButton: true,
+    }).open()
   }
 
   private renderProgressNotice(batch: ActiveOcrBatch): void {

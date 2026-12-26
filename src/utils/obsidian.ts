@@ -1,5 +1,14 @@
-import { App, Editor, MarkdownView, TFile, TFolder, Vault } from 'obsidian'
+import {
+  App,
+  Editor,
+  MarkdownFileInfo,
+  MarkdownView,
+  TFile,
+  TFolder,
+  Vault,
+} from 'obsidian'
 
+import { PLUGIN_ID } from '../constants'
 import { MentionableBlockData } from '../types/mentionable'
 
 // Includes edits in an open editor that are not saved yet.
@@ -35,7 +44,7 @@ export function getNestedFiles(folder: TFolder, vault: Vault): TFile[] {
 
 export async function getMentionableBlockData(
   editor: Editor,
-  view: MarkdownView,
+  view: MarkdownView | MarkdownFileInfo,
 ): Promise<MentionableBlockData | null> {
   const file = view.file
   if (!file) return null
@@ -64,7 +73,7 @@ export function getOpenFiles(app: App): TFile[] {
     const leaves = app.workspace.getLeavesOfType('markdown')
 
     return leaves.map((v) => (v.view as MarkdownView).file).filter((v) => !!v)
-  } catch (e) {
+  } catch {
     return []
   }
 }
@@ -180,4 +189,23 @@ export function insertTextIntoFileContent(
   const { offset, text } = resolveTextInsertion(lfContent, insertion)
   const next = `${lfContent.slice(0, offset)}${text}${lfContent.slice(offset)}`
   return crlf ? next.replace(/\n/g, '\r\n') : next
+}
+
+type ObsidianSettingManager = {
+  open: () => void
+  openTabById: (id: string) => void
+}
+
+type AppWithSetting = App & {
+  setting?: ObsidianSettingManager
+}
+
+export function openPluginSettings(
+  app: App,
+  pluginId: string = PLUGIN_ID,
+): void {
+  const setting = (app as AppWithSetting).setting
+  if (!setting) return
+  setting.open()
+  setting.openTabById(pluginId)
 }

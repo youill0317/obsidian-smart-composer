@@ -1,6 +1,6 @@
 import { Check, CopyIcon, Eye, Loader2, Play, X } from 'lucide-react'
 import { Notice } from 'obsidian'
-import { PropsWithChildren, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { FileLinkButton } from '../common/FileLinkButton'
 
@@ -20,14 +20,15 @@ export default function MarkdownCodeComponent({
   language,
   filename,
   children,
-}: PropsWithChildren<{
+}: {
   onApply: (blockToApply: string, filename?: string) => void
   onCancelApply?: () => void
   isApplying: boolean
   applyCharsReceived?: number
   language?: string
   filename?: string
-}>) {
+  children?: string
+}) {
   const [isPreviewMode, setIsPreviewMode] = useState(() =>
     isMarkdownLanguage(language),
   )

@@ -78,7 +78,8 @@ function sanitizeMessageForCompaction(message: RequestMessage): RequestMessage {
   }
 }
 
-function getCompactionMessageChars(message: RequestMessage): number {
+// Characters of the text sent for a message; images are not counted
+export function getRequestMessageChars(message: RequestMessage): number {
   let chars =
     typeof message.content === 'string'
       ? message.content.length
@@ -172,7 +173,7 @@ export function boundCompactionHistoryMessages(
   const effectiveMax = Math.max(1, maxChars)
 
   const totalChars = sanitized.reduce(
-    (sum, msg) => sum + getCompactionMessageChars(msg),
+    (sum, msg) => sum + getRequestMessageChars(msg),
     0,
   )
   if (totalChars <= effectiveMax) {
@@ -195,12 +196,12 @@ export function boundCompactionHistoryMessages(
         ? Math.max(1, Math.floor(effectiveMax * 0.4))
         : effectiveMax
     leadingSummary =
-      getCompactionMessageChars(first) <= summaryCap
+      getRequestMessageChars(first) <= summaryCap
         ? first
         : truncateMessageToBudget(first, summaryCap)
     remainingBudget = Math.max(
       0,
-      effectiveMax - getCompactionMessageChars(leadingSummary),
+      effectiveMax - getRequestMessageChars(leadingSummary),
     )
   }
 
@@ -208,7 +209,7 @@ export function boundCompactionHistoryMessages(
   let usedChars = 0
   for (let i = tailCandidates.length - 1; i >= 0; i--) {
     const msg = tailCandidates[i]
-    const msgChars = getCompactionMessageChars(msg)
+    const msgChars = getRequestMessageChars(msg)
     if (usedChars + msgChars > remainingBudget) {
       break
     }
@@ -329,9 +330,7 @@ export async function summarizeConversation({
  * Finds the index of the last assistant message in `messages` that has no
  * user message after it (only optional trailing tool messages).
  */
-export function findTrailingAssistantAnchorIndex(
-  messages: ChatMessage[],
-): number {
+function findTrailingAssistantAnchorIndex(messages: ChatMessage[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]
     if (message.role === 'user') return -1

@@ -212,4 +212,58 @@ describe('createVoiceNoteElement', () => {
       jest.useRealTimers()
     }
   })
+
+  it('stops click propagation on .smtcmp-voice-note--notice containers in active and failed phases only', () => {
+    const actions = baseActions()
+
+    const activeNotice = createVoiceNoteElement(
+      createFakeDocument(),
+      'smtcmp-voice-note--notice',
+      {
+        phase: 'processing',
+        label: 'Transcribing... (Note)',
+        startedAt: 1000,
+      },
+      actions,
+    ) as unknown as FakeElement
+    expect(activeNotice.dispatch('click').propagationStopped).toBe(true)
+
+    const failedNotice = createVoiceNoteElement(
+      createFakeDocument(),
+      'smtcmp-voice-note--notice',
+      {
+        phase: 'failed',
+        label: 'Transcription failed (Note)',
+        startedAt: 1000,
+        error: 'Network timeout',
+      },
+      actions,
+      { showError: true },
+    ) as unknown as FakeElement
+    expect(failedNotice.dispatch('click').propagationStopped).toBe(true)
+
+    const inlineEl = createVoiceNoteElement(
+      createFakeDocument(),
+      'smtcmp-voice-note--inline',
+      {
+        phase: 'processing',
+        label: 'Transcribing...',
+        startedAt: 1000,
+      },
+      actions,
+    ) as unknown as FakeElement
+    expect(inlineEl.dispatch('click').propagationStopped).toBe(false)
+
+    const statusBarEl = createVoiceNoteElement(
+      createFakeDocument(),
+      'smtcmp-voice-note--statusbar',
+      {
+        phase: 'processing',
+        label: 'Transcribing... (Note)',
+        startedAt: 1000,
+      },
+      actions,
+    ) as unknown as FakeElement
+    expect(statusBarEl.dispatch('click').propagationStopped).toBe(false)
+  })
 })

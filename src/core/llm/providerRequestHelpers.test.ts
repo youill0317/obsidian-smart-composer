@@ -652,7 +652,7 @@ describe('GeminiProvider', () => {
           },
         }),
       })
-    global.fetch = fetchMock as unknown as typeof fetch
+    global.fetch = fetchMock
 
     await provider.generateResponse(model, nonStreamingRequest, {
       signal: controller.signal,
@@ -694,7 +694,7 @@ describe('GeminiProvider', () => {
         ok: false,
         status: 400,
         text: async () => rawMessage,
-      }) as unknown as typeof fetch
+      })
 
       for (const run of [
         () => provider.generateResponse(model, nonStreamingRequest),

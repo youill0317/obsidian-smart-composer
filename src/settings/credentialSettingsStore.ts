@@ -275,7 +275,7 @@ export class CredentialSettingsStore {
               ...previous,
               ...credentials(next.providers[index]),
               credentialsSecretId: providers[index].credentialsSecretId,
-            } as LLMProvider
+            }
           }),
         }
         throw new Error('Smart Composer settings could not be saved.')

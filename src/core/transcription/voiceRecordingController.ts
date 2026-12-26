@@ -5,6 +5,10 @@ import { v4 as uuidv4 } from 'uuid'
 
 import { confirmAsync } from '../../components/modals/ConfirmModal'
 import { ErrorModal } from '../../components/modals/ErrorModal'
+import {
+  clampConcurrency,
+  mapWithConcurrency,
+} from '../../utils/common/bounded-concurrency'
 import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralize-executable-blocks'
 import {
   insertTextIntoFileContent,
@@ -17,7 +21,6 @@ import {
 } from '../llm/exception'
 
 import { AudioRecorder } from './audioUtils'
-import { clampConcurrency, mapWithConcurrency } from './boundedConcurrency'
 import { SEGMENT_LIMIT, TranscriptionService } from './transcriptionService'
 import { VoiceNoteGenerator } from './voiceNoteGenerator'
 import {
@@ -46,9 +49,9 @@ type VoiceNoteRun = VoiceNote &
 // Names this device's voice notes. Kept per device, never synced.
 const DEVICE_ID_STORAGE_KEY = 'smtcmp-voice-note-device-id'
 
-export const DEFAULT_TRANSCRIPTION_CONCURRENCY = 3
-export const MIN_TRANSCRIPTION_CONCURRENCY = 1
-export const MAX_TRANSCRIPTION_CONCURRENCY = 5
+const DEFAULT_TRANSCRIPTION_CONCURRENCY = 3
+const MIN_TRANSCRIPTION_CONCURRENCY = 1
+const MAX_TRANSCRIPTION_CONCURRENCY = 5
 
 function getDeviceId(app: App): string {
   const saved = voiceNoteIdSchema.safeParse(
@@ -139,6 +142,18 @@ export class VoiceRecordingController {
 
   get recordingPhase(): VoiceNote['phase'] | null {
     return this.recording?.run.phase ?? null
+  }
+
+  hasActiveRuns(): boolean {
+    return this.getRuns().length > 0
+  }
+
+  /** Resurfaces the mobile notice when active voice-note runs exist. */
+  showNotice(): void {
+    if (this.deps.statusBarEl || !this.hasActiveRuns()) return
+    this.notice?.hide()
+    this.notice = null
+    this.renderNotice()
   }
 
   /** The failed run to retry: the one in the active note, else the latest. */
@@ -683,12 +698,26 @@ export class VoiceRecordingController {
     this.refreshEditors()
   }
 
+  private isNoticeDetached(notice: Notice): boolean {
+    const containerEl = notice.containerEl as
+      | { isConnected?: boolean }
+      | undefined
+    const messageEl = notice.messageEl as { isConnected?: boolean } | undefined
+    return (
+      containerEl?.isConnected === false || messageEl?.isConnected === false
+    )
+  }
+
   private renderNotice(): void {
     const runs = this.getRuns()
     if (runs.length === 0) {
       this.notice?.hide()
       this.notice = null
       return
+    }
+    if (this.notice && this.isNoticeDetached(this.notice)) {
+      this.notice.hide()
+      this.notice = null
     }
     this.notice ??= new Notice('', 0)
     const doc =

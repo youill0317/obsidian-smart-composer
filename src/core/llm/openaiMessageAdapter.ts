@@ -34,9 +34,9 @@ export function mapChatCompletionUsage(
   usage: CompletionUsage | null | undefined,
 ): ResponseUsage | undefined {
   if (!usage) return undefined
-  const details = usage.prompt_tokens_details as
+  const details:
     | { cached_tokens?: number; cache_write_tokens?: number }
-    | undefined
+    | undefined = usage.prompt_tokens_details
   const cacheRead =
     (usage as { prompt_cache_hit_tokens?: number }).prompt_cache_hit_tokens ??
     details?.cached_tokens
