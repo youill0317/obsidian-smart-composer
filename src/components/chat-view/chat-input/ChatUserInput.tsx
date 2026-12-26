@@ -8,6 +8,7 @@ import {
   memo,
   useCallback,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -23,6 +24,7 @@ import {
   getMentionableKey,
   serializeMentionable,
 } from '../../../utils/chat/mentionable'
+import { getMentionableDisambiguators } from '../../../utils/chat/mentionable-path'
 import { filesToMentionableImages } from '../../../utils/llm/image'
 
 import { ImageUploadButton } from './ImageUploadButton'
@@ -79,6 +81,10 @@ const ChatUserInput = memo(
       const dragCounterRef = useRef(0)
 
       const [isDragOver, setIsDragOver] = useState(false)
+      const mentionableDisambiguators = useMemo(
+        () => getMentionableDisambiguators(mentionables),
+        [mentionables],
+      )
       const {
         displayedMentionableKey,
         handleMentionNodeMutation,
@@ -190,18 +196,19 @@ const ChatUserInput = memo(
         >
           <div className="smtcmp-chat-user-input-files">
             <ToolBadge />
-            {mentionables.map((m) => (
-              <MentionableBadge
-                key={getMentionableKey(serializeMentionable(m))}
-                mentionable={m}
-                onDelete={() => handleMentionableDelete(m)}
-                onClick={() => handleMentionableClick(m)}
-                isFocused={
-                  getMentionableKey(serializeMentionable(m)) ===
-                  displayedMentionableKey
-                }
-              />
-            ))}
+            {mentionables.map((m) => {
+              const key = getMentionableKey(serializeMentionable(m))
+              return (
+                <MentionableBadge
+                  key={key}
+                  mentionable={m}
+                  disambiguator={mentionableDisambiguators.get(key)}
+                  onDelete={() => handleMentionableDelete(m)}
+                  onClick={() => handleMentionableClick(m)}
+                  isFocused={key === displayedMentionableKey}
+                />
+              )
+            })}
           </div>
 
           <MentionableContentPreview

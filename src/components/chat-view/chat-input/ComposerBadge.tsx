@@ -10,6 +10,7 @@ export type ComposerBadgeVisibilityToggle = {
 
 export type ComposerBadgeProps = PropsWithChildren<{
   onClick: () => void
+  primaryTitle?: string
   primaryAriaLabel?: string
   primaryAriaPressed?: boolean
   isFocused?: boolean
@@ -22,6 +23,7 @@ export type ComposerBadgeProps = PropsWithChildren<{
 export function ComposerBadge({
   children,
   onClick,
+  primaryTitle,
   primaryAriaLabel,
   primaryAriaPressed,
   isFocused = false,
@@ -42,6 +44,7 @@ export function ComposerBadge({
         type="button"
         className="smtcmp-chat-user-input-file-badge-main"
         onClick={onClick}
+        title={primaryTitle}
         aria-label={primaryAriaLabel}
         aria-pressed={primaryAriaPressed}
       >

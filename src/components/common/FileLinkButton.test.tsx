@@ -23,7 +23,7 @@ describe('FileLinkButton', () => {
     ;(useApp as jest.Mock).mockReturnValue(mockApp)
   })
 
-  it('renders a native button with shared file-link class', () => {
+  it('renders a native button with shared file-link class and default path title', () => {
     const html = renderToStaticMarkup(
       <FileLinkButton path="notes/example.md" startLine={12}>
         example.md
@@ -32,7 +32,19 @@ describe('FileLinkButton', () => {
 
     expect(html).toContain('<button type="button"')
     expect(html).toContain('class="smtcmp-file-link-button"')
+    expect(html).toContain('title="notes/example.md"')
     expect(html).toContain('example.md')
+  })
+
+  it('allows callers to override the default title tooltip', () => {
+    const html = renderToStaticMarkup(
+      <FileLinkButton path="notes/example.md" title="Custom label">
+        example.md
+      </FileLinkButton>,
+    )
+
+    expect(html).toContain('title="Custom label"')
+    expect(html).not.toContain('title="notes/example.md"')
   })
 
   it('invokes openMarkdownFile with path and optional startLine on click', () => {

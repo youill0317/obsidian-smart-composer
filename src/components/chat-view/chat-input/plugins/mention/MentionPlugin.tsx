@@ -16,6 +16,7 @@ import {
   getMentionableName,
   serializeMentionable,
 } from '../../../../../utils/chat/mentionable'
+import { getParentFolderPath } from '../../../../../utils/chat/mentionable-path'
 import { SearchableMentionable } from '../../../../../utils/fuzzy-search'
 import { getMentionableIcon } from '../../utils/get-metionable-icon'
 import { MenuOption, MenuTextMatch } from '../shared/LexicalMenu'
@@ -101,7 +102,7 @@ function getPossibleQueryMatch(text: string): MenuTextMatch | null {
   return checkForAtSignMentions(text, 0)
 }
 
-class MentionTypeaheadOption extends MenuOption {
+export class MentionTypeaheadOption extends MenuOption {
   name: string
   mentionable: Mentionable
   icon: React.ReactNode
@@ -125,6 +126,43 @@ class MentionTypeaheadOption extends MenuOption {
         break
     }
   }
+}
+
+export function getMentionOptionTitle(
+  option: MentionTypeaheadOption,
+): string | undefined {
+  switch (option.mentionable.type) {
+    case 'file':
+      return option.mentionable.file.path
+    case 'folder':
+      return option.mentionable.folder.path
+    default:
+      return undefined
+  }
+}
+
+export function renderMentionOptionContent(option: MentionTypeaheadOption) {
+  const Icon = getMentionableIcon(option.mentionable)
+  const secondaryPath =
+    option.mentionable.type === 'folder'
+      ? option.mentionable.folder.path
+      : option.mentionable.type === 'file'
+        ? getParentFolderPath(option.mentionable.file.path)
+        : ''
+
+  return (
+    <>
+      {Icon && <Icon size={14} className="smtcmp-popover-item-icon" />}
+      <span className="text smtcmp-mention-popover-item-name">
+        {option.name}
+      </span>
+      {secondaryPath && (
+        <span className="text smtcmp-mention-popover-folder-path">
+          {secondaryPath}
+        </span>
+      )}
+    </>
+  )
 }
 
 export default function NewMentionsPlugin({
@@ -208,22 +246,8 @@ export default function NewMentionsPlugin({
           selectOptionAndCleanUp={selectOptionAndCleanUp}
           setHighlightedIndex={setHighlightedIndex}
           popoverClassName="smtcmp-mention-popover"
-          renderOptionContent={(option) => {
-            const Icon = getMentionableIcon(option.mentionable)
-            return (
-              <>
-                {Icon && (
-                  <Icon size={14} className="smtcmp-popover-item-icon" />
-                )}
-                <span className="text">{option.name}</span>
-                {option.mentionable.type === 'folder' && (
-                  <span className="text smtcmp-mention-popover-folder-path">
-                    {option.mentionable.folder.path}
-                  </span>
-                )}
-              </>
-            )
-          }}
+          getOptionTitle={getMentionOptionTitle}
+          renderOptionContent={renderMentionOptionContent}
         />
       )}
     />

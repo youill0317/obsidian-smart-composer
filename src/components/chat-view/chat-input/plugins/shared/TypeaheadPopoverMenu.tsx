@@ -11,6 +11,7 @@ type TypeaheadPopoverMenuProps<TOption extends MenuOption> = {
   selectOptionAndCleanUp: (option: TOption) => void
   setHighlightedIndex: (index: number) => void
   renderOptionContent: (option: TOption) => React.ReactNode
+  getOptionTitle?: (option: TOption) => string | undefined
   popoverClassName?: string
 }
 
@@ -21,6 +22,7 @@ export function TypeaheadPopoverMenu<TOption extends MenuOption>({
   selectOptionAndCleanUp,
   setHighlightedIndex,
   renderOptionContent,
+  getOptionTitle,
   popoverClassName,
 }: TypeaheadPopoverMenuProps<TOption>): React.ReactPortal | null {
   if (!anchorElement || options.length === 0) {
@@ -46,6 +48,7 @@ export function TypeaheadPopoverMenu<TOption extends MenuOption>({
               role="option"
               aria-selected={isSelected}
               id={`typeahead-item-${index}`}
+              title={getOptionTitle?.(option)}
               onMouseEnter={() => {
                 setHighlightedIndex(index)
               }}
