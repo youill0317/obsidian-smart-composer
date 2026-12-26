@@ -66,6 +66,32 @@ describe('MentionableBadge static variants', () => {
       expectedDeleteAriaLabel: 'Remove notes.md (10:25)',
     },
     {
+      name: 'heading',
+      mentionable: {
+        type: 'heading',
+        file: mockFile,
+        heading: 'Overview',
+        level: 2,
+        startLine: 4,
+      },
+      expectedLabel: 'notes.md',
+      expectedSuffix: '#Overview',
+      expectedDeleteAriaLabel: 'Remove notes.md#Overview',
+    },
+    {
+      name: 'canvas file',
+      mentionable: {
+        type: 'file',
+        file: {
+          name: 'board.canvas',
+          path: 'boards/board.canvas',
+          extension: 'canvas',
+        } as TFile,
+      },
+      expectedLabel: 'board.canvas',
+      expectedDeleteAriaLabel: 'Remove board.canvas',
+    },
+    {
       name: 'url',
       mentionable: { type: 'url', url: 'https://example.com' },
       expectedLabel: 'https://example.com',

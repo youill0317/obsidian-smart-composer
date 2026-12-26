@@ -72,6 +72,15 @@ describe('getMentionableFullPath', () => {
     ).toBe('projects/beta/README.md')
     expect(
       getMentionableFullPath({
+        type: 'heading',
+        file: makeFile('projects/beta/README.md'),
+        heading: 'Setup',
+        level: 2,
+        startLine: 8,
+      }),
+    ).toBe('projects/beta/README.md#Setup')
+    expect(
+      getMentionableFullPath({
         type: 'folder',
         folder: makeFolder('projects/alpha'),
       }),
@@ -241,5 +250,27 @@ describe('getMentionableDisambiguators', () => {
 
     expect(result.get(keyOf(alphaDocs))).toBe('alpha/')
     expect(result.get(keyOf(betaDocs))).toBe('beta/')
+  })
+
+  it('disambiguates colliding heading mentionables across folders', () => {
+    const alphaHeading: Mentionable = {
+      type: 'heading',
+      file: makeFile('projects/alpha/README.md'),
+      heading: 'Setup',
+      level: 2,
+      startLine: 3,
+    }
+    const betaHeading: Mentionable = {
+      type: 'heading',
+      file: makeFile('projects/beta/README.md'),
+      heading: 'Setup',
+      level: 2,
+      startLine: 3,
+    }
+
+    const result = getMentionableDisambiguators([alphaHeading, betaHeading])
+
+    expect(result.get(keyOf(alphaHeading))).toBe('alpha/')
+    expect(result.get(keyOf(betaHeading))).toBe('beta/')
   })
 })

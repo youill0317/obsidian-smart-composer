@@ -95,6 +95,8 @@ function mentionableKey(item: SearchableMentionable): string {
       return `folder:${item.folder.path}`
     case 'vault':
       return 'vault'
+    case 'heading':
+      return `heading:${item.file.path}#${item.heading}`
   }
 }
 
@@ -367,15 +369,14 @@ describe('fuzzySearch', () => {
     }
   })
 
-  it('uses getMarkdownFiles() and excludes non-markdown files', () => {
+  it('includes markdown and canvas files while excluding unsupported extensions', () => {
     const { app, spies } = buildFixtureVault()
 
     const emptyResults = fuzzySearch(app, '')
     const pdfResults = fuzzySearch(app, 'diagram')
     const pngResults = fuzzySearch(app, 'screenshot')
 
-    expect(spies.getMarkdownFiles).toHaveBeenCalledTimes(3)
-    expect(spies.getFiles).not.toHaveBeenCalled()
+    expect(spies.getFiles).toHaveBeenCalledTimes(3)
 
     const allReturnedKeys = [...emptyResults, ...pdfResults, ...pngResults].map(
       mentionableKey,
@@ -608,5 +609,166 @@ describe('fuzzySearch', () => {
       expect(actual.length).toBeLessThanOrEqual(20)
       expect(actual.map(mentionableKey)).toEqual(expected.map(mentionableKey))
     }
+  })
+
+  it('includes .canvas files in search results and boosts open canvas leaves', () => {
+    const oldNote = createMockFile({
+      path: 'Notes/board-notes.md',
+      mtime: fixedNow - 100 * MS_PER_DAY,
+    })
+    const openCanvas = createMockFile({
+      path: 'Boards/architecture.canvas',
+      mtime: fixedNow - 100 * MS_PER_DAY,
+      extension: 'canvas',
+    })
+    const closedCanvas = createMockFile({
+      path: 'Boards/archive.canvas',
+      mtime: fixedNow - 100 * MS_PER_DAY,
+      extension: 'canvas',
+    })
+    const pdfFile = createMockFile({
+      path: 'Boards/architecture.pdf',
+      mtime: fixedNow,
+      extension: 'pdf',
+    })
+
+    const getLeavesOfType = jest.fn((type: string) =>
+      type === 'canvas' ? [{ view: { file: openCanvas } }] : [],
+    )
+
+    const app = {
+      vault: {
+        getFiles: jest.fn(() => [oldNote, openCanvas, closedCanvas, pdfFile]),
+        getMarkdownFiles: jest.fn(() => [oldNote]),
+        getAllFolders: jest.fn(() => []),
+      },
+      workspace: {
+        getActiveFile: jest.fn(() => null),
+        getLeavesOfType,
+      },
+    } as unknown as App
+
+    const emptyOrder = fuzzySearch(app, '').map(mentionableKey)
+    expect(emptyOrder[0]).toBe('file:Boards/architecture.canvas')
+    expect(emptyOrder).toContain('file:Boards/archive.canvas')
+    expect(emptyOrder).not.toContain('file:Boards/architecture.pdf')
+
+    const typedResults = fuzzySearch(app, 'arch').map(mentionableKey)
+    expect(typedResults).toContain('file:Boards/architecture.canvas')
+    expect(typedResults).not.toContain('file:Boards/architecture.pdf')
+  })
+
+  it('resolves headings on demand for @# active file and @<note>#<heading> queries', () => {
+    const activeNote = createMockFile({
+      path: 'Projects/Plan.md',
+      mtime: fixedNow,
+    })
+    const otherNote = createMockFile({
+      path: 'Notes/Architecture.md',
+      mtime: fixedNow,
+    })
+    const boardCanvas = createMockFile({
+      path: 'Boards/Architecture.canvas',
+      mtime: fixedNow,
+      extension: 'canvas',
+    })
+
+    const getFileCache = jest.fn((file: TFile) => {
+      if (file.path === 'Projects/Plan.md') {
+        return {
+          headings: [
+            {
+              heading: 'Overview',
+              level: 1,
+              position: {
+                start: { line: 0, col: 0, offset: 0 },
+                end: { line: 0, col: 10, offset: 10 },
+              },
+            },
+            {
+              heading: 'Q1 Milestones',
+              level: 2,
+              position: {
+                start: { line: 4, col: 0, offset: 50 },
+                end: { line: 4, col: 16, offset: 66 },
+              },
+            },
+          ],
+        }
+      }
+      if (file.path === 'Notes/Architecture.md') {
+        return {
+          headings: [
+            {
+              heading: 'System Design',
+              level: 1,
+              position: {
+                start: { line: 0, col: 0, offset: 0 },
+                end: { line: 0, col: 15, offset: 15 },
+              },
+            },
+            {
+              heading: 'Storage Layer',
+              level: 2,
+              position: {
+                start: { line: 8, col: 0, offset: 90 },
+                end: { line: 8, col: 16, offset: 106 },
+              },
+            },
+          ],
+        }
+      }
+      return null
+    })
+
+    const app = {
+      vault: {
+        getFiles: jest.fn(() => [activeNote, otherNote, boardCanvas]),
+        getMarkdownFiles: jest.fn(() => [activeNote, otherNote]),
+        getAllFolders: jest.fn(() => []),
+      },
+      workspace: {
+        getActiveFile: jest.fn(() => activeNote),
+        getLeavesOfType: jest.fn(() => []),
+      },
+      metadataCache: {
+        getFileCache,
+      },
+    } as unknown as App
+
+    // Normal search without # should never query metadataCache
+    fuzzySearch(app, 'Plan')
+    expect(getFileCache).not.toHaveBeenCalled()
+
+    // @# lists headings for the active file only
+    const activeHeadings = fuzzySearch(app, '#')
+    expect(activeHeadings.map(mentionableKey)).toEqual([
+      'heading:Projects/Plan.md#Overview',
+      'heading:Projects/Plan.md#Q1 Milestones',
+    ])
+    expect(getFileCache).toHaveBeenCalledTimes(1)
+    expect(getFileCache).toHaveBeenCalledWith(activeNote)
+
+    // @#Mile filters headings in active file
+    const filteredActive = fuzzySearch(app, '#Mile')
+    expect(filteredActive.map(mentionableKey)).toEqual([
+      'heading:Projects/Plan.md#Q1 Milestones',
+    ])
+
+    // @Architecture# resolves the Markdown note (not canvas) and lists its headings
+    getFileCache.mockClear()
+    const noteHeadings = fuzzySearch(app, 'Architecture#')
+    expect(noteHeadings.map(mentionableKey)).toEqual([
+      'heading:Notes/Architecture.md#System Design',
+      'heading:Notes/Architecture.md#Storage Layer',
+    ])
+    expect(getFileCache).toHaveBeenCalledTimes(1)
+    expect(getFileCache).toHaveBeenCalledWith(otherNote)
+
+    // @Arch#Stor fuzzy-resolves the note and filters headings
+    const filteredNoteHeadings = fuzzySearch(app, 'Arch#Stor')
+    expect(filteredNoteHeadings.map(mentionableKey)).toEqual([
+      'heading:Notes/Architecture.md#Storage Layer',
+    ])
   })
 })

@@ -61,9 +61,21 @@ export async function getMentionableBlockData(
 
 export function getOpenFiles(app: App): TFile[] {
   try {
-    const leaves = app.workspace.getLeavesOfType('markdown')
+    const leaves = [
+      ...app.workspace.getLeavesOfType('markdown'),
+      ...app.workspace.getLeavesOfType('canvas'),
+    ]
 
-    return leaves.map((v) => (v.view as MarkdownView).file).filter((v) => !!v)
+    const seen = new Set<string>()
+    const files: TFile[] = []
+    for (const leaf of leaves) {
+      const file = (leaf.view as { file?: TFile | null } | undefined)?.file
+      if (file && !seen.has(file.path)) {
+        seen.add(file.path)
+        files.push(file)
+      }
+    }
+    return files
   } catch (e) {
     return []
   }
@@ -121,19 +133,30 @@ export function openMarkdownFile(
   const file = app.vault.getFileByPath(filePath)
   if (!file) return
 
-  const existingLeaf = app.workspace
-    .getLeavesOfType('markdown')
-    .find(
-      (leaf) =>
-        leaf.view instanceof MarkdownView && leaf.view.file?.path === file.path,
-    )
+  const isCanvas =
+    file.extension?.toLowerCase() === 'canvas' ||
+    file.path.toLowerCase().endsWith('.canvas')
+  const existingLeaf = isCanvas
+    ? app.workspace
+        .getLeavesOfType('canvas')
+        .find(
+          (leaf) =>
+            (leaf.view as { file?: TFile | null } | undefined)?.file?.path ===
+            file.path,
+        )
+    : app.workspace
+        .getLeavesOfType('markdown')
+        .find(
+          (leaf) =>
+            leaf.view instanceof MarkdownView &&
+            leaf.view.file?.path === file.path,
+        )
 
   if (existingLeaf) {
     app.workspace.setActiveLeaf(existingLeaf, { focus: true })
 
-    if (startLine) {
-      const view = existingLeaf.view as MarkdownView
-      view.setEphemeralState({ line: startLine - 1 }) // -1 because line is 0-indexed
+    if (startLine && existingLeaf.view instanceof MarkdownView) {
+      existingLeaf.view.setEphemeralState({ line: startLine - 1 }) // -1 because line is 0-indexed
     }
   } else {
     const leaf = app.workspace.getLeaf('tab')

@@ -4,6 +4,7 @@ import { App, TFile, TFolder } from 'obsidian'
 import {
   MentionableFile,
   MentionableFolder,
+  MentionableHeading,
   MentionableVault,
 } from '../types/mentionable'
 
@@ -42,6 +43,7 @@ export type SearchableMentionable =
   | MentionableFile
   | MentionableFolder
   | MentionableVault
+  | MentionableHeading
 
 type PreparedVaultItem = {
   type: 'vault'
@@ -293,15 +295,148 @@ function getEmptyQueryResult({
   return topItems
 }
 
+function isSupportedMentionFile(file: TFile): boolean {
+  const ext = file.extension?.toLowerCase()
+  return ext === 'md' || ext === 'canvas'
+}
+
+function getFileBasename(file: TFile): string {
+  if (typeof file.basename === 'string' && file.basename.length > 0) {
+    return file.basename
+  }
+  const dotIdx = file.name.lastIndexOf('.')
+  return dotIdx > 0 ? file.name.slice(0, dotIdx) : file.name
+}
+
+function resolveHeadingTargetFile(
+  app: App,
+  noteQuery: string,
+  currentFile: TFile | null,
+  openFilePaths: Set<string>,
+): TFile | null {
+  if (!noteQuery) {
+    return currentFile && currentFile.extension?.toLowerCase() === 'md'
+      ? currentFile
+      : null
+  }
+
+  const markdownFiles = app.vault.getMarkdownFiles()
+  if (markdownFiles.length === 0) {
+    return null
+  }
+
+  const normalizedQuery = noteQuery.toLowerCase()
+  const exactMatches = markdownFiles.filter((file) => {
+    const pathLower = file.path.toLowerCase()
+    const pathWithoutExt = pathLower.endsWith('.md')
+      ? pathLower.slice(0, -3)
+      : pathLower
+    const nameLower = file.name.toLowerCase()
+    const basenameLower = getFileBasename(file).toLowerCase()
+    return (
+      pathLower === normalizedQuery ||
+      pathWithoutExt === normalizedQuery ||
+      nameLower === normalizedQuery ||
+      basenameLower === normalizedQuery
+    )
+  })
+
+  if (exactMatches.length === 1) {
+    return exactMatches[0]
+  }
+  if (exactMatches.length > 1) {
+    const activeMatch = exactMatches.find(
+      (file) => currentFile && file.path === currentFile.path,
+    )
+    if (activeMatch) return activeMatch
+    const openMatch = exactMatches.find((file) => openFilePaths.has(file.path))
+    if (openMatch) return openMatch
+    return exactMatches[0]
+  }
+
+  // Fallback to fuzzy search across markdown files using the prepared WeakMap cache
+  const preparedMarkdownItems = markdownFiles.map(getPreparedFileItem)
+  const results = fuzzysort.go(noteQuery, preparedMarkdownItems, {
+    keys: ['preparedPath', 'preparedName'],
+    threshold: BASE_THRESHOLD,
+    limit: 1,
+    scoreFn: (result) => {
+      const score = Math.max(result[0].score, result[1].score)
+      if (score <= 0) return 0
+      const file = result.obj.file
+      let boost = 1
+      if (openFilePaths.has(file.path)) {
+        boost = MAX_OPEN_BOOST
+      }
+      return applyBoost(score, boost)
+    },
+  })
+
+  return results.length > 0 ? results[0].obj.file : null
+}
+
+function searchHeadingsForQuery(
+  app: App,
+  query: string,
+  currentFile: TFile | null,
+  openFilePaths: Set<string>,
+): MentionableHeading[] {
+  const hashIndex = query.indexOf('#')
+  const noteQuery = query.slice(0, hashIndex).trim()
+  const headingQuery = query.slice(hashIndex + 1).trim()
+
+  const targetFile = resolveHeadingTargetFile(
+    app,
+    noteQuery,
+    currentFile,
+    openFilePaths,
+  )
+  if (!targetFile) {
+    return []
+  }
+
+  const headings = app.metadataCache?.getFileCache?.(targetFile)?.headings ?? []
+  if (headings.length === 0) {
+    return []
+  }
+
+  const toMentionableHeading = (
+    heading: (typeof headings)[number],
+  ): MentionableHeading => ({
+    type: 'heading',
+    file: targetFile,
+    heading: heading.heading,
+    level: heading.level,
+    startLine: heading.position.start.line + 1,
+  })
+
+  if (!headingQuery) {
+    return headings.slice(0, RESULT_LIMIT).map(toMentionableHeading)
+  }
+
+  const matched = fuzzysort.go(headingQuery, headings, {
+    key: 'heading',
+    threshold: BASE_THRESHOLD,
+    limit: RESULT_LIMIT,
+  })
+
+  return matched.map((result) => toMentionableHeading(result.obj))
+}
+
 export function fuzzySearch(app: App, query: string): SearchableMentionable[] {
   const currentFile = app.workspace.getActiveFile()
   const currentFilePathSegments = currentFile
     ? currentFile.path.split('/')
     : null
   const openFilePaths = new Set(getOpenFiles(app).map((f) => f.path))
+
+  if (query.includes('#')) {
+    return searchHeadingsForQuery(app, query, currentFile, openFilePaths)
+  }
+
   const now = Date.now()
 
-  const allSupportedFiles = app.vault.getMarkdownFiles()
+  const allSupportedFiles = app.vault.getFiles().filter(isSupportedMentionFile)
   const allFolders = app.vault.getAllFolders()
 
   if (!query) {

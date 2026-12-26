@@ -1,5 +1,8 @@
+import { App, TFile } from 'obsidian'
+
 import {
   calculatePathDistanceFromSegments,
+  getOpenFiles,
   insertTextIntoFileContent,
 } from './obsidian'
 
@@ -77,5 +80,32 @@ describe('calculatePathDistanceFromSegments', () => {
       )
     }
     expect(calculatePathDistanceFromSegments([], 'Projects/a.md')).toBeNull()
+  })
+})
+
+describe('getOpenFiles', () => {
+  it('returns open markdown and canvas files without duplicates', () => {
+    const mdFile = { path: 'notes/plan.md', extension: 'md' } as TFile
+    const canvasFile = {
+      path: 'boards/arch.canvas',
+      extension: 'canvas',
+    } as TFile
+    const getLeavesOfType = jest.fn((type: string) => {
+      if (type === 'markdown') {
+        return [{ view: { file: mdFile } }, { view: { file: mdFile } }]
+      }
+      if (type === 'canvas') {
+        return [{ view: { file: canvasFile } }, { view: { file: null } }]
+      }
+      return []
+    })
+
+    const app = {
+      workspace: { getLeavesOfType },
+    } as unknown as App
+
+    expect(getOpenFiles(app)).toEqual([mdFile, canvasFile])
+    expect(getLeavesOfType).toHaveBeenCalledWith('markdown')
+    expect(getLeavesOfType).toHaveBeenCalledWith('canvas')
   })
 })

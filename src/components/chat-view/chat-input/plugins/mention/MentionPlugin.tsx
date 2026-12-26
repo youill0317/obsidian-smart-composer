@@ -69,10 +69,15 @@ const AtSignMentionsRegexAliasRegex = new RegExp(
   `(^|\\s|\\()([${TRIGGERS}]((?:${VALID_CHARS}){0,${ALIAS_LENGTH_LIMIT}}))$`,
 )
 
+// Regex used to match heading queries like "@#", "@#heading", "@note#", or "@note#heading".
+const AtSignHeadingMentionsRegex = new RegExp(
+  `(^|\\s|\\()([${TRIGGERS}]([^${TRIGGERS}\\r\\n]{0,${LENGTH_LIMIT}}#[^${TRIGGERS}\\r\\n]{0,${LENGTH_LIMIT}}))$`,
+)
+
 // At most, 20 suggestions are shown in the popup.
 const SUGGESTION_LIST_LENGTH_LIMIT = 20
 
-function checkForAtSignMentions(
+export function checkForAtSignMentions(
   text: string,
   minMatchLength: number,
 ): MenuTextMatch | null {
@@ -80,6 +85,9 @@ function checkForAtSignMentions(
 
   if (match === null) {
     match = AtSignMentionsRegexAliasRegex.exec(text)
+  }
+  if (match === null) {
+    match = AtSignHeadingMentionsRegex.exec(text)
   }
   if (match !== null) {
     // The strategy ignores leading whitespace but we need to know it's
@@ -124,6 +132,11 @@ export class MentionTypeaheadOption extends MenuOption {
         this.name = 'Vault'
         this.mentionable = result
         break
+      case 'heading':
+        super(`${result.file.path}#${result.heading}:${result.startLine ?? 0}`)
+        this.name = result.heading
+        this.mentionable = result
+        break
     }
   }
 }
@@ -136,6 +149,8 @@ export function getMentionOptionTitle(
       return option.mentionable.file.path
     case 'folder':
       return option.mentionable.folder.path
+    case 'heading':
+      return `${option.mentionable.file.path}#${option.mentionable.heading}`
     default:
       return undefined
   }
@@ -148,7 +163,9 @@ export function renderMentionOptionContent(option: MentionTypeaheadOption) {
       ? option.mentionable.folder.path
       : option.mentionable.type === 'file'
         ? getParentFolderPath(option.mentionable.file.path)
-        : ''
+        : option.mentionable.type === 'heading'
+          ? option.mentionable.file.path
+          : ''
 
   return (
     <>

@@ -766,3 +766,282 @@ describe('PromptGenerator client compaction anchoring', () => {
     expect(serialized).toContain('CURRENT_TURN_3')
   })
 })
+
+describe('PromptGenerator Canvas and heading mentions', () => {
+  it('formats .canvas files into readable Markdown and handles malformed JSON safely', async () => {
+    const validCanvas = JSON.stringify({
+      nodes: [
+        {
+          id: 'g1',
+          type: 'group',
+          x: 0,
+          y: 0,
+          width: 500,
+          height: 400,
+          label: 'Core',
+        },
+        {
+          id: 'n1',
+          type: 'text',
+          x: 10,
+          y: 20,
+          width: 200,
+          height: 100,
+          text: 'Auth Service',
+        },
+        {
+          id: 'n2',
+          type: 'file',
+          x: 300,
+          y: 20,
+          width: 200,
+          height: 100,
+          file: 'docs/auth.md',
+        },
+        {
+          id: 'n3',
+          type: 'link',
+          x: 300,
+          y: 200,
+          width: 200,
+          height: 100,
+          url: 'https://example.com',
+        },
+      ],
+      edges: [
+        { id: 'e1', fromNode: 'n1', toNode: 'n2', label: 'documented in' },
+      ],
+    })
+    const contents: Record<string, string> = {
+      'boards/system.canvas': validCanvas,
+      'boards/broken.canvas': '{ invalid json',
+    }
+    const app = {
+      vault: {
+        cachedRead: jest.fn(async (file: TFile) => contents[file.path] ?? ''),
+      },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'canvas-msg',
+      content: plainTextToEditorState('Explain this board'),
+      promptContent: null,
+      mentionables: [
+        {
+          type: 'file',
+          file: {
+            path: 'boards/system.canvas',
+            name: 'system.canvas',
+            extension: 'canvas',
+          } as TFile,
+        },
+        {
+          type: 'file',
+          file: {
+            path: 'boards/broken.canvas',
+            name: 'broken.canvas',
+            extension: 'canvas',
+          } as TFile,
+        },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessagePrompt({ message })
+    const text = JSON.stringify(compiled.promptContent)
+
+    expect(text).toContain('## Groups')
+    expect(text).toContain('Core')
+    expect(text).toContain('Auth Service')
+    expect(text).toContain('[[docs/auth.md]]')
+    expect(text).toContain('https://example.com')
+    expect(text).toContain('Auth Service -> docs/auth.md (documented in)')
+    expect(text).not.toContain('width')
+    expect(text).toContain('Unable to parse Canvas file (boards/broken.canvas)')
+  })
+
+  it('excludes .canvas files from RAG scope while still embedding formatted Canvas content', async () => {
+    const validCanvas = JSON.stringify({
+      nodes: [{ id: 'n1', type: 'text', text: 'Canvas Summary Card' }],
+      edges: [],
+    })
+    const longMarkdown = 'word '.repeat(5000)
+    const contents: Record<string, string> = {
+      'boards/board.canvas': validCanvas,
+      'notes/huge.md': longMarkdown,
+    }
+
+    const processQuery = jest.fn(async () => [])
+    const app = {
+      vault: {
+        cachedRead: jest.fn(async (file: TFile) => contents[file.path] ?? ''),
+      },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const settings = smartComposerSettingsSchema.parse({})
+    settings.ragOptions.thresholdTokens = 100
+
+    const generator = new PromptGenerator(
+      async () => ({ processQuery }) as unknown as never,
+      app,
+      settings,
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'rag-canvas-msg',
+      content: plainTextToEditorState('Compare board and note'),
+      promptContent: null,
+      mentionables: [
+        {
+          type: 'file',
+          file: {
+            path: 'boards/board.canvas',
+            name: 'board.canvas',
+            extension: 'canvas',
+          } as TFile,
+        },
+        {
+          type: 'file',
+          file: {
+            path: 'notes/huge.md',
+            name: 'huge.md',
+            extension: 'md',
+          } as TFile,
+        },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessagePrompt({ message })
+
+    expect(compiled.shouldUseRAG).toBe(true)
+    expect(processQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: {
+          files: ['notes/huge.md'],
+          folders: [],
+        },
+      }),
+    )
+    expect(JSON.stringify(compiled.promptContent)).toContain(
+      'Canvas Summary Card',
+    )
+  })
+
+  it('slices only the targeted heading section and degrades safely for missing headings', async () => {
+    const noteContent = [
+      '# Title',
+      'Top intro.',
+      '## Target Section',
+      'Target body.',
+      '### Nested Sub',
+      'Nested body.',
+      '## Next Section',
+      'Should not be included.',
+    ].join('\n')
+
+    const noteFile = {
+      path: 'notes/plan.md',
+      name: 'plan.md',
+      extension: 'md',
+    } as TFile
+
+    const app = {
+      vault: {
+        cachedRead: jest.fn(async () => noteContent),
+      },
+      workspace: { getLeavesOfType: () => [] },
+      metadataCache: {
+        getFileCache: jest.fn(() => ({
+          headings: [
+            {
+              heading: 'Title',
+              level: 1,
+              position: {
+                start: { line: 0, col: 0, offset: 0 },
+                end: { line: 0, col: 7, offset: 7 },
+              },
+            },
+            {
+              heading: 'Target Section',
+              level: 2,
+              position: {
+                start: { line: 2, col: 0, offset: 19 },
+                end: { line: 2, col: 17, offset: 36 },
+              },
+            },
+            {
+              heading: 'Nested Sub',
+              level: 3,
+              position: {
+                start: { line: 4, col: 0, offset: 50 },
+                end: { line: 4, col: 14, offset: 64 },
+              },
+            },
+            {
+              heading: 'Next Section',
+              level: 2,
+              position: {
+                start: { line: 6, col: 0, offset: 78 },
+                end: { line: 6, col: 15, offset: 93 },
+              },
+            },
+          ],
+        })),
+      },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'heading-msg',
+      content: plainTextToEditorState('Summarize these sections'),
+      promptContent: null,
+      mentionables: [
+        {
+          type: 'heading',
+          file: noteFile,
+          heading: 'Target Section',
+          level: 2,
+          startLine: 3,
+        },
+        {
+          type: 'heading',
+          file: noteFile,
+          heading: 'Missing Section',
+          level: 2,
+          startLine: 99,
+        },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessagePrompt({ message })
+    const textPart = Array.isArray(compiled.promptContent)
+      ? compiled.promptContent.find((part) => part.type === 'text')
+      : null
+    const text = textPart && textPart.type === 'text' ? textPart.text : ''
+
+    expect(text).toContain('## Target Section')
+    expect(text).toContain('Target body.')
+    expect(text).toContain('### Nested Sub')
+    expect(text).toContain('Nested body.')
+    expect(text).not.toContain('Should not be included.')
+    expect(text).not.toContain('Top intro.')
+    expect(text).toContain(
+      '[Heading "#Missing Section" was not found in notes/plan.md]',
+    )
+  })
+})

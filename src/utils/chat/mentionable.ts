@@ -33,6 +33,16 @@ export const serializeMentionable = (
         startLine: mentionable.startLine,
         endLine: mentionable.endLine,
       }
+    case 'heading':
+      return {
+        type: 'heading',
+        file: mentionable.file.path,
+        heading: mentionable.heading,
+        level: mentionable.level,
+        ...(mentionable.startLine !== undefined
+          ? { startLine: mentionable.startLine }
+          : {}),
+      }
     case 'url':
       return {
         type: 'url',
@@ -104,6 +114,21 @@ export const deserializeMentionable = (
           endLine: mentionable.endLine,
         }
       }
+      case 'heading': {
+        const file = app.vault.getFileByPath(mentionable.file)
+        if (!file) {
+          return null
+        }
+        return {
+          type: 'heading',
+          file: file,
+          heading: mentionable.heading,
+          level: mentionable.level,
+          ...(mentionable.startLine !== undefined
+            ? { startLine: mentionable.startLine }
+            : {}),
+        }
+      }
       case 'url': {
         return {
           type: 'url',
@@ -137,6 +162,10 @@ export function getMentionableKey(mentionable: SerializedMentionable): string {
       return `current-file:${mentionable.file ?? 'current'}`
     case 'block':
       return `block:${mentionable.file}:${mentionable.startLine}:${mentionable.endLine}:${mentionable.content}`
+    case 'heading':
+      return mentionable.startLine !== undefined
+        ? `heading:${mentionable.file}:${mentionable.heading}:${mentionable.startLine}`
+        : `heading:${mentionable.file}:${mentionable.heading}`
     case 'url':
       return `url:${mentionable.url}`
     case 'image':
@@ -156,6 +185,8 @@ export function getMentionableName(mentionable: Mentionable): string {
       return mentionable.file?.name ?? 'Current File'
     case 'block':
       return `${mentionable.file.name} (${mentionable.startLine}:${mentionable.endLine})`
+    case 'heading':
+      return `${mentionable.file.name}#${mentionable.heading}`
     case 'url':
       return mentionable.url
     case 'image':

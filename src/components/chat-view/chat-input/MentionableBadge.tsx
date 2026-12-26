@@ -61,6 +61,11 @@ function getStaticMentionableBadgeText(mentionable: StaticMentionable): {
         label: mentionable.file.name,
         suffix: ` (${mentionable.startLine}:${mentionable.endLine})`,
       }
+    case 'heading':
+      return {
+        label: mentionable.file.name,
+        suffix: `#${mentionable.heading}`,
+      }
     case 'url':
       return { label: mentionable.url }
     case 'image':

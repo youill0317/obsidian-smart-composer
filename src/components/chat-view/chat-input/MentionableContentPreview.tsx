@@ -8,6 +8,8 @@ import {
   MentionableImage,
   MentionableUrl,
 } from '../../../types/mentionable'
+import { isCanvasFile, parseCanvasToMarkdown } from '../../../utils/chat/canvas'
+import { extractHeadingSection } from '../../../utils/chat/heading'
 import {
   getMentionableKey,
   serializeMentionable,
@@ -44,7 +46,9 @@ export function MentionableContentPreview({
   const { data: displayFileContent } = useQuery({
     enabled:
       !!displayedMentionable &&
-      ['file', 'current-file', 'block'].includes(displayedMentionable.type),
+      ['file', 'current-file', 'block', 'heading'].includes(
+        displayedMentionable.type,
+      ),
     queryKey: [
       'file',
       displayedMentionableKey,
@@ -58,6 +62,12 @@ export function MentionableContentPreview({
       ) {
         if (!displayedMentionable.file) return null
         const content = await readTFileContent(displayedMentionable.file, app)
+        if (isCanvasFile(displayedMentionable.file)) {
+          return parseCanvasToMarkdown(content, {
+            maxLength: MAX_PREVIEW_LENGTH,
+            filePath: displayedMentionable.file.path,
+          })
+        }
         return content.slice(0, MAX_PREVIEW_LENGTH)
       } else if (displayedMentionable.type === 'block') {
         const fileContent = await readTFileContent(
@@ -73,6 +83,16 @@ export function MentionableContentPreview({
           )
           .join('\n')
           .slice(0, MAX_PREVIEW_LENGTH)
+      } else if (displayedMentionable.type === 'heading') {
+        const result = await extractHeadingSection(
+          app,
+          displayedMentionable.file,
+          displayedMentionable.heading,
+          displayedMentionable.level,
+          displayedMentionable.startLine,
+        )
+        const content = result.found ? result.content : result.notice
+        return content.slice(0, MAX_PREVIEW_LENGTH)
       }
 
       return null

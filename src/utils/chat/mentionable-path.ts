@@ -26,6 +26,8 @@ export function getMentionableFullPath(
     case 'file':
     case 'block':
       return mentionable.file.path
+    case 'heading':
+      return `${mentionable.file.path}#${mentionable.heading}`
     case 'current-file':
       return mentionable.file?.path
     case 'folder':
@@ -53,6 +55,7 @@ function getPathMentionableInfo(
   switch (mentionable.type) {
     case 'file':
     case 'block':
+    case 'heading':
       displayName = mentionable.file.name
       fullPath = mentionable.file.path
       break

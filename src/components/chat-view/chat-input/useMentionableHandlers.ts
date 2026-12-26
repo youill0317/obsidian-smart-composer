@@ -80,7 +80,8 @@ export function useMentionablePreview({
       if (
         (mentionable.type === 'current-file' ||
           mentionable.type === 'file' ||
-          mentionable.type === 'block') &&
+          mentionable.type === 'block' ||
+          mentionable.type === 'heading') &&
         mentionable.file &&
         mentionableKey === displayedMentionableKey
       ) {
@@ -88,7 +89,9 @@ export function useMentionablePreview({
         openMarkdownFile(
           app,
           mentionable.file.path,
-          mentionable.type === 'block' ? mentionable.startLine : undefined,
+          mentionable.type === 'block' || mentionable.type === 'heading'
+            ? mentionable.startLine
+            : undefined,
         )
       } else if (mentionableKey === displayedMentionableKey) {
         setDisplayedMentionableKey(null)

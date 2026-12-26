@@ -20,6 +20,7 @@ import {
   MentionableBlock,
   MentionableFile,
   MentionableFolder,
+  MentionableHeading,
   MentionableImage,
   MentionableUrl,
   MentionableVault,
@@ -38,10 +39,12 @@ import {
   readTFileContent,
 } from '../obsidian'
 
+import { isCanvasFile, parseCanvasToMarkdown } from './canvas'
 import {
   formatClientCompactionSummary,
   isClientCompactionOnlyMessage,
 } from './compaction'
+import { extractHeadingSection } from './heading'
 import { YoutubeTranscript, isYoutubeUrl } from './youtube-transcript'
 
 export class PromptGenerator {
@@ -677,12 +680,21 @@ ${message.annotations
         getNestedFiles(folder, this.app.vault),
       )
       const allFiles = [...files, ...nestedFiles]
-      const fileContents = await readMultipleTFiles(allFiles, this.app)
+      const canvasFiles = allFiles.filter((file) => isCanvasFile(file))
+      const nonCanvasFiles = allFiles.filter((file) => !isCanvasFile(file))
+      const nonCanvasMentionedFiles = files.filter(
+        (file) => !isCanvasFile(file),
+      )
+      const nonCanvasFileContents = await readMultipleTFiles(
+        nonCanvasFiles,
+        this.app,
+      )
+      const canvasFileContents = await readMultipleTFiles(canvasFiles, this.app)
 
       // Count tokens incrementally to avoid long processing times on large content sets
       const exceedsTokenThreshold = async () => {
         let accTokenCount = 0
-        for (const content of fileContents) {
+        for (const content of nonCanvasFileContents) {
           const count = await tokenCount(content)
           accTokenCount += count
           if (accTokenCount > this.settings.ragOptions.thresholdTokens) {
@@ -707,7 +719,7 @@ ${message.annotations
             ).processQuery({
               query,
               scope: {
-                files: files.map((f) => f.path),
+                files: nonCanvasMentionedFiles.map((f) => f.path),
                 folders: folders.map((f) => f.path),
               },
               onQueryProgressChange: onQueryProgressChange,
@@ -730,12 +742,43 @@ ${similaritySearchResults
             : ''
         }`
       } else {
-        filePrompt = allFiles
+        filePrompt = nonCanvasFiles
           .map((file, index) => {
-            return `\`\`\`${file.path}\n${fileContents[index]}\n\`\`\`\n`
+            return `\`\`\`${file.path}\n${nonCanvasFileContents[index]}\n\`\`\`\n`
           })
           .join('')
       }
+
+      const canvasPrompt = canvasFiles
+        .map((file, index) => {
+          const formattedCanvas = parseCanvasToMarkdown(
+            canvasFileContents[index],
+            {
+              filePath: file.path,
+            },
+          )
+          return `\`\`\`${file.path}\n${formattedCanvas}\n\`\`\`\n`
+        })
+        .join('')
+
+      const headings = message.mentionables.filter(
+        (m): m is MentionableHeading => m.type === 'heading',
+      )
+      const headingPrompt = (
+        await Promise.all(
+          headings.map(async ({ file, heading, level, startLine }) => {
+            const result = await extractHeadingSection(
+              this.app,
+              file,
+              heading,
+              level,
+              startLine,
+            )
+            const content = result.found ? result.content : result.notice
+            return `\`\`\`${file.path}#${heading}\n${content}\n\`\`\`\n`
+          }),
+        )
+      ).join('')
 
       const blocks = message.mentionables.filter(
         (m): m is MentionableBlock => m.type === 'block',
@@ -790,7 +833,7 @@ ${await this.getWebsiteContent(url)}
           ),
           {
             type: 'text',
-            text: `${filePrompt}${blockPrompt}${urlPrompt}\n\n${query}\n\n`,
+            text: `${filePrompt}${canvasPrompt}${headingPrompt}${blockPrompt}${urlPrompt}\n\n${query}\n\n`,
           },
         ],
         shouldUseRAG,
@@ -878,7 +921,10 @@ ${customInstruction}
     if (!currentFile || !this.settings.chatOptions.includeCurrentFileContent) {
       return undefined
     }
-    const content = await readTFileContent(currentFile, this.app)
+    const rawContent = await readTFileContent(currentFile, this.app)
+    const content = isCanvasFile(currentFile)
+      ? parseCanvasToMarkdown(rawContent, { filePath: currentFile.path })
+      : rawContent
     const liveCapture = previousMessages
       .filter((m): m is ChatUserMessage => m.role === 'user' && !!m.currentFile)
       .pop()?.currentFile

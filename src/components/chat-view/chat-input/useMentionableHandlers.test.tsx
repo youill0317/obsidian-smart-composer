@@ -287,6 +287,26 @@ describe('useMentionablePreview', () => {
       hookResult.handleMentionableClick(blockMentionable)
     })
     expect(mockOpenMarkdownFile).toHaveBeenCalledWith(app, 'notes/alpha.md', 12)
+
+    // Heading badge: first click focuses, second click opens file at heading startLine
+    const headingMentionable: Mentionable = {
+      type: 'heading',
+      file: mockFileA,
+      heading: 'Overview',
+      level: 2,
+      startLine: 18,
+    }
+    act(() => {
+      hookResult.handleMentionableClick(headingMentionable)
+    })
+    expect(hookResult.displayedMentionableKey).toBe(
+      getMentionableKey(serializeMentionable(headingMentionable)),
+    )
+
+    act(() => {
+      hookResult.handleMentionableClick(headingMentionable)
+    })
+    expect(mockOpenMarkdownFile).toHaveBeenCalledWith(app, 'notes/alpha.md', 18)
   })
 
   it.each<{ name: string; mentionable: Mentionable }>([

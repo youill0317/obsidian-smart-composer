@@ -24,6 +24,13 @@ export type MentionableBlockData = {
 export type MentionableBlock = MentionableBlockData & {
   type: 'block'
 }
+export type MentionableHeading = {
+  type: 'heading'
+  file: TFile
+  heading: string
+  level: number
+  startLine?: number
+}
 export type MentionableUrl = {
   type: 'url'
   url: string
@@ -40,6 +47,7 @@ export type Mentionable =
   | MentionableVault
   | MentionableCurrentFile
   | MentionableBlock
+  | MentionableHeading
   | MentionableUrl
   | MentionableImage
 type SerializedMentionableFile = {
@@ -62,6 +70,13 @@ type SerializedMentionableBlock = {
   startLine: number
   endLine: number
 }
+type SerializedMentionableHeading = {
+  type: 'heading'
+  file: string
+  heading: string
+  level: number
+  startLine?: number
+}
 type SerializedMentionableUrl = MentionableUrl
 type SerializedMentionableImage = MentionableImage
 export type SerializedMentionable =
@@ -70,5 +85,6 @@ export type SerializedMentionable =
   | SerializedMentionableVault
   | SerializedMentionableCurrentFile
   | SerializedMentionableBlock
+  | SerializedMentionableHeading
   | SerializedMentionableUrl
   | SerializedMentionableImage
