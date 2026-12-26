@@ -2,6 +2,11 @@ import type { SecretStorage } from 'obsidian'
 import { z } from 'zod'
 
 import { PLAN_PROVIDER_TYPES } from '../constants'
+import {
+  McpServerConfig,
+  isRemoteMcpServerParameters,
+  mcpServerConfigSchema,
+} from '../types/mcp.types'
 import { LLMProvider, llmProviderSchema } from '../types/provider.types'
 
 import {
@@ -19,6 +24,10 @@ const payloadSchema = z.object({
   oauth: z.unknown().optional(),
 })
 
+const mcpHeadersPayloadSchema = z.object({
+  headers: z.record(z.string(), z.string()),
+})
+
 function credentials(provider: LLMProvider) {
   return {
     apiKey: provider.apiKey === '' ? undefined : provider.apiKey,
@@ -29,6 +38,18 @@ function credentials(provider: LLMProvider) {
 function hasCredentials(provider: LLMProvider) {
   const value = credentials(provider)
   return !!value.apiKey || !!value.oauth
+}
+
+function mcpHeaders(
+  server: McpServerConfig,
+): Record<string, string> | undefined {
+  if (!isRemoteMcpServerParameters(server.parameters)) return undefined
+  const headers = server.parameters.headers
+  return headers && Object.keys(headers).length > 0 ? headers : undefined
+}
+
+function hasMcpCredentials(server: McpServerConfig) {
+  return !!mcpHeaders(server)
 }
 
 function ownsSecret(id: string) {
@@ -44,6 +65,18 @@ function secretId(provider: LLMProvider, n = 1) {
   const suffix = n > 1 ? `-${n}` : ''
   return (
     ('smart-composer-' + (name || 'provider')).slice(0, 64 - suffix.length) +
+    suffix
+  )
+}
+
+function mcpSecretId(server: McpServerConfig, n = 1) {
+  const name = server.id
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+  const suffix = n > 1 ? `-${n}` : ''
+  return (
+    ('smart-composer-mcp-' + (name || 'server')).slice(0, 64 - suffix.length) +
     suffix
   )
 }
@@ -147,6 +180,38 @@ export class CredentialSettingsStore {
           return provider
         }
       }),
+      mcp: {
+        ...parsed.mcp,
+        servers: parsed.mcp.servers.map((server) => {
+          const id = server.credentialsSecretId
+          if (
+            !id ||
+            !isRemoteMcpServerParameters(server.parameters) ||
+            hasMcpCredentials(server)
+          ) {
+            return server
+          }
+          try {
+            if (!this.storage || !ownsSecret(id)) throw new Error()
+            const value = this.storage.getSecret(id)
+            if (!value) throw new Error()
+            const payload = mcpHeadersPayloadSchema.parse(JSON.parse(value))
+            if (Object.keys(payload.headers).length === 0) throw new Error()
+            const resolved = mcpServerConfigSchema.parse({
+              ...server,
+              parameters: {
+                ...server.parameters,
+                headers: payload.headers,
+              },
+            })
+            this.syncedSecrets.set(id, value)
+            return resolved
+          } catch {
+            // Preserve an unresolved reference through unrelated settings saves.
+            return server
+          }
+        }),
+      },
     }
     try {
       await this.persist(this.settings, true)
@@ -174,11 +239,14 @@ export class CredentialSettingsStore {
   }
 
   private references(settings: SmartComposerSettings) {
-    return new Set(
-      settings.providers
+    return new Set([
+      ...settings.providers
         .map((provider) => provider.credentialsSecretId)
         .filter((id): id is string => !!id && ownsSecret(id)),
-    )
+      ...settings.mcp.servers
+        .map((server) => server.credentialsSecretId)
+        .filter((id): id is string => !!id && ownsSecret(id)),
+    ])
   }
 
   private warnOnce(id: string, message: string) {
@@ -190,12 +258,15 @@ export class CredentialSettingsStore {
   private async persist(next: SmartComposerSettings, migrating = false) {
     let migrated = false
     const rejected = new Set<number>()
-    // Keep unresolved references so another provider never takes their entry.
-    const used = new Set(
-      next.providers
+    // Keep unresolved references so another provider or MCP server never takes their entry.
+    const used = new Set([
+      ...next.providers
         .filter((provider) => !hasCredentials(provider))
         .map((provider) => provider.credentialsSecretId),
-    )
+      ...next.mcp.servers
+        .filter((server) => !hasMcpCredentials(server))
+        .map((server) => server.credentialsSecretId),
+    ])
     const providers = next.providers.map((provider, index): LLMProvider => {
       if (!hasCredentials(provider)) return { ...provider }
 
@@ -250,7 +321,61 @@ export class CredentialSettingsStore {
       )
       return fallback
     })
-    const diskSettings = { ...next, providers }
+    const mcpServers = next.mcp.servers.map((server): McpServerConfig => {
+      const headers = mcpHeaders(server)
+      if (!headers || !isRemoteMcpServerParameters(server.parameters)) {
+        return { ...server }
+      }
+
+      let id = mcpSecretId(server)
+      for (let n = 2; used.has(id); n++) id = mcpSecretId(server, n)
+      used.add(id)
+      let reason = ''
+      if (this.storage) {
+        try {
+          const payload = JSON.stringify({ headers })
+          this.knownRefs.add(id)
+          if (
+            server.credentialsSecretId !== id ||
+            this.syncedSecrets.get(id) !== payload
+          ) {
+            this.syncedSecrets.delete(id)
+            this.storage.setSecret(id, payload)
+            if (this.storage.getSecret(id) !== payload) throw new Error()
+            this.syncedSecrets.set(id, payload)
+          }
+          const { headers: _headers, ...parametersWithoutHeaders } =
+            server.parameters
+          migrated ||= migrating && !server.credentialsSecretId
+          return {
+            ...server,
+            parameters: parametersWithoutHeaders,
+            credentialsSecretId: id,
+          }
+        } catch {
+          reason = ' Keychain storage or verification failed.'
+        }
+      }
+
+      const fallback = { ...server }
+      delete fallback.credentialsSecretId
+      this.warnOnce(
+        'mcp-' + server.id,
+        'Smart Composer: MCP server ' +
+          server.id +
+          ' is using plaintext credential storage.' +
+          reason,
+      )
+      return fallback
+    })
+    const diskSettings = {
+      ...next,
+      providers,
+      mcp: {
+        ...next.mcp,
+        servers: mcpServers,
+      },
+    }
     const refs = this.references(diskSettings)
     const removed = [...this.knownRefs].filter((id) => !refs.has(id))
     const diskJson = JSON.stringify(diskSettings)
@@ -292,6 +417,22 @@ export class CredentialSettingsStore {
               ...credentials(next.providers[index]),
             },
       ),
+      mcp: {
+        ...next.mcp,
+        servers: mcpServers.map((stored, index) => {
+          const headers = mcpHeaders(next.mcp.servers[index])
+          if (!headers || !isRemoteMcpServerParameters(stored.parameters)) {
+            return stored
+          }
+          return {
+            ...stored,
+            parameters: {
+              ...stored.parameters,
+              headers,
+            },
+          }
+        }),
+      },
     }
     for (const id of removed) {
       try {

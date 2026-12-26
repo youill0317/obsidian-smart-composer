@@ -1,6 +1,7 @@
 import {
   getMcpTransportType,
   isRemoteMcpServerParameters,
+  mcpServerConfigSchema,
   mcpServerParametersSchema,
   strictMcpServerParametersSchema,
 } from './mcp.types'
@@ -100,5 +101,20 @@ describe('mcpServerParametersSchema', () => {
         command: 'npx',
       }).success,
     ).toBe(false)
+  })
+
+  it('parses optional credentialsSecretId on mcpServerConfigSchema', () => {
+    const parsed = mcpServerConfigSchema.parse({
+      id: 'remote',
+      parameters: {
+        transport: 'streamable-http',
+        url: 'https://example.com/mcp',
+      },
+      credentialsSecretId: 'smart-composer-mcp-remote',
+      enabled: true,
+      toolOptions: {},
+    })
+
+    expect(parsed.credentialsSecretId).toBe('smart-composer-mcp-remote')
   })
 })

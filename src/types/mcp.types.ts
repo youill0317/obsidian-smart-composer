@@ -80,6 +80,7 @@ export const mcpServerConfigSchema = z.object({
   parameters: mcpServerParametersSchema,
   enabled: z.boolean(),
   toolOptions: mcpServerToolOptionsSchema,
+  credentialsSecretId: z.string().optional(),
 })
 export type McpServerConfig = z.infer<typeof mcpServerConfigSchema>
 

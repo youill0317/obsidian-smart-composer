@@ -323,3 +323,177 @@ it('clears removed keychain secrets and resolves even when onSaved throws', asyn
     consoleErrorSpy.mockRestore()
   }
 })
+
+describe('remote MCP server authentication headers', () => {
+  const remoteServer = {
+    id: 'remote-mcp',
+    enabled: true,
+    parameters: {
+      transport: 'streamable-http' as const,
+      url: 'https://mcp.example.com/mcp',
+      headers: {
+        Authorization: 'Bearer mcp-secret-token',
+        'X-API-Key': 'mcp-api-key',
+      },
+    },
+    toolOptions: {},
+  }
+
+  it('stores remote MCP headers in Keychain, strips them from disk, and hydrates them on reload', async () => {
+    const { createStore, storage, save, notify, secrets, disk } = fixture()
+    const store = createStore()
+    await store.load({
+      version: SETTINGS_SCHEMA_VERSION,
+      mcp: { servers: [remoteServer] },
+    })
+
+    expect(disk()).not.toContain('mcp-secret-token')
+    expect(disk()).not.toContain('mcp-api-key')
+    expect(JSON.parse(disk()).mcp.servers[0]).toMatchObject({
+      id: 'remote-mcp',
+      credentialsSecretId: 'smart-composer-mcp-remote-mcp',
+      parameters: {
+        transport: 'streamable-http',
+        url: 'https://mcp.example.com/mcp',
+      },
+    })
+    expect(JSON.parse(disk()).mcp.servers[0].parameters.headers).toBeUndefined()
+    expect(secrets.get('smart-composer-mcp-remote-mcp')).toBe(
+      JSON.stringify({ headers: remoteServer.parameters.headers }),
+    )
+    expect(notify).toHaveBeenCalledWith(
+      'Smart Composer moved credentials to Keychain.',
+    )
+
+    storage.getSecret.mockClear()
+    storage.setSecret.mockClear()
+    save.mockClear()
+
+    const reloaded = createStore()
+    await reloaded.load(JSON.parse(disk()))
+
+    expect(storage.getSecret).toHaveBeenCalledTimes(1)
+    expect(storage.setSecret).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+    expect(reloaded.settings.mcp.servers[0]).toMatchObject({
+      id: 'remote-mcp',
+      credentialsSecretId: 'smart-composer-mcp-remote-mcp',
+      parameters: remoteServer.parameters,
+    })
+  })
+
+  it('rotates remote MCP headers in Keychain without rewriting disk when reference is unchanged', async () => {
+    const { createStore, storage, save, disk } = fixture()
+    const initial = createStore()
+    await initial.load({
+      version: SETTINGS_SCHEMA_VERSION,
+      mcp: { servers: [remoteServer] },
+    })
+
+    const store = createStore()
+    await store.load(JSON.parse(disk()))
+    storage.getSecret.mockClear()
+    storage.setSecret.mockClear()
+    save.mockClear()
+
+    const rotatedHeaders = { Authorization: 'Bearer rotated-mcp-token' }
+    await store.update((s) => ({
+      ...s,
+      mcp: {
+        ...s.mcp,
+        servers: s.mcp.servers.map((server) =>
+          server.id === 'remote-mcp'
+            ? {
+                ...server,
+                parameters: {
+                  ...server.parameters,
+                  headers: rotatedHeaders,
+                },
+              }
+            : server,
+        ),
+      },
+    }))
+
+    expect(storage.setSecret).toHaveBeenCalledWith(
+      'smart-composer-mcp-remote-mcp',
+      JSON.stringify({ headers: rotatedHeaders }),
+    )
+    expect(save).not.toHaveBeenCalled()
+    expect(disk()).not.toContain('rotated-mcp-token')
+
+    const reloaded = createStore()
+    await reloaded.load(JSON.parse(disk()))
+    expect(reloaded.settings.mcp.servers[0].parameters).toMatchObject({
+      headers: rotatedHeaders,
+    })
+  })
+
+  it('clears remote MCP Keychain secret only after settings are saved when server or headers are removed', async () => {
+    const { createStore, save, secrets, disk } = fixture()
+    const store = createStore()
+    await store.load({
+      version: SETTINGS_SCHEMA_VERSION,
+      mcp: { servers: [remoteServer] },
+    })
+    const before = disk()
+    const removeServer = () =>
+      store.update((s) => ({ ...s, mcp: { ...s.mcp, servers: [] } }))
+
+    save.mockRejectedValueOnce(new Error('disk full'))
+    await expect(removeServer()).rejects.toThrow()
+    expect(disk()).toBe(before)
+    expect(secrets.get('smart-composer-mcp-remote-mcp')).toContain(
+      'mcp-secret-token',
+    )
+
+    await removeServer()
+    expect(secrets.get('smart-composer-mcp-remote-mcp')).toBe('')
+  })
+
+  it('falls back to plaintext with warning if Keychain verification fails for remote MCP headers', async () => {
+    const { createStore, storage, notify, disk } = fixture()
+    storage.getSecret.mockReturnValue('wrong')
+    const store = createStore()
+    await store.load({
+      version: SETTINGS_SCHEMA_VERSION,
+      mcp: { servers: [remoteServer] },
+    })
+
+    expect(disk()).toContain('mcp-secret-token')
+    expect(
+      JSON.parse(disk()).mcp.servers[0].credentialsSecretId,
+    ).toBeUndefined()
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Smart Composer: MCP server remote-mcp is using plaintext credential storage.',
+      ),
+    )
+  })
+
+  it('does not read or clear a remote MCP secret belonging to another plugin', async () => {
+    const { createStore, storage, secrets } = fixture()
+    secrets.set('other-plugin-mcp', 'untouched')
+    const store = createStore()
+    await store.load({
+      version: SETTINGS_SCHEMA_VERSION,
+      mcp: {
+        servers: [
+          {
+            id: 'remote-mcp',
+            enabled: true,
+            parameters: {
+              transport: 'streamable-http',
+              url: 'https://mcp.example.com/mcp',
+            },
+            credentialsSecretId: 'other-plugin-mcp',
+            toolOptions: {},
+          },
+        ],
+      },
+    })
+    await store.update((s) => ({ ...s, mcp: { ...s.mcp, servers: [] } }))
+    expect(storage.getSecret).not.toHaveBeenCalled()
+    expect(secrets.get('other-plugin-mcp')).toBe('untouched')
+  })
+})

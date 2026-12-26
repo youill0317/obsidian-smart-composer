@@ -272,4 +272,38 @@ describe('McpManager', () => {
 
     manager.cleanup()
   })
+
+  it('reports an error instead of connecting unauthenticated when remote headers fail to load from Keychain', async () => {
+    Platform.isDesktop = false
+    Platform.isMobile = true
+
+    const settings = createSettings([
+      {
+        id: 'unresolved-remote',
+        enabled: true,
+        credentialsSecretId: 'smart-composer-mcp-unresolved-remote',
+        parameters: {
+          transport: 'streamable-http',
+          url: 'https://mcp.example.com/mcp',
+        },
+        toolOptions: {},
+      },
+    ])
+
+    const manager = new McpManager({
+      settings,
+      registerSettingsListener: () => () => {},
+    })
+
+    await manager.initialize()
+
+    expect(mockStreamableHttpTransport).not.toHaveBeenCalled()
+    const [server] = manager.getServers()
+    expect(server?.status).toBe(McpServerStatus.Error)
+    if (server?.status === McpServerStatus.Error) {
+      expect(server.error.message).toMatch(/Keychain/i)
+    }
+
+    manager.cleanup()
+  })
 })

@@ -214,14 +214,20 @@ export class McpManager {
 
     try {
       if (isRemoteMcpServerParameters(serverParams)) {
+        const hasHeaders =
+          serverParams.headers && Object.keys(serverParams.headers).length > 0
+        if (serverConfig.credentialsSecretId && !hasHeaders) {
+          throw new Error(
+            'Authentication headers could not be loaded from Obsidian Keychain.',
+          )
+        }
         const url = new URL(serverParams.url)
         if (url.protocol !== 'http:' && url.protocol !== 'https:') {
           throw new Error('URL must use http:// or https://')
         }
-        const requestInit: RequestInit | undefined =
-          serverParams.headers && Object.keys(serverParams.headers).length > 0
-            ? { headers: serverParams.headers }
-            : undefined
+        const requestInit: RequestInit | undefined = hasHeaders
+          ? { headers: serverParams.headers }
+          : undefined
 
         if (serverParams.transport === 'streamable-http') {
           const { StreamableHTTPClientTransport } = await import(

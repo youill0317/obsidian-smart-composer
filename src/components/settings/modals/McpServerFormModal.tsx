@@ -114,6 +114,14 @@ function McpServerFormComponent({
       ? JSON.stringify(existingServer.parameters.headers, null, 2)
       : '',
   )
+  const [remoteHeadersChanged, setRemoteHeadersChanged] = useState(false)
+  const hasUnresolvedHeaders = Boolean(
+    existingServer &&
+      isRemoteMcpServerParameters(existingServer.parameters) &&
+      existingServer.credentialsSecretId &&
+      (!existingServer.parameters.headers ||
+        Object.keys(existingServer.parameters.headers).length === 0),
+  )
   const [validationError, setValidationError] = useState<string | null>(null)
 
   const transportOptions = useMemo<Record<string, string>>(() => {
@@ -189,6 +197,12 @@ function McpServerFormComponent({
       }
 
       const validatedParameters = parseFormParameters()
+      const hasNewRemoteHeaders =
+        isRemoteMcpServerParameters(validatedParameters) &&
+        Boolean(
+          validatedParameters.headers &&
+            Object.keys(validatedParameters.headers).length > 0,
+        )
 
       await plugin.setSettings((current) => ({
         ...current,
@@ -201,6 +215,13 @@ function McpServerFormComponent({
                       ...server,
                       id: serverName,
                       parameters: validatedParameters,
+                      credentialsSecretId: !isRemoteMcpServerParameters(
+                        validatedParameters,
+                      )
+                        ? undefined
+                        : remoteHeadersChanged && !hasNewRemoteHeaders
+                          ? undefined
+                          : server.credentialsSecretId,
                     }
                   : server,
               )
@@ -306,13 +327,20 @@ function McpServerFormComponent({
 
           <ObsidianSetting
             name="Headers (JSON)"
-            desc="Optional HTTP headers sent with requests (e.g., Authorization)"
+            desc={
+              hasUnresolvedHeaders && !remoteHeadersChanged
+                ? 'Headers are stored in Obsidian Keychain but could not be loaded. Leave blank to keep the existing reference, or enter new headers to replace them.'
+                : 'Optional HTTP headers sent with requests (e.g., Authorization). Stored in Obsidian Keychain when available.'
+            }
             className="smtcmp-settings-textarea-header"
           />
           <TextareaAutosize
             value={remoteHeaders}
             placeholder={REMOTE_HEADERS_PLACEHOLDER}
-            onChange={(e) => setRemoteHeaders(e.target.value)}
+            onChange={(e) => {
+              setRemoteHeaders(e.target.value)
+              setRemoteHeadersChanged(true)
+            }}
             className="smtcmp-mcp-server-modal-textarea"
             maxRows={12}
             minRows={REMOTE_HEADERS_PLACEHOLDER.split('\n').length}
