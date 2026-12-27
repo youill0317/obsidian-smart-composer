@@ -633,10 +633,16 @@ button.smtcmp-disclosure-trigger {
   cursor: pointer;
   transition: all 0.1s ease-in-out;
 
-  &:hover {
+  &:hover:not(:disabled) {
     background: transparent;
     box-shadow: none;
     color: var(--text-normal);
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+    color: var(--text-muted);
   }
 
   &:focus-visible {
@@ -648,6 +654,15 @@ button.smtcmp-disclosure-trigger {
     display: flex;
     justify-content: center;
     align-items: center;
+  }
+}
+
+.smtcmp-chat-user-input-disabled-tooltip-trigger {
+  display: inline-flex;
+  cursor: not-allowed;
+
+  button.smtcmp-chat-user-input-submit-button:disabled {
+    pointer-events: none;
   }
 }
 

@@ -1827,4 +1827,59 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
       root.unmount()
     })
   })
+
+  it('allows explicit attachment-only submit, blocks current-file-only empty submit, and gates Vault Chat on text', async () => {
+    const container = document.createElement('div') as unknown as HTMLElement
+    const root = createRoot(container)
+    const activeNote = Object.assign(Object.create(TFile.prototype) as TFile, {
+      path: 'Notes/Active.md',
+      name: 'Active.md',
+      extension: 'md',
+    })
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    // Auto-populated current-file alone must not allow empty submit
+    act(() => {
+      composerSetMentionables?.([{ type: 'current-file', file: activeNote }])
+    })
+    await act(async () => {
+      composerOnSubmit?.(plainTextToEditorState(''), false)
+      await Promise.resolve()
+    })
+    expect(mockMutate).not.toHaveBeenCalled()
+
+    // Adding an explicit image attachment enables standard Chat submit,
+    // but Vault Chat remains gated on non-empty text
+    act(() => {
+      composerSetMentionables?.([
+        { type: 'current-file', file: activeNote },
+        {
+          type: 'image',
+          name: 'screenshot.png',
+          mimeType: 'image/png',
+          data: 'data:image/png;base64,iVBORw0KGgo=',
+        },
+      ])
+    })
+
+    await act(async () => {
+      composerOnSubmit?.(plainTextToEditorState(''), true)
+      await Promise.resolve()
+    })
+    expect(mockMutate).not.toHaveBeenCalled()
+
+    await act(async () => {
+      composerOnSubmit?.(plainTextToEditorState(''), false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.unmount()
+    })
+  })
 })

@@ -25,6 +25,12 @@ import {
   serializeMentionable,
 } from '../../../utils/chat/mentionable'
 import { getMentionableDisambiguators } from '../../../utils/chat/mentionable-path'
+import {
+  canSubmitChatMessage,
+  canSubmitVaultChatMessage,
+  hasExplicitAttachment,
+  hasNonEmptyText,
+} from '../../../utils/chat/submit-readiness'
 import { filesToMentionableImages } from '../../../utils/llm/image'
 
 import { ImageUploadButton } from './ImageUploadButton'
@@ -81,6 +87,11 @@ const ChatUserInput = memo(
       const dragCounterRef = useRef(0)
 
       const [isDragOver, setIsDragOver] = useState(false)
+      const [hasText, setHasText] = useState(() =>
+        hasNonEmptyText(initialSerializedEditorState),
+      )
+      const canSubmit = hasText || hasExplicitAttachment(mentionables)
+      const canVaultChat = hasText
       const mentionableDisambiguators = useMemo(
         () => getMentionableDisambiguators(mentionables),
         [mentionables],
@@ -118,11 +129,23 @@ const ChatUserInput = memo(
         handleCreateImageMentionables(mentionableImages)
       }
 
+      const handleEditorChange = useCallback(
+        (content: SerializedEditorState) => {
+          setHasText(hasNonEmptyText(content))
+          onChange(content)
+        },
+        [onChange],
+      )
+
       const handleSubmit = (options: { useVaultSearch?: boolean } = {}) => {
         const content = editorRef.current?.getEditorState()?.toJSON()
-        if (content) {
-          onSubmit(content, options.useVaultSearch)
+        if (!content) return
+        if (options.useVaultSearch) {
+          if (!canSubmitVaultChatMessage(content)) return
+        } else if (!canSubmitChatMessage(content, mentionables)) {
+          return
         }
+        onSubmit(content, options.useVaultSearch)
       }
       const handleSubmitRef = useRef(handleSubmit)
       handleSubmitRef.current = handleSubmit
@@ -230,7 +253,7 @@ const ChatUserInput = memo(
             }}
             editorRef={editorRef}
             contentEditableRef={contentEditableRef}
-            onChange={onChange}
+            onChange={handleEditorChange}
             onEnter={handleEnter}
             onFocus={onFocus}
             onMentionNodeMutation={handleMentionNodeMutation}
@@ -260,11 +283,15 @@ const ChatUserInput = memo(
                 />
               )}
               <ImageUploadButton onUpload={handleUploadImages} />
-              <SubmitButton onClick={() => handleSubmit()} />
+              <SubmitButton
+                onClick={() => handleSubmit()}
+                disabled={!canSubmit}
+              />
               <VaultChatButton
                 onClick={() => {
                   handleSubmit({ useVaultSearch: true })
                 }}
+                disabled={!canVaultChat}
               />
             </div>
           </div>

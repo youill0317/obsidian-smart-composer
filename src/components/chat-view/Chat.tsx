@@ -73,6 +73,10 @@ import {
 } from '../../utils/chat/message-groups'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
 import { AutoCompactionProgress } from '../../utils/chat/responseGenerator'
+import {
+  canSubmitChatMessage,
+  canSubmitVaultChatMessage,
+} from '../../utils/chat/submit-readiness'
 import { isToolCallFinished } from '../../utils/chat/tool-calls'
 import {
   buildDiagnosticsReport,
@@ -1075,10 +1079,18 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   const handleComposerSubmit = useCallback(
     (content: SerializedEditorState, useVaultSearch?: boolean) => {
-      const plainText = editorStateToPlainText(content).trim()
-      if (plainText === '') return
+      const mentionables = latestInputMessageRef.current.mentionables
+      if (
+        useVaultSearch
+          ? !canSubmitVaultChatMessage(content)
+          : !canSubmitChatMessage(content, mentionables)
+      ) {
+        return
+      }
       if (conversationLoadRef.current) return
-      const compactCommand = parseCompactCommand(plainText)
+      const plainText = editorStateToPlainText(content).trim()
+      const compactCommand =
+        plainText !== '' ? parseCompactCommand(plainText) : null
       if (compactCommand) {
         void handleManualCompactionRef.current(
           compactCommand.customInstructions,
@@ -1118,7 +1130,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       content: SerializedEditorState,
       mentionables: Mentionable[],
     ) => {
-      if (editorStateToPlainText(content).trim() === '') return
+      if (!canSubmitChatMessage(content, mentionables)) return
       setEditingMessageId(null)
       void handleUserMessageSubmitRef.current(
         {

@@ -12,6 +12,7 @@ import {
   serializeMentionable,
 } from '../../utils/chat/mentionable'
 import { getMentionableDisambiguators } from '../../utils/chat/mentionable-path'
+import { canSubmitChatMessage } from '../../utils/chat/submit-readiness'
 
 import LexicalContentEditable from './chat-input/LexicalContentEditable'
 import MentionableBadge from './chat-input/MentionableBadge'
@@ -82,6 +83,7 @@ function UserMessageReadOnlyBubble({
     () => userMessageToPlainText(message.content),
     [message.content],
   )
+  const hasTextBody = plainText.trim().length > 0
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(plainText)
@@ -168,38 +170,40 @@ function UserMessageReadOnlyBubble({
         mentionables={message.mentionables}
       />
 
-      <div className="smtcmp-user-message-bubble-body">
-        <div className="smtcmp-user-message-bubble-text">
-          {paragraphs.map((segments, paragraphIndex) => (
-            <p
-              key={paragraphIndex}
-              className="smtcmp-user-message-bubble-paragraph"
-            >
-              {segments.length === 0 ? (
-                <br />
-              ) : (
-                segments.map((segment, segmentIndex) => {
-                  if (segment.type === 'linebreak') {
-                    return <br key={segmentIndex} />
-                  }
-                  if (segment.type === 'mention') {
-                    return (
-                      <span
-                        key={segmentIndex}
-                        className="smtcmp-user-message-mention"
-                      >
-                        {segment.text}
-                      </span>
-                    )
-                  }
-                  return <span key={segmentIndex}>{segment.text}</span>
-                })
-              )}
-            </p>
-          ))}
+      {(hasTextBody || visibleMentionables.length === 0) && (
+        <div className="smtcmp-user-message-bubble-body">
+          <div className="smtcmp-user-message-bubble-text">
+            {paragraphs.map((segments, paragraphIndex) => (
+              <p
+                key={paragraphIndex}
+                className="smtcmp-user-message-bubble-paragraph"
+              >
+                {segments.length === 0 ? (
+                  <br />
+                ) : (
+                  segments.map((segment, segmentIndex) => {
+                    if (segment.type === 'linebreak') {
+                      return <br key={segmentIndex} />
+                    }
+                    if (segment.type === 'mention') {
+                      return (
+                        <span
+                          key={segmentIndex}
+                          className="smtcmp-user-message-mention"
+                        >
+                          {segment.text}
+                        </span>
+                      )
+                    }
+                    return <span key={segmentIndex}>{segment.text}</span>
+                  })
+                )}
+              </p>
+            ))}
+          </div>
+          {visibleMentionables.length === 0 && actionButtons}
         </div>
-        {visibleMentionables.length === 0 && actionButtons}
-      </div>
+      )}
     </div>
   )
 }
@@ -248,14 +252,14 @@ function UserMessageInlineEditor({
     [visibleMentionables],
   )
   const isSaveDisabled = useMemo(
-    () => userMessageToPlainText(draftContent).trim() === '',
-    [draftContent],
+    () => !canSubmitChatMessage(draftContent, draftMentionables),
+    [draftContent, draftMentionables],
   )
 
   const handleSave = () => {
     const content =
       editorRef.current?.getEditorState()?.toJSON() ?? draftContent
-    if (!content || userMessageToPlainText(content).trim() === '') return
+    if (!content || !canSubmitChatMessage(content, draftMentionables)) return
     onSave(content, draftMentionables)
   }
 

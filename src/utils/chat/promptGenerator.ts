@@ -586,20 +586,25 @@ ${message.annotations
     })[]
   }> {
     try {
-      if (!message.content) {
+      if (!message.content && message.mentionables.length === 0) {
         return {
           promptContent: '',
           shouldUseRAG: false,
         }
       }
-      const query = editorStateToPlainText(message.content)
+      const query = message.content
+        ? editorStateToPlainText(message.content)
+        : ''
+      const trimmedQuery = query.trim()
+      const hasQueryText = trimmedQuery.length > 0
       let similaritySearchResults = undefined
 
       useVaultSearch =
-        useVaultSearch ||
-        message.mentionables.some(
-          (m): m is MentionableVault => m.type === 'vault',
-        )
+        hasQueryText &&
+        (useVaultSearch ||
+          message.mentionables.some(
+            (m): m is MentionableVault => m.type === 'vault',
+          ))
 
       onQueryProgressChange?.({
         type: 'reading-mentionables',
@@ -628,7 +633,8 @@ ${message.annotations
         }
         return false
       }
-      const shouldUseRAG = useVaultSearch || (await exceedsTokenThreshold())
+      const shouldUseRAG =
+        hasQueryText && (useVaultSearch || (await exceedsTokenThreshold()))
 
       let filePrompt: string
       if (shouldUseRAG) {
@@ -715,6 +721,13 @@ ${await this.getWebsiteContent(url)}
         type: 'idle',
       })
 
+      const hasTextContent =
+        filePrompt.length > 0 ||
+        blockPrompt.length > 0 ||
+        urlPrompt.length > 0 ||
+        trimmedQuery.length > 0
+      const shouldIncludeTextPart = hasTextContent || imageDataUrls.length === 0
+
       return {
         promptContent: [
           ...imageDataUrls.map(
@@ -725,10 +738,14 @@ ${await this.getWebsiteContent(url)}
               },
             }),
           ),
-          {
-            type: 'text',
-            text: `${filePrompt}${blockPrompt}${urlPrompt}\n\n${query}\n\n`,
-          },
+          ...(shouldIncludeTextPart
+            ? [
+                {
+                  type: 'text' as const,
+                  text: `${filePrompt}${blockPrompt}${urlPrompt}\n\n${query}\n\n`,
+                },
+              ]
+            : []),
         ],
         shouldUseRAG,
         similaritySearchResults: similaritySearchResults,

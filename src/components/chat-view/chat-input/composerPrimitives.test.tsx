@@ -127,4 +127,21 @@ describe('Composer accessible primitives', () => {
       'class="smtcmp-chat-user-input-file-badge-main" title="projects/alpha/README.md"',
     )
   })
+
+  it('forwards disabled prop to SubmitButton and VaultChatButton and wraps disabled VaultChatButton for tooltip hover', () => {
+    const disabledSubmitHtml = renderToStaticMarkup(
+      <SubmitButton onClick={() => {}} disabled={true} />,
+    )
+    expect(disabledSubmitHtml).toMatch(/^<button type="button"/)
+    expect(disabledSubmitHtml).toContain('disabled=""')
+
+    const disabledVaultHtml = renderToStaticMarkup(
+      <VaultChatButton onClick={() => {}} disabled={true} />,
+    )
+    expect(disabledVaultHtml).toContain(
+      'class="smtcmp-chat-user-input-disabled-tooltip-trigger"',
+    )
+    expect(disabledVaultHtml).toContain('disabled=""')
+    expect(disabledVaultHtml).toContain('Vault Chat')
+  })
 })

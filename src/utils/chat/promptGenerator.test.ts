@@ -1,6 +1,9 @@
 import { App, Platform, TFile, requestUrl } from 'obsidian'
 
 import { plainTextToEditorState } from '../../components/chat-view/chat-input/utils/plain-text-to-editor-state'
+import { AnthropicProvider } from '../../core/llm/anthropic'
+import { GeminiProvider } from '../../core/llm/gemini'
+import { OpenAIMessageAdapter } from '../../core/llm/openaiMessageAdapter'
 import { smartComposerSettingsSchema } from '../../settings/schema/setting.types'
 import { ChatMessage, ChatUserMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
@@ -764,5 +767,130 @@ describe('PromptGenerator client compaction anchoring', () => {
     expect(serialized).not.toContain('EXCLUDED_VAULT_CONTEXT_TURN_1')
     expect(serialized).toContain('ACTIVE_TURN_2')
     expect(serialized).toContain('CURRENT_TURN_3')
+  })
+})
+
+describe('PromptGenerator attachment-only compilation', () => {
+  it('omits trailing whitespace-only text part on image-only turns and produces valid provider payloads', async () => {
+    const getRagEngine = jest.fn()
+    const app = {
+      vault: { cachedRead: async () => '' },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const generator = new PromptGenerator(
+      getRagEngine,
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const imageUrl = 'data:image/png;base64,iVBORw0KGgo='
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'img-only',
+      content: plainTextToEditorState(''),
+      promptContent: null,
+      mentionables: [
+        {
+          type: 'image',
+          name: 'screenshot.png',
+          mimeType: 'image/png',
+          data: imageUrl,
+        },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessagePrompt({ message })
+    expect(compiled.shouldUseRAG).toBe(false)
+    expect(getRagEngine).not.toHaveBeenCalled()
+    expect(compiled.promptContent).toEqual([
+      {
+        type: 'image_url',
+        image_url: { url: imageUrl },
+      },
+    ])
+
+    const requestMessage = {
+      role: 'user' as const,
+      content: compiled.promptContent ?? '',
+    }
+
+    const openAiAdapter = new (class extends OpenAIMessageAdapter {
+      parse(msg: typeof requestMessage) {
+        return this.parseRequestMessage(msg)
+      }
+    })()
+    const openAiParsed = openAiAdapter.parse(requestMessage)
+    expect(openAiParsed).toEqual({
+      role: 'user',
+      content: [{ type: 'image_url', image_url: { url: imageUrl } }],
+    })
+
+    const anthropicParsed =
+      AnthropicProvider.parseRequestMessage(requestMessage)
+    expect(anthropicParsed).toEqual({
+      role: 'user',
+      content: [
+        {
+          type: 'image',
+          source: {
+            type: 'base64',
+            media_type: 'image/png',
+            data: 'iVBORw0KGgo=',
+          },
+        },
+      ],
+    })
+
+    const geminiParsed = GeminiProvider.parseRequestMessage(requestMessage)
+    expect(geminiParsed).toEqual({
+      role: 'user',
+      parts: [
+        {
+          inlineData: {
+            mimeType: 'image/png',
+            data: 'iVBORw0KGgo=',
+          },
+        },
+      ],
+    })
+  })
+
+  it('uses direct file inclusion and skips RAG when file-only message exceeds thresholdTokens', async () => {
+    const processQuery = jest.fn()
+    const getRagEngine = jest.fn().mockResolvedValue({ processQuery })
+    const largeNoteContent = 'Long note paragraph content. '.repeat(200)
+    const app = {
+      vault: { cachedRead: async () => largeNoteContent },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const settings = smartComposerSettingsSchema.parse({
+      ragOptions: {
+        thresholdTokens: 10,
+      },
+    })
+    const generator = new PromptGenerator(getRagEngine, app, settings)
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'large-file-only',
+      content: plainTextToEditorState('   '),
+      promptContent: null,
+      mentionables: [
+        {
+          type: 'file',
+          file: { path: 'notes/large.md', name: 'large.md' } as TFile,
+        },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessagePrompt({ message })
+    expect(compiled.shouldUseRAG).toBe(false)
+    expect(getRagEngine).not.toHaveBeenCalled()
+    expect(processQuery).not.toHaveBeenCalled()
+    expect(Array.isArray(compiled.promptContent)).toBe(true)
+    expect(JSON.stringify(compiled.promptContent)).toContain('notes/large.md')
+    expect(JSON.stringify(compiled.promptContent)).toContain(
+      'Long note paragraph content.',
+    )
   })
 })
