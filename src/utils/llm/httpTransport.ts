@@ -48,45 +48,7 @@ export async function getJson<T>(
   endpoint: string,
   options: RequestOptions = {},
 ): Promise<T> {
-  const { headers, signal, fetchFn } = options
-
-  if (fetchFn) {
-    const response = await fetchFn(endpoint, {
-      method: 'GET',
-      headers,
-      signal,
-    })
-
-    if (!response.ok) {
-      throw new HttpRequestError(
-        response.status,
-        await response.text().catch(() => ''),
-        response.headers?.get?.('x-request-id') ?? undefined,
-      )
-    }
-
-    return (await response.json()) as T
-  }
-
-  const response = await nodeRequest(
-    'GET',
-    endpoint,
-    undefined,
-    headers,
-    signal,
-  )
-  const status = response.statusCode ?? 0
-  const responseBody = await readStreamToString(response)
-  if (status < 200 || status >= 300) {
-    const requestId = response.headers['x-request-id']
-    throw new HttpRequestError(
-      status,
-      responseBody,
-      typeof requestId === 'string' ? requestId : undefined,
-    )
-  }
-
-  return JSON.parse(responseBody) as T
+  return requestJson<T>('GET', endpoint, options)
 }
 
 export async function postJson<T>(
@@ -94,44 +56,7 @@ export async function postJson<T>(
   body: unknown,
   options: RequestOptions = {},
 ): Promise<T> {
-  const { headers, signal, fetchFn } = options
-  const payload = JSON.stringify(body)
-
-  if (fetchFn) {
-    const response = await fetchFn(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(headers ?? {}),
-      },
-      body: payload,
-      signal,
-    })
-
-    if (!response.ok) {
-      throw new HttpRequestError(
-        response.status,
-        await response.text().catch(() => ''),
-        response.headers?.get?.('x-request-id') ?? undefined,
-      )
-    }
-
-    return (await response.json()) as T
-  }
-
-  const response = await nodeRequest('POST', endpoint, payload, headers, signal)
-  const status = response.statusCode ?? 0
-  const responseBody = await readStreamToString(response)
-  if (status < 200 || status >= 300) {
-    const requestId = response.headers['x-request-id']
-    throw new HttpRequestError(
-      status,
-      responseBody,
-      typeof requestId === 'string' ? requestId : undefined,
-    )
-  }
-
-  return JSON.parse(responseBody) as T
+  return requestJson<T>('POST', endpoint, options, JSON.stringify(body))
 }
 
 export async function postStream(
@@ -145,38 +70,101 @@ export async function postStream(
   if (fetchFn) {
     const response = await fetchFn(endpoint, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(headers ?? {}),
-      },
+      headers: buildJsonPostHeaders(headers),
       body: payload,
       signal,
     })
 
     if (!response.ok || !response.body) {
-      throw new HttpRequestError(
-        response.status,
-        await response.text().catch(() => ''),
-        response.headers?.get?.('x-request-id') ?? undefined,
-      )
+      throw await createFetchHttpError(response)
     }
 
     return response.body
   }
 
   const response = await nodeRequest('POST', endpoint, payload, headers, signal)
-  const status = response.statusCode ?? 0
-  if (status < 200 || status >= 300) {
+  if (!isOkStatus(response.statusCode ?? 0)) {
     const responseBody = await readStreamToString(response)
-    const requestId = response.headers['x-request-id']
-    throw new HttpRequestError(
-      status,
-      responseBody,
-      typeof requestId === 'string' ? requestId : undefined,
-    )
+    throw createNodeHttpError(response, responseBody)
   }
 
   return response
+}
+
+async function requestJson<T>(
+  method: 'GET' | 'POST',
+  endpoint: string,
+  options: RequestOptions = {},
+  payload?: string,
+): Promise<T> {
+  const { headers, signal, fetchFn } = options
+
+  if (fetchFn) {
+    const init: RequestInit =
+      method === 'POST'
+        ? {
+            method,
+            headers: buildJsonPostHeaders(headers),
+            body: payload,
+            signal,
+          }
+        : {
+            method,
+            headers,
+            signal,
+          }
+    const response = await fetchFn(endpoint, init)
+
+    if (!response.ok) {
+      throw await createFetchHttpError(response)
+    }
+
+    return (await response.json()) as T
+  }
+
+  const response = await nodeRequest(method, endpoint, payload, headers, signal)
+  const responseBody = await readStreamToString(response)
+  if (!isOkStatus(response.statusCode ?? 0)) {
+    throw createNodeHttpError(response, responseBody)
+  }
+
+  return JSON.parse(responseBody) as T
+}
+
+function buildJsonPostHeaders(
+  headers?: Record<string, string>,
+): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    ...(headers ?? {}),
+  }
+}
+
+function isOkStatus(status: number): boolean {
+  return status >= 200 && status < 300
+}
+
+async function createFetchHttpError(
+  response: Response,
+): Promise<HttpRequestError> {
+  return new HttpRequestError(
+    response.status,
+    await response.text().catch(() => ''),
+    response.headers?.get?.('x-request-id') ?? undefined,
+  )
+}
+
+function createNodeHttpError(
+  response: IncomingMessage,
+  responseBody: string,
+): HttpRequestError {
+  const status = response.statusCode ?? 0
+  const requestId = response.headers['x-request-id']
+  return new HttpRequestError(
+    status,
+    responseBody,
+    typeof requestId === 'string' ? requestId : undefined,
+  )
 }
 
 async function nodeRequest(
