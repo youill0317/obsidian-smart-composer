@@ -24,6 +24,20 @@ import { ChatConversationMetadata } from '../../database/json/chat/types'
 export type ChatListFilterTab = 'all' | 'pinned' | 'archived'
 export const BODY_SEARCH_DEBOUNCE_MS = 150
 
+const EMPTY_BODY_MATCHES: ReadonlyMap<string, ChatBodySearchMatch> = new Map()
+
+type BodySearchResultState = {
+  query: string
+  tab: ChatListFilterTab
+  matches: Map<string, ChatBodySearchMatch>
+}
+
+const EMPTY_BODY_SEARCH_STATE: BodySearchResultState = {
+  query: '',
+  tab: 'all',
+  matches: new Map(),
+}
+
 const MONTH_NAMES = [
   'Jan',
   'Feb',
@@ -519,9 +533,9 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   const [activeTab, setActiveTab] = useState<ChatListFilterTab>('all')
   const [focusedIndex, setFocusedIndex] = useState<number>(0)
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [bodyMatches, setBodyMatches] = useState<
-    Map<string, ChatBodySearchMatch>
-  >(() => new Map())
+  const [bodySearchState, setBodySearchState] = useState<BodySearchResultState>(
+    EMPTY_BODY_SEARCH_STATE,
+  )
   const [isSelectionMode, setIsSelectionMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const [isBulkPending, setIsBulkPending] = useState(false)
@@ -532,6 +546,8 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   const pendingDeleteRef = useRef<{ id: string; index: number } | null>(null)
   const searchRequestIdRef = useRef(0)
   const lastSelectedIdRef = useRef<string | null>(null)
+
+  const trimmedSearchQuery = searchQuery.trim()
 
   const tabChatList = useMemo(
     () => filterChatList(chatList, { query: '', tab: activeTab }),
@@ -544,26 +560,37 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   )
 
   const nonTitleCandidateIds = useMemo(() => {
-    if (searchQuery.trim().length === 0) return []
+    if (trimmedSearchQuery.length === 0) return []
     const titleMatchedIds = new Set(titleMatchedChatList.map((chat) => chat.id))
     return tabChatList
       .filter((chat) => !titleMatchedIds.has(chat.id))
       .map((chat) => chat.id)
-  }, [tabChatList, titleMatchedChatList, searchQuery])
+  }, [tabChatList, titleMatchedChatList, trimmedSearchQuery])
+
+  const activeBodyMatches = useMemo(() => {
+    if (
+      trimmedSearchQuery.length === 0 ||
+      bodySearchState.query !== trimmedSearchQuery ||
+      bodySearchState.tab !== activeTab
+    ) {
+      return EMPTY_BODY_MATCHES
+    }
+    return bodySearchState.matches
+  }, [trimmedSearchQuery, activeTab, bodySearchState])
 
   const filteredChatList = useMemo(() => {
-    if (searchQuery.trim().length === 0 || bodyMatches.size === 0) {
+    if (trimmedSearchQuery.length === 0 || activeBodyMatches.size === 0) {
       return titleMatchedChatList
     }
     const titleMatchedIds = new Set(titleMatchedChatList.map((chat) => chat.id))
     const bodyMatchedChats = tabChatList.filter(
-      (chat) => !titleMatchedIds.has(chat.id) && bodyMatches.has(chat.id),
+      (chat) => !titleMatchedIds.has(chat.id) && activeBodyMatches.has(chat.id),
     )
     if (bodyMatchedChats.length === 0) {
       return titleMatchedChatList
     }
     return [...titleMatchedChatList, ...bodyMatchedChats]
-  }, [tabChatList, titleMatchedChatList, searchQuery, bodyMatches])
+  }, [tabChatList, titleMatchedChatList, trimmedSearchQuery, activeBodyMatches])
 
   const filteredChatListRef = useRef(filteredChatList)
   filteredChatListRef.current = filteredChatList
@@ -575,24 +602,32 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   const isMultiSelectActive = isSelectionMode || selectedIds.size > 0
 
   useEffect(() => {
-    const trimmedQuery = searchQuery.trim()
     if (
       !open ||
-      trimmedQuery.length === 0 ||
+      trimmedSearchQuery.length === 0 ||
       !onSearchBodies ||
       nonTitleCandidateIds.length === 0
     ) {
       searchRequestIdRef.current += 1
-      setBodyMatches((prev) => (prev.size === 0 ? prev : new Map()))
+      setBodySearchState((prev) =>
+        prev.matches.size === 0 && prev.query === ''
+          ? prev
+          : EMPTY_BODY_SEARCH_STATE,
+      )
       return
     }
 
     const requestId = ++searchRequestIdRef.current
     const controller = new AbortController()
+    setBodySearchState((prev) =>
+      prev.query === trimmedSearchQuery && prev.tab === activeTab
+        ? prev
+        : EMPTY_BODY_SEARCH_STATE,
+    )
     const timeoutId = setTimeout(() => {
       void (async () => {
         try {
-          const matches = await onSearchBodies(trimmedQuery, {
+          const matches = await onSearchBodies(trimmedSearchQuery, {
             candidateIds: nonTitleCandidateIds,
             signal: controller.signal,
           })
@@ -602,10 +637,18 @@ export const ChatListDropdown = memo(function ChatListDropdown({
           ) {
             return
           }
-          setBodyMatches(matches)
+          setBodySearchState({
+            query: trimmedSearchQuery,
+            tab: activeTab,
+            matches,
+          })
         } catch (error) {
-          if (!controller.signal.aborted) {
+          if (
+            !controller.signal.aborted &&
+            searchRequestIdRef.current === requestId
+          ) {
             console.error('Failed to search chat bodies', error)
+            setBodySearchState(EMPTY_BODY_SEARCH_STATE)
           }
         }
       })()
@@ -615,14 +658,20 @@ export const ChatListDropdown = memo(function ChatListDropdown({
       clearTimeout(timeoutId)
       controller.abort()
     }
-  }, [open, searchQuery, activeTab, onSearchBodies, nonTitleCandidateIds])
+  }, [
+    open,
+    trimmedSearchQuery,
+    activeTab,
+    onSearchBodies,
+    nonTitleCandidateIds,
+  ])
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setOpenTimestamp(Date.now())
       setSearchQuery('')
       setActiveTab('all')
-      setBodyMatches(new Map())
+      setBodySearchState(EMPTY_BODY_SEARCH_STATE)
       setIsSelectionMode(false)
       setSelectedIds(new Set())
       lastSelectedIdRef.current = null
@@ -635,7 +684,7 @@ export const ChatListDropdown = memo(function ChatListDropdown({
       pendingDeleteRef.current = null
     } else if (!open && wasOpenRef.current) {
       searchRequestIdRef.current += 1
-      setBodyMatches(new Map())
+      setBodySearchState(EMPTY_BODY_SEARCH_STATE)
       setIsSelectionMode(false)
       setSelectedIds(new Set())
       lastSelectedIdRef.current = null
@@ -646,7 +695,7 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   useEffect(() => {
     setSelectedIds((prev) => {
       if (prev.size === 0) return prev
-      const validIds = new Set(tabChatList.map((chat) => chat.id))
+      const validIds = new Set(filteredChatList.map((chat) => chat.id))
       const next = new Set<string>()
       for (const id of prev) {
         if (validIds.has(id)) {
@@ -655,7 +704,7 @@ export const ChatListDropdown = memo(function ChatListDropdown({
       }
       return next.size === prev.size ? prev : next
     })
-  }, [tabChatList])
+  }, [filteredChatList])
 
   useEffect(() => {
     if (!open) return
@@ -805,7 +854,13 @@ export const ChatListDropdown = memo(function ChatListDropdown({
 
   const handleBulkArchive = useCallback(async () => {
     if (!onBulkArchive || selectedIdsRef.current.size === 0) return
-    const ids = Array.from(selectedIdsRef.current)
+    const visibleIds = new Set(
+      filteredChatListRef.current.map((chat) => chat.id),
+    )
+    const ids = Array.from(selectedIdsRef.current).filter((id) =>
+      visibleIds.has(id),
+    )
+    if (ids.length === 0) return
     const shouldArchive = activeTab !== 'archived'
     setIsBulkPending(true)
     try {
@@ -820,7 +875,13 @@ export const ChatListDropdown = memo(function ChatListDropdown({
 
   const handleBulkDelete = useCallback(async () => {
     if (!onBulkDelete || selectedIdsRef.current.size === 0) return
-    const ids = Array.from(selectedIdsRef.current)
+    const visibleIds = new Set(
+      filteredChatListRef.current.map((chat) => chat.id),
+    )
+    const ids = Array.from(selectedIdsRef.current).filter((id) =>
+      visibleIds.has(id),
+    )
+    if (ids.length === 0) return
     setIsBulkPending(true)
     try {
       const deleted = await onBulkDelete(ids)
@@ -1055,7 +1116,7 @@ export const ChatListDropdown = memo(function ChatListDropdown({
                   id={chat.id}
                   index={index}
                   title={chat.title}
-                  snippet={bodyMatches.get(chat.id)?.snippet}
+                  snippet={activeBodyMatches.get(chat.id)?.snippet}
                   updatedAt={chat.updatedAt}
                   referenceNow={openTimestamp}
                   pinned={chat.pinned}

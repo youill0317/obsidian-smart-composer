@@ -1238,4 +1238,143 @@ describe('ChatListDropdown body search, multi-select, bulk actions, and copy lin
       restore()
     }
   })
+
+  it('hides previous body search results immediately on query change, clears them on search failure, and prevents bulk actions on stale results', async () => {
+    jest.useFakeTimers()
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    const { doc, restore } = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const onBulkArchive = jest.fn().mockResolvedValue(undefined)
+    const onBulkDelete = jest.fn().mockResolvedValue(true)
+    const onSearchBodies = jest.fn((query: string) => {
+      if (query === 'quantum') {
+        return Promise.resolve(
+          new Map([
+            [
+              'chat-3',
+              {
+                id: 'chat-3',
+                snippet: '…discussed quantum encryption in detail…',
+              },
+            ],
+          ]),
+        )
+      }
+      return Promise.reject(new Error('Search failed'))
+    })
+
+    try {
+      act(() => {
+        root.render(
+          <ChatListDropdown
+            chatList={sampleChats}
+            currentConversationId="chat-1"
+            onSelect={jest.fn().mockResolvedValue(undefined)}
+            onDelete={jest.fn().mockResolvedValue(true)}
+            onUpdateTitle={jest.fn().mockResolvedValue(undefined)}
+            onSearchBodies={onSearchBodies}
+            onBulkArchive={onBulkArchive}
+            onBulkDelete={onBulkDelete}
+          >
+            <span>History</span>
+          </ChatListDropdown>,
+        )
+      })
+
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+
+      const searchInput = findNodes(
+        container,
+        (n) =>
+          n.tagName === 'INPUT' &&
+          n.className.includes('smtcmp-chat-list-dropdown-search-input'),
+      )[0]
+      const getTitleButtons = () =>
+        findNodes(
+          container,
+          (n) =>
+            n.tagName === 'BUTTON' &&
+            n.className.includes('smtcmp-chat-list-dropdown-item-title'),
+        )
+
+      // 1. Search "quantum" and let body search resolve -> chat-3 appears
+      act(() => {
+        const onChange = getReactProps(searchInput).onChange as (e: {
+          target: { value: string }
+        }) => void
+        onChange({ target: { value: 'quantum' } })
+      })
+      await act(async () => {
+        jest.advanceTimersByTime(BODY_SEARCH_DEBOUNCE_MS)
+        await Promise.resolve()
+      })
+      expect(getTitleButtons().map((n) => n.textContent)).toEqual([
+        'Third conversation',
+      ])
+
+      // Select the body-matched row via Cmd-click -> bulk bar appears
+      await act(async () => {
+        const onClick = getReactProps(getTitleButtons()[0]).onClick as (e: {
+          metaKey?: boolean
+        }) => Promise<void>
+        await onClick({ metaKey: true })
+      })
+      expect(
+        findNodes(container, (n) =>
+          n.className.includes('smtcmp-chat-list-dropdown-bulk-bar'),
+        ),
+      ).toHaveLength(1)
+
+      // 2. Change query to "broken" -> stale "quantum" result and its bulk selection must disappear immediately (before debounce fires)
+      act(() => {
+        const onChange = getReactProps(searchInput).onChange as (e: {
+          target: { value: string }
+        }) => void
+        onChange({ target: { value: 'broken' } })
+      })
+      expect(getTitleButtons()).toHaveLength(0)
+      expect(
+        findNodes(container, (n) =>
+          n.className.includes('smtcmp-chat-list-dropdown-item-snippet'),
+        ),
+      ).toHaveLength(0)
+      expect(
+        findNodes(container, (n) =>
+          n.className.includes('smtcmp-chat-list-dropdown-bulk-bar'),
+        ),
+      ).toHaveLength(0)
+
+      // 3. Debounce fires and the new search fails -> stale results must stay absent and bulk actions remain unavailable
+      await act(async () => {
+        jest.advanceTimersByTime(BODY_SEARCH_DEBOUNCE_MS)
+        await Promise.resolve()
+      })
+      expect(onSearchBodies).toHaveBeenLastCalledWith(
+        'broken',
+        expect.anything(),
+      )
+      expect(getTitleButtons()).toHaveLength(0)
+      expect(
+        findNodes(container, (n) =>
+          n.className.includes('smtcmp-chat-list-dropdown-bulk-bar'),
+        ),
+      ).toHaveLength(0)
+      expect(onBulkArchive).not.toHaveBeenCalled()
+      expect(onBulkDelete).not.toHaveBeenCalled()
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+      consoleErrorSpy.mockRestore()
+      jest.useRealTimers()
+      restore()
+    }
+  })
 })
