@@ -1148,4 +1148,293 @@ describe('VectorManager event-driven dirty-path tracking', () => {
     manager.cleanup()
     expect(harness.spies.offref).toHaveBeenCalledTimes(4)
   })
+
+  it('preserves existing indexed vectors when incremental re-indexing fails with a provider error or cancellation', async () => {
+    const harness = createEventedMockApp({
+      'notes/a.md': 'Alpha v1',
+      'notes/b.md': 'Beta v1',
+    })
+    const adapter = memoryAdapter()
+    const store = new VectorStore(adapter)
+    const manager = new VectorManager(harness.app, store)
+
+    let failureMode: 'none' | 'fatal' | 'abort' = 'none'
+    const model = createModel({
+      getEmbedding: async (text) => {
+        if (failureMode === 'fatal') {
+          throw new LLMAPIKeyInvalidException('Invalid API key')
+        }
+        if (failureMode === 'abort') {
+          const abortError = new Error('Request aborted')
+          abortError.name = 'AbortError'
+          throw abortError
+        }
+        if (text.includes('Alpha v2')) return [0, 0, 1]
+        if (text.includes('Alpha v1')) return [1, 0, 0]
+        return [0, 1, 0]
+      },
+    })
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    const index = await store.getIndex(model)
+    const v1Mtime = index.getMtime('notes/a.md')
+    expect(v1Mtime).toBeDefined()
+
+    // Modify an already-indexed note and fail with a fatal provider error
+    harness.modifyFile('notes/a.md', 'Alpha v2')
+    harness.spies.getMarkdownFiles.mockClear()
+    failureMode = 'fatal'
+
+    await expect(
+      manager.updateVaultIndex(model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+      }),
+    ).rejects.toThrow(LLMAPIKeyInvalidException)
+
+    // Existing v1 entry must remain searchable both in memory and after reload
+    expect(index.getMtime('notes/a.md')).toBe(v1Mtime)
+    const searchAfterFatal = await manager.performSimilaritySearch(
+      [1, 0, 0],
+      model,
+      { minSimilarity: 0.9, limit: 5 },
+    )
+    expect(searchAfterFatal).toHaveLength(1)
+    expect(searchAfterFatal[0]).toMatchObject({
+      path: 'notes/a.md',
+      content: 'Alpha v1',
+    })
+
+    // Also verify cancellation (AbortError) keeps the previous entry intact
+    failureMode = 'abort'
+    await expect(
+      manager.updateVaultIndex(model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+      }),
+    ).rejects.toThrow(RAGException)
+    expect(index.getMtime('notes/a.md')).toBe(v1Mtime)
+
+    const reloaded = await new VectorStore(adapter).getIndex(model)
+    expect(
+      reloaded.search([1, 0, 0], { minSimilarity: 0.9, limit: 5 })[0],
+    ).toMatchObject({
+      path: 'notes/a.md',
+      content: 'Alpha v1',
+    })
+
+    // Once provider recovers, incremental retry replaces v1 with v2 without full scan
+    failureMode = 'none'
+    const retry = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(retry.indexedFiles).toBe(1)
+    expect(retry.failedFiles).toEqual([])
+    expect(harness.spies.getMarkdownFiles).not.toHaveBeenCalled()
+
+    const searchAfterRecovery = await manager.performSimilaritySearch(
+      [0, 0, 1],
+      model,
+      { minSimilarity: 0.9, limit: 5 },
+    )
+    expect(searchAfterRecovery).toHaveLength(1)
+    expect(searchAfterRecovery[0]).toMatchObject({
+      path: 'notes/a.md',
+      content: 'Alpha v2',
+    })
+  })
+
+  it('replaces succeeded edited notes while keeping previous vectors for partially failed edited notes', async () => {
+    const harness = createEventedMockApp({
+      'notes/a.md': 'Alpha v1',
+      'notes/b.md': 'Beta v1',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(harness.app, store)
+
+    let failBetaV2 = true
+    const model = createModel({
+      getEmbedding: async (text) => {
+        if (failBetaV2 && text.includes('Beta v2')) {
+          const err = new Error('Transient server error') as Error & {
+            status?: number
+          }
+          err.status = 500
+          throw err
+        }
+        if (text.includes('Alpha v2')) return [0, 0, 1]
+        if (text.includes('Beta v2')) return [0.7, 0.7, 0]
+        if (text.includes('Alpha v1')) return [1, 0, 0]
+        return [0, 1, 0]
+      },
+    })
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    harness.modifyFile('notes/a.md', 'Alpha v2')
+    harness.modifyFile('notes/b.md', 'Beta v2')
+    harness.spies.getMarkdownFiles.mockClear()
+
+    const partial = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(partial.indexedFiles).toBe(1)
+    expect(partial.failedFiles.map((f) => f.path)).toEqual(['notes/b.md'])
+
+    // notes/a.md is updated to v2 while notes/b.md still returns v1
+    const alphaResults = await manager.performSimilaritySearch(
+      [0, 0, 1],
+      model,
+      { minSimilarity: 0.9, limit: 5 },
+    )
+    expect(alphaResults[0]).toMatchObject({
+      path: 'notes/a.md',
+      content: 'Alpha v2',
+    })
+    const betaResults = await manager.performSimilaritySearch(
+      [0, 1, 0],
+      model,
+      { minSimilarity: 0.9, limit: 5 },
+    )
+    expect(betaResults[0]).toMatchObject({
+      path: 'notes/b.md',
+      content: 'Beta v1',
+    })
+
+    // Recover and retry: only notes/b.md is re-indexed and replaced with v2
+    failBetaV2 = false
+    const retry = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(retry.indexedFiles).toBe(1)
+    expect(retry.failedFiles).toEqual([])
+    expect(harness.spies.getMarkdownFiles).not.toHaveBeenCalled()
+
+    const betaV2Results = await manager.performSimilaritySearch(
+      [0.7, 0.7, 0],
+      model,
+      { minSimilarity: 0.9, limit: 5 },
+    )
+    expect(betaV2Results[0]).toMatchObject({
+      path: 'notes/b.md',
+      content: 'Beta v2',
+    })
+  })
+
+  it('preserves existing indexed vectors on full-scan re-index failure until replacement succeeds', async () => {
+    const harness = createEventedMockApp({
+      'notes/a.md': 'Alpha v1',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(harness.app, store)
+
+    let failProvider = false
+    const model = createModel({
+      getEmbedding: async (text) => {
+        if (failProvider) {
+          throw new LLMAPIKeyInvalidException('Invalid API key')
+        }
+        return text.includes('v2') ? [0, 1, 0] : [1, 0, 0]
+      },
+    })
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    harness.modifyFile('notes/a.md', 'Alpha v2')
+    failProvider = true
+
+    await expect(
+      manager.updateVaultIndex(model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+        forceFullScan: true,
+      }),
+    ).rejects.toThrow(LLMAPIKeyInvalidException)
+
+    // Existing v1 entry remains searchable after failed forceFullScan
+    const resultsBeforeRecovery = await manager.performSimilaritySearch(
+      [1, 0, 0],
+      model,
+      { minSimilarity: 0.9, limit: 5 },
+    )
+    expect(resultsBeforeRecovery[0]).toMatchObject({
+      path: 'notes/a.md',
+      content: 'Alpha v1',
+    })
+
+    // Subsequent update sees stale mtime and replaces with v2
+    failProvider = false
+    const recovered = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(recovered.indexedFiles).toBe(1)
+    const resultsAfterRecovery = await manager.performSimilaritySearch(
+      [0, 1, 0],
+      model,
+      { minSimilarity: 0.9, limit: 5 },
+    )
+    expect(resultsAfterRecovery[0]).toMatchObject({
+      path: 'notes/a.md',
+      content: 'Alpha v2',
+    })
+  })
+
+  it('removes stale vectors when an indexed note is edited to whitespace-only content', async () => {
+    const harness = createEventedMockApp({
+      'notes/a.md': 'Alpha v1',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(harness.app, store)
+    const model = createModel()
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    const index = await store.getIndex(model)
+    expect(index.paths()).toEqual(['notes/a.md'])
+
+    harness.modifyFile('notes/a.md', '   \n\n  ')
+    const update = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(update).toEqual({ indexedFiles: 0, failedFiles: [] })
+    expect(index.paths()).toEqual([])
+
+    // Next zero-change call should not re-read the whitespace-only note
+    harness.spies.cachedRead.mockClear()
+    const next = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(next).toEqual({ indexedFiles: 0, failedFiles: [] })
+    expect(harness.spies.cachedRead).not.toHaveBeenCalled()
+  })
 })

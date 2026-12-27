@@ -382,7 +382,6 @@ export class VectorManager {
         compiledPatterns,
         scope: options.scope,
       })
-      index.deleteFiles(filesToIndex.map((file) => file.path))
     } else {
       if (syncState) {
         syncState.synced = false
@@ -397,7 +396,6 @@ export class VectorManager {
         compiledPatterns,
         scope: options.scope,
       })
-      index.deleteFiles(filesToIndex.map((file) => file.path))
     }
 
     if (filesToIndex.length === 0) {
@@ -422,6 +420,7 @@ export class VectorManager {
     })
 
     const failedFiles: RAGFailedFile[] = []
+    const emptyFiles: string[] = []
     const contentChunks = (
       await Promise.all(
         filesToIndex.map(async (file) => {
@@ -432,6 +431,10 @@ export class VectorManager {
             const sanitizedContent = fileContent.replace(/\x00/g, '')
 
             const fileChunks = textSplitter.splitWithLines(sanitizedContent)
+            if (fileChunks.length === 0) {
+              emptyFiles.push(file.path)
+              return []
+            }
             return fileChunks.map((chunk): ContentChunk => {
               return {
                 path: file.path,
@@ -454,6 +457,10 @@ export class VectorManager {
       )
     ).flat()
 
+    if (emptyFiles.length > 0) {
+      index.deleteFiles(emptyFiles)
+    }
+
     if (failedFiles.length > 0) {
       diagnosticsBuffer.recordError({
         source: 'vector',
@@ -463,8 +470,21 @@ export class VectorManager {
       })
     }
     if (contentChunks.length === 0) {
+      if (failedFiles.length === 0 && emptyFiles.length > 0) {
+        embeddingModel.validateReady?.()
+        await this.requestSave(index, embeddingModel)
+        if (
+          canMarkSynced &&
+          syncState &&
+          syncState.invalidationEpoch === baselineEpoch
+        ) {
+          syncState.synced = true
+          syncState.configSignature = configSignature
+        }
+        return { indexedFiles: 0, failedFiles: [] }
+      }
       if (canUseIncrementalDirtyTracking) {
-        requeueDirtyPaths(filesToIndex.map((file) => file.path))
+        requeueDirtyPaths(failedFiles.map((file) => file.path))
       }
       const uniqueFailed = deduplicateFailedFiles(failedFiles)
       const primaryReason =
