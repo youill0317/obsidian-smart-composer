@@ -23,6 +23,8 @@ export type ProviderModelInfo = {
 
 export const MODEL_LIMIT_NEGATIVE_CACHE_TTL_MS = 60_000
 
+type ModelLimitKind = 'contextWindow' | 'maxOutputTokens'
+
 type ModelLimitCacheEntry = {
   promise: Promise<number | undefined>
   expiresAt?: number
@@ -52,13 +54,16 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
     return Promise.resolve(undefined)
   }
 
-  // Looks a model up once per session for positive integer results; failed or
-  // empty lookups are cached for a bounded cooldown TTL before retrying.
-  protected lookupContextWindow(
+  // Looks a model limit up once per session for positive integer results;
+  // failed or empty lookups are cached for a bounded cooldown TTL before
+  // retrying, unless the caller's abort signal was aborted.
+  protected lookupModelLimit(
+    limitKind: ModelLimitKind,
     model: string,
     lookup: () => Promise<unknown>,
+    signal?: AbortSignal,
   ): Promise<number | undefined> {
-    const key = `${this.provider.id}/${model}`
+    const key = `${limitKind}/${this.provider.id}/${model}`
     const existing = modelLimits.get(key)
     if (
       existing &&
@@ -78,12 +83,23 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
     }
     void entry.promise.then((found) => {
       if (found === undefined && modelLimits.get(key) === entry) {
-        entry.expiresAt =
-          Date.now() + BaseLLMProvider.MODEL_LIMIT_NEGATIVE_CACHE_TTL_MS
+        if (signal?.aborted) {
+          modelLimits.delete(key)
+        } else {
+          entry.expiresAt =
+            Date.now() + BaseLLMProvider.MODEL_LIMIT_NEGATIVE_CACHE_TTL_MS
+        }
       }
     })
     modelLimits.set(key, entry)
     return entry.promise
+  }
+
+  protected lookupContextWindow(
+    model: string,
+    lookup: () => Promise<unknown>,
+  ): Promise<number | undefined> {
+    return this.lookupModelLimit('contextWindow', model, lookup)
   }
 
   abstract generateResponse(

@@ -51,10 +51,6 @@ type PreparedRequest = {
 export class XaiProvider extends BaseLLMProvider<
   Extract<LLMProvider, { type: 'xai' }>
 > {
-  private static readonly MODEL_LOOKUP_TIMEOUT_MS = 3000
-  // provider id/model -> context window from the Models API, null if unknown
-  private static readonly contextWindowCache = new Map<string, number | null>()
-
   private adapter: CodexMessageAdapter
   private baseUrl: string
   private fetchFn: typeof fetch
@@ -190,34 +186,25 @@ export class XaiProvider extends BaseLLMProvider<
     const known = getXaiContextWindow(model)
     if (known) return known
 
-    const key = `${this.provider.id}/${model}`
-    if (!XaiProvider.contextWindowCache.has(key)) {
-      try {
-        const response = await fetch(`${this.baseUrl}/models`, {
-          headers,
-          signal: AbortSignal.timeout(XaiProvider.MODEL_LOOKUP_TIMEOUT_MS),
-        })
-        if (!response.ok) {
-          throw new Error(`Request failed: ${response.status}`)
-        }
-        const { data } = (await response.json()) as {
-          data?: { id: string; aliases?: string[]; context_length?: number }[]
-        }
-        const entry = data?.find(
-          (m) => m.id === model || m.aliases?.includes(model),
-        )
-        const contextLength = entry?.context_length
-        XaiProvider.contextWindowCache.set(
-          key,
-          typeof contextLength === 'number' && contextLength > 0
-            ? contextLength
-            : null,
-        )
-      } catch {
-        XaiProvider.contextWindowCache.set(key, null)
+    const lookedUp = await this.lookupContextWindow(model, async () => {
+      const response = await fetch(`${this.baseUrl}/models`, {
+        headers,
+        signal: AbortSignal.timeout(
+          BaseLLMProvider.MODEL_LIMIT_LOOKUP_TIMEOUT_MS,
+        ),
+      })
+      if (!response.ok) {
+        throw new Error(`Request failed: ${response.status}`)
       }
-    }
-    return XaiProvider.contextWindowCache.get(key) ?? XAI_DEFAULT_CONTEXT_WINDOW
+      const { data } = (await response.json()) as {
+        data?: { id: string; aliases?: string[]; context_length?: number }[]
+      }
+      const entry = data?.find(
+        (m) => m.id === model || m.aliases?.includes(model),
+      )
+      return entry?.context_length
+    })
+    return lookedUp ?? XAI_DEFAULT_CONTEXT_WINDOW
   }
 }
 

@@ -12,6 +12,7 @@ import {
 } from '../../types/llm/response'
 
 import { AnthropicProvider } from './anthropic'
+import { MODEL_LIMIT_NEGATIVE_CACHE_TTL_MS } from './base'
 import { DeepSeekStudioProvider } from './deepseekStudioProvider'
 import {
   LLMAPIKeyInvalidException,
@@ -22,6 +23,7 @@ import { GeminiProvider } from './gemini'
 import { OpenAIAuthenticatedProvider } from './openai'
 import { OpenAICompatibleProvider } from './openaiCompatibleProvider'
 import { PerplexityProvider } from './perplexityProvider'
+import { XaiProvider } from './xaiProvider'
 
 const nonStreamingRequest: LLMRequestNonStreaming = {
   model: 'test-model',
@@ -577,6 +579,290 @@ describe('AnthropicProvider', () => {
       expect.any(Object),
     )
   })
+
+  it('caches positive max_tokens lookups across requests', async () => {
+    const provider = createProvider('sk-ant-valid')
+    const lookupModel: ChatModel = {
+      providerType: 'anthropic',
+      providerId: 'anthropic-test',
+      id: 'claude-cache-hit',
+      model: 'claude-positive-cache-model',
+    }
+    const client = (
+      provider as unknown as {
+        client: {
+          models: { retrieve: jest.Mock }
+          beta: { messages: { stream: jest.Mock } }
+        }
+      }
+    ).client
+
+    client.models.retrieve = jest.fn().mockResolvedValue({
+      id: 'claude-positive-cache-model',
+      max_tokens: 32768,
+    })
+    client.beta.messages.stream = jest.fn(() => ({
+      finalMessage: jest.fn().mockResolvedValue({
+        id: 'msg-cache',
+        model: 'claude-positive-cache-model',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'OK', citations: null }],
+        stop_reason: 'end_turn',
+        usage: {
+          input_tokens: 5,
+          output_tokens: 2,
+          cache_creation_input_tokens: null,
+          cache_read_input_tokens: null,
+          iterations: null,
+        },
+      }),
+    }))
+
+    const request = {
+      model: 'claude-positive-cache-model',
+      messages: [{ role: 'user' as const, content: 'Hi' }],
+    }
+    await provider.generateResponse(lookupModel, request)
+    await provider.generateResponse(lookupModel, request)
+
+    expect(client.models.retrieve).toHaveBeenCalledTimes(1)
+    expect(client.beta.messages.stream).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ max_tokens: 32768 }),
+      expect.any(Object),
+    )
+    expect(client.beta.messages.stream).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ max_tokens: 32768 }),
+      expect.any(Object),
+    )
+  })
+
+  it('falls back to DEFAULT_MAX_TOKENS on failure and retries after negative TTL', async () => {
+    let now = 10_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => now)
+
+    const provider = createProvider('sk-ant-valid')
+    const lookupModel: ChatModel = {
+      providerType: 'anthropic',
+      providerId: 'anthropic-test',
+      id: 'claude-negative-ttl',
+      model: 'claude-negative-ttl-model',
+    }
+    const client = (
+      provider as unknown as {
+        client: {
+          models: { retrieve: jest.Mock }
+          beta: { messages: { stream: jest.Mock } }
+        }
+      }
+    ).client
+
+    client.models.retrieve = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce({
+        id: 'claude-negative-ttl-model',
+        max_tokens: 65536,
+      })
+    client.beta.messages.stream = jest.fn(() => ({
+      finalMessage: jest.fn().mockResolvedValue({
+        id: 'msg-ttl',
+        model: 'claude-negative-ttl-model',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'OK', citations: null }],
+        stop_reason: 'end_turn',
+        usage: {
+          input_tokens: 5,
+          output_tokens: 2,
+          cache_creation_input_tokens: null,
+          cache_read_input_tokens: null,
+          iterations: null,
+        },
+      }),
+    }))
+
+    const request = {
+      model: 'claude-negative-ttl-model',
+      messages: [{ role: 'user' as const, content: 'Hi' }],
+    }
+
+    await provider.generateResponse(lookupModel, request)
+    expect(client.models.retrieve).toHaveBeenCalledTimes(1)
+    expect(client.beta.messages.stream).toHaveBeenLastCalledWith(
+      expect.objectContaining({ max_tokens: 8192 }),
+      expect.any(Object),
+    )
+
+    now += MODEL_LIMIT_NEGATIVE_CACHE_TTL_MS - 1
+    await provider.generateResponse(lookupModel, request)
+    expect(client.models.retrieve).toHaveBeenCalledTimes(1)
+    expect(client.beta.messages.stream).toHaveBeenLastCalledWith(
+      expect.objectContaining({ max_tokens: 8192 }),
+      expect.any(Object),
+    )
+
+    now += 1
+    await provider.generateResponse(lookupModel, request)
+    expect(client.models.retrieve).toHaveBeenCalledTimes(2)
+    expect(client.beta.messages.stream).toHaveBeenLastCalledWith(
+      expect.objectContaining({ max_tokens: 65536 }),
+      expect.any(Object),
+    )
+
+    jest.restoreAllMocks()
+  })
+
+  it('deduplicates concurrent max_tokens lookups for the same unknown model', async () => {
+    const provider = createProvider('sk-ant-valid')
+    const lookupModel: ChatModel = {
+      providerType: 'anthropic',
+      providerId: 'anthropic-test',
+      id: 'claude-dedup',
+      model: 'claude-dedup-model',
+    }
+    const client = (
+      provider as unknown as {
+        client: {
+          models: { retrieve: jest.Mock }
+          beta: { messages: { stream: jest.Mock } }
+        }
+      }
+    ).client
+
+    let resolveRetrieve: (value: {
+      id: string
+      max_tokens: number
+    }) => void = () => {}
+    client.models.retrieve = jest.fn(
+      () =>
+        new Promise<{ id: string; max_tokens: number }>((resolve) => {
+          resolveRetrieve = resolve
+        }),
+    )
+    client.beta.messages.stream = jest.fn(() => ({
+      finalMessage: jest.fn().mockResolvedValue({
+        id: 'msg-dedup',
+        model: 'claude-dedup-model',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'OK', citations: null }],
+        stop_reason: 'end_turn',
+        usage: {
+          input_tokens: 5,
+          output_tokens: 2,
+          cache_creation_input_tokens: null,
+          cache_read_input_tokens: null,
+          iterations: null,
+        },
+      }),
+    }))
+
+    const request = {
+      model: 'claude-dedup-model',
+      messages: [{ role: 'user' as const, content: 'Hi' }],
+    }
+    const first = provider.generateResponse(lookupModel, request)
+    const second = provider.generateResponse(lookupModel, request)
+
+    expect(client.models.retrieve).toHaveBeenCalledTimes(1)
+    resolveRetrieve({ id: 'claude-dedup-model', max_tokens: 16384 })
+    await Promise.all([first, second])
+
+    expect(client.beta.messages.stream).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ max_tokens: 16384 }),
+      expect.any(Object),
+    )
+    expect(client.beta.messages.stream).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ max_tokens: 16384 }),
+      expect.any(Object),
+    )
+  })
+
+  it('does not negative-cache aborted max_tokens lookups and preserves concurrent non-aborted callers', async () => {
+    const provider = createProvider('sk-ant-valid')
+    const lookupModel: ChatModel = {
+      providerType: 'anthropic',
+      providerId: 'anthropic-test',
+      id: 'claude-abort',
+      model: 'claude-abort-model',
+    }
+    const client = (
+      provider as unknown as {
+        client: {
+          models: { retrieve: jest.Mock }
+          beta: { messages: { stream: jest.Mock } }
+        }
+      }
+    ).client
+
+    const controller = new AbortController()
+    let rejectRetrieve: (reason?: unknown) => void = () => {}
+    client.models.retrieve = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectRetrieve = reject
+          }),
+      )
+      .mockResolvedValueOnce({
+        id: 'claude-abort-model',
+        max_tokens: 49152,
+      })
+    client.beta.messages.stream = jest.fn(
+      (_body: unknown, opts?: { signal?: AbortSignal }) => ({
+        finalMessage: jest.fn().mockImplementation(async () => {
+          if (opts?.signal?.aborted) {
+            throw new Error('Request aborted')
+          }
+          return {
+            id: 'msg-abort',
+            model: 'claude-abort-model',
+            role: 'assistant',
+            content: [{ type: 'text', text: 'OK', citations: null }],
+            stop_reason: 'end_turn',
+            usage: {
+              input_tokens: 5,
+              output_tokens: 2,
+              cache_creation_input_tokens: null,
+              cache_read_input_tokens: null,
+              iterations: null,
+            },
+          }
+        }),
+      }),
+    )
+
+    const request = {
+      model: 'claude-abort-model',
+      messages: [{ role: 'user' as const, content: 'Hi' }],
+    }
+    const abortedCall = provider.generateResponse(lookupModel, request, {
+      signal: controller.signal,
+    })
+    const concurrentCall = provider.generateResponse(lookupModel, request)
+
+    expect(client.models.retrieve).toHaveBeenCalledTimes(1)
+    controller.abort()
+    rejectRetrieve(new Error('Aborted'))
+
+    await expect(abortedCall).rejects.toThrow('Request aborted')
+    await expect(concurrentCall).resolves.toMatchObject({ id: 'msg-abort' })
+    expect(client.beta.messages.stream).toHaveBeenCalledWith(
+      expect.objectContaining({ max_tokens: 8192 }),
+      { signal: undefined },
+    )
+
+    // Next request retries immediately without waiting for the 60s negative TTL
+    await provider.generateResponse(lookupModel, request)
+    expect(client.models.retrieve).toHaveBeenCalledTimes(2)
+    expect(client.beta.messages.stream).toHaveBeenLastCalledWith(
+      expect.objectContaining({ max_tokens: 49152 }),
+      { signal: undefined },
+    )
+  })
 })
 
 describe('GeminiProvider', () => {
@@ -1103,5 +1389,166 @@ describe('PerplexityProvider', () => {
       }),
       undefined,
     )
+  })
+})
+
+describe('XaiProvider', () => {
+  const originalFetch = global.fetch
+
+  afterEach(() => {
+    global.fetch = originalFetch
+    jest.restoreAllMocks()
+  })
+
+  const createProvider = (id: string) => {
+    const provider = new XaiProvider({
+      type: 'xai',
+      id,
+      apiKey: 'xai-test-key',
+    })
+    const internals = provider as unknown as {
+      adapter: { streamResponse: jest.Mock }
+      fetchFn: jest.Mock
+    }
+    internals.adapter.streamResponse = jest
+      .fn()
+      .mockResolvedValue(emptyStream())
+    internals.fetchFn = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        output: [{ type: 'compaction', encrypted_content: 'compacted' }],
+      }),
+    })
+    return { provider, internals }
+  }
+
+  const buildRequest = (
+    modelName: string,
+    reportedContextTokens: number,
+  ): LLMRequestStreaming => ({
+    model: modelName,
+    stream: true,
+    messages: [
+      { role: 'user', content: 'Earlier turn' },
+      {
+        role: 'assistant',
+        content: 'Earlier reply',
+        providerMetadata: { xai: { contextTokens: reportedContextTokens } },
+      },
+      { role: 'user', content: 'Latest turn' },
+    ],
+  })
+
+  const buildModel = (providerId: string, modelName: string): ChatModel => ({
+    providerType: 'xai',
+    providerId,
+    id: `${providerId}-${modelName}`,
+    model: modelName,
+  })
+
+  it('caches positive context_length lookups from /models across requests', async () => {
+    const { provider, internals } = createProvider('xai-positive-cache')
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: [{ id: 'grok-custom-cached', context_length: 100_000 }],
+      }),
+    })
+    global.fetch = fetchMock
+
+    const model = buildModel('xai-positive-cache', 'grok-custom-cached')
+    await provider.streamResponse(
+      model,
+      buildRequest('grok-custom-cached', 150_000),
+    )
+    await provider.streamResponse(
+      model,
+      buildRequest('grok-custom-cached', 150_000),
+    )
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(internals.fetchFn).toHaveBeenCalledTimes(2)
+  })
+
+  it('falls back to XAI_DEFAULT_CONTEXT_WINDOW on lookup failure and retries after negative TTL', async () => {
+    let now = 20_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => now)
+
+    const { provider, internals } = createProvider('xai-negative-ttl')
+    const fetchMock = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: [{ id: 'grok-transient', context_length: 100_000 }],
+        }),
+      })
+    global.fetch = fetchMock
+
+    const model = buildModel('xai-negative-ttl', 'grok-transient')
+
+    // Initial lookup fails -> falls back to 272,000, so 150,000 does not compact
+    await provider.streamResponse(
+      model,
+      buildRequest('grok-transient', 150_000),
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(internals.fetchFn).not.toHaveBeenCalled()
+
+    // Within 60s cooldown: cached negative result still uses 272,000 fallback
+    now += MODEL_LIMIT_NEGATIVE_CACHE_TTL_MS - 1
+    await provider.streamResponse(
+      model,
+      buildRequest('grok-transient', 272_000),
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(internals.fetchFn).toHaveBeenCalledTimes(1)
+
+    // After 60s cooldown: retries /models, recovers 100,000, compacts at 150,000
+    now += 1
+    await provider.streamResponse(
+      model,
+      buildRequest('grok-transient', 150_000),
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(internals.fetchFn).toHaveBeenCalledTimes(2)
+  })
+
+  it('deduplicates concurrent /models lookups for the same unknown model', async () => {
+    const { provider, internals } = createProvider('xai-concurrent-dedup')
+    let resolveFetch: (value: Response) => void = () => {}
+    const fetchMock = jest.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve
+        }),
+    )
+    global.fetch = fetchMock
+
+    const model = buildModel('xai-concurrent-dedup', 'grok-concurrent')
+    const first = provider.streamResponse(
+      model,
+      buildRequest('grok-concurrent', 150_000),
+    )
+    const second = provider.streamResponse(
+      model,
+      buildRequest('grok-concurrent', 150_000),
+    )
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    resolveFetch({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: [{ id: 'grok-concurrent', context_length: 100_000 }],
+      }),
+    } as Response)
+
+    await Promise.all([first, second])
+    expect(internals.fetchFn).toHaveBeenCalledTimes(2)
   })
 })

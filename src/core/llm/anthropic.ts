@@ -61,12 +61,6 @@ export class AnthropicProvider extends BaseLLMProvider<
   private static readonly COMPACTION_BETA = 'compact-2026-01-12'
   private static readonly COMPACTION_INSTRUCTIONS =
     'Summarize the transcript inside <summary></summary> tags. Include relevant information in the summary for continuing the task in the next context window. Do not call any tools while writing this summary; respond with text only.'
-  private static readonly MODEL_LOOKUP_TIMEOUT_MS = 3000
-  // Max output per provider and model from the Models API (null: unknown)
-  private static readonly maxOutputTokensCache = new Map<
-    string,
-    number | null
-  >()
 
   constructor(provider: Extract<LLMProvider, { type: 'anthropic' }>) {
     super(provider)
@@ -261,33 +255,24 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
     const known = getClaudeMaxOutputTokens(model.model)
     if (known) return known
 
-    const key = `${this.provider.id}/${model.model}`
-    if (!AnthropicProvider.maxOutputTokensCache.has(key)) {
-      try {
+    const max = await this.lookupModelLimit(
+      'maxOutputTokens',
+      model.model,
+      async () => {
         const info = await this.client.models.retrieve(
           encodeURIComponent(model.model),
           undefined,
           {
             signal: options?.signal,
-            timeout: AnthropicProvider.MODEL_LOOKUP_TIMEOUT_MS,
+            timeout: BaseLLMProvider.MODEL_LIMIT_LOOKUP_TIMEOUT_MS,
             maxRetries: 0,
           },
         )
-        const max = info.max_tokens
-        AnthropicProvider.maxOutputTokensCache.set(
-          key,
-          typeof max === 'number' && max > 0 ? max : null,
-        )
-      } catch {
-        if (!options?.signal?.aborted) {
-          AnthropicProvider.maxOutputTokensCache.set(key, null)
-        }
-      }
-    }
-    return (
-      AnthropicProvider.maxOutputTokensCache.get(key) ??
-      AnthropicProvider.DEFAULT_MAX_TOKENS
+        return info.max_tokens
+      },
+      options?.signal,
     )
+    return max ?? AnthropicProvider.DEFAULT_MAX_TOKENS
   }
 
   // Thinking is adaptive and always on. It takes `output_config.effort` and
