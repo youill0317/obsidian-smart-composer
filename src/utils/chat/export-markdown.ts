@@ -301,25 +301,6 @@ function formatParsedAssistantContentToMarkdown(
   return neutralizeExecutableCodeBlocks(parts.join('\n\n'))
 }
 
-export async function formatAssistantContentToMarkdown(
-  content: string,
-  options: {
-    app: App
-    includeThinking?: boolean
-    reasoning?: string
-  },
-): Promise<string> {
-  const parsedBlocks = parseTagContents(content)
-  const referenceLineCache = await prefetchReferenceFileLines(options.app, [
-    parsedBlocks,
-  ])
-  return formatParsedAssistantContentToMarkdown(
-    parsedBlocks,
-    options,
-    referenceLineCache,
-  )
-}
-
 export async function formatAssistantContentsToMarkdown(
   contents: readonly string[],
   options: {

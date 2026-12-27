@@ -153,14 +153,6 @@ function decodeCommonMarkTokens(
   )
 }
 
-/**
- * Decodes CommonMark backslash escapes and HTML character references in a
- * fenced code block info string in a single left-to-right pass.
- */
-export function decodeCommonMarkInfoString(rawInfo: string): string {
-  return decodeCommonMarkTokens(rawInfo, MARKDOWN_PROFILE)
-}
-
 export function isExecutableCodeBlockLanguage(language: string): boolean {
   return MARKDOWN_PROFILE.executableLanguages.has(language.trim().toLowerCase())
 }
