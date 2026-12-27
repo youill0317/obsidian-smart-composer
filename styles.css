@@ -1995,6 +1995,51 @@ button.smtcmp-chat-input-model-select {
   line-height: var(--line-height-tight);
 }
 
+.smtcmp-cli-setup-steps .smtcmp-plan-connect-steps-title {
+  margin-bottom: 0;
+}
+
+.smtcmp-cli-setup-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--size-4-2);
+  margin-bottom: var(--size-2-2);
+  font-size: var(--font-ui-small);
+}
+
+.smtcmp-cli-setup-steps ol {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+}
+
+.smtcmp-cli-setup-command-caption {
+  margin-top: var(--size-2-2);
+}
+
+.smtcmp-cli-setup-command {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  margin-top: var(--size-2-1);
+  padding: var(--size-2-1) var(--size-4-2);
+  background: var(--background-primary);
+  border: var(--border-width) solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+}
+
+.smtcmp-cli-setup-command code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  font-family: var(--font-monospace);
+  font-size: var(--font-smaller);
+  color: var(--text-normal);
+  user-select: text;
+}
+
 .smtcmp-plan-connect-fallback {
   display: flex;
   flex-direction: column;

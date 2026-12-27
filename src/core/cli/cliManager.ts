@@ -13,6 +13,7 @@ import {
 } from '../../types/tool-call.types'
 
 import { validateBatchArgs } from './batch-args'
+import { isGwscliReadOnly } from './gwscli-policy'
 import { isObsidianReadOnly, validateObsidianArgs } from './obsidian-policy'
 
 // CLI output can be large. Keep only recent results for other open views.
@@ -86,7 +87,7 @@ export class CliManager {
     const fs = (require('fs') as typeof import('fs')).promises
     const vaultPath = this.app.vault.adapter.getBasePath()
     const cwd =
-      connection.preset === 'obsidian' ? vaultPath : connection.cwd || vaultPath
+      connection.preset !== 'custom' ? vaultPath : connection.cwd || vaultPath
     if (!path.isAbsolute(cwd) || !(await fs.stat(cwd)).isDirectory()) {
       throw new Error('Working folder must be an existing absolute directory.')
     }
@@ -107,7 +108,42 @@ export class CliManager {
     // Resolve before approval, so the preview identifies the executable actually run.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const which: (name: string) => Promise<string> = require('which')
-    command = path.isAbsolute(command) ? command : await which(command)
+    if (!path.isAbsolute(command)) {
+      try {
+        command = await which(command)
+      } catch (error) {
+        if (
+          connection.preset === 'gwscli' &&
+          command.toLowerCase() === 'gwscli.exe'
+        ) {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const os = require('os') as typeof import('os')
+          const home = process.env.USERPROFILE || os.homedir()
+          const defaultInstall =
+            home && path.isAbsolute(home)
+              ? path.join(home, 'bin', 'gwscli.exe')
+              : null
+          let found = false
+          if (defaultInstall) {
+            try {
+              if ((await fs.stat(defaultInstall)).isFile()) {
+                command = defaultInstall
+                found = true
+              }
+            } catch {
+              // Fall through to missing-binary error below.
+            }
+          }
+          if (!found) {
+            throw new Error(
+              'gwscli.exe was not found in PATH or %USERPROFILE%\\bin. Open Edit for setup instructions.',
+            )
+          }
+        } else {
+          throw error
+        }
+      }
+    }
     command = await fs.realpath(command)
     if (!/\.(exe|com|cmd|bat)$/i.test(command)) {
       throw new Error('Choose an .exe, .com, .cmd or .bat file.')
@@ -119,6 +155,37 @@ export class CliManager {
       throw new Error(
         'The Obsidian preset requires Obsidian.com, not Obsidian.exe.',
       )
+    }
+
+    if (connection.preset === 'gwscli') {
+      if (path.basename(command).toLowerCase() !== 'gwscli.exe') {
+        throw new Error(
+          'The Google Workspace preset requires the official gwscli.exe.',
+        )
+      }
+      // Google can request human approval over stdin. Never let chat answer it.
+      if (connection.args.length || request.stdin !== undefined) {
+        throw new Error(
+          'Google Workspace does not accept fixed arguments or stdin.',
+        )
+      }
+      if (
+        testing &&
+        (request.args.length !== 1 || request.args[0] !== 'version')
+      ) {
+        throw new Error('Google Workspace Test only runs gwscli version.')
+      }
+      if (
+        request.args.find((arg) => !arg.startsWith('-'))?.toLowerCase() ===
+          'auth' ||
+        request.args.some((arg) =>
+          /^--?oauth[_-](token|client[_-]file)(=|$)/i.test(arg),
+        )
+      ) {
+        throw new Error(
+          'Manage Google Workspace authentication outside Smart Composer.',
+        )
+      }
     }
 
     const fullArgs = [...connection.args, ...request.args]
@@ -140,8 +207,10 @@ export class CliManager {
       timeoutSeconds: connection.timeoutSeconds,
       batchArgumentMode: connection.batchArgumentMode,
       automatic:
-        connection.preset === 'obsidian' &&
-        isObsidianReadOnly(request.args, request.stdin),
+        (connection.preset === 'obsidian' &&
+          isObsidianReadOnly(request.args, request.stdin)) ||
+        (connection.preset === 'gwscli' &&
+          isGwscliReadOnly(request.args, request.stdin)),
       configuration: JSON.stringify(connection),
     }
   }

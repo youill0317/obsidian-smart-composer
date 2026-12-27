@@ -1,6 +1,7 @@
 import {
   Check,
   CircleMinus,
+  Copy,
   Edit,
   Loader2,
   Play,
@@ -8,12 +9,13 @@ import {
   X,
 } from 'lucide-react'
 import { App, FileSystemAdapter, Notice } from 'obsidian'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 
 import { useSettings } from '../../../contexts/settings-context'
 import SmartComposerPlugin from '../../../main'
 import {
+  CLI_PRESETS,
   CliConnection,
   DEFAULT_OBSIDIAN_CLI,
   cliConnectionSchema,
@@ -95,7 +97,9 @@ export function CliSection({
       const requests =
         connection.preset === 'obsidian'
           ? [['version'], ['help'], ['vault', 'info=path']]
-          : [['--help']]
+          : connection.preset === 'gwscli'
+            ? [['version']]
+            : [['--help']]
       for (const args of requests) {
         const request = { cliId: connection.id, args }
         const response = await plugin.toolManager.cli.execute(
@@ -115,6 +119,9 @@ export function CliSection({
         const result = JSON.parse(response.data.text) as { stdout: string }
         if (connection.preset === 'obsidian' && !result.stdout.trim()) {
           throw new Error('Obsidian CLI returned no output.')
+        }
+        if (connection.preset === 'gwscli' && !result.stdout.trim()) {
+          throw new Error('Google Workspace CLI returned no output.')
         }
         if (args[0] === 'vault') {
           if (!(app.vault.adapter instanceof FileSystemAdapter)) {
@@ -149,20 +156,22 @@ export function CliSection({
           Command-line tools that chat can run
         </div>
         <div className="smtcmp-settings-actions">
-          {!settings.cli.connections.some((c) => c.preset === 'obsidian') && (
-            <ObsidianButton
-              text="Add Obsidian Preset"
-              onClick={() => {
-                void saveConnections((connections) =>
-                  connections.some((c) => c.preset === 'obsidian')
-                    ? connections
-                    : [
-                        ...connections,
-                        { ...DEFAULT_OBSIDIAN_CLI, id: uuidv4() },
-                      ],
-                )
-              }}
-            />
+          {CLI_PRESETS.map((preset) =>
+            settings.cli.connections.some(
+              (c) => c.preset === preset.preset,
+            ) ? null : (
+              <ObsidianButton
+                key={preset.preset}
+                text={`Add ${preset.name} Preset`}
+                onClick={() => {
+                  void saveConnections((connections) =>
+                    connections.some((c) => c.preset === preset.preset)
+                      ? connections
+                      : [...connections, { ...preset, args: [], id: uuidv4() }],
+                  )
+                }}
+              />
+            ),
           )}
           <ObsidianButton text="Add CLI" onClick={() => edit()} />
         </div>
@@ -293,7 +302,122 @@ function CliTestStatusBadge({ result }: { result?: CliTestResult }) {
   )
 }
 
-function CliForm({
+export const GWSCLI_DOCS_URL =
+  'https://developers.google.com/workspace/guides/workspace-cli'
+
+export const GWSCLI_SETUP_STEPS = [
+  {
+    label: 'Install Google Workspace CLI in PowerShell:',
+    commands: [
+      {
+        command:
+          "iex ((New-Object Net.WebClient).DownloadString('https://dl.google.com/workspace-cli/install.ps1'))",
+      },
+    ],
+  },
+  {
+    label:
+      'Create a Desktop OAuth client (Personal mode in Google Cloud) and register it in the same terminal:',
+    commands: [{ command: 'gwscli auth setup' }],
+  },
+  {
+    label:
+      'Sign in and configure scopes (re-run anytime; newly granted scopes merge with existing ones):',
+    commands: [
+      {
+        caption: 'Read-only across all services (recommended start):',
+        command: 'gwscli auth login --bundle=readonly',
+      },
+      {
+        caption:
+          'Add write access for specific services (drive, gmail, calendar, docs, sheets, slides, tasks, chat) — or omit <service> for all:',
+        command: 'gwscli auth login <service>',
+      },
+      {
+        caption: 'Check granted scopes (revoke with gwscli auth logout):',
+        command: 'gwscli auth status',
+      },
+    ],
+  },
+] as const
+
+export function GoogleWorkspaceSetupGuide() {
+  const [copiedCommand, setCopiedCommand] = useState<string | null>(null)
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+    }
+  }, [])
+
+  const copyCommand = async (command: string) => {
+    try {
+      await navigator.clipboard.writeText(command)
+      setCopiedCommand(command)
+      new Notice('Command copied to clipboard')
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+      resetTimerRef.current = setTimeout(() => {
+        setCopiedCommand((current) => (current === command ? null : current))
+      }, 1500)
+    } catch {
+      new Notice('Failed to copy command')
+    }
+  }
+
+  return (
+    <div className="smtcmp-plan-connect-steps smtcmp-cli-setup-steps">
+      <div className="smtcmp-cli-setup-header">
+        <div className="smtcmp-plan-connect-steps-title">
+          Setup (Windows PowerShell)
+        </div>
+        <a href={GWSCLI_DOCS_URL} target="_blank" rel="noreferrer">
+          Official guide
+        </a>
+      </div>
+      <ol>
+        {GWSCLI_SETUP_STEPS.map((step) => (
+          <li key={step.label}>
+            <div>{step.label}</div>
+            {step.commands.map((item) => (
+              <div key={item.command}>
+                {'caption' in item && item.caption && (
+                  <div className="smtcmp-cli-setup-command-caption">
+                    {item.caption}
+                  </div>
+                )}
+                <div className="smtcmp-cli-setup-command">
+                  <code>{item.command}</code>
+                  <button
+                    type="button"
+                    className="clickable-icon"
+                    aria-label={`Copy command: ${item.command}`}
+                    onClick={() => {
+                      void copyCommand(item.command)
+                    }}
+                  >
+                    {copiedCommand === item.command ? (
+                      <Check size={14} />
+                    ) : (
+                      <Copy size={14} />
+                    )}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </li>
+        ))}
+        <li>
+          Close this modal, click Test to verify the installation, then enable
+          the preset. If you installed gwscli.exe to a custom location, restart
+          Obsidian after updating PATH or set the executable path below.
+        </li>
+      </ol>
+    </div>
+  )
+}
+
+export function CliForm({
   plugin,
   connection,
   onClose,
@@ -335,8 +459,8 @@ function CliForm({
     }
     const parsed = validationResult.data
     try {
-      if (parsed.preset === 'obsidian' && parsed.args.length) {
-        throw new Error('Obsidian uses no fixed arguments.')
+      if (parsed.preset !== 'custom' && parsed.args.length) {
+        throw new Error(`${parsed.name} uses no fixed arguments.`)
       }
       await plugin.setSettings((current) => ({
         ...current,
@@ -356,6 +480,7 @@ function CliForm({
   }
   return (
     <>
+      {draft.preset === 'gwscli' && <GoogleWorkspaceSetupGuide />}
       <ObsidianSetting name="Name" required>
         <ObsidianTextInput
           value={draft.name}
@@ -368,7 +493,7 @@ function CliForm({
           onChange={(command) => setDraft({ ...draft, command })}
         />
       </ObsidianSetting>
-      {draft.preset !== 'obsidian' && (
+      {draft.preset === 'custom' && (
         <>
           <ObsidianSetting name="Fixed arguments">
             <ObsidianTextInput value={args} onChange={setArgs} />
