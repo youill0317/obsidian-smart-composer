@@ -34,14 +34,14 @@ import { GEMINI_THINKING_LEVELS } from './modelCompatibility'
 
 const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com'
 
-export type ThinkingLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH'
+type ThinkingLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH'
 
-export type ThinkingConfig = {
+type ThinkingConfig = {
   includeThoughts?: boolean
   thinkingLevel?: ThinkingLevel
 }
 
-export type Schema = {
+type Schema = {
   type?: string
   description?: string
   properties?: Record<string, Schema>
@@ -51,34 +51,34 @@ export type Schema = {
   [key: string]: unknown
 }
 
-export type FunctionDeclaration = {
+type FunctionDeclaration = {
   name: string
   description?: string
   parameters?: Schema
 }
 
-export type Tool = {
+type Tool = {
   functionDeclarations?: FunctionDeclaration[]
 }
 
-export type FunctionCall = {
+type FunctionCall = {
   id?: string
   name?: string
   args?: Record<string, unknown>
 }
 
-export type FunctionResponse = {
+type FunctionResponse = {
   id?: string
   name: string
   response: Record<string, unknown>
 }
 
-export type InlineData = {
+type InlineData = {
   data: string
   mimeType: string
 }
 
-export type Part = {
+type Part = {
   text?: string
   thought?: boolean
   thoughtSignature?: string
@@ -87,12 +87,12 @@ export type Part = {
   functionResponse?: FunctionResponse
 }
 
-export type Content = {
+type Content = {
   role?: 'user' | 'model'
   parts?: Part[]
 }
 
-export type GroundingMetadata = {
+type GroundingMetadata = {
   webSearchQueries?: string[]
   groundingChunks?: Record<string, unknown>[]
   groundingSupports?: Record<string, unknown>[]
@@ -100,26 +100,26 @@ export type GroundingMetadata = {
   [key: string]: unknown
 }
 
-export type GenerateContentCandidate = {
+type GenerateContentCandidate = {
   content?: Content
   finishReason?: string
   groundingMetadata?: GroundingMetadata
 }
 
-export type UsageMetadata = {
+type UsageMetadata = {
   promptTokenCount?: number
   candidatesTokenCount?: number
   totalTokenCount?: number
   cachedContentTokenCount?: number
 }
 
-export type GenerateContentResponse = {
+type GenerateContentResponse = {
   candidates?: GenerateContentCandidate[]
   usageMetadata?: UsageMetadata
   groundingMetadata?: GroundingMetadata
 }
 
-export type GenerationConfig = {
+type GenerationConfig = {
   maxOutputTokens?: number
   temperature?: number
   topP?: number
@@ -128,7 +128,7 @@ export type GenerationConfig = {
   thinkingConfig?: ThinkingConfig
 }
 
-export type GenerateContentRequestBody = {
+type GenerateContentRequestBody = {
   contents: Content[]
   systemInstruction?: {
     parts: [{ text: string }]
@@ -137,13 +137,13 @@ export type GenerateContentRequestBody = {
   generationConfig?: GenerationConfig
 }
 
-export type Model = {
+type Model = {
   name?: string
   inputTokenLimit?: number
   outputTokenLimit?: number
 }
 
-export type BatchEmbedContentsRequestItem = {
+type BatchEmbedContentsRequestItem = {
   model: string
   content: {
     parts: [{ text: string }]
@@ -151,11 +151,11 @@ export type BatchEmbedContentsRequestItem = {
   outputDimensionality?: number
 }
 
-export type BatchEmbedContentsRequest = {
+type BatchEmbedContentsRequest = {
   requests: BatchEmbedContentsRequestItem[]
 }
 
-export type BatchEmbedContentsResponse = {
+type BatchEmbedContentsResponse = {
   embeddings?: {
     values?: number[]
   }[]
@@ -173,7 +173,6 @@ export class GeminiProvider extends BaseLLMProvider<
 > {
   private readonly baseUrl: string
   private readonly apiKey: string
-  private fetchFn?: typeof fetch
 
   constructor(provider: Extract<LLMProvider, { type: 'gemini' }>) {
     super(provider)
@@ -247,7 +246,7 @@ export class GeminiProvider extends BaseLLMProvider<
   }
 
   private getFetchFn(): typeof fetch {
-    return this.fetchFn ?? ((input, init) => globalThis.fetch(input, init))
+    return (input, init) => globalThis.fetch(input, init)
   }
 
   private getRequestHeaders(): Record<string, string> {
