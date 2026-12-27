@@ -13,6 +13,7 @@ import {
 } from '../../types/tool-call.types'
 
 import { validateBatchArgs } from './batch-args'
+import { isGwscliReadOnly } from './gwscli-policy'
 import { isObsidianReadOnly, validateObsidianArgs } from './obsidian-policy'
 
 // CLI output can be large. Keep only recent results for other open views.
@@ -206,8 +207,10 @@ export class CliManager {
       timeoutSeconds: connection.timeoutSeconds,
       batchArgumentMode: connection.batchArgumentMode,
       automatic:
-        connection.preset === 'obsidian' &&
-        isObsidianReadOnly(request.args, request.stdin),
+        (connection.preset === 'obsidian' &&
+          isObsidianReadOnly(request.args, request.stdin)) ||
+        (connection.preset === 'gwscli' &&
+          isGwscliReadOnly(request.args, request.stdin)),
       configuration: JSON.stringify(connection),
     }
   }

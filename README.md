@@ -86,13 +86,13 @@ MCP lets you use powerful third-party tools and data sources right inside your c
 
 ### Google Workspace CLI (Windows desktop)
 
-Under **Smart Composer → CLI Connections**, open **Edit** on the **Google Workspace** preset (included and disabled by default; if removed, restore it with **Add Google Workspace Preset**) to follow the PowerShell setup commands (`install.ps1`, `gwscli auth setup`, `gwscli auth login --bundle=readonly`) or Google's [official Workspace CLI guide](https://developers.google.com/workspace/guides/workspace-cli) (`gwscli.exe`, distinct from `gws`).
+Under **Smart Composer → CLI Connections**, open **Edit** on the **Google Workspace** preset (included and disabled by default; if removed, restore it with **Add Google Workspace Preset**) to follow the PowerShell setup and scope commands (`install.ps1`, `gwscli auth setup`, `gwscli auth login --bundle=readonly`, `gwscli auth login <service>`, `gwscli auth status`) or Google's [official Workspace CLI guide](https://developers.google.com/workspace/guides/workspace-cli) (`gwscli.exe`, distinct from `gws`).
 
 Set up authentication and choose services and scopes in your terminal. An explicit absolute executable path takes precedence; otherwise Smart Composer looks up `gwscli.exe` on `PATH` and falls back to `%USERPROFILE%\bin\gwscli.exe`. If you installed it elsewhere, restart Obsidian after updating `PATH` or set the absolute path in **Edit**.
 
 **Test** runs `gwscli version` to verify the installation (not your Google account). Enable the preset to make it available to chat.
 
-Review each command before allowing it. The working directory is your vault and CLI results go back to chat. Keep credentials out of chat. If Google requires interactive confirmation, review the action separately in a terminal. The preset cannot answer prompts.
+Pure read-only queries and help/schema lookups run automatically (excluding local file downloads such as `drive download_file_content`); write, download, and unrecognized commands require your approval before running. The working directory is your vault and CLI results go back to chat. Keep credentials out of chat. If Google requires interactive confirmation, review the action separately in a terminal. The preset cannot answer prompts.
 
 ### Document OCR
 

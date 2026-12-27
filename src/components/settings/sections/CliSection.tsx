@@ -308,17 +308,36 @@ export const GWSCLI_DOCS_URL =
 export const GWSCLI_SETUP_STEPS = [
   {
     label: 'Install Google Workspace CLI in PowerShell:',
-    command:
-      "iex ((New-Object Net.WebClient).DownloadString('https://dl.google.com/workspace-cli/install.ps1'))",
+    commands: [
+      {
+        command:
+          "iex ((New-Object Net.WebClient).DownloadString('https://dl.google.com/workspace-cli/install.ps1'))",
+      },
+    ],
   },
   {
     label:
       'Create a Desktop OAuth client (Personal mode in Google Cloud) and register it in the same terminal:',
-    command: 'gwscli auth setup',
+    commands: [{ command: 'gwscli auth setup' }],
   },
   {
-    label: 'Sign in and authorize scopes (start with read-only):',
-    command: 'gwscli auth login --bundle=readonly',
+    label:
+      'Sign in and configure scopes (re-run anytime; newly granted scopes merge with existing ones):',
+    commands: [
+      {
+        caption: 'Read-only across all services (recommended start):',
+        command: 'gwscli auth login --bundle=readonly',
+      },
+      {
+        caption:
+          'Add write access for specific services (drive, gmail, calendar, docs, sheets, slides, tasks, chat) — or omit <service> for all:',
+        command: 'gwscli auth login <service>',
+      },
+      {
+        caption: 'Check granted scopes (revoke with gwscli auth logout):',
+        command: 'gwscli auth status',
+      },
+    ],
   },
 ] as const
 
@@ -358,25 +377,34 @@ export function GoogleWorkspaceSetupGuide() {
       </div>
       <ol>
         {GWSCLI_SETUP_STEPS.map((step) => (
-          <li key={step.command}>
+          <li key={step.label}>
             <div>{step.label}</div>
-            <div className="smtcmp-cli-setup-command">
-              <code>{step.command}</code>
-              <button
-                type="button"
-                className="clickable-icon"
-                aria-label={`Copy command: ${step.command}`}
-                onClick={() => {
-                  void copyCommand(step.command)
-                }}
-              >
-                {copiedCommand === step.command ? (
-                  <Check size={14} />
-                ) : (
-                  <Copy size={14} />
+            {step.commands.map((item) => (
+              <div key={item.command}>
+                {'caption' in item && item.caption && (
+                  <div className="smtcmp-cli-setup-command-caption">
+                    {item.caption}
+                  </div>
                 )}
-              </button>
-            </div>
+                <div className="smtcmp-cli-setup-command">
+                  <code>{item.command}</code>
+                  <button
+                    type="button"
+                    className="clickable-icon"
+                    aria-label={`Copy command: ${item.command}`}
+                    onClick={() => {
+                      void copyCommand(item.command)
+                    }}
+                  >
+                    {copiedCommand === item.command ? (
+                      <Check size={14} />
+                    ) : (
+                      <Copy size={14} />
+                    )}
+                  </button>
+                </div>
+              </div>
+            ))}
           </li>
         ))}
         <li>

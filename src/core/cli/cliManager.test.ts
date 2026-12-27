@@ -338,11 +338,69 @@ describe('Google Workspace preset', () => {
       expect((await tools.listAvailableTools())[0].description).toContain(
         'gwscli',
       )
-      const args = JSON.stringify({
+
+      const helpArgs = JSON.stringify({
         cliId,
         args: ['calendar', 'list_events', '--help'],
       })
-      const call = { name: CLI_TOOL_NAME, id: 'chat', args }
+      const helpCall = { name: CLI_TOOL_NAME, id: 'chat-help', args: helpArgs }
+      expect(
+        (
+          await cli.prepare({
+            cliId,
+            args: ['calendar', 'list_events', '--help'],
+          })
+        ).automatic,
+      ).toBe(true)
+      expect((await tools.callTool(helpCall)).status).toBe(Status.Success)
+
+      const readArgs = JSON.stringify({
+        cliId,
+        args: ['calendar', 'list_events', '--maxResults=5'],
+      })
+      const readCall = { name: CLI_TOOL_NAME, id: 'chat-read', args: readArgs }
+      expect(
+        (
+          await cli.prepare({
+            cliId,
+            args: ['calendar', 'list_events', '--maxResults=5'],
+          })
+        ).automatic,
+      ).toBe(true)
+      expect((await tools.callTool(readCall)).status).toBe(Status.Success)
+      expect(run).toHaveBeenCalledTimes(2)
+      expect(run.mock.calls[1][0].args).toEqual([
+        'calendar',
+        'list_events',
+        '--maxResults=5',
+      ])
+      expect(run.mock.calls[1][0].stdin).toBeUndefined()
+
+      run.mockClear()
+      const downloadArgs = JSON.stringify({
+        cliId,
+        args: [
+          'drive',
+          'download_file_content',
+          '--fileId=abc',
+          '--destinationPath=./file.pdf',
+        ],
+      })
+      const downloadCall = {
+        name: CLI_TOOL_NAME,
+        id: 'chat-download',
+        args: downloadArgs,
+      }
+      expect((await tools.callTool(downloadCall)).status).toBe(
+        Status.PendingApproval,
+      )
+      expect(run).not.toHaveBeenCalled()
+
+      const args = JSON.stringify({
+        cliId,
+        args: ['calendar', 'create_event', '--summary=Standup'],
+      })
+      const call = { name: CLI_TOOL_NAME, id: 'chat-write', args }
       const preview = await tools.prepareCall(
         { ...call, arguments: args },
         'conversation',
@@ -366,8 +424,8 @@ describe('Google Workspace preset', () => {
       expect(run).toHaveBeenCalledTimes(1)
       expect(run.mock.calls[0][0].args).toEqual([
         'calendar',
-        'list_events',
-        '--help',
+        'create_event',
+        '--summary=Standup',
       ])
       expect(run.mock.calls[0][0].stdin).toBeUndefined()
     } finally {

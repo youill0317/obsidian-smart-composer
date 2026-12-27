@@ -2014,6 +2014,10 @@ button.smtcmp-chat-input-model-select {
   gap: var(--size-4-2);
 }
 
+.smtcmp-cli-setup-command-caption {
+  margin-top: var(--size-2-2);
+}
+
 .smtcmp-cli-setup-command {
   display: flex;
   align-items: center;

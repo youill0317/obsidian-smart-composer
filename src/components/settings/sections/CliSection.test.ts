@@ -79,13 +79,25 @@ describe('CliForm Google Workspace setup guide', () => {
       }),
     )
 
+    const escapeHtml = (value: string) =>
+      value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/'/g, '&#x27;')
+
     expect(html).toContain('Setup (Windows PowerShell)')
     expect(html).toContain(GWSCLI_DOCS_URL)
     for (const step of GWSCLI_SETUP_STEPS) {
-      const escapedCommand = step.command.replace(/'/g, '&#x27;')
-      expect(html).toContain(escapedCommand)
-      expect(html).toContain(`aria-label="Copy command: ${escapedCommand}"`)
+      for (const item of step.commands) {
+        const escapedCommand = escapeHtml(item.command)
+        expect(html).toContain(escapedCommand)
+        expect(html).toContain(`aria-label="Copy command: ${escapedCommand}"`)
+      }
     }
+    expect(html).toContain('gwscli auth login --bundle=readonly')
+    expect(html).toContain('gwscli auth login &lt;service&gt;')
+    expect(html).toContain('gwscli auth status')
     expect(html).not.toContain('Fixed arguments')
     expect(html).not.toContain('Working folder')
   })
