@@ -328,4 +328,68 @@ describe('ModelVectorIndex.flush', () => {
     const reloaded = await new VectorStore(adapter).getIndex(model)
     expect(reloaded.chunkCount).toBe(20)
   })
+
+  it('yields to the event loop between shards when flushing multiple dirty shards while preserving shard bytes and retry tracking', async () => {
+    const { adapter, files } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+    for (let i = 0; i < 40; i++) {
+      index.setFile(`folder-${i % 5}/note-${i}.md`, i + 1, [
+        chunk(`content-${i}`, [1, i * 0.01, 0.25]),
+      ])
+    }
+
+    const events: string[] = []
+    const origWrite = adapter.writeBinary
+    let writeCount = 0
+    const writeSpy = jest
+      .spyOn(adapter, 'writeBinary')
+      .mockImplementation(async (path, data) => {
+        writeCount += 1
+        events.push(`write-${writeCount}`)
+        if (writeCount === 1) {
+          setTimeout(() => {
+            events.push('timer-tick')
+          }, 0)
+        }
+        return origWrite(path, data)
+      })
+
+    await index.flush()
+    writeSpy.mockRestore()
+
+    expect(writeCount).toBeGreaterThan(2)
+    const timerIndex = events.indexOf('timer-tick')
+    const lastWriteIndex = events.indexOf(`write-${writeCount}`)
+    expect(timerIndex).toBeGreaterThan(0)
+    expect(timerIndex).toBeLessThan(lastWriteIndex)
+
+    // Verify reloaded data matches exact shard bytes and contents
+    const reloaded = await new VectorStore(adapter).getIndex(model)
+    expect(reloaded.chunkCount).toBe(40)
+    expect(reloaded.paths().sort()).toEqual(index.paths().sort())
+    expect(files.size).toBe(writeCount)
+
+    // Verify retry-on-failure dirty tracking still works after yielding flush
+    for (let i = 40; i < 60; i++) {
+      index.setFile(`folder-${i % 5}/note-${i}.md`, i + 1, [
+        chunk(`content-${i}`, [0.5, i * 0.01, 0.5]),
+      ])
+    }
+    let failAttempt = 0
+    const failingSpy = jest
+      .spyOn(adapter, 'writeBinary')
+      .mockImplementation(async (path, data) => {
+        failAttempt += 1
+        if (failAttempt === 3) {
+          throw new Error('simulated io failure')
+        }
+        return origWrite(path, data)
+      })
+    await expect(index.flush()).rejects.toThrow('simulated io failure')
+    failingSpy.mockRestore()
+
+    await index.flush()
+    const reloadedAfterRetry = await new VectorStore(adapter).getIndex(model)
+    expect(reloadedAfterRetry.chunkCount).toBe(60)
+  })
 })

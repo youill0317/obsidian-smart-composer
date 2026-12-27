@@ -1,5 +1,7 @@
 import { App, TFile } from 'obsidian'
 
+import { IndexProgress } from '../../../components/chat-view/QueryProgress'
+import { getIndexProgressPercent } from '../../../components/settings/modals/embeddingDbProgress'
 import {
   LLMAPIKeyInvalidException,
   LLMAPIKeyNotSetException,
@@ -9,6 +11,7 @@ import {
 import { RAGException, RAGSetupException } from '../../../core/rag/ragErrors'
 import { EmbeddingModelClient } from '../../../types/embedding'
 
+import { MarkdownTextSplitter } from './markdownTextSplitter'
 import { VectorManager } from './VectorManager'
 import { VectorStorageAdapter, VectorStore } from './VectorStore'
 
@@ -708,5 +711,421 @@ describe('VectorManager empty-file handling in getFilesToIndex', () => {
     expect(cachedRead).toHaveBeenCalledWith(
       expect.objectContaining({ path: 'notes/empty-without-size.md' }),
     )
+  })
+})
+
+describe('VectorManager bounded file-window streaming and periodic checkpoints', () => {
+  it('bounds peak concurrent cachedRead calls on a 250-file fixture for both incremental and reindexAll runs', async () => {
+    const fileContents: Record<string, string> = {}
+    const files: TFile[] = []
+    for (let i = 0; i < 250; i++) {
+      const path = `notes/doc-${String(i).padStart(3, '0')}.md`
+      const content = `Document ${i} body text for bounded concurrency check.`
+      fileContents[path] = content
+      files.push({
+        path,
+        stat: { mtime: 2000 + i, size: content.length },
+      } as unknown as TFile)
+    }
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+
+    let activeReads = 0
+    let peakConcurrentReads = 0
+    let totalReads = 0
+    const cachedRead = jest.fn(async (file: TFile) => {
+      activeReads += 1
+      totalReads += 1
+      peakConcurrentReads = Math.max(peakConcurrentReads, activeReads)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      activeReads -= 1
+      return fileContents[file.path] ?? ''
+    })
+
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead,
+      },
+    } as unknown as App
+
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel({
+      getEmbeddings: async (texts) => texts.map(() => [0.5, 0.5, 0.5]),
+    })
+
+    // First-time incremental run with stat.size > 0 skips redundant pre-reads in getFilesToIndex
+    const incrementalResult = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      fileWindowSize: 50,
+      fileReadConcurrency: 8,
+    })
+
+    expect(incrementalResult.indexedFiles).toBe(250)
+    expect(peakConcurrentReads).toBeLessThanOrEqual(8)
+    expect(peakConcurrentReads).toBeGreaterThan(1)
+    // Each file read once during window reading (no redundant pre-read in getFilesToIndex)
+    expect(totalReads).toBe(250)
+
+    // Full reindexAll run also stays within concurrency limit
+    peakConcurrentReads = 0
+    totalReads = 0
+    const reindexResult = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: true,
+      fileWindowSize: 50,
+      fileReadConcurrency: 6,
+    })
+
+    expect(reindexResult.indexedFiles).toBe(250)
+    expect(peakConcurrentReads).toBeLessThanOrEqual(6)
+    expect(totalReads).toBe(250)
+  })
+
+  it('emits updateProgress before all files are read and never produces NaN in EmbeddingDbManageModal', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 120; i++) {
+      fileContents[`notes/doc-${i}.md`] = `Note number ${i} content`
+    }
+
+    let readsCompleted = 0
+    const files = Object.keys(fileContents).map(
+      (path, idx) =>
+        ({
+          path,
+          stat: { mtime: 1000 + idx, size: fileContents[path].length },
+        }) as unknown as TFile,
+    )
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead: async (file: TFile) => {
+          readsCompleted += 1
+          return fileContents[file.path] ?? ''
+        },
+      },
+    } as unknown as App
+
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel({
+      getEmbeddings: async (texts) => texts.map(() => [0.2, 0.3, 0.4]),
+    })
+
+    const progressEvents: {
+      progress: IndexProgress
+      readsAtEvent: number
+      modalPercent: number
+    }[] = []
+
+    await manager.updateVaultIndex(
+      model,
+      {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+        reindexAll: true,
+        fileWindowSize: 25,
+      },
+      (progress) => {
+        progressEvents.push({
+          progress,
+          readsAtEvent: readsCompleted,
+          modalPercent: getIndexProgressPercent(progress),
+        })
+      },
+    )
+
+    expect(progressEvents.length).toBeGreaterThan(2)
+    // First progress callback fires immediately before any file is read
+    expect(progressEvents[0].readsAtEvent).toBe(0)
+    expect(progressEvents[0].progress).toEqual({
+      completedChunks: 0,
+      totalChunks: 0,
+      totalFiles: 120,
+    })
+    // Window progress callbacks fire before all 120 files are read
+    expect(
+      progressEvents.some(
+        (e) =>
+          e.readsAtEvent > 0 &&
+          e.readsAtEvent < 120 &&
+          e.progress.totalChunks > 0,
+      ),
+    ).toBe(true)
+    // EmbeddingDbManageModal percentage calculation never produces NaN
+    for (const event of progressEvents) {
+      expect(Number.isNaN(event.modalPercent)).toBe(false)
+      expect(event.modalPercent).toBeGreaterThanOrEqual(0)
+      expect(event.modalPercent).toBeLessThanOrEqual(100)
+    }
+    expect(progressEvents[progressEvents.length - 1].modalPercent).toBe(100)
+  })
+
+  it('preserves exact chunk contents, line metadata, and top-10 search results with null bytes, empty files, and partial failures', async () => {
+    const fileContents: Record<string, string> = {
+      'notes/empty.md': '',
+      'notes/null-only.md': '\x00\x00\x00',
+      'notes/partial-fail.md':
+        '# Failing Doc\n\nParagraph one.\n\n' +
+        'FAIL_TRIGGER '.repeat(40) +
+        '\n\nParagraph two.',
+    }
+    for (let i = 0; i < 20; i++) {
+      const hasNull = i % 3 === 0 ? '\x00' : ''
+      fileContents[`notes/multi-${String(i).padStart(2, '0')}.md`] =
+        `# Heading ${i}\n\nLine 3 intro ${hasNull}alpha-${i}.\n\n` +
+        `## Section A\n\n${`Detailed body text for note ${i}. `.repeat(12)}\n\n` +
+        `## Section B\n\n${`Closing summary for note ${i} topic-${i % 5}. `.repeat(12)}`
+    }
+
+    const deterministicVec = (text: string): number[] => {
+      let h1 = 1
+      let h2 = 2
+      let h3 = 3
+      for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i)
+        h1 = (h1 * 31 + c) % 997
+        h2 = (h2 * 37 + c) % 991
+        h3 = (h3 * 41 + c) % 983
+      }
+      const norm = Math.hypot(h1, h2, h3) || 1
+      return [h1 / norm, h2 / norm, h3 / norm]
+    }
+
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel({
+      getEmbeddings: async (texts) => {
+        if (texts.some((t) => t.includes('FAIL_TRIGGER'))) {
+          throw new Error('batch rejected')
+        }
+        return texts.map(deterministicVec)
+      },
+      getEmbedding: async (text) => {
+        if (text.includes('FAIL_TRIGGER')) {
+          throw new Error('bad chunk payload')
+        }
+        return deterministicVec(text)
+      },
+    })
+
+    const result = await manager.updateVaultIndex(model, {
+      chunkSize: 300,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: true,
+      fileWindowSize: 5,
+    })
+
+    expect(result.indexedFiles).toBe(20)
+    expect(result.failedFiles).toHaveLength(1)
+    expect(result.failedFiles[0].path).toBe('notes/partial-fail.md')
+
+    // Build baseline reference directly with MarkdownTextSplitter
+    const baselineStore = new VectorStore(memoryAdapter())
+    const baselineIndex = await baselineStore.getIndex(model)
+    const splitter = new MarkdownTextSplitter({ chunkSize: 300 })
+    const allPaths = Object.keys(fileContents)
+    for (let idx = 0; idx < allPaths.length; idx++) {
+      const path = allPaths[idx]
+      if (path === 'notes/partial-fail.md') continue
+      // eslint-disable-next-line no-control-regex
+      const sanitized = fileContents[path].replace(/\x00/g, '')
+      const chunks = splitter.splitWithLines(sanitized)
+      if (chunks.length === 0) continue
+      baselineIndex.setFile(
+        path,
+        1000 + idx,
+        chunks.map((c) => ({
+          content: c.content,
+          metadata: { startLine: c.startLine, endLine: c.endLine },
+          embedding: deterministicVec(c.content),
+        })),
+      )
+    }
+
+    const actualIndex = await store.getIndex(model)
+    expect(actualIndex.paths().sort()).toEqual(baselineIndex.paths().sort())
+    expect(actualIndex.chunkCount).toBe(baselineIndex.chunkCount)
+    expect(actualIndex.getMtime('notes/empty.md')).toBeUndefined()
+    expect(actualIndex.getMtime('notes/null-only.md')).toBeUndefined()
+    expect(actualIndex.getMtime('notes/partial-fail.md')).toBeUndefined()
+
+    const query = deterministicVec('Closing summary topic-2')
+    const actualTop10 = actualIndex.search(query, {
+      minSimilarity: -1,
+      limit: 10,
+    })
+    const baselineTop10 = baselineIndex.search(query, {
+      minSimilarity: -1,
+      limit: 10,
+    })
+
+    expect(
+      actualTop10.map((r) => ({
+        path: r.path,
+        content: r.content,
+        metadata: r.metadata,
+      })),
+    ).toEqual(
+      baselineTop10.map((r) => ({
+        path: r.path,
+        content: r.content,
+        metadata: r.metadata,
+      })),
+    )
+  })
+
+  it('checkpoints dirty shards mid-run and skips already-checkpointed files after an interruption', async () => {
+    const fileContents: Record<string, string> = {}
+    const files: TFile[] = []
+    for (let i = 0; i < 650; i++) {
+      const path = `notes/doc-${String(i).padStart(4, '0')}.md`
+      const content = `Checkpointed note content ${i}`
+      fileContents[path] = content
+      files.push({
+        path,
+        stat: { mtime: 5000 + i, size: content.length },
+      } as unknown as TFile)
+    }
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead: async (file: TFile) => fileContents[file.path] ?? '',
+      },
+    } as unknown as App
+
+    const baseAdapter = memoryAdapter()
+    let checkpointFlushesObserved = 0
+    let embeddingBatches = 0
+    const adapter: VectorStorageAdapter = {
+      ...baseAdapter,
+      writeBinary: async (path, data) => {
+        return baseAdapter.writeBinary(path, data)
+      },
+    }
+    const store1 = new VectorStore(adapter)
+    const manager1 = new VectorManager(app, store1)
+
+    const index1 = await store1.getIndex({
+      id: 'openai/text-embedding-3-small',
+      dimension: 3,
+    })
+    const origFlush = index1.flush.bind(index1) as () => Promise<void>
+    const flushSpy = jest
+      .spyOn(index1, 'flush')
+      .mockImplementation(async () => {
+        checkpointFlushesObserved += 1
+        await origFlush()
+      })
+
+    // Simulate interruption after 300 files (checkpoint fires at 300 files),
+    // then fail fatally on batch 4 (files 300-399) while simulating a crash
+    // where finally save does not even need to save the first 300 files because
+    // they were already checkpointed mid-run.
+    const interruptingModel = createModel({
+      getEmbeddings: async (texts) => {
+        embeddingBatches += 1
+        if (embeddingBatches === 4) {
+          throw new LLMAPIKeyInvalidException('Simulated mid-run interruption')
+        }
+        return texts.map(() => [0.3, 0.4, 0.5])
+      },
+    })
+
+    await expect(
+      manager1.updateVaultIndex(interruptingModel, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+        reindexAll: true,
+        fileWindowSize: 50,
+        checkpointFileInterval: 300,
+      }),
+    ).rejects.toThrow(LLMAPIKeyInvalidException)
+
+    flushSpy.mockRestore()
+    // At least one mid-run checkpoint flush plus the final flush in finally
+    expect(checkpointFlushesObserved).toBeGreaterThanOrEqual(2)
+
+    // Reload from disk in a fresh VectorStore (simulating app restart after crash)
+    const reloadedStore = new VectorStore(adapter)
+    const reloadedIndex = await reloadedStore.getIndex(interruptingModel)
+    const persistedCount = reloadedIndex.paths().length
+    expect(persistedCount).toBeGreaterThanOrEqual(300)
+    expect(persistedCount).toBeLessThan(650)
+
+    // Resume with a non-reindexAll incremental update: must skip persisted files
+    const resumedEmbeddedTexts: string[] = []
+    const resumedModel = createModel({
+      getEmbeddings: async (texts) => {
+        resumedEmbeddedTexts.push(...texts)
+        return texts.map(() => [0.3, 0.4, 0.5])
+      },
+    })
+    const manager2 = new VectorManager(app, reloadedStore)
+    const resumeResult = await manager2.updateVaultIndex(resumedModel, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: false,
+      fileWindowSize: 50,
+      checkpointFileInterval: 300,
+    })
+
+    expect(resumeResult.indexedFiles).toBe(650 - persistedCount)
+    expect(resumedEmbeddedTexts.length).toBe(650 - persistedCount)
+
+    const finalIndex = await new VectorStore(adapter).getIndex(resumedModel)
+    expect(finalIndex.paths()).toHaveLength(650)
+  })
+
+  it('flushes previously completed files in finally when a later full-batch failure throws RAGException', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 400; i++) {
+      fileContents[`notes/doc-${i}.md`] = `Batch failure test note ${i}`
+    }
+
+    const app = createMockApp(fileContents)
+    const adapter = memoryAdapter()
+    const store = new VectorStore(adapter)
+    const manager = new VectorManager(app, store)
+
+    let batchCalls = 0
+    const model = createModel({
+      getEmbeddings: async (texts) => {
+        batchCalls += 1
+        if (batchCalls > 3) {
+          throw new LLMRateLimitExceededException('Rate limit on later window')
+        }
+        return texts.map(() => [0.1, 0.2, 0.3])
+      },
+    })
+
+    await expect(
+      manager.updateVaultIndex(model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+        reindexAll: true,
+        fileWindowSize: 50,
+        checkpointFileInterval: 1000,
+      }),
+    ).rejects.toThrow(RAGException)
+
+    // The first 300 files completed before batch 4 failed must be persisted by finally
+    const reloaded = await new VectorStore(adapter).getIndex(model)
+    expect(reloaded.paths()).toHaveLength(300)
   })
 })

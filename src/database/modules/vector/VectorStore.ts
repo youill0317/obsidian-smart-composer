@@ -2,6 +2,7 @@ import { DataAdapter, normalizePath } from 'obsidian'
 
 import { VECTOR_STORE_DIR } from '../../../constants'
 import { EmbeddingDbStats } from '../../../types/embedding'
+import { yieldToEventLoop } from '../../../utils/common/yield-to-event-loop'
 import { SelectEmbedding, VectorMetaData } from '../../schema'
 
 // Embeddings live in per-model directories, split into a fixed number of
@@ -17,6 +18,8 @@ const SHARD_MAGIC = 0x53435653
 const SHARD_VERSION = 1
 const SHARD_COUNT = 64
 const PREAMBLE_BYTES = 12
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
 
 export type VectorStorageAdapter = Pick<
   DataAdapter,
@@ -146,7 +149,7 @@ function shardFileName(shard: number): string {
 
 // Model ids such as "voyage/voyage-4" are not valid directory names.
 function modelDirName(modelId: string): string {
-  return Array.from(new TextEncoder().encode(modelId), (byte) =>
+  return Array.from(textEncoder.encode(modelId), (byte) =>
     /[A-Za-z0-9_-]/.test(String.fromCharCode(byte))
       ? String.fromCharCode(byte)
       : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`,
@@ -182,7 +185,7 @@ function encodeShard(
       })),
     })),
   }
-  const headerBytes = new TextEncoder().encode(JSON.stringify(header))
+  const headerBytes = textEncoder.encode(JSON.stringify(header))
   const vectorOffset = Math.ceil((PREAMBLE_BYTES + headerBytes.length) / 4) * 4
   const floatCount = files.reduce((acc, file) => acc + file.vectors.length, 0)
 
@@ -224,9 +227,7 @@ function parseShard(
   let header: ShardHeader
   try {
     header = JSON.parse(
-      new TextDecoder().decode(
-        new Uint8Array(buffer, PREAMBLE_BYTES, headerLength),
-      ),
+      textDecoder.decode(new Uint8Array(buffer, PREAMBLE_BYTES, headerLength)),
     ) as ShardHeader
   } catch {
     return null
@@ -539,9 +540,14 @@ export class ModelVectorIndex {
 
     let dirEnsured = false
     try {
-      for (const shard of shards) {
+      for (let i = 0; i < shards.length; i++) {
+        if (i > 0) {
+          await yieldToEventLoop()
+        }
+        const shard = shards[i]
         const filePath = normalizePath(`${this.dir}/${shardFileName(shard)}`)
         const files = filesByShard[shard] ?? []
+        filesByShard[shard] = undefined
         if (files.length === 0) {
           if (await this.adapter.exists(filePath)) {
             await this.adapter.remove(filePath)

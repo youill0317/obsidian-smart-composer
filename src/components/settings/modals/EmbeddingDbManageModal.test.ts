@@ -1,4 +1,7 @@
-import { buildRemoveIndexConfirmOptions } from './EmbeddingDbManageModal'
+import {
+  buildRemoveIndexConfirmOptions,
+  getIndexProgressPercent,
+} from './EmbeddingDbManageModal'
 
 jest.mock('../../common/ReactModal', () => ({
   ReactModal: class ReactModal {},
@@ -42,5 +45,35 @@ describe('EmbeddingDbManageModal confirmation options', () => {
 
     expect(options.message).toContain('nomic-embed-text')
     expect(options.message).toContain('1 embedding.')
+  })
+})
+
+describe('getIndexProgressPercent', () => {
+  it('returns 0 instead of NaN when totalChunks is 0 or progress is undefined', () => {
+    expect(getIndexProgressPercent(undefined)).toBe(0)
+    expect(
+      getIndexProgressPercent({
+        completedChunks: 0,
+        totalChunks: 0,
+        totalFiles: 100,
+      }),
+    ).toBe(0)
+  })
+
+  it('computes rounded percentage and clamps at 100', () => {
+    expect(
+      getIndexProgressPercent({
+        completedChunks: 1,
+        totalChunks: 3,
+        totalFiles: 3,
+      }),
+    ).toBe(33)
+    expect(
+      getIndexProgressPercent({
+        completedChunks: 120,
+        totalChunks: 100,
+        totalFiles: 100,
+      }),
+    ).toBe(100)
   })
 })

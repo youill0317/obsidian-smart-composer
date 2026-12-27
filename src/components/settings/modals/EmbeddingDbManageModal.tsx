@@ -26,6 +26,10 @@ import { IndexProgress } from '../../chat-view/QueryProgress'
 import { ReactModal } from '../../common/ReactModal'
 import { ConfirmModal, ConfirmModalOptions } from '../../modals/ConfirmModal'
 
+import { getIndexProgressPercent } from './embeddingDbProgress'
+
+export { getIndexProgressPercent }
+
 export function buildRemoveIndexConfirmOptions(
   stat: Pick<EmbeddingDbStats, 'model' | 'rowCount'>,
   onConfirm: () => void | Promise<void>,
@@ -227,12 +231,8 @@ function EmbeddingDbManageModalComponent() {
                   <td className="smtcmp-settings-embedding-db-manage-actions-loading">
                     <Loader2 className="spinner" size={14} />
                     <div>
-                      {Math.round(
-                        ((indexProgressMap.get(stat.model)?.completedChunks ??
-                          0) /
-                          (indexProgressMap.get(stat.model)?.totalChunks ??
-                            1)) *
-                          100,
+                      {getIndexProgressPercent(
+                        indexProgressMap.get(stat.model),
                       )}
                       %
                     </div>
