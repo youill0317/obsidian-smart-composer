@@ -1,5 +1,5 @@
 import { Notice } from 'obsidian'
-import { act } from 'react'
+import { ComponentProps, act } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import MarkdownCodeComponent from './MarkdownCodeComponent'
@@ -20,24 +20,32 @@ jest.mock('./ObsidianMarkdown', () => ({
   ),
 }))
 
+const mockSyntaxHighlighterRender = jest.fn()
+
 jest.mock('./SyntaxHighlighterWrapper', () => ({
   MemoizedSyntaxHighlighterWrapper: ({
     language,
     wrapLines,
+    isStreaming = false,
     children,
   }: {
     language?: string
     wrapLines: boolean
+    isStreaming?: boolean
     children: string
-  }) => (
-    <pre
-      data-testid="syntax-highlighter"
-      data-language={language ?? ''}
-      data-wrap-lines={String(wrapLines)}
-    >
-      {children}
-    </pre>
-  ),
+  }) => {
+    mockSyntaxHighlighterRender({ language, wrapLines, isStreaming, children })
+    return (
+      <pre
+        data-testid="syntax-highlighter"
+        data-language={language ?? ''}
+        data-wrap-lines={String(wrapLines)}
+        data-is-streaming={String(isStreaming)}
+      >
+        {children}
+      </pre>
+    )
+  },
 }))
 
 class NodeShim {
@@ -259,6 +267,7 @@ describe('MarkdownCodeComponent', () => {
       writable: true,
     })
     ;(Notice as jest.Mock).mockClear()
+    mockSyntaxHighlighterRender.mockClear()
   })
 
   afterEach(() => {
@@ -276,7 +285,7 @@ describe('MarkdownCodeComponent', () => {
   })
 
   async function mountComponent(
-    props: Partial<Parameters<typeof MarkdownCodeComponent>[0]> = {},
+    props: Partial<ComponentProps<typeof MarkdownCodeComponent>> = {},
   ) {
     const doc = installDomShim()
     const container = doc.createElement('div')
@@ -284,6 +293,7 @@ describe('MarkdownCodeComponent', () => {
     const root = createRoot(container as unknown as HTMLElement)
 
     const defaultProps = {
+      blockId: 'msg-1:0',
       onApply: jest.fn(),
       isApplying: false,
       children: '# comment\nprint("hello")',
@@ -298,7 +308,7 @@ describe('MarkdownCodeComponent', () => {
       container,
       root,
       rerender: async (
-        nextProps: Partial<Parameters<typeof MarkdownCodeComponent>[0]>,
+        nextProps: Partial<ComponentProps<typeof MarkdownCodeComponent>>,
       ) => {
         await act(async () => {
           root.render(
@@ -624,6 +634,85 @@ describe('MarkdownCodeComponent', () => {
       )
       expect(copyButtons).toHaveLength(2)
       expect(copiedButtons).toHaveLength(0)
+
+      await unmount()
+    })
+  })
+
+  describe('streaming forwarding, apply callback, and memoization', () => {
+    it('forwards isStreaming to MemoizedSyntaxHighlighterWrapper and keeps Apply arguments intact', async () => {
+      const onApply = jest.fn()
+      const { container, rerender, unmount } = await mountComponent({
+        blockId: 'msg-42:3',
+        language: 'typescript',
+        filename: 'src/app.ts',
+        isStreaming: true,
+        onApply,
+        children: 'const value = 42',
+      })
+
+      const syntaxNode = findNodes(
+        container,
+        (n) => n.getAttribute('data-testid') === 'syntax-highlighter',
+      )[0]
+      expect(syntaxNode.getAttribute('data-is-streaming')).toBe('true')
+
+      const applyButtons = findNodes(
+        container,
+        (n) =>
+          n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Apply',
+      )
+      expect(applyButtons).toHaveLength(2)
+
+      await act(async () => {
+        invokeReactOnClick(applyButtons[0])
+      })
+
+      expect(onApply).toHaveBeenCalledWith(
+        'msg-42:3',
+        'const value = 42',
+        'src/app.ts',
+      )
+
+      await rerender({
+        blockId: 'msg-42:3',
+        language: 'typescript',
+        filename: 'src/app.ts',
+        isStreaming: false,
+        onApply,
+        children: 'const value = 42',
+      })
+
+      const updatedSyntaxNode = findNodes(
+        container,
+        (n) => n.getAttribute('data-testid') === 'syntax-highlighter',
+      )[0]
+      expect(updatedSyntaxNode.getAttribute('data-is-streaming')).toBe('false')
+
+      await unmount()
+    })
+
+    it('skips re-rendering when memoized props are unchanged', async () => {
+      const onApply = jest.fn()
+      const onCancelApply = jest.fn()
+      const stableProps = {
+        blockId: 'msg-1:0',
+        language: 'typescript',
+        filename: 'src/example.ts',
+        isApplying: false,
+        isStreaming: false,
+        onApply,
+        onCancelApply,
+        children: 'const stable = true',
+      }
+      const { rerender, unmount } = await mountComponent(stableProps)
+
+      expect(mockSyntaxHighlighterRender).toHaveBeenCalledTimes(1)
+
+      await rerender(stableProps)
+      await rerender(stableProps)
+
+      expect(mockSyntaxHighlighterRender).toHaveBeenCalledTimes(1)
 
       await unmount()
     })

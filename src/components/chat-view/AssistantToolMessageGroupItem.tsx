@@ -139,6 +139,9 @@ const AssistantToolMessageGroupItem = memo(
                       ? applyCharsReceived
                       : undefined
                   }
+                  isStreaming={
+                    streamStartedAt !== undefined && index === items.length - 1
+                  }
                 />
               </div>
             )

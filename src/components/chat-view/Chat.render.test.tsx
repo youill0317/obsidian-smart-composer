@@ -520,13 +520,17 @@ jest.mock('./ObsidianMarkdown', () => ({
 jest.mock('./MarkdownCodeComponent', () => ({
   __esModule: true,
   default: ({
+    blockId,
     children,
     onApply,
   }: {
+    blockId?: string
     children: string
-    onApply: (blockToApply: string, filename?: string) => void
+    onApply: (blockId: string, blockToApply: string, filename?: string) => void
   }) => {
-    applyHandlersByCode.set(children.trim(), onApply)
+    applyHandlersByCode.set(children.trim(), (blockToApply, filename) =>
+      onApply(blockId ?? '', blockToApply, filename),
+    )
     return null
   },
 }))

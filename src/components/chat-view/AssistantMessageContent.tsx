@@ -19,6 +19,8 @@ export type ApplyBlockRequest = {
   filename?: string
 }
 
+const CLOSED_SMTCMP_BLOCK_SUFFIX_REGEX = /<\/smtcmp_block[ \t\r\n\f]*>$/i
+
 export default function AssistantMessageContent({
   messageId,
   content,
@@ -26,6 +28,7 @@ export default function AssistantMessageContent({
   onCancelApply,
   applyingBlockId,
   applyCharsReceived,
+  isStreaming = false,
 }: {
   messageId: string
   content: ChatAssistantMessage['content']
@@ -33,6 +36,7 @@ export default function AssistantMessageContent({
   onCancelApply: () => void
   applyingBlockId: string | null
   applyCharsReceived?: number
+  isStreaming?: boolean
 }) {
   const onApply = useCallback(
     (blockId: string, blockToApply: string, filename?: string) => {
@@ -53,6 +57,7 @@ export default function AssistantMessageContent({
       onCancelApply={onCancelApply}
       applyingBlockId={applyingBlockId}
       applyCharsReceived={applyCharsReceived}
+      isStreaming={isStreaming}
     >
       {content}
     </AssistantTextRenderer>
@@ -65,6 +70,7 @@ const AssistantTextRenderer = memo(function AssistantTextRenderer({
   onCancelApply,
   applyingBlockId,
   applyCharsReceived,
+  isStreaming = false,
   children,
 }: {
   messageId: string
@@ -73,11 +79,14 @@ const AssistantTextRenderer = memo(function AssistantTextRenderer({
   children: string
   applyingBlockId: string | null
   applyCharsReceived?: number
+  isStreaming?: boolean
 }) {
   const blocks: ParsedTagContent[] = useMemo(
     () => parseTagContents(children),
     [children],
   )
+  const endsWithClosingTag = CLOSED_SMTCMP_BLOCK_SUFFIX_REGEX.test(children)
+  const endsWithSelfClosingTag = children.endsWith('/>')
 
   return (
     <>
@@ -98,12 +107,17 @@ const AssistantTextRenderer = memo(function AssistantTextRenderer({
         ) : (
           (() => {
             const blockId = `${messageId}:${index}`
+            const isLastBlock = index === blocks.length - 1
+            const isLastBlockClosed =
+              endsWithClosingTag ||
+              (block.content === '' && endsWithSelfClosingTag)
+            const isBlockStreaming =
+              isStreaming && isLastBlock && !isLastBlockClosed
             return (
               <MarkdownCodeComponent
                 key={index}
-                onApply={(blockToApply, filename) =>
-                  onApply(blockId, blockToApply, filename)
-                }
+                blockId={blockId}
+                onApply={onApply}
                 onCancelApply={onCancelApply}
                 isApplying={applyingBlockId === blockId}
                 applyCharsReceived={
@@ -111,6 +125,7 @@ const AssistantTextRenderer = memo(function AssistantTextRenderer({
                 }
                 language={block.language}
                 filename={block.filename}
+                isStreaming={isBlockStreaming}
               >
                 {block.content}
               </MarkdownCodeComponent>
