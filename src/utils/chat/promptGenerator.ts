@@ -596,7 +596,7 @@ ${message.annotations
       let similaritySearchResults = undefined
 
       useVaultSearch =
-        useVaultSearch ||
+        (useVaultSearch ?? Boolean(message.useVaultSearch)) ||
         message.mentionables.some(
           (m): m is MentionableVault => m.type === 'vault',
         )
