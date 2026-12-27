@@ -2123,6 +2123,49 @@ button.smtcmp-chat-input-model-select {
   font-size: var(--font-ui-smaller);
 }
 
+.smtcmp-settings-embedding-db-manage-error {
+  margin-bottom: var(--size-4-3);
+}
+
+.smtcmp-settings-embedding-db-manage-error-actions {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: var(--size-4-1);
+}
+
+/* Settings: Pattern Preview Modals */
+
+.smtcmp-settings-pattern-files-container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+}
+
+.smtcmp-settings-pattern-files-list {
+  max-height: min(55vh, 400px);
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--size-4-2) var(--size-4-3) var(--size-4-2) var(--size-4-6);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background-color: var(--background-secondary);
+}
+
+.smtcmp-settings-pattern-files-item {
+  padding: var(--size-2-1) 0;
+  font-size: var(--font-ui-small);
+  overflow-wrap: anywhere;
+}
+
+.smtcmp-settings-pattern-files-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
 /* Settings: tables */
 
 .smtcmp-settings-table-container {

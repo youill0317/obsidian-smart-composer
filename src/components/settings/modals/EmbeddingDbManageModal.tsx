@@ -4,7 +4,13 @@ import {
   useQuery,
 } from '@tanstack/react-query'
 import { clsx } from 'clsx'
-import { Loader2, PickaxeIcon, RefreshCw, Trash2 } from 'lucide-react'
+import {
+  AlertCircle,
+  Loader2,
+  PickaxeIcon,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react'
 import { App, Notice } from 'obsidian'
 import { useState } from 'react'
 
@@ -58,6 +64,23 @@ export function buildRemoveIndexConfirmOptions(
   }
 }
 
+export function formatEmbeddingDbLastUpdated(dataUpdatedAt: number): string {
+  if (dataUpdatedAt > 0) {
+    return formatLocalTimestamp(dataUpdatedAt)
+  }
+  return 'Not available'
+}
+
+export function getEmbeddingDbErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message.trim()
+  }
+  if (typeof error === 'string' && error.trim().length > 0) {
+    return error.trim()
+  }
+  return 'An unexpected error occurred while loading embedding database stats.'
+}
+
 type EmbeddingDbManagerModalComponentWrapperProps = {
   app: App
   plugin: SmartComposerPlugin
@@ -81,16 +104,19 @@ function EmbeddingDbManagerModalComponentWrapper({
   app,
   plugin,
 }: EmbeddingDbManagerModalComponentWrapperProps) {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: {
-        gcTime: 0, // Immediately garbage collect queries. It prevents memory leak on ChatView close.
-      },
-      mutations: {
-        gcTime: 0, // Immediately garbage collect mutations. It prevents memory leak on ChatView close.
-      },
-    },
-  })
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            gcTime: 0, // Immediately garbage collect queries. It prevents memory leak on ChatView close.
+          },
+          mutations: {
+            gcTime: 0, // Immediately garbage collect mutations. It prevents memory leak on ChatView close.
+          },
+        },
+      }),
+  )
 
   return (
     <AppProvider app={app}>
@@ -111,7 +137,7 @@ function EmbeddingDbManagerModalComponentWrapper({
   )
 }
 
-function EmbeddingDbManageModalComponent() {
+export function EmbeddingDbManageModalComponent() {
   const app = useApp()
   const { getVectorManager } = useDatabase()
   const { settings } = useSettings()
@@ -120,13 +146,16 @@ function EmbeddingDbManageModalComponent() {
   >(new Map())
 
   const {
-    data: stats = [],
+    data: stats,
     isLoading,
     isFetching,
+    isError,
+    error,
     refetch,
     dataUpdatedAt,
   } = useQuery<EmbeddingDbStats[]>({
     queryKey: ['embedding-db-stats'],
+    retry: false,
     queryFn: async () => {
       const dbStats = await (await getVectorManager()).getEmbeddingStats()
 
@@ -206,75 +235,117 @@ function EmbeddingDbManageModalComponent() {
     return <div>Loading...</div>
   }
 
+  const hasStats = stats !== undefined
+  const errorMessage = isError ? getEmbeddingDbErrorMessage(error) : null
+
   return (
     <div className="smtcmp-settings-embedding-db-manage-root">
       <div className="smtcmp-settings-embedding-db-manage-header">
         <button
           className="clickable-icon"
           aria-label="Refresh"
-          onClick={() => refetch()}
+          onClick={() => void refetch()}
           disabled={isFetching}
         >
           <RefreshCw size={16} className={clsx(isFetching && 'spinner')} />
         </button>
 
         <span className="smtcmp-settings-embedding-db-manage-last-updated">
-          Last updated: {formatLocalTimestamp(dataUpdatedAt)}
+          Last updated: {formatEmbeddingDbLastUpdated(dataUpdatedAt)}
         </span>
       </div>
-      <div className="smtcmp-settings-table-container">
-        <table className="smtcmp-settings-embedding-db-manage-table">
-          <thead>
-            <tr>
-              <th>Model</th>
-              <th>Total Embeddings</th>
-              <th>Size (MB)</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {stats.map((stat) => (
-              <tr key={stat.model}>
-                <td>{stat.model}</td>
-                <td>{stat.rowCount}</td>
-                <td>{(stat.totalDataBytes / 1000 / 1000).toFixed(2)}</td>
-                {indexProgressMap.get(stat.model) ? (
-                  <td className="smtcmp-settings-embedding-db-manage-actions-loading">
-                    <Loader2 className="spinner" size={14} />
-                    <div>
-                      {Math.round(
-                        ((indexProgressMap.get(stat.model)?.completedChunks ??
-                          0) /
-                          (indexProgressMap.get(stat.model)?.totalChunks ??
-                            1)) *
-                          100,
-                      )}
-                      %
-                    </div>
-                  </td>
-                ) : (
-                  <td className="smtcmp-settings-embedding-db-manage-actions">
-                    <button
-                      className="clickable-icon"
-                      aria-label="Rebuild index"
-                      onClick={() => handleRebuildIndex(stat.model)}
-                    >
-                      <PickaxeIcon size={16} />
-                    </button>
-                    <button
-                      className="clickable-icon"
-                      aria-label="Remove index"
-                      onClick={() => handleRemoveIndex(stat)}
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  </td>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+
+      {isError && !hasStats ? (
+        <div
+          className="smtcmp-rag-status-error-box smtcmp-settings-embedding-db-manage-error"
+          role="alert"
+        >
+          <div className="smtcmp-rag-status-error-title">
+            <AlertCircle size={14} />
+            <span>Failed to load embedding database stats</span>
+          </div>
+          <div className="smtcmp-rag-status-error-message">{errorMessage}</div>
+          <div className="smtcmp-settings-embedding-db-manage-error-actions">
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              disabled={isFetching}
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {isError && (
+            <div
+              className="smtcmp-rag-status-error-box smtcmp-settings-embedding-db-manage-error"
+              role="alert"
+            >
+              <div className="smtcmp-rag-status-error-title">
+                <AlertCircle size={14} />
+                <span>Failed to refresh embedding database stats</span>
+              </div>
+              <div className="smtcmp-rag-status-error-message">
+                {errorMessage}
+              </div>
+            </div>
+          )}
+          <div className="smtcmp-settings-table-container">
+            <table className="smtcmp-settings-embedding-db-manage-table">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>Total Embeddings</th>
+                  <th>Size (MB)</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(stats ?? []).map((stat) => (
+                  <tr key={stat.model}>
+                    <td>{stat.model}</td>
+                    <td>{stat.rowCount}</td>
+                    <td>{(stat.totalDataBytes / 1000 / 1000).toFixed(2)}</td>
+                    {indexProgressMap.get(stat.model) ? (
+                      <td className="smtcmp-settings-embedding-db-manage-actions-loading">
+                        <Loader2 className="spinner" size={14} />
+                        <div>
+                          {Math.round(
+                            ((indexProgressMap.get(stat.model)
+                              ?.completedChunks ?? 0) /
+                              (indexProgressMap.get(stat.model)?.totalChunks ??
+                                1)) *
+                              100,
+                          )}
+                          %
+                        </div>
+                      </td>
+                    ) : (
+                      <td className="smtcmp-settings-embedding-db-manage-actions">
+                        <button
+                          className="clickable-icon"
+                          aria-label="Rebuild index"
+                          onClick={() => handleRebuildIndex(stat.model)}
+                        >
+                          <PickaxeIcon size={16} />
+                        </button>
+                        <button
+                          className="clickable-icon"
+                          aria-label="Remove index"
+                          onClick={() => handleRemoveIndex(stat)}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
     </div>
   )
 }
