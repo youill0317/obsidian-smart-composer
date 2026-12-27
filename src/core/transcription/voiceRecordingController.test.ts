@@ -1622,6 +1622,30 @@ describe('VoiceRecordingController ApplyView review flow (E7 open/closed, cancel
       },
     )
     const setActiveLeaf = jest.fn()
+    const getLeaf = jest.fn(() => {
+      const detach = jest.fn(() => {
+        const idx = openApplyLeaves.indexOf(leaf as unknown as WorkspaceLeaf)
+        if (idx !== -1) openApplyLeaves.splice(idx, 1)
+      })
+      const leaf = {
+        setViewState: jest.fn(
+          async (viewState: {
+            type: string
+            active: boolean
+            state: ApplyViewState
+          }) => {
+            openedApplyViews.push({
+              leaf: leaf as unknown as WorkspaceLeaf,
+              detach,
+              ...viewState,
+            })
+            openApplyLeaves.push(leaf as unknown as WorkspaceLeaf)
+          },
+        ),
+        detach,
+      }
+      return leaf as unknown as WorkspaceLeaf
+    })
 
     const app = {
       loadLocalStorage: jest.fn(() => '11111111-1111-4111-8111-111111111111'),
@@ -1653,32 +1677,7 @@ describe('VoiceRecordingController ApplyView review flow (E7 open/closed, cancel
         getActiveFile: jest.fn(() => (isEditorOpen ? file : null)),
         getActiveViewOfType: jest.fn(() => (isEditorOpen ? openView : null)),
         setActiveLeaf,
-        getLeaf: jest.fn(() => {
-          const detach = jest.fn(() => {
-            const idx = openApplyLeaves.indexOf(
-              leaf as unknown as WorkspaceLeaf,
-            )
-            if (idx !== -1) openApplyLeaves.splice(idx, 1)
-          })
-          const leaf = {
-            setViewState: jest.fn(
-              async (viewState: {
-                type: string
-                active: boolean
-                state: ApplyViewState
-              }) => {
-                openedApplyViews.push({
-                  leaf: leaf as unknown as WorkspaceLeaf,
-                  detach,
-                  ...viewState,
-                })
-                openApplyLeaves.push(leaf as unknown as WorkspaceLeaf)
-              },
-            ),
-            detach,
-          }
-          return leaf as unknown as WorkspaceLeaf
-        }),
+        getLeaf,
       },
     } as unknown as App
 
@@ -1730,6 +1729,7 @@ describe('VoiceRecordingController ApplyView review flow (E7 open/closed, cancel
       modify,
       process,
       setActiveLeaf,
+      getLeaf,
       openedApplyViews,
       storedById,
       saveSpy,
@@ -2068,6 +2068,194 @@ describe('VoiceRecordingController ApplyView review flow (E7 open/closed, cancel
     } finally {
       startSpy.mockRestore()
       stopSpy.mockRestore()
+      harness.restoreMocks()
+    }
+  })
+
+  it('coalesces concurrent review requests for the same run while reading the target file', async () => {
+    const harness = createReviewHarness({
+      openInEditor: false,
+      storedNotes: [
+        {
+          id: 'concurrent-read',
+          path: 'Project/A.md',
+          offset: 0,
+          startedAt: 1000,
+          mimeType: 'audio/webm',
+          durationMs: 1000,
+          transcripts: ['note'],
+          transcript: 'note',
+          note: 'Formatted note',
+        },
+      ],
+    })
+
+    let resolveRead!: (content: string) => void
+    harness.cachedRead.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveRead = resolve
+        }),
+    )
+
+    try {
+      await harness.controller.restore()
+      const run = harness.controller.getRunToReview()
+      if (!run) throw new Error('Expected ready run')
+
+      const first = harness.controller.review(run)
+      const second = harness.controller.review(run)
+
+      expect(harness.cachedRead).toHaveBeenCalledTimes(1)
+      expect(harness.openedApplyViews).toHaveLength(0)
+
+      resolveRead('# Project A\n\nExisting line.\n')
+      await Promise.all([first, second])
+
+      expect(harness.cachedRead).toHaveBeenCalledTimes(1)
+      expect(harness.openedApplyViews).toHaveLength(1)
+
+      // Calling review again after it has opened focuses the existing leaf
+      await harness.controller.review(run)
+      expect(harness.openedApplyViews).toHaveLength(1)
+      expect(harness.setActiveLeaf).toHaveBeenCalledWith(
+        harness.openedApplyViews[0].leaf,
+        { focus: true },
+      )
+    } finally {
+      harness.restoreMocks()
+    }
+  })
+
+  it('coalesces a review request triggered while setViewState is still opening the ApplyView', async () => {
+    const startSpy = jest
+      .spyOn(AudioRecorder.prototype, 'start')
+      .mockResolvedValue(undefined)
+    const stopSpy = jest
+      .spyOn(AudioRecorder.prototype, 'stop')
+      .mockResolvedValue([new Blob(['audio'], { type: 'audio/webm' })])
+
+    const harness = createReviewHarness({ openInEditor: true })
+
+    let resolveSetViewState!: () => void
+    harness.getLeaf.mockImplementationOnce(() => {
+      const detach = jest.fn()
+      const leaf = {
+        setViewState: jest.fn(
+          (viewState: {
+            type: string
+            active: boolean
+            state: ApplyViewState
+          }) =>
+            new Promise<void>((resolve) => {
+              resolveSetViewState = () => {
+                harness.openedApplyViews.push({
+                  leaf: leaf as unknown as WorkspaceLeaf,
+                  detach,
+                  ...viewState,
+                })
+                resolve()
+              }
+            }),
+        ),
+        detach,
+      }
+      return leaf as unknown as WorkspaceLeaf
+    })
+
+    try {
+      await harness.controller.startRecording()
+      const stopPromise = harness.controller.stopAndInsert()
+
+      // Wait until setViewState has been invoked (run is already in 'ready' phase)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const run = harness.controller.getRunToReview()
+      if (!run) throw new Error('Expected ready run while ApplyView is opening')
+
+      const secondReview = harness.controller.review(run)
+      expect(harness.getLeaf).toHaveBeenCalledTimes(1)
+
+      resolveSetViewState()
+      await Promise.all([stopPromise, secondReview])
+
+      expect(harness.getLeaf).toHaveBeenCalledTimes(1)
+      expect(harness.openedApplyViews).toHaveLength(1)
+    } finally {
+      startSpy.mockRestore()
+      stopSpy.mockRestore()
+      harness.restoreMocks()
+    }
+  })
+
+  it('reports an error only once when coalesced review requests fail and detaches leaf if canceled mid-open', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    const harness = createReviewHarness({
+      openInEditor: false,
+      storedNotes: [
+        {
+          id: 'fail-once',
+          path: 'Project/A.md',
+          offset: 0,
+          startedAt: 1000,
+          mimeType: 'audio/webm',
+          durationMs: 1000,
+          transcripts: ['note'],
+          transcript: 'note',
+          note: 'Formatted note',
+        },
+      ],
+    })
+
+    let rejectRead!: (error: Error) => void
+    harness.cachedRead.mockImplementationOnce(
+      () =>
+        new Promise<string>((_resolve, reject) => {
+          rejectRead = reject
+        }),
+    )
+
+    try {
+      await harness.controller.restore()
+      const run = harness.controller.getRunToReview()
+      if (!run) throw new Error('Expected ready run')
+
+      const first = harness.controller.review(run)
+      const second = harness.controller.review(run)
+
+      rejectRead(new Error('Disk read error'))
+      await Promise.all([first, second])
+
+      expect(run.phase).toBe('failed')
+      expect(errorSpy).toHaveBeenCalledTimes(1)
+
+      // Retry succeeds, then cancel while setViewState is in flight detaches the leaf
+      let resolveSetViewState!: () => void
+      const detach = jest.fn()
+      harness.getLeaf.mockImplementationOnce(() => {
+        const leaf = {
+          setViewState: jest.fn(
+            () =>
+              new Promise<void>((resolve) => {
+                resolveSetViewState = resolve
+              }),
+          ),
+          detach,
+        }
+        return leaf as unknown as WorkspaceLeaf
+      })
+
+      const retryPromise = harness.controller.retry(run)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      mockedConfirmAsync.mockResolvedValueOnce(true)
+      await harness.controller.cancel(run)
+
+      resolveSetViewState()
+      await retryPromise
+
+      expect(detach).toHaveBeenCalledTimes(1)
+    } finally {
+      errorSpy.mockRestore()
       harness.restoreMocks()
     }
   })

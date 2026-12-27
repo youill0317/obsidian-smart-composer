@@ -94,6 +94,7 @@ export class VoiceRecordingController {
   private readonly store: VoiceNoteStore
   private readonly transcriptionConcurrency: number
   private readonly reviewLeaves = new WeakMap<VoiceNoteRun, WorkspaceLeaf>()
+  private readonly openingReviews = new WeakMap<VoiceNoteRun, Promise<void>>()
   // At most one recording. It joins the runs when it is stopped.
   private recording: { run: VoiceNoteRun; recorder: AudioRecorder } | null =
     null
@@ -356,6 +357,11 @@ export class VoiceRecordingController {
     if (run.phase !== 'ready' || run.note === null || !this.isActive(run)) {
       return
     }
+    const inFlight = this.openingReviews.get(run)
+    if (inFlight) {
+      await inFlight.catch(() => undefined)
+      return
+    }
     try {
       await this.openReviewForRun(run)
     } catch (error) {
@@ -539,7 +545,22 @@ export class VoiceRecordingController {
     return null
   }
 
-  private async openReviewForRun(run: VoiceNoteRun): Promise<void> {
+  private openReviewForRun(run: VoiceNoteRun): Promise<void> {
+    const inFlight = this.openingReviews.get(run)
+    if (inFlight) {
+      return inFlight
+    }
+
+    const request: Promise<void> = this.doOpenReviewForRun(run).finally(() => {
+      if (this.openingReviews.get(run) === request) {
+        this.openingReviews.delete(run)
+      }
+    })
+    this.openingReviews.set(run, request)
+    return request
+  }
+
+  private async doOpenReviewForRun(run: VoiceNoteRun): Promise<void> {
     const { app } = this.deps
     const { file, note } = run
     if (!this.isRunValid(run)) return
@@ -598,6 +619,12 @@ export class VoiceRecordingController {
           },
         } satisfies ApplyViewState,
       })
+      if (!this.isRunValid(run)) {
+        if (this.reviewLeaves.get(run) === leaf) {
+          this.reviewLeaves.delete(run)
+        }
+        leaf.detach()
+      }
     } catch (error) {
       if (this.reviewLeaves.get(run) === leaf) {
         this.reviewLeaves.delete(run)
