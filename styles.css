@@ -2639,6 +2639,8 @@ button.smtcmp-chat-input-model-select {
   font-family: var(--font-monospace);
   font-size: var(--font-ui-small);
   user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .smtcmp-mcp-server-status-badge {

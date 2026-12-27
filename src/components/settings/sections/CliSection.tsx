@@ -1,6 +1,7 @@
 import {
   Check,
   CircleMinus,
+  CircleStop,
   Copy,
   Edit,
   Loader2,
@@ -13,6 +14,7 @@ import { useEffect, useRef, useState } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 
 import { useSettings } from '../../../contexts/settings-context'
+import type { CliResult } from '../../../core/cli/runner'
 import SmartComposerPlugin from '../../../main'
 import {
   CLI_PRESETS,
@@ -44,6 +46,57 @@ export function buildDeleteCliConfirmOptions(
   }
 }
 
+type ActiveCliTest = {
+  controller: AbortController
+  executionId: string
+}
+
+function isCliResultPayload(value: unknown): value is CliResult {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.stdout === 'string' &&
+    typeof record.stderr === 'string' &&
+    (record.exitCode === null || typeof record.exitCode === 'number') &&
+    (record.signal === null || typeof record.signal === 'string') &&
+    typeof record.truncated === 'boolean' &&
+    (record.error === undefined || typeof record.error === 'string')
+  )
+}
+
+export function formatCliTestError(raw: string): string {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return raw
+  }
+  if (!isCliResultPayload(parsed)) {
+    return raw
+  }
+
+  const lines: string[] = []
+  const errorMessage = parsed.error?.trim()
+  if (errorMessage) {
+    lines.push(errorMessage)
+  }
+  if (typeof parsed.exitCode === 'number' && parsed.exitCode !== 0) {
+    lines.push(`Exited with code ${parsed.exitCode}.`)
+  } else if (parsed.signal) {
+    lines.push(`Terminated by signal ${parsed.signal}.`)
+  }
+  const output = parsed.stderr.trim() || parsed.stdout.trim()
+  if (output) {
+    lines.push(output)
+  }
+  if (parsed.truncated) {
+    lines.push('(output truncated)')
+  }
+  return lines.length > 0 ? lines.join('\n') : raw
+}
+
 type CliTestResult =
   | { state: 'testing' }
   | { state: 'passed' }
@@ -66,7 +119,38 @@ export function CliSection({
   const [status, setStatus] = useState<
     Record<string, CliTestResult & { signature: string }>
   >({})
+  const activeTestsRef = useRef(new Map<string, ActiveCliTest>())
   const disabled = plugin.toolManager.cli.disabled
+
+  useEffect(() => {
+    const activeTests = activeTestsRef.current
+    return () => {
+      for (const active of activeTests.values()) {
+        active.controller.abort()
+        if (active.executionId) {
+          plugin.toolManager.cli.abortToolCall(active.executionId)
+        }
+      }
+      activeTests.clear()
+    }
+  }, [plugin])
+
+  const cancelTest = (connectionId: string) => {
+    const active = activeTestsRef.current.get(connectionId)
+    if (active) {
+      activeTestsRef.current.delete(connectionId)
+      active.controller.abort()
+      if (active.executionId) {
+        plugin.toolManager.cli.abortToolCall(active.executionId)
+      }
+    }
+    setStatus((s) => {
+      if (!(connectionId in s)) return s
+      const { [connectionId]: _removed, ...rest } = s
+      return rest
+    })
+  }
+
   const saveConnections = (
     update: (connections: CliConnection[]) => CliConnection[],
   ) =>
@@ -82,13 +166,38 @@ export function CliSection({
       options: { title: connection ? 'Edit CLI' : 'Add CLI' },
     }).open()
   const test = async (connection: CliConnection) => {
+    const existing = activeTestsRef.current.get(connection.id)
+    if (existing) {
+      activeTestsRef.current.delete(connection.id)
+      existing.controller.abort()
+      if (existing.executionId) {
+        plugin.toolManager.cli.abortToolCall(existing.executionId)
+      }
+    }
+
     const signature = testSignature(connection)
-    const finish = (result: CliTestResult) =>
+    const controller = new AbortController()
+    const activeTest: ActiveCliTest = { controller, executionId: '' }
+    activeTestsRef.current.set(connection.id, activeTest)
+
+    const isActive = () =>
+      activeTestsRef.current.get(connection.id) === activeTest
+    const clearIfActive = () => {
+      if (!isActive()) return
+      setStatus((s) => {
+        if (s[connection.id]?.signature !== signature) return s
+        const { [connection.id]: _removed, ...rest } = s
+        return rest
+      })
+    }
+    const finish = (result: CliTestResult) => {
+      if (!isActive()) return
       setStatus((s) =>
         s[connection.id]?.signature === signature
           ? { ...s, [connection.id]: { ...result, signature } }
           : s,
       )
+    }
     setStatus((s) => ({
       ...s,
       [connection.id]: { state: 'testing', signature },
@@ -101,18 +210,32 @@ export function CliSection({
             ? [['version']]
             : [['--help']]
       for (const args of requests) {
+        if (controller.signal.aborted || !isActive()) {
+          clearIfActive()
+          return
+        }
+        const executionId = uuidv4()
+        activeTest.executionId = executionId
         const request = { cliId: connection.id, args }
         const response = await plugin.toolManager.cli.execute(
-          uuidv4(),
+          executionId,
           request,
           undefined,
-          undefined,
+          controller.signal,
           true,
         )
+        if (
+          controller.signal.aborted ||
+          response.status === ToolCallResponseStatus.Aborted
+        ) {
+          clearIfActive()
+          return
+        }
+        if (!isActive()) return
         if (response.status !== ToolCallResponseStatus.Success) {
           throw new Error(
             response.status === ToolCallResponseStatus.Error
-              ? response.error
+              ? formatCliTestError(response.error)
               : response.status,
           )
         }
@@ -140,10 +263,18 @@ export function CliSection({
       }
       finish({ state: 'passed' })
     } catch (error) {
+      if (controller.signal.aborted || !isActive()) {
+        clearIfActive()
+        return
+      }
       finish({
         state: 'error',
         message: error instanceof Error ? error.message : String(error),
       })
+    } finally {
+      if (isActive()) {
+        activeTestsRef.current.delete(connection.id)
+      }
     }
   }
   if (disabled) return null
@@ -211,15 +342,25 @@ export function CliSection({
                     />
                   </div>
                   <div className="smtcmp-mcp-server-actions">
-                    <button
-                      onClick={() => {
-                        if (result?.state !== 'testing') void test(connection)
-                      }}
-                      className="clickable-icon"
-                      aria-label="Test"
-                    >
-                      <Play size={16} />
-                    </button>
+                    {result?.state === 'testing' ? (
+                      <button
+                        onClick={() => cancelTest(connection.id)}
+                        className="clickable-icon"
+                        aria-label="Cancel test"
+                      >
+                        <CircleStop size={16} />
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => {
+                          void test(connection)
+                        }}
+                        className="clickable-icon"
+                        aria-label="Test"
+                      >
+                        <Play size={16} />
+                      </button>
+                    )}
                     <button
                       onClick={() => edit(connection)}
                       className="clickable-icon"
@@ -232,6 +373,7 @@ export function CliSection({
                         new ConfirmModal(
                           app,
                           buildDeleteCliConfirmOptions(connection, async () => {
+                            cancelTest(connection.id)
                             await saveConnections((connections) =>
                               connections.filter((c) => c.id !== connection.id),
                             )

@@ -18,6 +18,7 @@ import { isObsidianReadOnly, validateObsidianArgs } from './obsidian-policy'
 
 // CLI output can be large. Keep only recent results for other open views.
 const MAX_RECENT_RESULTS = 32
+const TEST_TIMEOUT_SECONDS = 15
 
 export class CliManager {
   readonly disabled = !Platform.isDesktop || !Platform.isWin
@@ -204,7 +205,9 @@ export class CliManager {
       args: fullArgs,
       cwd,
       stdin: request.stdin,
-      timeoutSeconds: connection.timeoutSeconds,
+      timeoutSeconds: testing
+        ? Math.min(connection.timeoutSeconds, TEST_TIMEOUT_SECONDS)
+        : connection.timeoutSeconds,
       batchArgumentMode: connection.batchArgumentMode,
       automatic:
         (connection.preset === 'obsidian' &&
@@ -225,7 +228,7 @@ export class CliManager {
     // The same approval can be open in more than one chat view.
     const active = this.active.get(id)
     if (active) return active.promise
-    if (this.executed.has(id)) {
+    if (!testing && this.executed.has(id)) {
       // Cancel the duplicate even if the original output has expired.
       return Promise.resolve(this.recent.get(id) ?? { status: Status.Aborted })
     }
@@ -250,7 +253,9 @@ export class CliManager {
           return { status: Status.PendingApproval, execution }
         }
         // From here on, even a failed or interrupted call may have written.
-        this.executed.add(id)
+        if (!testing) {
+          this.executed.add(id)
+        }
         const result = await runCli(execution, controller.signal)
         if (result.aborted) return { status: Status.Aborted }
         const text = JSON.stringify(result)
@@ -259,6 +264,7 @@ export class CliManager {
         }
         return { status: Status.Success, data: { type: 'text', text } }
       } catch (error) {
+        if (controller.signal.aborted) return { status: Status.Aborted }
         return {
           status: Status.Error,
           error: error instanceof Error ? error.message : String(error),
@@ -266,10 +272,14 @@ export class CliManager {
       }
     }
     // One queue for all CLIs; per-connection queues if measured latency warrants it.
-    const promise = this.queue.then(work, work).then((response) => {
+    // Testing calls run outside the chat queue so a hanging test cannot block chat or other tests.
+    const runWork = testing
+      ? Promise.resolve().then(work)
+      : this.queue.then(work, work)
+    const promise = runWork.then((response) => {
       signal?.removeEventListener('abort', abort)
       this.active.delete(id)
-      if (this.executed.has(id)) {
+      if (!testing && this.executed.has(id)) {
         this.recent.set(id, response)
         if (this.recent.size > MAX_RECENT_RESULTS) {
           const [oldest] = this.recent.keys()
@@ -278,7 +288,9 @@ export class CliManager {
       }
       return response
     })
-    this.queue = promise
+    if (!testing) {
+      this.queue = promise
+    }
     this.active.set(id, { controller, promise })
     return promise
   }

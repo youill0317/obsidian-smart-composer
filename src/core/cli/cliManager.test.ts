@@ -288,6 +288,139 @@ it('allows testing runs without pre-approval while preserving non-testing approv
   expect(run).toHaveBeenCalledTimes(1)
 })
 
+it('caps timeoutSeconds to 15s for testing runs while preserving full timeout for chat runs', async () => {
+  const { manager, connection, cliId } = setup()
+  connection.timeoutSeconds = 120
+
+  const testExecution = await manager.prepare(
+    { cliId, args: ['version'] },
+    true,
+  )
+  expect(testExecution.timeoutSeconds).toBe(15)
+
+  const chatExecution = await manager.prepare({ cliId, args: ['version'] })
+  expect(chatExecution.timeoutSeconds).toBe(120)
+
+  connection.timeoutSeconds = 10
+  const shortTestExecution = await manager.prepare(
+    { cliId, args: ['version'] },
+    true,
+  )
+  expect(shortTestExecution.timeoutSeconds).toBe(10)
+})
+
+it('isolates testing runs from the shared chat queue and skips executed/recent deduplication', async () => {
+  const { manager, cliId } = setup()
+  let releaseHangingTest!: () => void
+  const hangingTestDone = new Promise<void>((resolve) => {
+    releaseHangingTest = resolve
+  })
+
+  run.mockImplementation(async (execution) => {
+    if (execution.args[0] === 'version') {
+      await hangingTestDone
+      return {
+        stdout: '1.0.0',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+        truncated: false,
+      }
+    }
+    return {
+      stdout: 'note contents',
+      stderr: '',
+      exitCode: 0,
+      signal: null,
+      truncated: false,
+    }
+  })
+
+  const testPromise = manager.execute(
+    'test-hang',
+    { cliId, args: ['version'] },
+    undefined,
+    undefined,
+    true,
+  )
+  const chatResponse = await manager.execute('chat-read', {
+    cliId,
+    args: ['read', 'path=note.md'],
+  })
+  expect(chatResponse.status).toBe(Status.Success)
+
+  releaseHangingTest()
+  expect((await testPromise).status).toBe(Status.Success)
+
+  // Reusing a completed testing ID runs again instead of returning a cached chat result.
+  const secondTest = await manager.execute(
+    'test-hang',
+    { cliId, args: ['version'] },
+    undefined,
+    undefined,
+    true,
+  )
+  expect(secondTest.status).toBe(Status.Success)
+  expect(run).toHaveBeenCalledTimes(3)
+})
+
+it('cancels running testing calls via AbortSignal and abortToolCall', async () => {
+  const { manager, cliId } = setup()
+  let onRunStarted: ((signal: AbortSignal) => void) | undefined
+
+  run.mockImplementation(
+    (_execution, signal) =>
+      new Promise((resolve) => {
+        onRunStarted?.(signal)
+        const onAbort = () =>
+          resolve({
+            stdout: '',
+            stderr: '',
+            exitCode: null,
+            signal: null,
+            truncated: false,
+            aborted: true,
+          })
+        if (signal.aborted) {
+          onAbort()
+          return
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }),
+  )
+
+  const firstStarted = new Promise<AbortSignal>((resolve) => {
+    onRunStarted = resolve
+  })
+  const controller = new AbortController()
+  const signalTest = manager.execute(
+    'test-signal',
+    { cliId, args: ['version'] },
+    undefined,
+    controller.signal,
+    true,
+  )
+  const firstSignal = await firstStarted
+  controller.abort()
+  expect((await signalTest).status).toBe(Status.Aborted)
+  expect(firstSignal.aborted).toBe(true)
+
+  const secondStarted = new Promise<AbortSignal>((resolve) => {
+    onRunStarted = resolve
+  })
+  const idTest = manager.execute(
+    'test-abort-id',
+    { cliId, args: ['version'] },
+    undefined,
+    undefined,
+    true,
+  )
+  const secondSignal = await secondStarted
+  expect(manager.abortToolCall('test-abort-id')).toBe(true)
+  expect((await idTest).status).toBe(Status.Aborted)
+  expect(secondSignal.aborted).toBe(true)
+})
+
 describe('Google Workspace preset', () => {
   function workspace() {
     const settings = smartComposerSettingsSchema.parse({})
