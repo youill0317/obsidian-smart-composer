@@ -204,7 +204,11 @@ describe('OcrConverter', () => {
 
     const result = await converter.convertFile(pdf)
 
-    expect(result).toBeNull()
+    expect(result).toEqual({
+      status: 'pending-review',
+      targetPath: 'docs/report.md',
+      leaf: expect.objectContaining({ setViewState: setViewStateMock }),
+    })
     expect(createMock).not.toHaveBeenCalled()
     expect(createFolderMock).not.toHaveBeenCalled()
     expect(renameFileMock).not.toHaveBeenCalled()
@@ -581,5 +585,71 @@ describe('OcrConverter', () => {
       'OCR failed for corrupt.pdf: Malformed PDF',
       10000,
     )
+  })
+
+  it('returns skipped (already-in-flight) when the same PDF is already being converted', async () => {
+    const { app } = createMockApp()
+    const pdf = createPdf('docs/report.pdf')
+    let resolveProcess!: (response: MistralOcrResponse) => void
+    mockProcess.mockImplementationOnce(
+      () =>
+        new Promise<MistralOcrResponse>((resolve) => {
+          resolveProcess = resolve
+        }),
+    )
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    const firstRun = converter.convertFile(pdf)
+    const duplicateResult = await converter.convertFile(pdf)
+
+    expect(duplicateResult).toEqual({
+      status: 'skipped',
+      reason: 'already-in-flight',
+    })
+    expect(Notice).toHaveBeenCalledWith(
+      'report.pdf is already being converted.',
+    )
+
+    resolveProcess({
+      pages: [{ index: 0, markdown: 'Done', images: [] }],
+    })
+    await expect(firstRun).resolves.toMatchObject({
+      status: 'pending-review',
+      targetPath: 'docs/report.md',
+    })
+  })
+
+  it('invokes onReviewCommitted when the staged ApplyView onCommit hook runs', async () => {
+    const { app, setViewStateMock } = createMockApp()
+    const pdf = createPdf('docs/report.pdf')
+    mockProcess.mockResolvedValue({
+      pages: [{ index: 0, markdown: 'Hello world', images: [] }],
+    })
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+    const onReviewCommitted = jest.fn()
+
+    await converter.convertFile(pdf, {
+      suppressCompletionNotice: true,
+      onReviewCommitted,
+    })
+
+    expect(onReviewCommitted).not.toHaveBeenCalled()
+
+    const applyState = getStagedApplyState(setViewStateMock)
+    const savedFile = createPdf('docs/report.md')
+    await applyState.onCommit?.(savedFile)
+
+    expect(onReviewCommitted).toHaveBeenCalledTimes(1)
+    expect(onReviewCommitted).toHaveBeenCalledWith(savedFile)
   })
 })

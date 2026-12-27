@@ -4,6 +4,7 @@ import {
   TAbstractFile,
   TFile,
   TFolder,
+  WorkspaceLeaf,
   base64ToArrayBuffer,
 } from 'obsidian'
 
@@ -39,6 +40,21 @@ function throwIfAborted(signal?: AbortSignal) {
   }
 }
 
+export type OcrConvertFileResult =
+  | {
+      status: 'saved'
+      file: TFile
+    }
+  | {
+      status: 'pending-review'
+      targetPath: string
+      leaf?: WorkspaceLeaf
+    }
+  | {
+      status: 'skipped'
+      reason: 'already-in-flight'
+    }
+
 export type OcrConvertFileOptions = {
   /** Called with stage status messages instead of creating a standalone progress Notice. */
   onStatus?: (message: string) => void
@@ -48,6 +64,8 @@ export type OcrConvertFileOptions = {
   suppressConfigurationErrorModal?: boolean
   /** Optional signal to cancel an in-flight OCR conversion before any file write or move. */
   signal?: AbortSignal
+  /** Called after a staged ApplyView review is accepted and saved. */
+  onReviewCommitted?: (savedFile: TFile) => void
 }
 
 /**
@@ -56,7 +74,7 @@ export type OcrConvertFileOptions = {
  */
 export class OcrConverter {
   // PDFs currently being converted, so the same PDF never runs twice at once.
-  private inFlight = new Map<string, Promise<TFile | null>>()
+  private inFlight = new Map<string, Promise<OcrConvertFileResult>>()
 
   constructor(
     private readonly app: App,
@@ -90,18 +108,22 @@ export class OcrConverter {
 
   /**
    * Converts a PDF and opens native ApplyView for review before writing any
-   * Markdown, extracted images, or moving the original PDF. Returns null when
-   * staged for review or when the PDF is already being converted.
+   * Markdown, extracted images, or moving the original PDF. Returns a
+   * `pending-review` result when staged in ApplyView, or `skipped` when the
+   * PDF is already being converted.
    * Non-abort errors are shown as a Notice or ErrorModal and rethrown.
    */
   convertFile(
     pdf: TFile,
     options?: OcrConvertFileOptions,
-  ): Promise<TFile | null> {
+  ): Promise<OcrConvertFileResult> {
     const key = pdf.path
     if (this.inFlight.has(key)) {
       new Notice(`${pdf.name} is already being converted.`)
-      return Promise.resolve(null)
+      return Promise.resolve({
+        status: 'skipped',
+        reason: 'already-in-flight',
+      })
     }
     const promise = this.convert(pdf, options).finally(() => {
       this.inFlight.delete(key)
@@ -113,7 +135,7 @@ export class OcrConverter {
   private async convert(
     pdf: TFile,
     options?: OcrConvertFileOptions,
-  ): Promise<TFile | null> {
+  ): Promise<OcrConvertFileResult> {
     let progress: Notice | null = null
     const reportStatus = (message: string) => {
       if (options?.onStatus) {
@@ -207,6 +229,8 @@ export class OcrConverter {
           await this.moveOriginal(pdf, paths.movedPdfPath)
         }
 
+        options?.onReviewCommitted?.(savedFile)
+
         if (!options?.suppressCompletionNotice) {
           new Notice(
             `Converted ${pdf.name} to ${savedFile.path} (${result.pageCount} page${result.pageCount === 1 ? '' : 's'}${
@@ -234,14 +258,19 @@ export class OcrConverter {
             onCommit,
           }
 
-      await this.app.workspace.getLeaf(true).setViewState({
+      const leaf = this.app.workspace.getLeaf(true)
+      await leaf.setViewState({
         type: APPLY_VIEW_TYPE,
         active: true,
         state: applyState,
       })
 
       hideProgress()
-      return null
+      return {
+        status: 'pending-review',
+        targetPath: paths.markdownPath,
+        leaf,
+      }
     } catch (error) {
       if (isAbortError(error)) {
         throw error

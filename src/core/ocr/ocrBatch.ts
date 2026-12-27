@@ -1,10 +1,10 @@
-import { App, Notice, TFile } from 'obsidian'
+import { App, Notice, TFile, WorkspaceLeaf } from 'obsidian'
 
 import { ErrorModal } from '../../components/modals/ErrorModal'
 import { isAbortError } from '../../utils/chat/apply'
 import { openMarkdownFile } from '../../utils/obsidian'
 
-import { OcrConvertFileOptions } from './ocrConverter'
+import { OcrConvertFileOptions, OcrConvertFileResult } from './ocrConverter'
 import { OcrConfigurationError } from './ocrErrors'
 
 export const MAX_OCR_SUMMARY_LINKS = 3
@@ -13,8 +13,38 @@ type OcrConverterLike = {
   convertFile: (
     pdf: TFile,
     options?: OcrConvertFileOptions,
-  ) => Promise<TFile | null>
+  ) => Promise<OcrConvertFileResult | TFile | null>
   validateConfiguration?: () => void
+}
+
+type PendingOcrReview = {
+  targetPath: string
+  leaf?: WorkspaceLeaf
+}
+
+function isOcrConvertFileResult(
+  result: OcrConvertFileResult | TFile | null,
+): result is OcrConvertFileResult {
+  return (
+    result !== null &&
+    typeof result === 'object' &&
+    'status' in result &&
+    (result.status === 'saved' ||
+      result.status === 'pending-review' ||
+      result.status === 'skipped')
+  )
+}
+
+function normalizeConvertResult(
+  result: OcrConvertFileResult | TFile | null,
+): OcrConvertFileResult {
+  if (isOcrConvertFileResult(result)) {
+    return result
+  }
+  if (result) {
+    return { status: 'saved', file: result }
+  }
+  return { status: 'skipped', reason: 'already-in-flight' }
 }
 
 type ActiveOcrBatch = {
@@ -86,14 +116,16 @@ export class OcrBatchController {
       }
       this.activeBatches.add(batch)
       try {
-        const md = await this.converter.convertFile(pdf, {
-          signal: abortController.signal,
-        })
-        if (md) {
+        const result = normalizeConvertResult(
+          await this.converter.convertFile(pdf, {
+            signal: abortController.signal,
+          }),
+        )
+        if (result.status === 'saved') {
           try {
-            await this.app.workspace.getLeaf('tab').openFile(md)
+            await this.app.workspace.getLeaf('tab').openFile(result.file)
           } catch (error) {
-            console.error(`Failed to open ${md.path}`, error)
+            console.error(`Failed to open ${result.file.path}`, error)
           }
         }
       } catch (error) {
@@ -132,6 +164,8 @@ export class OcrBatchController {
 
     this.activeBatches.add(batch)
     const convertedFiles: TFile[] = []
+    const pendingReviews: PendingOcrReview[] = []
+    let batchFinished = false
     let processedCount = 0
     let configurationError: OcrConfigurationError | null = null
 
@@ -144,18 +178,48 @@ export class OcrBatchController {
         batch.currentStatus = `Preparing ${pdf.name}...`
         batch.render()
 
+        let pendingEntry: PendingOcrReview | null = null
+        let committedDuringRun = false
+
         try {
-          const md = await this.converter.convertFile(pdf, {
-            onStatus: (message) => {
-              batch.currentStatus = message
-              batch.render()
-            },
-            suppressCompletionNotice: true,
-            suppressConfigurationErrorModal: true,
-            signal: abortController.signal,
-          })
-          if (md) {
-            convertedFiles.push(md)
+          const result = normalizeConvertResult(
+            await this.converter.convertFile(pdf, {
+              onStatus: (message) => {
+                batch.currentStatus = message
+                batch.render()
+              },
+              suppressCompletionNotice: true,
+              suppressConfigurationErrorModal: true,
+              signal: abortController.signal,
+              onReviewCommitted: (savedFile) => {
+                if (batchFinished) return
+                committedDuringRun = true
+                if (pendingEntry) {
+                  const index = pendingReviews.indexOf(pendingEntry)
+                  if (index !== -1) {
+                    pendingReviews.splice(index, 1)
+                  }
+                  pendingEntry = null
+                }
+                if (!convertedFiles.includes(savedFile)) {
+                  convertedFiles.push(savedFile)
+                }
+              },
+            }),
+          )
+          if (result.status === 'saved') {
+            if (!convertedFiles.includes(result.file)) {
+              convertedFiles.push(result.file)
+            }
+          } else if (
+            result.status === 'pending-review' &&
+            !committedDuringRun
+          ) {
+            pendingEntry = {
+              targetPath: result.targetPath,
+              leaf: result.leaf,
+            }
+            pendingReviews.push(pendingEntry)
           }
         } catch (error) {
           if (isAbortError(error)) {
@@ -170,6 +234,7 @@ export class OcrBatchController {
         processedCount++
       }
     } finally {
+      batchFinished = true
       this.activeBatches.delete(batch)
       notice.hide()
     }
@@ -180,7 +245,12 @@ export class OcrBatchController {
     }
 
     const skippedCount = batch.cancelled ? pdfs.length - processedCount : 0
-    this.showSummaryNotice(convertedFiles, pdfs.length, skippedCount)
+    this.showSummaryNotice(
+      convertedFiles,
+      pendingReviews,
+      pdfs.length,
+      skippedCount,
+    )
   }
 
   private openConfigurationErrorModal(error: OcrConfigurationError): void {
@@ -242,18 +312,57 @@ export class OcrBatchController {
     batch.notice.setMessage(fragment)
   }
 
+  private focusReviewLeaf(leaf: WorkspaceLeaf): void {
+    const workspace = this.app.workspace as typeof this.app.workspace & {
+      revealLeaf?: (targetLeaf: WorkspaceLeaf) => void
+      setActiveLeaf?: (
+        targetLeaf: WorkspaceLeaf,
+        params?: { focus?: boolean },
+      ) => void
+    }
+    if (typeof workspace.revealLeaf === 'function') {
+      workspace.revealLeaf(leaf)
+    } else {
+      workspace.setActiveLeaf?.(leaf, { focus: true })
+    }
+  }
+
+  private buildSummaryText(
+    convertedCount: number,
+    pendingCount: number,
+    total: number,
+    skippedCount: number,
+  ): string {
+    if (pendingCount === 0) {
+      return skippedCount > 0
+        ? `OCR cancelled: ${convertedCount} of ${total} PDFs converted (${skippedCount} skipped).`
+        : `OCR finished: ${convertedCount} of ${total} PDFs converted.`
+    }
+    if (convertedCount === 0) {
+      return skippedCount > 0
+        ? `OCR cancelled: ${pendingCount} of ${total} PDFs ready for review (${skippedCount} skipped; not saved yet).`
+        : `OCR ready for review: ${pendingCount} of ${total} PDFs awaiting approval (not saved yet).`
+    }
+    return skippedCount > 0
+      ? `OCR cancelled: ${convertedCount} converted, ${pendingCount} awaiting review of ${total} PDFs (${skippedCount} skipped).`
+      : `OCR finished: ${convertedCount} converted, ${pendingCount} awaiting review of ${total} PDFs.`
+  }
+
   private showSummaryNotice(
     convertedFiles: TFile[],
+    pendingReviews: PendingOcrReview[],
     total: number,
     skippedCount: number,
   ): void {
-    const summaryText =
-      skippedCount > 0
-        ? `OCR cancelled: ${convertedFiles.length} of ${total} PDFs converted (${skippedCount} skipped).`
-        : `OCR finished: ${convertedFiles.length} of ${total} PDFs converted.`
+    const summaryText = this.buildSummaryText(
+      convertedFiles.length,
+      pendingReviews.length,
+      total,
+      skippedCount,
+    )
 
     const doc = getNoticeDocument()
-    if (!doc || convertedFiles.length === 0) {
+    if (!doc || (convertedFiles.length === 0 && pendingReviews.length === 0)) {
       new Notice(summaryText, 6000)
       return
     }
@@ -267,30 +376,71 @@ export class OcrBatchController {
     textEl.textContent = summaryText
     container.appendChild(textEl)
 
-    const linksEl = doc.createElement('div')
-    linksEl.className = 'smtcmp-ocr-notice__links'
+    if (convertedFiles.length > 0) {
+      const linksEl = doc.createElement('div')
+      linksEl.className = 'smtcmp-ocr-notice__links'
 
-    const visibleFiles = convertedFiles.slice(0, MAX_OCR_SUMMARY_LINKS)
-    visibleFiles.forEach((file, index) => {
-      if (index > 0) {
-        linksEl.appendChild(doc.createTextNode(', '))
-      }
-      const link = doc.createElement('a')
-      link.textContent = file.path
-      link.href = '#'
-      link.addEventListener('click', (event) => {
-        event.preventDefault()
-        openMarkdownFile(this.app, file.path)
+      const visibleFiles = convertedFiles.slice(0, MAX_OCR_SUMMARY_LINKS)
+      visibleFiles.forEach((file, index) => {
+        if (index > 0) {
+          linksEl.appendChild(doc.createTextNode(', '))
+        }
+        const link = doc.createElement('a')
+        link.textContent = file.path
+        link.href = '#'
+        link.addEventListener('click', (event) => {
+          event.preventDefault()
+          openMarkdownFile(this.app, file.path)
+        })
+        linksEl.appendChild(link)
       })
-      linksEl.appendChild(link)
-    })
 
-    const remainingCount = convertedFiles.length - visibleFiles.length
-    if (remainingCount > 0) {
-      linksEl.appendChild(doc.createTextNode(` and ${remainingCount} more`))
+      const remainingCount = convertedFiles.length - visibleFiles.length
+      if (remainingCount > 0) {
+        linksEl.appendChild(doc.createTextNode(` and ${remainingCount} more`))
+      }
+
+      container.appendChild(linksEl)
     }
 
-    container.appendChild(linksEl)
+    if (pendingReviews.length > 0) {
+      const pendingEl = doc.createElement('div')
+      pendingEl.className = 'smtcmp-ocr-notice__links'
+      if (convertedFiles.length > 0) {
+        pendingEl.appendChild(doc.createTextNode('Pending review: '))
+      }
+
+      const visiblePending = pendingReviews.slice(0, MAX_OCR_SUMMARY_LINKS)
+      visiblePending.forEach((review, index) => {
+        if (index > 0) {
+          pendingEl.appendChild(doc.createTextNode(', '))
+        }
+        if (review.leaf) {
+          const link = doc.createElement('a')
+          link.textContent = review.targetPath
+          link.href = '#'
+          link.addEventListener('click', (event) => {
+            event.preventDefault()
+            if (review.leaf) {
+              this.focusReviewLeaf(review.leaf)
+            }
+          })
+          pendingEl.appendChild(link)
+        } else {
+          pendingEl.appendChild(doc.createTextNode(review.targetPath))
+        }
+      })
+
+      const remainingPending = pendingReviews.length - visiblePending.length
+      if (remainingPending > 0) {
+        pendingEl.appendChild(
+          doc.createTextNode(` and ${remainingPending} more`),
+        )
+      }
+
+      container.appendChild(pendingEl)
+    }
+
     fragment.appendChild(container)
     new Notice(fragment, 10000)
   }

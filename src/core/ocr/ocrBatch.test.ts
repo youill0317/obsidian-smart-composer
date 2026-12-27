@@ -1,9 +1,9 @@
-import { App, Notice, TFile } from 'obsidian'
+import { App, Notice, TFile, WorkspaceLeaf } from 'obsidian'
 
 import { openMarkdownFile } from '../../utils/obsidian'
 
 import { MAX_OCR_SUMMARY_LINKS, OcrBatchController } from './ocrBatch'
-import { OcrConvertFileOptions } from './ocrConverter'
+import { OcrConvertFileOptions, OcrConvertFileResult } from './ocrConverter'
 import { OcrConfigurationError } from './ocrErrors'
 
 type MockNode = {
@@ -138,9 +138,11 @@ function createFile(path: string): TFile {
 
 describe('OcrBatchController', () => {
   const openFileMock = jest.fn().mockResolvedValue(undefined)
+  const revealLeafMock = jest.fn()
   const mockApp = {
     workspace: {
       getLeaf: jest.fn(() => ({ openFile: openFileMock })),
+      revealLeaf: revealLeafMock,
     },
   } as unknown as App
 
@@ -483,5 +485,153 @@ describe('OcrBatchController', () => {
       'OCR cancelled: 0 of 2 PDFs converted (2 skipped).',
     )
     consoleErrorSpy.mockRestore()
+  })
+
+  it('does not call openFile when single-PDF conversion returns pending-review', async () => {
+    const pdf = createFile('docs/one.pdf')
+    const leaf = {} as WorkspaceLeaf
+    const convertFile = jest.fn().mockResolvedValue({
+      status: 'pending-review',
+      targetPath: 'docs/one.md',
+      leaf,
+    } satisfies OcrConvertFileResult)
+    const controller = new OcrBatchController(mockApp, { convertFile })
+
+    await controller.convertPdfs([pdf])
+
+    expect(openFileMock).not.toHaveBeenCalled()
+    expect(Notice).not.toHaveBeenCalled()
+  })
+
+  it('reports pending ApplyView reviews separately instead of 0 converted and focuses review leaves on link click', async () => {
+    const pdfs = [
+      createFile('1.pdf'),
+      createFile('2.pdf'),
+      createFile('3.pdf'),
+      createFile('4.pdf'),
+    ]
+    const leaves = pdfs.map(() => ({}) as WorkspaceLeaf)
+    const convertFile = jest.fn((pdf: TFile) => {
+      const idx = pdfs.indexOf(pdf)
+      return Promise.resolve({
+        status: 'pending-review',
+        targetPath: pdf.path.replace('.pdf', '.md'),
+        leaf: leaves[idx],
+      } satisfies OcrConvertFileResult)
+    })
+
+    const controller = new OcrBatchController(mockApp, { convertFile })
+    await controller.convertPdfs(pdfs)
+
+    expect(convertFile).toHaveBeenCalledTimes(4)
+    expect(noticeInstances).toHaveLength(2)
+
+    const summaryFragment = noticeInstances[1].initialMessage as MockNode
+    const summaryText = collectText(summaryFragment)
+    expect(summaryText).toContain(
+      'OCR ready for review: 4 of 4 PDFs awaiting approval (not saved yet).',
+    )
+    expect(summaryText).not.toContain('0 of 4 PDFs converted')
+    expect(summaryText).toContain(`and ${4 - MAX_OCR_SUMMARY_LINKS} more`)
+
+    const links = findNodes(summaryFragment, (n) => n.tagName === 'A')
+    expect(links).toHaveLength(MAX_OCR_SUMMARY_LINKS)
+    expect(links.map((l) => l.textContent)).toEqual(['1.md', '2.md', '3.md'])
+
+    links[1].click()
+    expect(revealLeafMock).toHaveBeenCalledWith(leaves[1])
+    expect(openMarkdownFile).not.toHaveBeenCalled()
+  })
+
+  it('moves a staged review into convertedFiles when onReviewCommitted fires during the batch', async () => {
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    const pdfs = [createFile('1.pdf'), createFile('2.pdf'), createFile('3.pdf')]
+    const leaf1 = {} as WorkspaceLeaf
+    const leaf2 = {} as WorkspaceLeaf
+    let commitFirstReview: ((file: TFile) => void) | undefined
+
+    const convertFile = jest.fn(
+      (pdf: TFile, options?: OcrConvertFileOptions) => {
+        if (pdf.path === '1.pdf') {
+          commitFirstReview = options?.onReviewCommitted
+          return Promise.resolve({
+            status: 'pending-review',
+            targetPath: '1.md',
+            leaf: leaf1,
+          } satisfies OcrConvertFileResult)
+        }
+        if (pdf.path === '2.pdf') {
+          // User accepts the first ApplyView while the second PDF is processing
+          commitFirstReview?.(createFile('1.md'))
+          return Promise.resolve({
+            status: 'pending-review',
+            targetPath: '2.md',
+            leaf: leaf2,
+          } satisfies OcrConvertFileResult)
+        }
+        return Promise.reject(new Error('Corrupt PDF'))
+      },
+    )
+
+    const controller = new OcrBatchController(mockApp, { convertFile })
+    await controller.convertPdfs(pdfs)
+
+    expect(noticeInstances).toHaveLength(2)
+    const summaryFragment = noticeInstances[1].initialMessage as MockNode
+    const summaryText = collectText(summaryFragment)
+    expect(summaryText).toContain(
+      'OCR finished: 1 converted, 1 awaiting review of 3 PDFs.',
+    )
+    expect(summaryText).toContain('Pending review: ')
+
+    const links = findNodes(summaryFragment, (n) => n.tagName === 'A')
+    expect(links.map((l) => l.textContent)).toEqual(['1.md', '2.md'])
+
+    links[0].click()
+    expect(openMarkdownFile).toHaveBeenCalledWith(mockApp, '1.md')
+    links[1].click()
+    expect(revealLeafMock).toHaveBeenCalledWith(leaf2)
+    consoleErrorSpy.mockRestore()
+  })
+
+  it('reports pending reviews accurately when a batch is cancelled mid-run', async () => {
+    const pdfs = [createFile('1.pdf'), createFile('2.pdf'), createFile('3.pdf')]
+    const leaf1 = {} as WorkspaceLeaf
+
+    const convertFile = jest.fn(
+      (pdf: TFile, options?: OcrConvertFileOptions) => {
+        if (pdf.path === '1.pdf') {
+          return Promise.resolve({
+            status: 'pending-review',
+            targetPath: '1.md',
+            leaf: leaf1,
+          } satisfies OcrConvertFileResult)
+        }
+        return new Promise<OcrConvertFileResult>((_resolve, reject) => {
+          options?.signal?.addEventListener('abort', () => {
+            const err = new Error('OCR was cancelled.')
+            err.name = 'AbortError'
+            reject(err)
+          })
+          controller.cancelRemaining()
+        })
+      },
+    )
+
+    const controller = new OcrBatchController(mockApp, { convertFile })
+    await controller.convertPdfs(pdfs)
+
+    expect(convertFile).toHaveBeenCalledTimes(2)
+    expect(noticeInstances).toHaveLength(2)
+    const summaryFragment = noticeInstances[1].initialMessage as MockNode
+    expect(collectText(summaryFragment)).toContain(
+      'OCR cancelled: 1 of 3 PDFs ready for review (2 skipped; not saved yet).',
+    )
+    const links = findNodes(summaryFragment, (n) => n.tagName === 'A')
+    expect(links.map((l) => l.textContent)).toEqual(['1.md'])
+    links[0].click()
+    expect(revealLeafMock).toHaveBeenCalledWith(leaf1)
   })
 })
