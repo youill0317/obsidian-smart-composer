@@ -1201,7 +1201,6 @@ describe('ApplyViewRoot undo history, active hunk focus, and imperative actions'
   })
 
   it('recomputes Reload diff from state.newContent after rejecting a hunk and preserves external edits on Accept', async () => {
-    const createDiffBlocksSpy = jest.spyOn(diffModule, 'createDiffBlocks')
     const { originalContent, newContent } = buildThreeHunkFixture()
     const file = makeTFile('Project/A.md')
     vaultFiles = { 'Project/A.md': file }
@@ -1266,11 +1265,7 @@ describe('ApplyViewRoot undo history, active hunk focus, and imperative actions'
       await flushMicrotasks()
     })
 
-    // Reload diff must recompute from latestDiskContent -> state.newContent
-    expect(createDiffBlocksSpy).toHaveBeenLastCalledWith(
-      latestDiskContent,
-      newContent,
-    )
+    // Reload diff re-opens the externally edited hunk against state.newContent without stale pre-edit text
     expect(getNavCounterText()).toContain('1 of 3')
     expect(container.textContent).toContain(
       'External disk edit on paragraph one.',
@@ -1323,8 +1318,7 @@ describe('ApplyViewRoot undo history, active hunk focus, and imperative actions'
     })
   })
 
-  it('discards partial hunk decisions (Accept Current and Accept Both) on Reload diff and writes state.newContent on Accept', async () => {
-    const createDiffBlocksSpy = jest.spyOn(diffModule, 'createDiffBlocks')
+  it('preserves prior Accept Current and Accept Both hunk decisions on Reload diff when external edits occur elsewhere', async () => {
     const { originalContent, newContent } = buildThreeHunkFixture()
     const file = makeTFile('notes/partial-reload.md')
     vaultFiles = { 'notes/partial-reload.md': file }
@@ -1408,9 +1402,16 @@ describe('ApplyViewRoot undo history, active hunk focus, and imperative actions'
       await flushMicrotasks()
     })
 
-    expect(createDiffBlocksSpy).toHaveBeenLastCalledWith(
-      latestDiskContent,
-      newContent,
+    // Only undecided hunk 3 remains pending; hunk 1 (Accept Current), hunk 2 (Accept Both),
+    // and the unrelated external edit in the middle section are all preserved.
+    expect(getNavCounterText()).toContain('1 of 1')
+    expect(container.textContent).not.toContain('First incoming paragraph.')
+    expect(container.textContent).toContain('First original paragraph.')
+    expect(container.textContent).toContain(
+      'Middle externally updated section.',
+    )
+    expect(container.textContent).toContain(
+      'Second original paragraph.\nSecond incoming paragraph.',
     )
     expect(getReactProps(getUndoButton()).disabled).toBe(true)
     expect(
@@ -1418,7 +1419,7 @@ describe('ApplyViewRoot undo history, active hunk focus, and imperative actions'
         .length,
     ).toBe(0)
 
-    // Accepting after reload writes clean state.newContent without pre-reload Accept Current / Accept Both residue
+    // Accept applies undecided hunk 3 while keeping hunk 1, hunk 2, and the external edit intact
     const acceptButton = findNodes(
       container,
       (n) =>
@@ -1432,9 +1433,149 @@ describe('ApplyViewRoot undo history, active hunk focus, and imperative actions'
       await flushMicrotasks()
     })
 
+    const expectedWrittenContent = [
+      '# Note',
+      'First original paragraph.',
+      'Middle externally updated section.',
+      'Second original paragraph.',
+      'Second incoming paragraph.',
+      'Second unchanged section.',
+      'Third incoming paragraph.',
+    ].join('\n')
+
     expect(mockApp.vault.modify).toHaveBeenCalledTimes(1)
-    expect(mockApp.vault.modify).toHaveBeenCalledWith(file, newContent)
-    expect(fileContents['notes/partial-reload.md']).toBe(newContent)
+    expect(mockApp.vault.modify).toHaveBeenCalledWith(
+      file,
+      expectedWrittenContent,
+    )
+    expect(fileContents['notes/partial-reload.md']).toBe(expectedWrittenContent)
+    expect(closeMock).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('re-opens an externally modified hunk on Reload diff while preserving decisions on unaffected hunks and respecting Undo', async () => {
+    const { originalContent, newContent } = buildThreeHunkFixture()
+    const file = makeTFile('notes/mixed-reload.md')
+    vaultFiles = { 'notes/mixed-reload.md': file }
+    fileContents = { 'notes/mixed-reload.md': originalContent }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const actionsRef = createRef<ApplyViewActions>()
+    const closeMock = jest.fn()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          ref={actionsRef}
+          state={{ file, originalContent, newContent }}
+          close={closeMock}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const getNavCounterText = () =>
+      findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-navigation'),
+      )[0]?.textContent ?? ''
+
+    // Accept Current on hunk 1, Accept Both on hunk 2, Accept Incoming on hunk 3, then Undo hunk 3
+    act(() => {
+      actionsRef.current?.rejectIncoming()
+    })
+    act(() => {
+      const acceptBothButtons = findNodes(
+        container,
+        (n) => n.nodeName === 'BUTTON' && n.textContent === 'Accept Both',
+      )
+      clickNode(acceptBothButtons[0])
+    })
+    act(() => {
+      actionsRef.current?.acceptIncoming()
+    })
+    expect(getNavCounterText()).toContain('0 of 0')
+
+    act(() => {
+      actionsRef.current?.undo()
+    })
+    expect(getNavCounterText()).toContain('1 of 1')
+
+    // External disk edit modifies hunk 1 only
+    const latestDiskContent = [
+      '# Note',
+      'External disk edit on paragraph one.',
+      'Middle unchanged section.',
+      'Second original paragraph.',
+      'Second unchanged section.',
+      'Third original paragraph.',
+    ].join('\n')
+    fileContents['notes/mixed-reload.md'] = latestDiskContent
+
+    await act(async () => {
+      for (const handler of vaultListeners.modify ?? []) {
+        handler(file)
+      }
+      await flushMicrotasks()
+    })
+
+    const reloadButton = findNodes(
+      container,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Reload diff',
+    )[0]
+    expect(reloadButton).toBeDefined()
+
+    await act(async () => {
+      await clickNode(reloadButton)
+      await flushMicrotasks()
+    })
+
+    // Hunk 1 re-opens with the new disk text; hunk 2 (Accept Both) is preserved; undone hunk 3 stays pending
+    expect(getNavCounterText()).toContain('1 of 2')
+    expect(container.textContent).toContain(
+      'External disk edit on paragraph one.',
+    )
+    expect(container.textContent).not.toContain('First original paragraph.')
+    expect(container.textContent).toContain(
+      'Second original paragraph.\nSecond incoming paragraph.',
+    )
+
+    // Keep external edit on hunk 1, accept remaining hunk 3
+    act(() => {
+      actionsRef.current?.rejectIncoming()
+    })
+    const acceptButton = findNodes(
+      container,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Accept changes',
+    )[0]
+    await act(async () => {
+      await clickNode(acceptButton)
+      await flushMicrotasks()
+    })
+
+    const expectedWrittenContent = [
+      '# Note',
+      'External disk edit on paragraph one.',
+      'Middle unchanged section.',
+      'Second original paragraph.',
+      'Second incoming paragraph.',
+      'Second unchanged section.',
+      'Third incoming paragraph.',
+    ].join('\n')
+
+    expect(mockApp.vault.modify).toHaveBeenCalledTimes(1)
+    expect(mockApp.vault.modify).toHaveBeenCalledWith(
+      file,
+      expectedWrittenContent,
+    )
     expect(closeMock).toHaveBeenCalledTimes(1)
 
     act(() => {
@@ -1443,7 +1584,6 @@ describe('ApplyViewRoot undo history, active hunk focus, and imperative actions'
   })
 
   it('shows zero pending hunks, disabled Undo, and clean banner when latestDiskContent equals state.newContent after Reload diff', async () => {
-    const createDiffBlocksSpy = jest.spyOn(diffModule, 'createDiffBlocks')
     const { originalContent, newContent } = buildThreeHunkFixture()
     const file = makeTFile('notes/identical-reload.md')
     vaultFiles = { 'notes/identical-reload.md': file }
@@ -1506,7 +1646,6 @@ describe('ApplyViewRoot undo history, active hunk focus, and imperative actions'
       await flushMicrotasks()
     })
 
-    expect(createDiffBlocksSpy).toHaveBeenLastCalledWith(newContent, newContent)
     expect(getNavCounterText()).toContain('0 of 0')
     expect(
       findNodes(container, (n) =>

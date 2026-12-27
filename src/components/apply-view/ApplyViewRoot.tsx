@@ -27,10 +27,17 @@ import { readTFileContent } from '../../utils/obsidian'
 import { confirmAsync } from '../modals/ConfirmModal'
 
 import {
+  DiffEntry,
   ExternalFileStatus,
+  HunkDecision,
+  TrackedDiffBlock,
   assembleDiffContent,
+  buildDiffEntriesFromLines,
   checkExternalFileStatus,
+  entriesToDiffBlocks,
   executeGuardedApplyWrite,
+  rebaseEntriesOnDiskChange,
+  resolveModifiedBlock,
 } from './apply-guards'
 
 export type ApplyViewActions = {
@@ -44,7 +51,8 @@ export type ApplyViewActions = {
 }
 
 type DiffUndoSnapshot = {
-  diff: DiffBlock[]
+  diff: TrackedDiffBlock[]
+  entries: DiffEntry[] | null
   currentDiffIndex: number
 }
 
@@ -88,10 +96,11 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     const [isSaving, setIsSaving] = useState(false)
     const isSavingRef = useRef(false)
 
-    const [diff, setDiff] = useState<DiffBlock[]>(() =>
+    const [diff, setDiff] = useState<TrackedDiffBlock[]>(() =>
       createDiffBlocks(state.originalContent, state.newContent),
     )
-    const diffRef = useRef<DiffBlock[]>(diff)
+    const diffRef = useRef<TrackedDiffBlock[]>(diff)
+    const entriesRef = useRef<DiffEntry[] | null>(null)
     const [undoStack, setUndoStack] = useState<DiffUndoSnapshot[]>([])
     const undoStackRef = useRef<DiffUndoSnapshot[]>([])
 
@@ -285,14 +294,35 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
       }
       try {
         const latestDiskContent = await readTFileContent(existing, app)
-        const reloadedDiff = createDiffBlocks(
-          latestDiskContent,
-          state.newContent,
-        )
+        const currentEntries = entriesRef.current
+        const hasActiveDecisions =
+          currentEntries !== null &&
+          currentEntries.some(
+            (entry) => entry.kind === 'hunk' && entry.decision !== null,
+          )
+
+        let reloadedDiff: TrackedDiffBlock[]
+        let nextEntries: DiffEntry[] | null = null
+
+        if (hasActiveDecisions) {
+          nextEntries = rebaseEntriesOnDiskChange({
+            entries: currentEntries,
+            baseContent: baseOriginalContentRef.current,
+            latestDiskContent,
+          })
+        }
+
+        if (nextEntries !== null) {
+          reloadedDiff = entriesToDiffBlocks(nextEntries)
+        } else {
+          reloadedDiff = createDiffBlocks(latestDiskContent, state.newContent)
+        }
+
         trackedFileRef.current = existing
         setTrackedFile(existing)
         baseOriginalContentRef.current = latestDiskContent
         diffRef.current = reloadedDiff
+        entriesRef.current = nextEntries
         modifiedBlockIndicesRef.current = getModifiedBlockIndices(reloadedDiff)
         undoStackRef.current = []
         currentDiffIndexRef.current = 0
@@ -347,13 +377,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     }, [diff, modifiedBlockIndices])
 
     const applyBlockResolution = useCallback(
-      (
-        index: number,
-        resolver: (
-          part: Extract<DiffBlock, { type: 'modified' }>,
-        ) => DiffBlock | null,
-        shouldScroll = false,
-      ) => {
+      (index: number, decision: HunkDecision, shouldScroll = false) => {
         if (isSavingRef.current || externalStatusRef.current === 'deleted') {
           return
         }
@@ -365,15 +389,71 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
         }
 
         const prevDiffIndex = currentDiffIndexRef.current
-        const resolvedPart = resolver(currentPart)
-        const nextDiff =
-          resolvedPart === null
-            ? [...prevDiff.slice(0, index), ...prevDiff.slice(index + 1)]
-            : [
-                ...prevDiff.slice(0, index),
-                resolvedPart,
-                ...prevDiff.slice(index + 1),
-              ]
+        const prevEntries = entriesRef.current
+
+        let workingEntries = prevEntries
+        let targetEntryIndex = currentPart.entryIndex
+
+        if (workingEntries === null) {
+          const existingModifiedBlocks = prevDiff.filter(
+            (b): b is Extract<DiffBlock, { type: 'modified' }> =>
+              b.type === 'modified',
+          )
+          workingEntries = buildDiffEntriesFromLines(
+            baseOriginalContentRef.current.split('\n'),
+            state.newContent.split('\n'),
+            existingModifiedBlocks,
+          )
+          const modifiedOrdinal = prevDiff
+            .slice(0, index)
+            .filter((b) => b.type === 'modified').length
+          let seenHunks = 0
+          targetEntryIndex = workingEntries.findIndex((entry) => {
+            if (entry.kind !== 'hunk') return false
+            if (seenHunks === modifiedOrdinal) return true
+            seenHunks += 1
+            return false
+          })
+        }
+
+        let nextEntries: DiffEntry[] | null = workingEntries
+        let nextDiff: TrackedDiffBlock[]
+
+        if (
+          targetEntryIndex !== undefined &&
+          targetEntryIndex >= 0 &&
+          targetEntryIndex < workingEntries.length
+        ) {
+          const targetEntry = workingEntries[targetEntryIndex]
+          if (targetEntry.kind === 'hunk') {
+            nextEntries = [
+              ...workingEntries.slice(0, targetEntryIndex),
+              { ...targetEntry, decision },
+              ...workingEntries.slice(targetEntryIndex + 1),
+            ]
+            nextDiff = entriesToDiffBlocks(nextEntries)
+          } else {
+            const resolvedPart = resolveModifiedBlock(currentPart, decision)
+            nextDiff =
+              resolvedPart === null
+                ? [...prevDiff.slice(0, index), ...prevDiff.slice(index + 1)]
+                : [
+                    ...prevDiff.slice(0, index),
+                    resolvedPart,
+                    ...prevDiff.slice(index + 1),
+                  ]
+          }
+        } else {
+          const resolvedPart = resolveModifiedBlock(currentPart, decision)
+          nextDiff =
+            resolvedPart === null
+              ? [...prevDiff.slice(0, index), ...prevDiff.slice(index + 1)]
+              : [
+                  ...prevDiff.slice(0, index),
+                  resolvedPart,
+                  ...prevDiff.slice(index + 1),
+                ]
+        }
 
         const nextModifiedIndices = getModifiedBlockIndices(nextDiff)
         const nextDiffIndex =
@@ -386,7 +466,11 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
 
         const nextUndoStack: DiffUndoSnapshot[] = [
           ...undoStackRef.current,
-          { diff: prevDiff, currentDiffIndex: prevDiffIndex },
+          {
+            diff: prevDiff,
+            entries: prevEntries,
+            currentDiffIndex: prevDiffIndex,
+          },
         ]
 
         if (shouldScroll && nextModifiedIndices.length > 0) {
@@ -394,6 +478,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
         }
 
         diffRef.current = nextDiff
+        entriesRef.current = nextEntries
         modifiedBlockIndicesRef.current = nextModifiedIndices
         currentDiffIndexRef.current = nextDiffIndex
         undoStackRef.current = nextUndoStack
@@ -402,47 +487,26 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
         setDiff(nextDiff)
         setCurrentDiffIndex(nextDiffIndex)
       },
-      [],
+      [state.newContent],
     )
 
     const acceptCurrentBlock = useCallback(
       (index: number) => {
-        applyBlockResolution(index, (currentPart) => {
-          if (!currentPart.originalValue) {
-            return null
-          }
-          return {
-            type: 'unchanged',
-            value: currentPart.originalValue,
-          }
-        })
+        applyBlockResolution(index, 'current')
       },
       [applyBlockResolution],
     )
 
     const acceptIncomingBlock = useCallback(
       (index: number) => {
-        applyBlockResolution(index, (currentPart) => {
-          if (!currentPart.modifiedValue) {
-            return null
-          }
-          return {
-            type: 'unchanged',
-            value: currentPart.modifiedValue,
-          }
-        })
+        applyBlockResolution(index, 'incoming')
       },
       [applyBlockResolution],
     )
 
     const acceptBothBlocks = useCallback(
       (index: number) => {
-        applyBlockResolution(index, (currentPart) => ({
-          type: 'unchanged',
-          value: [currentPart.originalValue, currentPart.modifiedValue]
-            .filter(Boolean)
-            .join('\n'),
-        }))
+        applyBlockResolution(index, 'both')
       },
       [applyBlockResolution],
     )
@@ -476,6 +540,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
 
       undoStackRef.current = nextUndoStack
       diffRef.current = lastSnapshot.diff
+      entriesRef.current = lastSnapshot.entries
       modifiedBlockIndicesRef.current = restoredModifiedIndices
       currentDiffIndexRef.current = restoredIndex
 
@@ -490,19 +555,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
       if (activeIndex === undefined) {
         return
       }
-      applyBlockResolution(
-        activeIndex,
-        (currentPart) => {
-          if (!currentPart.modifiedValue) {
-            return null
-          }
-          return {
-            type: 'unchanged',
-            value: currentPart.modifiedValue,
-          }
-        },
-        true,
-      )
+      applyBlockResolution(activeIndex, 'incoming', true)
     }, [applyBlockResolution])
 
     const rejectIncomingActiveBlock = useCallback(() => {
@@ -511,19 +564,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
       if (activeIndex === undefined) {
         return
       }
-      applyBlockResolution(
-        activeIndex,
-        (currentPart) => {
-          if (!currentPart.originalValue) {
-            return null
-          }
-          return {
-            type: 'unchanged',
-            value: currentPart.originalValue,
-          }
-        },
-        true,
-      )
+      applyBlockResolution(activeIndex, 'current', true)
     }, [applyBlockResolution])
 
     useImperativeHandle(
