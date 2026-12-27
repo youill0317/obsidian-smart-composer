@@ -86,7 +86,7 @@ MCP lets you use powerful third-party tools and data sources right inside your c
 
 ### Google Workspace CLI (Windows desktop)
 
-Under **Smart Composer → CLI Connections**, add the Google Workspace preset if missing, then open **Edit** to follow the PowerShell setup commands (`install.ps1`, `gwscli auth setup`, `gwscli auth login --bundle=readonly`) or Google's [official Workspace CLI guide](https://developers.google.com/workspace/guides/workspace-cli) (`gwscli.exe`, distinct from `gws`).
+Under **Smart Composer → CLI Connections**, open **Edit** on the **Google Workspace** preset (included and disabled by default; if removed, restore it with **Add Google Workspace Preset**) to follow the PowerShell setup commands (`install.ps1`, `gwscli auth setup`, `gwscli auth login --bundle=readonly`) or Google's [official Workspace CLI guide](https://developers.google.com/workspace/guides/workspace-cli) (`gwscli.exe`, distinct from `gws`).
 
 Set up authentication and choose services and scopes in your terminal. An explicit absolute executable path takes precedence; otherwise Smart Composer looks up `gwscli.exe` on `PATH` and falls back to `%USERPROFILE%\bin\gwscli.exe`. If you installed it elsewhere, restart Obsidian after updating `PATH` or set the absolute path in **Edit**.
 
