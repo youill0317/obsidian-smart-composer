@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod/v4'
 
 export const CLI_TOOL_NAME = 'sc_cli_execute'
 const text = z

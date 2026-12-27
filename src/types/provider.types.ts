@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod/v4'
 
 const baseLlmProviderSchema = z.object({
   id: z.string().min(1, 'id is required'),
@@ -98,12 +98,12 @@ export const llmProviderSchema = z.discriminatedUnion('type', [
     additionalSettings: z.object({
       deployment: z
         .string({
-          required_error: 'deployment is required',
+          error: 'deployment is required',
         })
         .min(1, 'deployment is required'),
       apiVersion: z
         .string({
-          required_error: 'apiVersion is required',
+          error: 'apiVersion is required',
         })
         .min(1, 'apiVersion is required'),
     }),
@@ -113,7 +113,7 @@ export const llmProviderSchema = z.discriminatedUnion('type', [
     ...baseLlmProviderSchema.shape,
     baseUrl: z
       .string({
-        required_error: 'base URL is required',
+        error: 'base URL is required',
       })
       .min(1, 'base URL is required'),
     additionalSettings: z

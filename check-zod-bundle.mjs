@@ -3,11 +3,18 @@ import path from 'path'
 import process from 'process'
 import { fileURLToPath } from 'url'
 
-const ZOD_PACKAGE_REGEX = /^(.*(?:^|\/)node_modules\/zod)\//
+const ZOD_PACKAGE_REGEX = /^(.*(?:^|\/)node_modules\/zod)\/(.*)$/
+
+function getZodRuntime(subpath) {
+  if (subpath.startsWith('v3/')) return 'v3'
+  if (subpath.startsWith('v4/') || subpath.startsWith('v4-mini/')) return 'v4'
+  return null
+}
 
 /**
  * Inspects an esbuild metafile and verifies that `main.js` only bundles a single
- * root `node_modules/zod` package copy (no nested duplicate `zod` installations).
+ * root `node_modules/zod` package copy (no nested duplicate `zod` installations)
+ * and a single Zod major runtime (no co-bundled `zod/v3` and `zod/v4`).
  */
 export function inspectZodBundle(metafile) {
   const mainOutput = metafile?.outputs?.['main.js']
@@ -16,6 +23,7 @@ export function inspectZodBundle(metafile) {
   }
 
   const packages = new Map()
+  const runtimes = new Map()
   let totalModules = 0
   let totalBytes = 0
 
@@ -25,12 +33,21 @@ export function inspectZodBundle(metafile) {
     if (!match) continue
 
     const pkgPath = match[1]
+    const subpath = match[2]
     const bytes =
       typeof info?.bytesInOutput === 'number' ? info.bytesInOutput : 0
     const existing = packages.get(pkgPath) ?? { modules: 0, bytes: 0 }
     existing.modules += 1
     existing.bytes += bytes
     packages.set(pkgPath, existing)
+
+    const runtime = getZodRuntime(subpath)
+    if (runtime) {
+      const runtimeStats = runtimes.get(runtime) ?? { modules: 0, bytes: 0 }
+      runtimeStats.modules += 1
+      runtimeStats.bytes += bytes
+      runtimes.set(runtime, runtimeStats)
+    }
 
     totalModules += 1
     totalBytes += bytes
@@ -40,6 +57,8 @@ export function inspectZodBundle(metafile) {
   const nestedPackages = packagePaths.filter(
     (pkg) => pkg !== 'node_modules/zod',
   )
+  const runtimeNames = [...runtimes.keys()].sort()
+  const hasDualRuntimes = runtimes.has('v3') && runtimes.has('v4')
 
   return {
     totalModules,
@@ -49,7 +68,15 @@ export function inspectZodBundle(metafile) {
     ),
     packagePaths,
     nestedPackages,
-    ok: packagePaths.length <= 1 && nestedPackages.length === 0,
+    runtimes: Object.fromEntries(
+      runtimeNames.map((runtime) => [runtime, runtimes.get(runtime)]),
+    ),
+    runtimeNames,
+    hasDualRuntimes,
+    ok:
+      packagePaths.length <= 1 &&
+      nestedPackages.length === 0 &&
+      !hasDualRuntimes,
   }
 }
 
@@ -82,14 +109,27 @@ function main() {
   }
 
   if (!result.ok) {
-    console.error(
-      `Zod bundle check failed: expected only root "node_modules/zod" in main.js, found ${result.packagePaths.length} Zod package path(s):`,
-    )
-    for (const pkgPath of result.packagePaths) {
-      const stats = result.packages[pkgPath]
+    if (result.packagePaths.length > 1 || result.nestedPackages.length > 0) {
       console.error(
-        `  - ${pkgPath} (${stats.modules} modules, ${stats.bytes} bytes)`,
+        `Zod bundle check failed: expected only root "node_modules/zod" in main.js, found ${result.packagePaths.length} Zod package path(s):`,
       )
+      for (const pkgPath of result.packagePaths) {
+        const stats = result.packages[pkgPath]
+        console.error(
+          `  - ${pkgPath} (${stats.modules} modules, ${stats.bytes} bytes)`,
+        )
+      }
+    }
+    if (result.hasDualRuntimes) {
+      console.error(
+        `Zod bundle check failed: expected a single Zod runtime in main.js, found both v3 and v4 runtimes:`,
+      )
+      for (const runtime of result.runtimeNames) {
+        const stats = result.runtimes[runtime]
+        console.error(
+          `  - zod/${runtime} (${stats.modules} modules, ${stats.bytes} bytes)`,
+        )
+      }
     }
     process.exit(1)
   }

@@ -12,7 +12,7 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core'
 import { SerializedLexicalNode } from 'lexical'
-import { z } from 'zod'
+import * as z from 'zod/v4'
 
 // custom vector type for dynamic dimension
 const customVector = customType<{ data: number[] }>({

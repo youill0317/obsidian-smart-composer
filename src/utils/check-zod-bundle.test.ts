@@ -19,13 +19,13 @@ function runCheckScript(metafile: unknown) {
 }
 
 describe('check-zod-bundle.mjs', () => {
-  it('passes when main.js only bundles root node_modules/zod', () => {
+  it('passes when main.js only bundles root node_modules/zod with a single v4 runtime', () => {
     const result = runCheckScript({
       outputs: {
         'main.js': {
           inputs: {
-            'node_modules/zod/v3/index.js': { bytesInOutput: 40000 },
-            'node_modules/zod/v4/mini/index.js': { bytesInOutput: 80631 },
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/zod/v4-mini/index.js': { bytesInOutput: 19790 },
             'node_modules/zod-to-json-schema/dist/esm/index.js': {
               bytesInOutput: 5000,
             },
@@ -36,7 +36,26 @@ describe('check-zod-bundle.mjs', () => {
 
     expect(result.status).toBe(0)
     expect(result.stdout).toContain('Zod bundle check passed: node_modules/zod')
-    expect(result.stdout).toContain('2 modules, 120631 bytes')
+    expect(result.stdout).toContain('2 modules, 59790 bytes')
+  })
+
+  it('fails when both zod/v3 and zod/v4 runtimes are bundled in main.js', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v3/index.js': { bytesInOutput: 60887 },
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/zod/v4-mini/index.js': { bytesInOutput: 19790 },
+          },
+        },
+      },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('Zod bundle check failed')
+    expect(result.stderr).toContain('zod/v3 (1 modules, 60887 bytes)')
+    expect(result.stderr).toContain('zod/v4 (2 modules, 59790 bytes)')
   })
 
   it('fails when a nested zod package is reintroduced into meta.json', () => {
