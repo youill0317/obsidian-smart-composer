@@ -4,7 +4,6 @@ import {
   useQuery,
 } from '@tanstack/react-query'
 import { clsx } from 'clsx'
-import dayjs from 'dayjs'
 import {
   AlertCircle,
   Loader2,
@@ -32,6 +31,22 @@ import { IndexProgress } from '../../chat-view/QueryProgress'
 import { ReactModal } from '../../common/ReactModal'
 import { ConfirmModal, ConfirmModalOptions } from '../../modals/ConfirmModal'
 
+export function formatLocalTimestamp(timestamp: number): string {
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) {
+    return 'Invalid Date'
+  }
+
+  const year = String(date.getFullYear()).padStart(4, '0')
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  const hours = String(date.getHours()).padStart(2, '0')
+  const minutes = String(date.getMinutes()).padStart(2, '0')
+  const seconds = String(date.getSeconds()).padStart(2, '0')
+
+  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`
+}
+
 export function buildRemoveIndexConfirmOptions(
   stat: Pick<EmbeddingDbStats, 'model' | 'rowCount'>,
   onConfirm: () => void | Promise<void>,
@@ -51,7 +66,7 @@ export function buildRemoveIndexConfirmOptions(
 
 export function formatEmbeddingDbLastUpdated(dataUpdatedAt: number): string {
   if (dataUpdatedAt > 0) {
-    return dayjs(dataUpdatedAt).format('YYYY-MM-DD HH:mm:ss')
+    return formatLocalTimestamp(dataUpdatedAt)
   }
   return 'Not available'
 }

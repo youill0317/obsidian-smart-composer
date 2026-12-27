@@ -1,20 +1,16 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import dayjs from 'dayjs'
 import { act } from 'react'
 import { Root, createRoot } from 'react-dom/client'
 
 import {
   EmbeddingDbManageModalComponent,
   formatEmbeddingDbLastUpdated,
+  formatLocalTimestamp,
   getEmbeddingDbErrorMessage,
 } from './EmbeddingDbManageModal'
 
 const mockGetEmbeddingStats = jest.fn()
 
-jest.mock('dayjs', () => ({
-  __esModule: true,
-  default: jest.requireActual('dayjs'),
-}))
 jest.mock('../../common/ReactModal', () => ({
   ReactModal: class ReactModal {},
 }))
@@ -225,9 +221,7 @@ describe('EmbeddingDbManageModal helpers', () => {
     expect(formatEmbeddingDbLastUpdated(0)).not.toContain('1970-01-01')
 
     const ts = new Date('2026-05-10T12:34:56Z').getTime()
-    expect(formatEmbeddingDbLastUpdated(ts)).toBe(
-      dayjs(ts).format('YYYY-MM-DD HH:mm:ss'),
-    )
+    expect(formatEmbeddingDbLastUpdated(ts)).toBe(formatLocalTimestamp(ts))
   })
 
   it('extracts plain-language error messages cleanly', () => {
