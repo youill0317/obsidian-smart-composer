@@ -142,11 +142,13 @@ function SyntaxHighlighterWrapper({
   language,
   hasFilename,
   wrapLines,
+  isStreaming = false,
   children,
 }: {
   language: string | undefined
   hasFilename: boolean
   wrapLines: boolean
+  isStreaming?: boolean
   children: string
 }) {
   const normalizedLanguage = normalizePrismLanguage(language)
@@ -175,7 +177,7 @@ function SyntaxHighlighterWrapper({
         ? `language-${normalizedLanguage}`
         : undefined
 
-    if (!resolved || typeof prism?.tokenize !== 'function') {
+    if (isStreaming || !resolved || typeof prism?.tokenize !== 'function') {
       return { renderedCode: children, languageClassName: langClass }
     }
 
@@ -188,7 +190,7 @@ function SyntaxHighlighterWrapper({
     } catch {
       return { renderedCode: children, languageClassName: langClass }
     }
-  }, [children, normalizedLanguage, prism])
+  }, [children, isStreaming, normalizedLanguage, prism])
 
   const isMarkdown =
     normalizedLanguage === 'markdown' || normalizedLanguage === 'md'
