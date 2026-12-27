@@ -2,8 +2,6 @@ import { requestJsonWithTimeout } from '../../utils/request-url'
 
 import { ProviderModelInfo } from './base'
 
-export { requestJsonWithTimeout }
-
 const DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS = 5000
 
 export function buildAuthHeaders(apiKey?: string): Record<string, string> {

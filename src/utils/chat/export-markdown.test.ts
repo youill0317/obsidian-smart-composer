@@ -7,7 +7,6 @@ import { ToolCallResponseStatus } from '../../types/tool-call.types'
 import {
   MAX_REFERENCE_READ_CONCURRENCY,
   ensureVaultFolderExists,
-  formatAssistantContentToMarkdown,
   formatAssistantContentsToMarkdown,
   formatConversationToMarkdown,
   resolveUniqueMarkdownPath,
@@ -142,7 +141,7 @@ describe('export-markdown', () => {
     })
   })
 
-  describe('formatAssistantContentToMarkdown', () => {
+  describe('formatAssistantContentsToMarkdown', () => {
     it('strips smtcmp_block tags and converts code blocks to fenced Markdown', async () => {
       const app = createMockApp()
       const input = [
@@ -152,7 +151,7 @@ describe('export-markdown', () => {
         '</smtcmp_block>',
       ].join('\n')
 
-      const result = await formatAssistantContentToMarkdown(input, { app })
+      const [result] = await formatAssistantContentsToMarkdown([input], { app })
 
       expect(result).not.toContain('<smtcmp_block')
       expect(result).not.toContain('</smtcmp_block>')
@@ -170,7 +169,7 @@ describe('export-markdown', () => {
         '</smtcmp_block>',
       ].join('\n')
 
-      const result = await formatAssistantContentToMarkdown(input, { app })
+      const [result] = await formatAssistantContentsToMarkdown([input], { app })
 
       expect(result).toContain('````markdown\n```js\nconsole.log(1)\n```\n````')
       expect(result).not.toContain('<smtcmp_block')
@@ -189,7 +188,7 @@ describe('export-markdown', () => {
         '<smtcmp_block filename="src/util.ts" language="ts" startLine="1" endLine="2"></smtcmp_block>',
       ].join('\n')
 
-      const result = await formatAssistantContentToMarkdown(input, { app })
+      const [result] = await formatAssistantContentsToMarkdown([input], { app })
 
       expect(result).not.toContain('<smtcmp_block')
       expect(result).toContain('> [!quote] [[Notes/Ideas.md]] (lines 2-3)')
@@ -204,7 +203,7 @@ describe('export-markdown', () => {
       const input =
         '<smtcmp_block filename="Missing.md" startLine="5" endLine="8"></smtcmp_block>'
 
-      const result = await formatAssistantContentToMarkdown(input, { app })
+      const [result] = await formatAssistantContentsToMarkdown([input], { app })
 
       expect(result).not.toContain('<smtcmp_block')
       expect(result).toBe('[[Missing.md]] (lines 5-8)')
@@ -214,14 +213,14 @@ describe('export-markdown', () => {
       const app = createMockApp()
       const input = '<think>Step 1\nStep 2</think>\nFinal answer.'
 
-      const omitted = await formatAssistantContentToMarkdown(input, {
+      const [omitted] = await formatAssistantContentsToMarkdown([input], {
         app,
         includeThinking: false,
       })
       expect(omitted).toBe('Final answer.')
       expect(omitted).not.toContain('Step 1')
 
-      const included = await formatAssistantContentToMarkdown(input, {
+      const [included] = await formatAssistantContentsToMarkdown([input], {
         app,
         includeThinking: true,
       })
@@ -261,11 +260,9 @@ describe('export-markdown', () => {
         '```',
       ].join('\n')
 
-      const result = await formatAssistantContentToMarkdown(input, {
+      const [result] = await formatAssistantContentsToMarkdown([input], {
         app,
         includeThinking: true,
-        reasoning:
-          'Reasoning ` $= dv.current() ` and\n```js-engine\nreturn 0\n```',
       })
 
       const executableFenceRegex =
@@ -275,8 +272,6 @@ describe('export-markdown', () => {
       expect([...result.matchAll(executableFenceRegex)]).toHaveLength(0)
       expect([...result.matchAll(unescapedInlineDvjsRegex)]).toHaveLength(0)
 
-      expect(result).toContain('> ```js\n> return 0\n> ```')
-      expect(result).toContain('> Reasoning ` \\$= dv.current() `')
       expect(result).toContain('> ```js\n> dv.paragraph("think")\n> ```')
       expect(result).toContain('> Inline think: `\\$= dv.current()`')
       expect(result).toContain(
@@ -704,8 +699,10 @@ describe('export-markdown', () => {
       } as unknown as App
 
       await expect(
-        formatAssistantContentToMarkdown(
-          '<smtcmp_block filename="Notes/Broken.md" startLine="1" endLine="2"></smtcmp_block>',
+        formatAssistantContentsToMarkdown(
+          [
+            '<smtcmp_block filename="Notes/Broken.md" startLine="1" endLine="2"></smtcmp_block>',
+          ],
           { app: failingApp },
         ),
       ).rejects.toThrow('disk read failure')

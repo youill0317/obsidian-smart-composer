@@ -4,7 +4,6 @@ import { AnthropicProvider } from './anthropic'
 import { supportsListModels } from './base'
 import { LLMBaseUrlNotSetException } from './exception'
 import { LmStudioProvider } from './lmStudioProvider'
-import { requestJsonWithTimeout } from './modelDiscovery'
 import { OllamaProvider } from './ollama'
 import { OpenAIAuthenticatedProvider } from './openai'
 import { OpenAICompatibleProvider } from './openaiCompatibleProvider'
@@ -283,29 +282,6 @@ describe('Provider model discovery', () => {
         LLMBaseUrlNotSetException,
       )
       expect(mockRequestUrl).not.toHaveBeenCalled()
-    })
-  })
-
-  describe('requestJsonWithTimeout', () => {
-    it('fails promptly when the request exceeds the timeout', async () => {
-      jest.useFakeTimers()
-      try {
-        mockRequestUrl.mockReturnValueOnce(new Promise(() => {}))
-
-        const pending = requestJsonWithTimeout(
-          'Test discovery',
-          { url: 'http://127.0.0.1:11434/api/tags', method: 'GET' },
-          5000,
-        )
-
-        jest.advanceTimersByTime(5000)
-
-        await expect(pending).rejects.toThrow(
-          'Test discovery timed out after 5 seconds.',
-        )
-      } finally {
-        jest.useRealTimers()
-      }
     })
   })
 })

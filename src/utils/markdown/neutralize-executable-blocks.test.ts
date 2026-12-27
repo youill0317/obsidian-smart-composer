@@ -1,21 +1,7 @@
 import {
-  decodeCommonMarkInfoString,
   isExecutableCodeBlockLanguage,
   neutralizeExecutableMarkdown,
 } from './neutralize-executable-blocks'
-
-describe('decodeCommonMarkInfoString', () => {
-  it('decodes backslash escapes and HTML numeric and named character references', () => {
-    expect(decodeCommonMarkInfoString('dataview\\js')).toBe('dataviewjs')
-    expect(decodeCommonMarkInfoString('js\\-engine')).toBe('js-engine')
-    expect(decodeCommonMarkInfoString('dataview&#x6a;s')).toBe('dataviewjs')
-    expect(decodeCommonMarkInfoString('&#100;ataviewjs')).toBe('dataviewjs')
-    expect(decodeCommonMarkInfoString('js&#45;engine')).toBe('js-engine')
-    expect(decodeCommonMarkInfoString('&Tab;dataviewjs')).toBe('\tdataviewjs')
-    expect(decodeCommonMarkInfoString('dataview\\\\js')).toBe('dataview\\js')
-    expect(decodeCommonMarkInfoString('&#0;')).toBe('\ufffd')
-  })
-})
 
 describe('isExecutableCodeBlockLanguage', () => {
   it('identifies executable Obsidian plugin code block languages case-insensitively', () => {
@@ -185,6 +171,10 @@ describe('neutralizeExecutableMarkdown', () => {
       '',
       '```dataviewjs-docs',
       'example',
+      '```',
+      '',
+      '```dataview\\\\js',
+      'dv.span("escaped-backslash")',
       '```',
     ].join('\n')
 

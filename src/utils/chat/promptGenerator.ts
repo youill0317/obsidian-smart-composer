@@ -950,7 +950,7 @@ function getProviderCompaction(
   }
 }
 
-export function getHistoryTokensPerChar(messages: ChatMessage[]): number {
+function getHistoryTokensPerChar(messages: ChatMessage[]): number {
   let tokensPerChar = 0
   for (const message of messages) {
     if (message.role !== 'assistant') continue
