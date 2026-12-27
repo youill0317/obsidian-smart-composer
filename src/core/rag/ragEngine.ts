@@ -6,6 +6,7 @@ import {
   EmbeddingModelClient,
   UpdateVaultIndexResult,
 } from '../../types/embedding'
+import { createAbortError } from '../../utils/common/abort'
 
 import { getEmbeddingModelClient } from './embedding'
 import { validateEmbeddingProviderSetup } from './embeddingProvider'
@@ -74,7 +75,11 @@ export class RAGEngine {
       reindexAll: false,
     },
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void,
+    signal?: AbortSignal,
   ): Promise<UpdateVaultIndexResult> {
+    if (signal?.aborted) {
+      throw createAbortError('Vault indexing aborted')
+    }
     const embeddingModel = this.ensureEmbeddingModelReady()
     if (!this.vectorManager) {
       return { indexedFiles: 0, failedFiles: [] }
@@ -94,6 +99,7 @@ export class RAGEngine {
           indexProgress,
         })
       },
+      signal,
     )
   }
 
@@ -101,6 +107,7 @@ export class RAGEngine {
     query,
     scope,
     onQueryProgressChange,
+    signal,
   }: {
     query: string
     scope?: {
@@ -108,11 +115,15 @@ export class RAGEngine {
       folders: string[]
     }
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
+    signal?: AbortSignal
   }): Promise<
     (Omit<SelectEmbedding, 'embedding'> & {
       similarity: number
     })[]
   > {
+    if (signal?.aborted) {
+      throw createAbortError('RAG query aborted')
+    }
     const embeddingModel = this.ensureEmbeddingModelReady()
     // TODO: Decide the vault index update strategy.
     // Current approach: Update on every query.
@@ -120,13 +131,20 @@ export class RAGEngine {
     const indexPromise = this.updateVaultIndex(
       { reindexAll: false, scope },
       onQueryProgressChange,
+      signal,
     )
     const queryEmbeddingPromise = this.getQueryEmbedding(query)
     // Prevent unhandled rejection if indexPromise rejects before queryEmbeddingPromise is awaited.
     queryEmbeddingPromise.catch(() => {})
 
     await indexPromise
+    if (signal?.aborted) {
+      throw createAbortError('RAG query aborted')
+    }
     const queryEmbedding = await queryEmbeddingPromise
+    if (signal?.aborted) {
+      throw createAbortError('RAG query aborted')
+    }
     onQueryProgressChange?.({
       type: 'querying',
     })

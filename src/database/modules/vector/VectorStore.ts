@@ -368,6 +368,10 @@ export class ModelVectorIndex {
     return count
   }
 
+  get hasDirtyShards(): boolean {
+    return this.dirtyShards.size > 0
+  }
+
   paths(): string[] {
     return [...this.files.keys()]
   }

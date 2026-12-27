@@ -766,3 +766,43 @@ describe('PromptGenerator client compaction anchoring', () => {
     expect(serialized).toContain('CURRENT_TURN_3')
   })
 })
+
+describe('PromptGenerator AbortSignal propagation', () => {
+  it('forwards signal from generateRequestMessages through compileUserMessagePrompt to RAGEngine.processQuery', async () => {
+    const controller = new AbortController()
+    const processQuery = jest.fn().mockResolvedValue([])
+    const app = {
+      vault: { cachedRead: async () => '' },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      async () => ({ processQuery }) as never,
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u-rag',
+        content: plainTextToEditorState('Search vault'),
+        promptContent: null,
+        mentionables: [{ type: 'vault' }],
+      },
+    ]
+
+    await generator.generateRequestMessages({
+      messages,
+      model: { providerType: 'openai', model: 'gpt-4o' },
+      signal: controller.signal,
+    })
+
+    expect(processQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: 'Search vault',
+        signal: controller.signal,
+      }),
+    )
+  })
+})

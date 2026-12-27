@@ -710,3 +710,594 @@ describe('VectorManager empty-file handling in getFilesToIndex', () => {
     )
   })
 })
+
+describe('VectorManager per-model serialization and AbortSignal propagation', () => {
+  it('deduplicates concurrent manual rebuild and RAG query into 4 batches and a single shard flush', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 360; i++) {
+      fileContents[`notes/doc-${i}.md`] = `Vault note content ${i}`
+    }
+
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    let releaseFirstBatch!: () => void
+    const firstBatchGate = new Promise<void>((resolve) => {
+      releaseFirstBatch = resolve
+    })
+    let firstBatchStarted!: () => void
+    const firstBatchStartedPromise = new Promise<void>((resolve) => {
+      firstBatchStarted = resolve
+    })
+
+    let batchCalls = 0
+    const getEmbeddingsMock = jest.fn(async (texts: string[]) => {
+      batchCalls += 1
+      if (batchCalls === 1) {
+        firstBatchStarted()
+        await firstBatchGate
+      }
+      return texts.map(() => [0.1, 0.2, 0.3])
+    })
+
+    const model = createModel({
+      id: 'openai/text-embedding-3-small',
+      getEmbeddings: getEmbeddingsMock,
+    })
+
+    const index = await store.getIndex(model)
+    const flushSpy = jest.spyOn(index, 'flush')
+    const clearSpy = jest.spyOn(index, 'clear')
+    const deleteFilesSpy = jest.spyOn(index, 'deleteFiles')
+
+    const rebuildProgress: number[] = []
+    const queryProgress: number[] = []
+
+    const rebuildPromise = manager.updateVaultIndex(
+      model,
+      {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+        reindexAll: true,
+      },
+      (p) => rebuildProgress.push(p.completedChunks),
+    )
+
+    await firstBatchStartedPromise
+
+    // Start overlapping RAG chat query (incremental) on the same model while rebuild is active
+    const queryPromise = manager.updateVaultIndex(
+      model,
+      {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+        reindexAll: false,
+      },
+      (p) => queryProgress.push(p.completedChunks),
+    )
+
+    releaseFirstBatch()
+
+    const [rebuildResult, queryResult] = await Promise.all([
+      rebuildPromise,
+      queryPromise,
+    ])
+
+    expect(getEmbeddingsMock).toHaveBeenCalledTimes(4)
+    expect(flushSpy).toHaveBeenCalledTimes(1)
+    expect(clearSpy).toHaveBeenCalledTimes(1)
+    expect(deleteFilesSpy).not.toHaveBeenCalled()
+    expect(rebuildResult).toEqual({ indexedFiles: 360, failedFiles: [] })
+    expect(queryResult).toEqual({ indexedFiles: 360, failedFiles: [] })
+    expect(rebuildProgress[rebuildProgress.length - 1]).toBe(360)
+    expect(queryProgress[queryProgress.length - 1]).toBe(360)
+  })
+
+  it('deduplicates two overlapping incremental runs on 50 modified notes into 1 embedding batch', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 50; i++) {
+      fileContents[`notes/mod-${i}.md`] = `Modified note ${i}`
+    }
+
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    let releaseBatch!: () => void
+    const batchGate = new Promise<void>((resolve) => {
+      releaseBatch = resolve
+    })
+    let batchStarted!: () => void
+    const batchStartedPromise = new Promise<void>((resolve) => {
+      batchStarted = resolve
+    })
+
+    const getEmbeddingsMock = jest.fn(async (texts: string[]) => {
+      batchStarted()
+      await batchGate
+      return texts.map(() => [0.5, 0.5, 0.5])
+    })
+
+    const model = createModel({
+      id: 'openai/incremental-model',
+      getEmbeddings: getEmbeddingsMock,
+    })
+
+    const run1 = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: false,
+    })
+
+    await batchStartedPromise
+
+    const run2 = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: false,
+    })
+
+    releaseBatch()
+
+    const [res1, res2] = await Promise.all([run1, run2])
+    expect(getEmbeddingsMock).toHaveBeenCalledTimes(1)
+    expect(res1.indexedFiles).toBe(50)
+    expect(res2.indexedFiles).toBe(50)
+  })
+
+  it('queues incompatible runs (reindexAll, clearAllVectors, wider scope) for the same model without overlapping execution', async () => {
+    const app = createMockApp({
+      'notes/a/1.md': 'Note A1',
+      'notes/b/1.md': 'Note B1',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    const events: string[] = []
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let firstStarted!: () => void
+    const firstStartedPromise = new Promise<void>((resolve) => {
+      firstStarted = resolve
+    })
+
+    let callIndex = 0
+    const getEmbeddingsMock = jest.fn(async (texts: string[]) => {
+      const idx = ++callIndex
+      events.push(`embed-start-${idx}`)
+      if (idx === 1) {
+        firstStarted()
+        await firstGate
+      }
+      events.push(`embed-end-${idx}`)
+      return texts.map(() => [1, 0, 0])
+    })
+
+    const model = createModel({
+      id: 'openai/queue-model',
+      getEmbeddings: getEmbeddingsMock,
+    })
+
+    const index = await store.getIndex(model)
+    const origClear = index.clear.bind(index)
+    jest.spyOn(index, 'clear').mockImplementation(() => {
+      events.push('index-clear')
+      origClear()
+    })
+
+    // 1. Narrow scoped incremental run
+    const narrowRun = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      scope: { files: [], folders: ['notes/a'] },
+    })
+
+    await firstStartedPromise
+
+    // 2. Wider scope (full vault) must queue behind narrowRun
+    const widerRun = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    // 3. reindexAll must queue behind widerRun
+    const rebuildRun = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: true,
+    })
+
+    // 4. clearAllVectors must queue behind rebuildRun
+    const clearRun = manager.clearAllVectors(model)
+
+    expect(events).toEqual(['embed-start-1'])
+
+    releaseFirst()
+
+    await Promise.all([narrowRun, widerRun, rebuildRun, clearRun])
+
+    // Every operation ran strictly sequentially
+    expect(events).toEqual([
+      'embed-start-1',
+      'embed-end-1',
+      'embed-start-2',
+      'embed-end-2',
+      'index-clear',
+      'embed-start-3',
+      'embed-end-3',
+      'index-clear',
+    ])
+    expect(index.paths()).toEqual([])
+  })
+
+  it('does not block indexing for a different embeddingModel.id', async () => {
+    const app = createMockApp({ 'notes/a.md': 'Note A' })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    let releaseModelA!: () => void
+    const modelAGate = new Promise<void>((resolve) => {
+      releaseModelA = resolve
+    })
+    let modelAStarted!: () => void
+    const modelAStartedPromise = new Promise<void>((resolve) => {
+      modelAStarted = resolve
+    })
+
+    const modelA = createModel({
+      id: 'openai/model-a',
+      getEmbeddings: jest.fn(async (texts: string[]) => {
+        modelAStarted()
+        await modelAGate
+        return texts.map(() => [1, 0, 0])
+      }),
+    })
+    const modelB = createModel({
+      id: 'openai/model-b',
+      getEmbeddings: jest.fn(async (texts: string[]) =>
+        texts.map(() => [0, 1, 0]),
+      ),
+    })
+
+    const runA = manager.updateVaultIndex(modelA, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    await modelAStartedPromise
+
+    // modelB must complete while modelA is still blocked
+    const resultB = await manager.updateVaultIndex(modelB, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(resultB.indexedFiles).toBe(1)
+
+    releaseModelA()
+    const resultA = await runA
+    expect(resultA.indexedFiles).toBe(1)
+  })
+
+  it('stops dispatching subsequent batches and rate-limit retries on single-caller abort, and skips requestSave when no dirty shards exist', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 500; i++) {
+      fileContents[`notes/doc-${i}.md`] = `Note ${i}`
+    }
+
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    const controller = new AbortController()
+    let batchCount = 0
+    const getEmbeddingsMock = jest.fn(async () => {
+      batchCount += 1
+      if (batchCount === 1) {
+        controller.abort()
+        throw new LLMRateLimitExceededException('429 rate limited')
+      }
+      return []
+    })
+
+    const model = createModel({
+      id: 'openai/abort-single',
+      getEmbeddings: getEmbeddingsMock,
+    })
+
+    const index = await store.getIndex(model)
+    const flushSpy = jest.spyOn(index, 'flush')
+
+    await expect(
+      manager.updateVaultIndex(
+        model,
+        {
+          chunkSize: 1000,
+          excludePatterns: [],
+          includePatterns: [],
+        },
+        undefined,
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    // Batch 1 aborted before retry; no retries or post-abort batches dispatched
+    expect(getEmbeddingsMock).toHaveBeenCalledTimes(1)
+    // No files were committed and no shards were dirty -> skip requestSave
+    expect(flushSpy).not.toHaveBeenCalled()
+  })
+
+  it('preserves already-committed files when aborted between batches', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 500; i++) {
+      fileContents[`notes/partial-${i}.md`] = `Partial note ${i}`
+    }
+
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    const controller = new AbortController()
+    let startedBatches = 0
+    const getEmbeddingsMock = jest.fn(async (texts: string[]) => {
+      const current = ++startedBatches
+      if (current === 1) {
+        return texts.map(() => [0.1, 0.2, 0.3])
+      }
+      // Keep batches 2 and 3 in flight while batch 1 commits
+      return await new Promise<number[][]>(() => {})
+    })
+
+    const model = createModel({
+      id: 'openai/partial-abort',
+      getEmbeddings: getEmbeddingsMock,
+    })
+
+    const index = await store.getIndex(model)
+    const flushSpy = jest.spyOn(index, 'flush')
+    const origSetFile = index.setFile.bind(index)
+    let committedFiles = 0
+    jest.spyOn(index, 'setFile').mockImplementation((path, mtime, chunks) => {
+      origSetFile(path, mtime, chunks)
+      committedFiles += 1
+      if (committedFiles === 100) {
+        controller.abort()
+      }
+    })
+
+    await expect(
+      manager.updateVaultIndex(
+        model,
+        {
+          chunkSize: 1000,
+          excludePatterns: [],
+          includePatterns: [],
+        },
+        undefined,
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    // Wait for the aborted run's finally block to flush already-committed shards
+    await new Promise((resolve) => setImmediate(resolve))
+
+    // Only the initial MAX_CONCURRENT_BATCHES (3) started; batches 4 and 5 never start
+    expect(getEmbeddingsMock).toHaveBeenCalledTimes(3)
+    // Batch 1 committed 100 files before abort -> flush preserved them
+    expect(index.paths()).toHaveLength(100)
+    expect(flushSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('detaches only the aborted joined chat query while letting an active manual rebuild finish', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 200; i++) {
+      fileContents[`notes/shared-${i}.md`] = `Shared note ${i}`
+    }
+
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    let releaseBatch!: () => void
+    const batchGate = new Promise<void>((resolve) => {
+      releaseBatch = resolve
+    })
+    let firstBatchStarted!: () => void
+    const firstBatchStartedPromise = new Promise<void>((resolve) => {
+      firstBatchStarted = resolve
+    })
+
+    let calls = 0
+    const getEmbeddingsMock = jest.fn(async (texts: string[]) => {
+      calls += 1
+      if (calls === 1) {
+        firstBatchStarted()
+        await batchGate
+      }
+      return texts.map(() => [0.2, 0.3, 0.4])
+    })
+
+    const model = createModel({
+      id: 'openai/shared-detach',
+      getEmbeddings: getEmbeddingsMock,
+    })
+
+    const manualProgress: number[] = []
+    const chatProgress: number[] = []
+    const chatController = new AbortController()
+
+    const manualRebuildPromise = manager.updateVaultIndex(
+      model,
+      {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+        reindexAll: true,
+      },
+      (p) => manualProgress.push(p.completedChunks),
+    )
+
+    await firstBatchStartedPromise
+
+    const chatQueryPromise = manager.updateVaultIndex(
+      model,
+      {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+        reindexAll: false,
+      },
+      (p) => chatProgress.push(p.completedChunks),
+      chatController.signal,
+    )
+
+    // Abort only the joined chat query
+    chatController.abort()
+    await expect(chatQueryPromise).rejects.toMatchObject({ name: 'AbortError' })
+
+    const chatProgressCountAtAbort = chatProgress.length
+
+    // Release the rebuild and verify it completes normally
+    releaseBatch()
+    const rebuildResult = await manualRebuildPromise
+
+    expect(rebuildResult).toEqual({ indexedFiles: 200, failedFiles: [] })
+    expect(getEmbeddingsMock).toHaveBeenCalledTimes(2)
+    expect(manualProgress[manualProgress.length - 1]).toBe(200)
+    // Detached chat query must not receive progress updates after abort
+    expect(chatProgress.length).toBe(chatProgressCountAtAbort)
+  })
+
+  it('aborts the underlying run only when all shared callers abort', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 400; i++) {
+      fileContents[`notes/multi-${i}.md`] = `Multi note ${i}`
+    }
+
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    let releaseFirstBatch!: () => void
+    const firstBatchGate = new Promise<void>((resolve) => {
+      releaseFirstBatch = resolve
+    })
+    let firstBatchStarted!: () => void
+    const firstBatchStartedPromise = new Promise<void>((resolve) => {
+      firstBatchStarted = resolve
+    })
+
+    let calls = 0
+    const getEmbeddingsMock = jest.fn(async (texts: string[]) => {
+      calls += 1
+      if (calls === 1) {
+        firstBatchStarted()
+        await firstBatchGate
+      }
+      return texts.map(() => [0.1, 0.2, 0.3])
+    })
+
+    const model = createModel({
+      id: 'openai/multi-abort',
+      getEmbeddings: getEmbeddingsMock,
+    })
+
+    const controller1 = new AbortController()
+    const controller2 = new AbortController()
+
+    const run1 = manager.updateVaultIndex(
+      model,
+      { chunkSize: 1000, excludePatterns: [], includePatterns: [] },
+      undefined,
+      controller1.signal,
+    )
+
+    await firstBatchStartedPromise
+
+    const run2 = manager.updateVaultIndex(
+      model,
+      { chunkSize: 1000, excludePatterns: [], includePatterns: [] },
+      undefined,
+      controller2.signal,
+    )
+
+    controller1.abort()
+    await expect(run1).rejects.toMatchObject({ name: 'AbortError' })
+
+    // Now abort the last remaining caller -> underlying run aborts immediately
+    controller2.abort()
+    await expect(run2).rejects.toMatchObject({ name: 'AbortError' })
+
+    releaseFirstBatch()
+    await Promise.resolve()
+
+    // No 4th batch dispatched after all callers aborted
+    expect(getEmbeddingsMock.mock.calls.length).toBeLessThan(4)
+  })
+
+  it('aborts active indexing runs, rate-limit retries, and queued callers immediately on cleanup()', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 400; i++) {
+      fileContents[`notes/unload-${i}.md`] = `Unload note ${i}`
+    }
+
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    let firstBatchStarted!: () => void
+    const firstBatchStartedPromise = new Promise<void>((resolve) => {
+      firstBatchStarted = resolve
+    })
+
+    const getEmbeddingsMock = jest.fn(async () => {
+      firstBatchStarted()
+      // Never resolves on its own (simulates in-flight request or retry wait)
+      return await new Promise<number[][]>(() => {})
+    })
+
+    const model = createModel({
+      id: 'openai/unload-model',
+      getEmbeddings: getEmbeddingsMock,
+    })
+
+    const activeRun = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    await firstBatchStartedPromise
+
+    const queuedRebuild = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: true,
+    })
+
+    manager.cleanup()
+
+    await expect(activeRun).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(queuedRebuild).rejects.toMatchObject({ name: 'AbortError' })
+    // Subsequent calls after cleanup reject immediately
+    await expect(
+      manager.updateVaultIndex(model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+  })
+})

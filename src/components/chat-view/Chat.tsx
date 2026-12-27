@@ -379,9 +379,20 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setIsManualCompacting(false)
   }, [])
 
+  const activeSubmissionAbortControllerRef = useRef<AbortController | null>(
+    null,
+  )
+
+  const cancelActiveSubmission = useCallback(() => {
+    if (activeSubmissionAbortControllerRef.current) {
+      activeSubmissionAbortControllerRef.current.abort()
+      activeSubmissionAbortControllerRef.current = null
+    }
+  }, [])
+
   const {
-    abortActiveStreams,
-    stopActiveStreams,
+    abortActiveStreams: abortStreamsFromManager,
+    stopActiveStreams: stopStreamsFromManager,
     isRequestCurrent,
     isResponding,
     submitChatMutation,
@@ -394,6 +405,19 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     onAutoCompactionStateChange: setAutoCompactionProgress,
     onAutoCompactionFallback: handleAutoCompactionFallback,
   })
+
+  const abortActiveStreams = useCallback(
+    (options?: Parameters<typeof abortStreamsFromManager>[0]) => {
+      cancelActiveSubmission()
+      return abortStreamsFromManager(options)
+    },
+    [abortStreamsFromManager, cancelActiveSubmission],
+  )
+
+  const stopActiveStreams = useCallback(() => {
+    cancelActiveSubmission()
+    stopStreamsFromManager()
+  }, [cancelActiveSubmission, stopStreamsFromManager])
 
   const liveVoice = useLiveVoice({
     conversationId: currentConversationId,
@@ -488,12 +512,14 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   useEffect(() => {
     return () => {
+      cancelActiveSubmission()
       cancelActiveApply()
       cancelActiveManualCompaction()
       endLiveVoice()
       saveCurrentConversation().catch(notifySaveError)
     }
   }, [
+    cancelActiveSubmission,
     cancelActiveApply,
     cancelActiveManualCompaction,
     endLiveVoice,
@@ -620,6 +646,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     cancelActiveManualCompaction()
     setAutoCompactionProgress(null)
     const requestGeneration = abortActiveStreams({ withdrawApprovals: true })
+    const submissionAbortController = new AbortController()
+    activeSubmissionAbortControllerRef.current = submissionAbortController
     setQueryProgress({
       type: 'idle',
     })
@@ -649,10 +677,14 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                 previousMessages: messagesToSend.slice(0, -1),
                 useVaultSearch,
                 onQueryProgressChange: (state) => {
-                  if (isRequestCurrent(requestGeneration)) {
+                  if (
+                    isRequestCurrent(requestGeneration) &&
+                    !submissionAbortController.signal.aborted
+                  ) {
                     setQueryProgress(state)
                   }
                 },
+                signal: submissionAbortController.signal,
               })),
             }
           }
@@ -662,6 +694,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             const { promptContent, similaritySearchResults } =
               await promptGenerator.compileUserMessagePrompt({
                 message: chatMessage,
+                signal: submissionAbortController.signal,
               })
             return { ...chatMessage, promptContent, similaritySearchResults }
           }
@@ -669,7 +702,16 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         }),
       )
     } catch (error) {
-      if (!isRequestCurrent(requestGeneration)) return
+      if (
+        !isRequestCurrent(requestGeneration) ||
+        submissionAbortController.signal.aborted ||
+        isAbortError(error)
+      ) {
+        if (isRequestCurrent(requestGeneration)) {
+          setQueryProgress({ type: 'idle' })
+        }
+        return
+      }
       const classified = classifyError(error)
       if (useVaultSearch || error instanceof RAGException) {
         const activeEmbeddingModel = settings.embeddingModels.find(
@@ -716,10 +758,21 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         },
       })
       return
+    } finally {
+      if (
+        activeSubmissionAbortControllerRef.current === submissionAbortController
+      ) {
+        activeSubmissionAbortControllerRef.current = null
+      }
     }
 
     // Live voice, a new submission or a conversation switch took over.
-    if (!isRequestCurrent(requestGeneration)) return
+    if (
+      !isRequestCurrent(requestGeneration) ||
+      submissionAbortController.signal.aborted
+    ) {
+      return
+    }
 
     const { chatMessages, requestMessages } = mergeCompiledMessages(
       latestChatMessagesRef.current,

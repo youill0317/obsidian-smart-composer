@@ -22,6 +22,7 @@ import { getEmbeddingModelClient } from '../../../core/rag/embedding'
 import { classifyRAGError } from '../../../core/rag/ragErrors'
 import SmartComposerPlugin from '../../../main'
 import { EmbeddingDbStats } from '../../../types/embedding'
+import { isAbortError } from '../../../utils/common/abort'
 import { IndexProgress } from '../../chat-view/QueryProgress'
 import { ReactModal } from '../../common/ReactModal'
 import { ConfirmModal, ConfirmModalOptions } from '../../modals/ConfirmModal'
@@ -154,6 +155,9 @@ function EmbeddingDbManageModalComponent() {
         new Notice(result.errorSummary.message)
       }
     } catch (error) {
+      if (isAbortError(error)) {
+        return
+      }
       console.error(error)
       const summary = classifyRAGError(error, { modelId })
       new Notice(summary.message)
@@ -178,6 +182,9 @@ function EmbeddingDbManageModalComponent() {
           })
           await (await getVectorManager()).clearAllVectors(embeddingModel)
         } catch (error) {
+          if (isAbortError(error)) {
+            return
+          }
           console.error(error)
           new Notice('Failed to remove index')
         } finally {

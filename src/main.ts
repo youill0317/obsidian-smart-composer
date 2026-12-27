@@ -42,6 +42,7 @@ import { SmartComposerSettingTab } from './settings/SettingTab'
 import { UpdateVaultIndexResult } from './types/embedding'
 import { MentionableFile, MentionableFolder } from './types/mentionable'
 import { filterContextMenuMentionables } from './utils/chat/mentionable'
+import { isAbortError } from './utils/common/abort'
 import { getMentionableBlockData, openPluginSettings } from './utils/obsidian'
 
 export default class SmartComposerPlugin extends Plugin {
@@ -256,11 +257,14 @@ export default class SmartComposerPlugin extends Plugin {
     this.ragEngine?.cleanup()
     this.ragEngine = null
 
+    // VectorManager cleanup
+    this.vectorManager?.cleanup()
+    this.vectorManager = null
+
     // Promise cleanup
     this.dbManagerInitPromise = null
     this.vectorManagerInitPromise = null
     this.ragEngineInitPromise = null
-    this.vectorManager = null
 
     // DatabaseManager cleanup
     this.dbManager?.cleanup()
@@ -396,6 +400,10 @@ export default class SmartComposerPlugin extends Plugin {
       )
       return { result }
     } catch (error) {
+      if (isAbortError(error)) {
+        notice?.hide()
+        return {}
+      }
       console.error(error)
       const summary = classifyRAGError(error, {
         modelId: this.settings.embeddingModelId,

@@ -1328,4 +1328,87 @@ describe('ResponseGenerator pre-flight parallelization and context window lookup
     resolveLookup(65536)
     await expect(sharedLookupPromise).resolves.toBe(65536)
   })
+
+  it('passes abortSignal to PromptGenerator.generateRequestMessages and exits cleanly when prompt compilation rejects on abort', async () => {
+    const controller = new AbortController()
+    const streamResponse = jest.fn()
+    const providerClient = {
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    let receivedSignal: AbortSignal | undefined
+    const generateRequestMessages = jest.fn(
+      ({ signal }: { signal?: AbortSignal }) => {
+        receivedSignal = signal
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener(
+            'abort',
+            () => {
+              const err = new Error('Vault indexing aborted')
+              err.name = 'AbortError'
+              reject(err)
+            },
+            { once: true },
+          )
+        })
+      },
+    )
+    const promptGenerator = {
+      generateRequestMessages,
+    } as unknown as PromptGenerator
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+
+    const model = {
+      id: 'openai/gpt-4o',
+      providerId: 'openai',
+      providerType: 'openai',
+      model: 'gpt-4o',
+    } as ChatModel
+
+    const unhandledRejections: unknown[] = []
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandledRejection)
+
+    try {
+      const generator = new ResponseGenerator({
+        providerClient,
+        model,
+        messages: [
+          {
+            role: 'user',
+            id: 'u1',
+            content: null,
+            promptContent: 'hello',
+            mentionables: [],
+          },
+        ],
+        conversationId: 'conv-abort-prompt',
+        enableTools: false,
+        maxAutoIterations: 1,
+        promptGenerator,
+        toolManager,
+        abortSignal: controller.signal,
+      })
+
+      const runPromise = generator.run()
+      await new Promise((resolve) => setImmediate(resolve))
+
+      expect(generateRequestMessages).toHaveBeenCalledTimes(1)
+      expect(receivedSignal).toBe(controller.signal)
+
+      controller.abort()
+      await expect(runPromise).resolves.toBeUndefined()
+      await new Promise((resolve) => setImmediate(resolve))
+
+      expect(streamResponse).not.toHaveBeenCalled()
+      expect(unhandledRejections).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection)
+    }
+  })
 })

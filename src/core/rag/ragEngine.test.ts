@@ -257,4 +257,50 @@ describe('RAGEngine preflight validation and error propagation', () => {
       warnSpy.mockRestore()
     }
   })
+
+  it('propagates AbortSignal from processQuery to updateVaultIndex and skips similarity search when aborted', async () => {
+    const settings = createOpenAISettings('sk-valid')
+    const controller = new AbortController()
+
+    const updateVaultIndex = jest.fn(
+      async (
+        _model: EmbeddingModelClient,
+        _options: unknown,
+        _updateProgress?: unknown,
+        signal?: AbortSignal,
+      ) => {
+        expect(signal).toBe(controller.signal)
+        const abortErr = new Error('Vault indexing aborted')
+        abortErr.name = 'AbortError'
+        throw abortErr
+      },
+    )
+    const performSimilaritySearch = jest.fn()
+    const vectorManager = {
+      updateVaultIndex,
+      performSimilaritySearch,
+    } as unknown as VectorManager
+
+    const engine = new RAGEngine(settings, vectorManager)
+    const embeddingModel = (
+      engine as unknown as { embeddingModel: EmbeddingModelClient }
+    ).embeddingModel
+    const getEmbeddingSpy = jest
+      .spyOn(embeddingModel, 'getEmbedding')
+      .mockResolvedValue([0.1, 0.2, 0.3])
+
+    try {
+      await expect(
+        engine.processQuery({
+          query: 'test abort',
+          signal: controller.signal,
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+
+      expect(updateVaultIndex).toHaveBeenCalledTimes(1)
+      expect(performSimilaritySearch).not.toHaveBeenCalled()
+    } finally {
+      getEmbeddingSpy.mockRestore()
+    }
+  })
 })

@@ -219,6 +219,8 @@ type CapturedErrorCardProps = {
 let lastErrorCardProps: CapturedErrorCardProps | null = null
 const getLastErrorCardProps = (): CapturedErrorCardProps | null =>
   lastErrorCardProps
+const capturedQueryProgressTypes: string[] = []
+const mockGetRAGEngine = jest.fn<Promise<unknown>, unknown[]>()
 let chatDropdownOnSelect: ((conversationId: string) => Promise<void>) | null =
   null
 const regenerateHandlersByFirstMessageId = new Map<string, () => void>()
@@ -261,7 +263,9 @@ jest.mock('../../contexts/plugin-context', () => {
 })
 
 jest.mock('../../contexts/rag-context', () => {
-  const rag = { getRAGEngine: jest.fn() }
+  const rag = {
+    getRAGEngine: (...args: unknown[]) => mockGetRAGEngine(...args),
+  }
   return { useRAG: () => rag }
 })
 
@@ -426,7 +430,10 @@ jest.mock('./ChatListDropdown', () => {
 
 jest.mock('./QueryProgress', () => ({
   __esModule: true,
-  default: () => null,
+  default: ({ state }: { state: { type: string } }) => {
+    capturedQueryProgressTypes.push(state.type)
+    return null
+  },
 }))
 
 jest.mock('./ChatErrorCard', () => ({
@@ -1822,6 +1829,70 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
       { type: 'folder', folder },
       { type: 'file', file: noteB },
     ])
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('aborts an in-flight RAG submission on resubmit without setting QueryProgress to error', async () => {
+    capturedQueryProgressTypes.length = 0
+    mockGetRAGEngine.mockReset()
+    mockMutate.mockClear()
+
+    const receivedSignals: (AbortSignal | undefined)[] = []
+    let callCount = 0
+    const processQuery = jest.fn(
+      ({ signal }: { query: string; signal?: AbortSignal }) => {
+        receivedSignals.push(signal)
+        callCount += 1
+        if (callCount === 1) {
+          return new Promise((_resolve, reject) => {
+            signal?.addEventListener(
+              'abort',
+              () => {
+                const err = new Error('Vault indexing aborted')
+                err.name = 'AbortError'
+                reject(err)
+              },
+              { once: true },
+            )
+          })
+        }
+        return Promise.resolve([])
+      },
+    )
+    mockGetRAGEngine.mockResolvedValue({ processQuery })
+
+    const container = document.createElement('div') as unknown as HTMLElement
+    const root = createRoot(container)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    // First RAG submission starts indexing and waits on processQuery
+    await act(async () => {
+      composerOnSubmit?.(plainTextToEditorState('first rag question'), true)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(processQuery).toHaveBeenCalledTimes(1)
+    expect(receivedSignals[0]).toBeInstanceOf(AbortSignal)
+    expect(receivedSignals[0]?.aborted).toBe(false)
+
+    // Resubmitting aborts the first submission's signal and completes the second cleanly
+    await act(async () => {
+      composerOnSubmit?.(plainTextToEditorState('second rag question'), true)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    expect(receivedSignals[0]?.aborted).toBe(true)
+    expect(processQuery).toHaveBeenCalledTimes(2)
+    expect(receivedSignals[1]?.aborted).toBe(false)
+    expect(capturedQueryProgressTypes).not.toContain('error')
+    expect(mockMutate).toHaveBeenCalledTimes(1)
 
     act(() => {
       root.unmount()

@@ -26,6 +26,7 @@ import {
 } from '../../types/mentionable'
 import { PromptLevel } from '../../types/prompt-level.types'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
+import { createAbortError, isAbortError } from '../common/abort'
 import {
   MAX_FETCHED_TEXT_LENGTH,
   isPublicHttpUrl,
@@ -65,11 +66,13 @@ export class PromptGenerator {
     messages,
     model,
     contextWindow,
+    signal,
   }: {
     messages: ChatMessage[]
     model: Pick<ChatModel, 'providerType' | 'model'>
     // The model's context window, when the provider reported one
     contextWindow?: number | Promise<number | undefined>
+    signal?: AbortSignal
   }): Promise<{
     requestMessages: RequestMessage[]
     // Characters of the request as the provider's adapter sends it
@@ -85,7 +88,10 @@ export class PromptGenerator {
       throw new Error('No messages provided')
     }
 
-    const compiledMessages = await this.ensureCompiledUserMessages(messages)
+    const compiledMessages = await this.ensureCompiledUserMessages(
+      messages,
+      signal,
+    )
 
     if (!compiledMessages.some((message) => message.role === 'user')) {
       throw new Error('No user messages found')
@@ -135,15 +141,20 @@ export class PromptGenerator {
   public async generateCompactionHistoryMessages({
     messages,
     model,
+    signal,
   }: {
     messages: ChatMessage[]
     model: Pick<ChatModel, 'providerType' | 'model'>
+    signal?: AbortSignal
   }): Promise<RequestMessage[]> {
     if (messages.length === 0) {
       return []
     }
 
-    const compiledMessages = await this.ensureCompiledUserMessages(messages)
+    const compiledMessages = await this.ensureCompiledUserMessages(
+      messages,
+      signal,
+    )
     const historyStart = this.getExistingHistoryStart(compiledMessages)
     let cut = -1
     let compactionAnchor: CompactionAnchor | undefined
@@ -178,6 +189,7 @@ export class PromptGenerator {
 
   private async ensureCompiledUserMessages(
     messages: ChatMessage[],
+    signal?: AbortSignal,
   ): Promise<ChatMessage[]> {
     // Ensure all user messages have prompt content
     // This is a fallback for cases where compilation was missed earlier in the process
@@ -187,6 +199,7 @@ export class PromptGenerator {
           const { promptContent, similaritySearchResults } =
             await this.compileUserMessagePrompt({
               message,
+              signal,
             })
           return {
             ...message,
@@ -546,11 +559,13 @@ ${message.annotations
     previousMessages,
     useVaultSearch,
     onQueryProgressChange,
+    signal,
   }: {
     message: ChatUserMessage
     previousMessages: ChatMessage[]
     useVaultSearch?: boolean
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
+    signal?: AbortSignal
   }): Promise<
     Pick<
       ChatUserMessage,
@@ -562,7 +577,11 @@ ${message.annotations
         message,
         useVaultSearch,
         onQueryProgressChange,
+        signal,
       })
+    if (signal?.aborted) {
+      throw createAbortError('User message compilation aborted')
+    }
     const currentFile = await this.captureCurrentFile({
       message,
       previousMessages,
@@ -574,10 +593,12 @@ ${message.annotations
     message,
     useVaultSearch,
     onQueryProgressChange,
+    signal,
   }: {
     message: ChatUserMessage
     useVaultSearch?: boolean
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
+    signal?: AbortSignal
   }): Promise<{
     promptContent: ChatUserMessage['promptContent']
     shouldUseRAG: boolean
@@ -586,6 +607,9 @@ ${message.annotations
     })[]
   }> {
     try {
+      if (signal?.aborted) {
+        throw createAbortError('User message compilation aborted')
+      }
       if (!message.content) {
         return {
           promptContent: '',
@@ -632,12 +656,16 @@ ${message.annotations
 
       let filePrompt: string
       if (shouldUseRAG) {
+        if (signal?.aborted) {
+          throw createAbortError('User message compilation aborted')
+        }
         similaritySearchResults = useVaultSearch
           ? await (
               await this.getRagEngine()
             ).processQuery({
               query,
               onQueryProgressChange: onQueryProgressChange,
+              signal,
             }) // TODO: Add similarity boosting for mentioned files or folders
           : await (
               await this.getRagEngine()
@@ -648,6 +676,7 @@ ${message.annotations
                 folders: folders.map((f) => f.path),
               },
               onQueryProgressChange: onQueryProgressChange,
+              signal,
             })
         filePrompt = `## Potentially Relevant Snippets from the current vault
 ${similaritySearchResults
@@ -734,7 +763,9 @@ ${await this.getWebsiteContent(url)}
         similaritySearchResults: similaritySearchResults,
       }
     } catch (error) {
-      console.error('Failed to compile user message', error)
+      if (!isAbortError(error)) {
+        console.error('Failed to compile user message', error)
+      }
       onQueryProgressChange?.({
         type: 'idle',
       })

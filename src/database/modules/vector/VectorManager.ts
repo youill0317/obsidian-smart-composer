@@ -24,6 +24,7 @@ import {
   EmbeddingModelClient,
   UpdateVaultIndexResult,
 } from '../../../types/embedding'
+import { createAbortError, isAbortError } from '../../../utils/common/abort'
 import { mapWithConcurrency } from '../../../utils/common/bounded-concurrency'
 import { chunkArray } from '../../../utils/common/chunk-array'
 import { diagnosticsBuffer } from '../../../utils/diagnostics/diagnostics'
@@ -35,6 +36,7 @@ import {
   EmbeddedChunk,
   EmbeddingSearchResult,
   ModelVectorIndex,
+  SearchScope,
   VectorStore,
   createScopeMatcher,
 } from './VectorStore'
@@ -60,6 +62,66 @@ type FailedChunkRecord = {
   rawError?: unknown
 }
 
+type UpdateVaultIndexOptions = {
+  chunkSize: number
+  excludePatterns: string[]
+  includePatterns: string[]
+  reindexAll?: boolean
+  scope?: SearchScope
+}
+
+type AttachedCaller = {
+  updateProgress?: (indexProgress: IndexProgress) => void
+  signal?: AbortSignal
+  onAbort?: () => void
+  resolve: (result: UpdateVaultIndexResult) => void
+  reject: (error: unknown) => void
+  settled: boolean
+}
+
+type ActiveIndexRun = {
+  modelId: string
+  dimension: number
+  options: {
+    chunkSize: number
+    excludePatterns: string[]
+    includePatterns: string[]
+    reindexAll: boolean
+    scope?: SearchScope
+  }
+  runController: AbortController
+  callers: Set<AttachedCaller>
+  lastProgress?: IndexProgress
+}
+
+type QueuedIndexOperation = {
+  kind: 'index'
+  embeddingModel: EmbeddingModelClient
+  options: UpdateVaultIndexOptions
+  updateProgress?: (indexProgress: IndexProgress) => void
+  signal?: AbortSignal
+  onAbort?: () => void
+  resolve: (result: UpdateVaultIndexResult) => void
+  reject: (error: unknown) => void
+  settled: boolean
+}
+
+type QueuedClearOperation = {
+  kind: 'clear'
+  embeddingModel: EmbeddingModelClient
+  resolve: () => void
+  reject: (error: unknown) => void
+  settled: boolean
+}
+
+type QueuedOperation = QueuedIndexOperation | QueuedClearOperation
+
+type ModelCoordinatorState = {
+  activeRun: ActiveIndexRun | null
+  activeClear: boolean
+  queue: QueuedOperation[]
+}
+
 const EMBEDDING_BATCH_SIZE = 100
 const MAX_CONCURRENT_BATCHES = 3
 const FALLBACK_EMBEDDING_CONCURRENCY = 4
@@ -73,9 +135,107 @@ function isFatalEmbeddingError(error: unknown): boolean {
   )
 }
 
+function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function isFullVaultScope(scope?: SearchScope): boolean {
+  return !scope || (scope.files.length === 0 && scope.folders.length === 0)
+}
+
+function scopeCovers(
+  activeScope?: SearchScope,
+  incomingScope?: SearchScope,
+): boolean {
+  if (isFullVaultScope(activeScope)) {
+    return true
+  }
+  if (isFullVaultScope(incomingScope)) {
+    return false
+  }
+  const activeMatcher = createScopeMatcher(activeScope)
+  const incomingFiles = incomingScope?.files ?? []
+  for (const file of incomingFiles) {
+    if (!activeMatcher(file)) {
+      return false
+    }
+  }
+  const activeFolders = activeScope?.folders ?? []
+  const incomingFolders = incomingScope?.folders ?? []
+  for (const folder of incomingFolders) {
+    const covered = activeFolders.some(
+      (activeFolder) =>
+        folder === activeFolder || folder.startsWith(`${activeFolder}/`),
+    )
+    if (!covered) {
+      return false
+    }
+  }
+  return true
+}
+
+function isCompatibleWithActiveRun(
+  activeRun: ActiveIndexRun,
+  embeddingModel: EmbeddingModelClient,
+  options: UpdateVaultIndexOptions,
+): boolean {
+  if (options.reindexAll) {
+    return false
+  }
+  if (activeRun.runController.signal.aborted) {
+    return false
+  }
+  if (activeRun.dimension !== embeddingModel.dimension) {
+    return false
+  }
+  if (activeRun.options.chunkSize !== options.chunkSize) {
+    return false
+  }
+  if (
+    !arraysEqual(activeRun.options.excludePatterns, options.excludePatterns) ||
+    !arraysEqual(activeRun.options.includePatterns, options.includePatterns)
+  ) {
+    return false
+  }
+  return scopeCovers(activeRun.options.scope, options.scope)
+}
+
+function raceWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => {})
+    return Promise.reject(createAbortError('Vault indexing aborted'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      void promise.catch(() => {})
+      reject(createAbortError('Vault indexing aborted'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error instanceof Error ? error : new Error(String(error)))
+      },
+    )
+  })
+}
+
 export class VectorManager {
   private app: App
   private store: VectorStore
+  private lifecycleController = new AbortController()
+  private coordinators = new Map<string, ModelCoordinatorState>()
 
   private async requestSave(
     index: ModelVectorIndex,
@@ -118,6 +278,290 @@ export class VectorManager {
     this.store = store
   }
 
+  cleanup(): void {
+    if (!this.lifecycleController.signal.aborted) {
+      this.lifecycleController.abort()
+    }
+    for (const [modelId, coordinator] of this.coordinators.entries()) {
+      if (coordinator.activeRun) {
+        coordinator.activeRun.runController.abort()
+      }
+      const queued = coordinator.queue.splice(0, coordinator.queue.length)
+      for (const op of queued) {
+        if (op.kind === 'index' && op.signal && op.onAbort) {
+          op.signal.removeEventListener('abort', op.onAbort)
+        }
+        if (!op.settled) {
+          op.settled = true
+          op.reject(createAbortError('Vault indexing aborted'))
+        }
+      }
+      if (!coordinator.activeRun && !coordinator.activeClear) {
+        this.coordinators.delete(modelId)
+      }
+    }
+  }
+
+  private getOrCreateCoordinator(modelId: string): ModelCoordinatorState {
+    let coordinator = this.coordinators.get(modelId)
+    if (!coordinator) {
+      coordinator = {
+        activeRun: null,
+        activeClear: false,
+        queue: [],
+      }
+      this.coordinators.set(modelId, coordinator)
+    }
+    return coordinator
+  }
+
+  private attachCallerToRun(
+    activeRun: ActiveIndexRun,
+    caller: AttachedCaller,
+  ): void {
+    activeRun.callers.add(caller)
+    if (activeRun.lastProgress) {
+      caller.updateProgress?.(activeRun.lastProgress)
+    }
+    if (caller.signal) {
+      const onAbort = () => {
+        activeRun.callers.delete(caller)
+        if (!caller.settled) {
+          caller.settled = true
+          caller.reject(createAbortError('Vault indexing aborted'))
+        }
+        if (activeRun.callers.size === 0) {
+          activeRun.runController.abort()
+        }
+      }
+      caller.onAbort = onAbort
+      if (caller.signal.aborted) {
+        onAbort()
+      } else {
+        caller.signal.addEventListener('abort', onAbort, { once: true })
+      }
+    }
+  }
+
+  private startIndexRun(
+    coordinator: ModelCoordinatorState,
+    embeddingModel: EmbeddingModelClient,
+    options: UpdateVaultIndexOptions,
+    initialCaller: AttachedCaller,
+  ): void {
+    const runController = new AbortController()
+    const activeRun: ActiveIndexRun = {
+      modelId: embeddingModel.id,
+      dimension: embeddingModel.dimension,
+      options: {
+        chunkSize: options.chunkSize,
+        excludePatterns: [...options.excludePatterns],
+        includePatterns: [...options.includePatterns],
+        reindexAll: Boolean(options.reindexAll),
+        scope: options.scope
+          ? {
+              files: [...options.scope.files],
+              folders: [...options.scope.folders],
+            }
+          : undefined,
+      },
+      runController,
+      callers: new Set(),
+    }
+    coordinator.activeRun = activeRun
+
+    const onLifecycleAbort = () => {
+      runController.abort()
+    }
+    if (this.lifecycleController.signal.aborted) {
+      runController.abort()
+    } else {
+      this.lifecycleController.signal.addEventListener(
+        'abort',
+        onLifecycleAbort,
+        { once: true },
+      )
+    }
+
+    this.attachCallerToRun(activeRun, initialCaller)
+
+    const emitProgress = (progress: IndexProgress) => {
+      activeRun.lastProgress = progress
+      for (const caller of activeRun.callers) {
+        caller.updateProgress?.(progress)
+      }
+    }
+
+    void this.executeUpdateVaultIndex(
+      embeddingModel,
+      options,
+      emitProgress,
+      runController.signal,
+    ).then(
+      (result) => {
+        this.lifecycleController.signal.removeEventListener(
+          'abort',
+          onLifecycleAbort,
+        )
+        const callers = [...activeRun.callers]
+        activeRun.callers.clear()
+        for (const caller of callers) {
+          if (caller.signal && caller.onAbort) {
+            caller.signal.removeEventListener('abort', caller.onAbort)
+          }
+          if (!caller.settled) {
+            caller.settled = true
+            caller.resolve(result)
+          }
+        }
+        if (coordinator.activeRun === activeRun) {
+          coordinator.activeRun = null
+        }
+        this.drainQueue(embeddingModel.id)
+      },
+      (error) => {
+        this.lifecycleController.signal.removeEventListener(
+          'abort',
+          onLifecycleAbort,
+        )
+        const callers = [...activeRun.callers]
+        activeRun.callers.clear()
+        for (const caller of callers) {
+          if (caller.signal && caller.onAbort) {
+            caller.signal.removeEventListener('abort', caller.onAbort)
+          }
+          if (!caller.settled) {
+            caller.settled = true
+            caller.reject(error)
+          }
+        }
+        if (coordinator.activeRun === activeRun) {
+          coordinator.activeRun = null
+        }
+        this.drainQueue(embeddingModel.id)
+      },
+    )
+  }
+
+  private startClearOperation(
+    coordinator: ModelCoordinatorState,
+    embeddingModel: EmbeddingModelClient,
+    resolve: () => void,
+    reject: (error: unknown) => void,
+  ): void {
+    coordinator.activeClear = true
+    void this.executeClearAllVectors(embeddingModel).then(
+      () => {
+        coordinator.activeClear = false
+        resolve()
+        this.drainQueue(embeddingModel.id)
+      },
+      (error) => {
+        coordinator.activeClear = false
+        reject(error)
+        this.drainQueue(embeddingModel.id)
+      },
+    )
+  }
+
+  private drainQueue(modelId: string): void {
+    const coordinator = this.coordinators.get(modelId)
+    if (!coordinator || coordinator.activeRun || coordinator.activeClear) {
+      return
+    }
+
+    while (coordinator.queue.length > 0) {
+      const next = coordinator.queue.shift()
+      if (!next || next.settled) {
+        continue
+      }
+      if (next.kind === 'index' && next.signal && next.onAbort) {
+        next.signal.removeEventListener('abort', next.onAbort)
+      }
+      if (
+        this.lifecycleController.signal.aborted ||
+        (next.kind === 'index' && next.signal?.aborted)
+      ) {
+        next.settled = true
+        next.reject(createAbortError('Vault indexing aborted'))
+        continue
+      }
+
+      if (next.kind === 'clear') {
+        next.settled = true
+        this.startClearOperation(
+          coordinator,
+          next.embeddingModel,
+          next.resolve,
+          next.reject,
+        )
+        return
+      }
+
+      const initialCaller: AttachedCaller = {
+        updateProgress: next.updateProgress,
+        signal: next.signal,
+        resolve: next.resolve,
+        reject: next.reject,
+        settled: false,
+      }
+      next.settled = true
+      this.startIndexRun(
+        coordinator,
+        next.embeddingModel,
+        next.options,
+        initialCaller,
+      )
+
+      const startedRun = coordinator.activeRun
+      if (startedRun) {
+        while (coordinator.queue.length > 0) {
+          const head = coordinator.queue[0]
+          if (head.settled) {
+            coordinator.queue.shift()
+            continue
+          }
+          if (
+            head.kind !== 'index' ||
+            !isCompatibleWithActiveRun(
+              startedRun,
+              head.embeddingModel,
+              head.options,
+            )
+          ) {
+            break
+          }
+          coordinator.queue.shift()
+          if (head.signal && head.onAbort) {
+            head.signal.removeEventListener('abort', head.onAbort)
+          }
+          if (head.signal?.aborted) {
+            head.settled = true
+            head.reject(createAbortError('Vault indexing aborted'))
+            continue
+          }
+          head.settled = true
+          this.attachCallerToRun(startedRun, {
+            updateProgress: head.updateProgress,
+            signal: head.signal,
+            resolve: head.resolve,
+            reject: head.reject,
+            settled: false,
+          })
+        }
+      }
+      return
+    }
+
+    if (
+      !coordinator.activeRun &&
+      !coordinator.activeClear &&
+      coordinator.queue.length === 0
+    ) {
+      this.coordinators.delete(modelId)
+    }
+  }
+
   async performSimilaritySearch(
     queryVector: number[],
     embeddingModel: EmbeddingModelClient,
@@ -134,23 +578,94 @@ export class VectorManager {
     return index.search(queryVector, options)
   }
 
-  async updateVaultIndex(
+  updateVaultIndex(
     embeddingModel: EmbeddingModelClient,
-    options: {
-      chunkSize: number
-      excludePatterns: string[]
-      includePatterns: string[]
-      reindexAll?: boolean
-      scope?: { files: string[]; folders: string[] }
-    },
+    options: UpdateVaultIndexOptions,
     updateProgress?: (indexProgress: IndexProgress) => void,
+    signal?: AbortSignal,
   ): Promise<UpdateVaultIndexResult> {
+    if (this.lifecycleController.signal.aborted || signal?.aborted) {
+      return Promise.reject(createAbortError('Vault indexing aborted'))
+    }
+
+    const coordinator = this.getOrCreateCoordinator(embeddingModel.id)
+
+    return new Promise<UpdateVaultIndexResult>((resolve, reject) => {
+      if (
+        coordinator.activeRun &&
+        isCompatibleWithActiveRun(
+          coordinator.activeRun,
+          embeddingModel,
+          options,
+        )
+      ) {
+        this.attachCallerToRun(coordinator.activeRun, {
+          updateProgress,
+          signal,
+          resolve,
+          reject,
+          settled: false,
+        })
+        return
+      }
+
+      if (!coordinator.activeRun && !coordinator.activeClear) {
+        this.startIndexRun(coordinator, embeddingModel, options, {
+          updateProgress,
+          signal,
+          resolve,
+          reject,
+          settled: false,
+        })
+        return
+      }
+
+      const queuedOp: QueuedIndexOperation = {
+        kind: 'index',
+        embeddingModel,
+        options,
+        updateProgress,
+        signal,
+        resolve,
+        reject,
+        settled: false,
+      }
+      if (signal) {
+        const onAbort = () => {
+          const idx = coordinator.queue.indexOf(queuedOp)
+          if (idx !== -1) {
+            coordinator.queue.splice(idx, 1)
+          }
+          if (!queuedOp.settled) {
+            queuedOp.settled = true
+            queuedOp.reject(createAbortError('Vault indexing aborted'))
+          }
+        }
+        queuedOp.onAbort = onAbort
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+      coordinator.queue.push(queuedOp)
+    })
+  }
+
+  private async executeUpdateVaultIndex(
+    embeddingModel: EmbeddingModelClient,
+    options: UpdateVaultIndexOptions,
+    updateProgress: (indexProgress: IndexProgress) => void,
+    runSignal: AbortSignal,
+  ): Promise<UpdateVaultIndexResult> {
+    if (runSignal.aborted) {
+      throw createAbortError('Vault indexing aborted')
+    }
     const errorContext = {
       providerId: embeddingModel.providerId,
       providerLabel: embeddingModel.providerLabel,
       modelId: embeddingModel.id,
     }
     const index = await this.store.getIndex(embeddingModel)
+    if (runSignal.aborted) {
+      throw createAbortError('Vault indexing aborted')
+    }
     const compiledPatterns: CompiledIndexPatterns = {
       excludeMatchers: compileGlobPatterns(options.excludePatterns),
       includeMatchers: compileGlobPatterns(options.includePatterns),
@@ -162,6 +677,9 @@ export class VectorManager {
         compiledPatterns,
         reindexAll: true,
       })
+      if (runSignal.aborted) {
+        throw createAbortError('Vault indexing aborted')
+      }
       index.clear()
     } else {
       this.deleteStaleVectors(index, compiledPatterns)
@@ -170,6 +688,9 @@ export class VectorManager {
         compiledPatterns,
         scope: options.scope,
       })
+      if (runSignal.aborted) {
+        throw createAbortError('Vault indexing aborted')
+      }
       index.deleteFiles(filesToIndex.map((file) => file.path))
     }
 
@@ -190,8 +711,14 @@ export class VectorManager {
     const contentChunks = (
       await Promise.all(
         filesToIndex.map(async (file) => {
+          if (runSignal.aborted) {
+            return []
+          }
           try {
             const fileContent = await this.app.vault.cachedRead(file)
+            if (runSignal.aborted) {
+              return []
+            }
             // Remove null bytes from the content
             // eslint-disable-next-line no-control-regex
             const sanitizedContent = fileContent.replace(/\x00/g, '')
@@ -219,6 +746,17 @@ export class VectorManager {
       )
     ).flat()
 
+    if (runSignal.aborted) {
+      if (index.hasDirtyShards) {
+        try {
+          await this.requestSave(index, embeddingModel)
+        } catch (err) {
+          console.error('Failed to save vector index after abort', err)
+        }
+      }
+      throw createAbortError('Vault indexing aborted')
+    }
+
     if (failedFiles.length > 0) {
       diagnosticsBuffer.recordError({
         source: 'vector',
@@ -239,7 +777,7 @@ export class VectorManager {
       )
     }
 
-    updateProgress?.({
+    updateProgress({
       completedChunks: 0,
       totalChunks: contentChunks.length,
       totalFiles: filesToIndex.length,
@@ -296,8 +834,11 @@ export class VectorManager {
       timeMultiple: 2,
       maxDelay: 60000,
       retry: (error: unknown) => {
+        if (runSignal.aborted || isAbortError(error)) {
+          return false
+        }
         if (isRateLimitError(error)) {
-          updateProgress?.({
+          updateProgress({
             completedChunks,
             totalChunks: contentChunks.length,
             totalFiles: filesToIndex.length,
@@ -337,33 +878,50 @@ export class VectorManager {
       chunk: PositionedChunk,
       batchFailures: FailedChunkRecord[],
     ): Promise<EmbeddedPositionedChunk | null> => {
+      if (runSignal.aborted) {
+        throw createAbortError('Vault indexing aborted')
+      }
       try {
-        return await backOff(async () => {
-          const embedding = await embeddingModel.getEmbedding(chunk.content, {
-            purpose: 'document',
-          })
-          if (embedding.length !== embeddingModel.dimension) {
-            throw new Error(
-              `Embedding has ${embedding.length} dimensions, but model ${embeddingModel.id} is configured for ${embeddingModel.dimension}`,
-            )
-          }
-          completedChunks += 1
+        return await raceWithSignal(
+          backOff(async () => {
+            if (runSignal.aborted) {
+              throw createAbortError('Vault indexing aborted')
+            }
+            const embedding = await embeddingModel.getEmbedding(chunk.content, {
+              purpose: 'document',
+            })
+            if (runSignal.aborted) {
+              throw createAbortError('Vault indexing aborted')
+            }
+            if (embedding.length !== embeddingModel.dimension) {
+              throw new Error(
+                `Embedding has ${embedding.length} dimensions, but model ${embeddingModel.id} is configured for ${embeddingModel.dimension}`,
+              )
+            }
+            completedChunks += 1
 
-          updateProgress?.({
-            completedChunks,
-            totalChunks: contentChunks.length,
-            totalFiles: filesToIndex.length,
-          })
+            updateProgress({
+              completedChunks,
+              totalChunks: contentChunks.length,
+              totalFiles: filesToIndex.length,
+            })
 
-          return {
-            path: chunk.path,
-            position: chunk.position,
-            content: chunk.content,
-            embedding,
-            metadata: chunk.metadata,
-          }
-        }, backOffOptions)
+            return {
+              path: chunk.path,
+              position: chunk.position,
+              content: chunk.content,
+              embedding,
+              metadata: chunk.metadata,
+            }
+          }, backOffOptions),
+          runSignal,
+        )
       } catch (error) {
+        if (runSignal.aborted || isAbortError(error)) {
+          throw isAbortError(error)
+            ? error
+            : createAbortError('Vault indexing aborted')
+        }
         // Every chunk would fail the same way until settings change
         if (isFatalEmbeddingError(error)) {
           throw error
@@ -388,31 +946,47 @@ export class VectorManager {
       embedded: EmbeddedPositionedChunk[]
       batchFailures: FailedChunkRecord[]
     }> => {
+      if (runSignal.aborted) {
+        throw createAbortError('Vault indexing aborted')
+      }
       const batchFailures: FailedChunkRecord[] = []
       if (getEmbeddings) {
         try {
-          const embeddings = await backOff(async () => {
-            const result = await getEmbeddings(
-              batchChunk.map((chunk) => chunk.content),
-              { purpose: 'document' },
-            )
-            if (result.length !== batchChunk.length) {
-              throw new Error(
-                `Embedding count mismatch: expected ${batchChunk.length}, got ${result.length}`,
+          const embeddings = await raceWithSignal(
+            backOff(async () => {
+              if (runSignal.aborted) {
+                throw createAbortError('Vault indexing aborted')
+              }
+              const result = await getEmbeddings(
+                batchChunk.map((chunk) => chunk.content),
+                { purpose: 'document' },
               )
-            }
-            for (const embedding of result) {
-              if (embedding.length !== embeddingModel.dimension) {
+              if (runSignal.aborted) {
+                throw createAbortError('Vault indexing aborted')
+              }
+              if (result.length !== batchChunk.length) {
                 throw new Error(
-                  `Embedding has ${embedding.length} dimensions, but model ${embeddingModel.id} is configured for ${embeddingModel.dimension}`,
+                  `Embedding count mismatch: expected ${batchChunk.length}, got ${result.length}`,
                 )
               }
-            }
-            return result
-          }, backOffOptions)
+              for (const embedding of result) {
+                if (embedding.length !== embeddingModel.dimension) {
+                  throw new Error(
+                    `Embedding has ${embedding.length} dimensions, but model ${embeddingModel.id} is configured for ${embeddingModel.dimension}`,
+                  )
+                }
+              }
+              return result
+            }, backOffOptions),
+            runSignal,
+          )
+
+          if (runSignal.aborted) {
+            throw createAbortError('Vault indexing aborted')
+          }
 
           completedChunks += batchChunk.length
-          updateProgress?.({
+          updateProgress({
             completedChunks,
             totalChunks: contentChunks.length,
             totalFiles: filesToIndex.length,
@@ -429,6 +1003,11 @@ export class VectorManager {
             batchFailures,
           }
         } catch (error) {
+          if (runSignal.aborted || isAbortError(error)) {
+            throw isAbortError(error)
+              ? error
+              : createAbortError('Vault indexing aborted')
+          }
           if (isFatalEmbeddingError(error)) {
             throw error
           }
@@ -456,7 +1035,12 @@ export class VectorManager {
         batchChunk,
         FALLBACK_EMBEDDING_CONCURRENCY,
         (chunk) => embedChunkSingle(chunk, batchFailures),
+        { shouldContinue: () => !runSignal.aborted },
       )
+
+      if (runSignal.aborted) {
+        throw createAbortError('Vault indexing aborted')
+      }
 
       return {
         embedded: embeddingChunks.filter(
@@ -479,8 +1063,14 @@ export class VectorManager {
         batchChunks,
         MAX_CONCURRENT_BATCHES,
         async (batchChunk) => {
+          if (runSignal.aborted) {
+            throw createAbortError('Vault indexing aborted')
+          }
           const { embedded: validEmbeddingChunks, batchFailures } =
             await embedBatchWithFallback(batchChunk)
+          if (runSignal.aborted) {
+            throw createAbortError('Vault indexing aborted')
+          }
           // If all chunks in this batch failed, stop processing and surface structured error
           if (validEmbeddingChunks.length === 0 && batchChunk.length > 0) {
             throwBatchFailure(batchFailures)
@@ -497,8 +1087,20 @@ export class VectorManager {
             }
           }
         },
+        { shouldContinue: () => !runSignal.aborted },
       )
+
+      if (runSignal.aborted) {
+        throw createAbortError('Vault indexing aborted')
+      }
     } catch (error) {
+      if (runSignal.aborted || isAbortError(error)) {
+        const abortError = isAbortError(error)
+          ? error
+          : createAbortError('Vault indexing aborted')
+        indexingError = abortError
+        throw abortError
+      }
       const classified = classifyError(error)
       diagnosticsBuffer.recordError({
         source: 'vector',
@@ -509,13 +1111,18 @@ export class VectorManager {
       indexingError = error
       throw error
     } finally {
-      try {
-        await this.requestSave(index, embeddingModel)
-      } catch (err) {
-        if (indexingError) {
-          console.error('Failed to save vector index after indexing error', err)
-        } else {
-          saveError = err instanceof Error ? err : new Error(String(err))
+      if (!runSignal.aborted || index.hasDirtyShards) {
+        try {
+          await this.requestSave(index, embeddingModel)
+        } catch (err) {
+          if (indexingError) {
+            console.error(
+              'Failed to save vector index after indexing error',
+              err,
+            )
+          } else {
+            saveError = err instanceof Error ? err : new Error(String(err))
+          }
         }
       }
     }
@@ -557,7 +1164,27 @@ export class VectorManager {
     }
   }
 
-  async clearAllVectors(embeddingModel: EmbeddingModelClient) {
+  clearAllVectors(embeddingModel: EmbeddingModelClient): Promise<void> {
+    if (this.lifecycleController.signal.aborted) {
+      return Promise.reject(createAbortError('Vector index clear aborted'))
+    }
+    const coordinator = this.getOrCreateCoordinator(embeddingModel.id)
+    return new Promise<void>((resolve, reject) => {
+      if (!coordinator.activeRun && !coordinator.activeClear) {
+        this.startClearOperation(coordinator, embeddingModel, resolve, reject)
+        return
+      }
+      coordinator.queue.push({
+        kind: 'clear',
+        embeddingModel,
+        resolve,
+        reject,
+        settled: false,
+      })
+    })
+  }
+
+  private async executeClearAllVectors(embeddingModel: EmbeddingModelClient) {
     const index = await this.store.getIndex(embeddingModel)
     index.clear()
     await this.requestSave(index, embeddingModel)
