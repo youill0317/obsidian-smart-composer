@@ -595,8 +595,22 @@ describe('Settings input debouncing and dropdown/RAG guards', () => {
       (area) => area.inputEl.parentNode !== null,
     )
 
-    // Clear initial mount dropdown empty() calls.
-    expect(activeDropdowns).toHaveLength(2)
+    expect(activeDropdowns).toHaveLength(3)
+    const sendShortcut = activeDropdowns.find(
+      (dropdown) => 'shift-enter' in dropdown.options,
+    )
+    expect(sendShortcut?.value).toBe('enter')
+    await act(async () => {
+      sendShortcut?.onChangeCallback?.('shift-enter')
+      await Promise.resolve()
+    })
+    expect(store.settings.chatOptions.sendShortcut).toBe('shift-enter')
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(saveData).toHaveBeenCalledTimes(1)
+    updateSpy.mockClear()
+    saveData.mockClear()
+
+    // Clear dropdown empty() calls before editing the prompt.
     for (const dropdown of activeDropdowns) {
       dropdown.emptySpy.mockClear()
     }

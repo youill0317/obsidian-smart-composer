@@ -1,6 +1,6 @@
 import { Check, CopyIcon, Eye, Loader2, Play, X } from 'lucide-react'
 import { Notice } from 'obsidian'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 
 import { FileLinkButton } from '../common/FileLinkButton'
 
@@ -12,21 +12,25 @@ function isMarkdownLanguage(language?: string): boolean {
   return !normalized || normalized === 'markdown' || normalized === 'md'
 }
 
-export default function MarkdownCodeComponent({
+const MarkdownCodeComponent = memo(function MarkdownCodeComponent({
+  blockId,
   onApply,
   onCancelApply,
   isApplying,
   applyCharsReceived,
   language,
   filename,
+  isStreaming = false,
   children,
 }: {
-  onApply: (blockToApply: string, filename?: string) => void
+  blockId?: string
+  onApply: (blockId: string, blockToApply: string, filename?: string) => void
   onCancelApply?: () => void
   isApplying: boolean
   applyCharsReceived?: number
   language?: string
   filename?: string
+  isStreaming?: boolean
   children?: string
 }) {
   const [isPreviewMode, setIsPreviewMode] = useState(() =>
@@ -120,7 +124,7 @@ export default function MarkdownCodeComponent({
       <button
         className="clickable-icon smtcmp-code-block-header-button"
         onClick={() => {
-          onApply(String(children), filename)
+          onApply(blockId ?? '', String(children), filename)
         }}
         aria-label="Apply"
       >
@@ -166,6 +170,7 @@ export default function MarkdownCodeComponent({
           language={language}
           hasFilename={!!filename}
           wrapLines={wrapLines}
+          isStreaming={isStreaming}
         >
           {String(children)}
         </MemoizedSyntaxHighlighterWrapper>
@@ -178,4 +183,6 @@ export default function MarkdownCodeComponent({
       </div>
     </div>
   )
-}
+})
+
+export default MarkdownCodeComponent

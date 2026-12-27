@@ -392,6 +392,13 @@ describe('SyntaxHighlighterWrapper with active renderers', () => {
 
     return {
       container,
+      rerender: async (nextElement: React.ReactElement) => {
+        await act(async () => {
+          root.render(nextElement)
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+      },
       unmount: async () => {
         await act(async () => {
           root.unmount()
@@ -639,5 +646,106 @@ describe('SyntaxHighlighterWrapper with active renderers', () => {
     expect(protoCode.textContent).toBe('plain text')
     expect(findNodes(protoCode, (n) => hasClass(n, 'token'))).toHaveLength(0)
     await protoMount.unmount()
+  })
+
+  it('defers prism.tokenize while streaming, warms loadPrism, and highlights once with identical output on completion', async () => {
+    const activePrism = createActivePrism()
+    const tokenizeSpy = jest.fn(
+      (text: string, grammar: Record<string, unknown>) =>
+        activePrism.tokenize ? activePrism.tokenize(text, grammar) : [text],
+    )
+    loadPrismMock.mockResolvedValue({
+      languages: activePrism.languages,
+      tokenize: tokenizeSpy,
+    })
+
+    const chunks = [
+      'const greeting = ',
+      'const greeting = "hello"\n',
+      'const greeting = "hello"\nfunction greet() { return greeting } // done',
+    ]
+
+    const { container, rerender, unmount } = await mountElement(
+      <MemoizedSyntaxHighlighterWrapper
+        language="typescript"
+        hasFilename={false}
+        wrapLines={false}
+        isStreaming={true}
+      >
+        {chunks[0]}
+      </MemoizedSyntaxHighlighterWrapper>,
+    )
+
+    // Prism loader is warmed during streaming, but tokenize must not run yet.
+    expect(loadPrismMock).toHaveBeenCalledTimes(1)
+    expect(tokenizeSpy).not.toHaveBeenCalled()
+
+    for (const chunk of chunks) {
+      await rerender(
+        <MemoizedSyntaxHighlighterWrapper
+          language="typescript"
+          hasFilename={false}
+          wrapLines={false}
+          isStreaming={true}
+        >
+          {chunk}
+        </MemoizedSyntaxHighlighterWrapper>,
+      )
+
+      expect(tokenizeSpy).not.toHaveBeenCalled()
+      const codeEl = findNodes(container, (n) => n.tagName === 'CODE')[0]
+      expect(codeEl.textContent).toBe(chunk)
+      expect(hasClass(codeEl, 'language-typescript')).toBe(true)
+      expect(findNodes(codeEl, (n) => hasClass(n, 'token'))).toHaveLength(0)
+    }
+
+    const finalCode = chunks[chunks.length - 1]
+    await rerender(
+      <MemoizedSyntaxHighlighterWrapper
+        language="typescript"
+        hasFilename={false}
+        wrapLines={false}
+        isStreaming={false}
+      >
+        {finalCode}
+      </MemoizedSyntaxHighlighterWrapper>,
+    )
+
+    expect(tokenizeSpy).toHaveBeenCalledTimes(1)
+    expect(tokenizeSpy).toHaveBeenCalledWith(
+      finalCode,
+      activePrism.languages?.typescript,
+    )
+
+    const streamedCodeEl = findNodes(container, (n) => n.tagName === 'CODE')[0]
+    const streamedTokens = findNodes(streamedCodeEl, (n) =>
+      hasClass(n, 'token'),
+    ).map((n) => ({ className: n.className, text: n.textContent }))
+
+    // Compare against a fresh non-streaming baseline mount.
+    const baseline = await mountElement(
+      <MemoizedSyntaxHighlighterWrapper
+        language="typescript"
+        hasFilename={false}
+        wrapLines={false}
+      >
+        {finalCode}
+      </MemoizedSyntaxHighlighterWrapper>,
+    )
+    const baselineCodeEl = findNodes(
+      baseline.container,
+      (n) => n.tagName === 'CODE',
+    )[0]
+    const baselineTokens = findNodes(baselineCodeEl, (n) =>
+      hasClass(n, 'token'),
+    ).map((n) => ({ className: n.className, text: n.textContent }))
+
+    expect(streamedCodeEl.textContent).toBe(baselineCodeEl.textContent)
+    expect(streamedCodeEl.className).toBe(baselineCodeEl.className)
+    expect(streamedTokens).toEqual(baselineTokens)
+    expect(streamedTokens.length).toBeGreaterThan(0)
+
+    await baseline.unmount()
+    await unmount()
   })
 })

@@ -24,6 +24,7 @@ import {
   applyChangesToFile,
   resolveApplyTargetFile,
 } from '../../utils/chat/apply'
+import { PromptGenerator } from '../../utils/chat/promptGenerator'
 import { readTFileContent } from '../../utils/obsidian'
 
 import Chat, { ChatRef } from './Chat'
@@ -219,6 +220,14 @@ type CapturedErrorCardProps = {
 let lastErrorCardProps: CapturedErrorCardProps | null = null
 const getLastErrorCardProps = (): CapturedErrorCardProps | null =>
   lastErrorCardProps
+type CapturedQueryProgressProps = {
+  state: unknown
+  onRetry?: () => void
+  onSendWithoutVaultSearch?: () => void
+}
+let lastQueryProgressProps: CapturedQueryProgressProps | null = null
+let inlineEditorOnChange: ((content: SerializedEditorState) => void) | null =
+  null
 let chatDropdownOnSelect: ((conversationId: string) => Promise<void>) | null =
   null
 const regenerateHandlersByFirstMessageId = new Map<string, () => void>()
@@ -233,6 +242,7 @@ const toolCallUpdateHandlersByMessageId = new Map<
 >()
 
 const mockMutate = jest.fn()
+const mockStopActiveStreams = jest.fn()
 const mockGetChatMessagesById = jest.fn<
   Promise<ChatMessage[] | null>,
   [string]
@@ -334,7 +344,6 @@ jest.mock('../../hooks/useChatHistory', () => {
 
 jest.mock('./useChatStreamManager', () => {
   const abortActiveStreams = jest.fn(() => 1)
-  const stopActiveStreams = jest.fn()
   const isRequestCurrent = jest.fn(() => true)
   const isResponding = jest.fn(() => isStreamPending)
   return {
@@ -348,7 +357,7 @@ jest.mock('./useChatStreamManager', () => {
       streamSetChatMessages = setChatMessages
       return {
         abortActiveStreams,
-        stopActiveStreams,
+        stopActiveStreams: mockStopActiveStreams,
         isRequestCurrent,
         isResponding,
         submitChatMutation: {
@@ -390,7 +399,14 @@ jest.mock('../common/ReactModal', () => ({
 
 jest.mock('./chat-input/LexicalContentEditable', () => ({
   __esModule: true,
-  default: () => null,
+  default: ({
+    onChange,
+  }: {
+    onChange?: (content: SerializedEditorState) => void
+  }) => {
+    inlineEditorOnChange = onChange ?? null
+    return null
+  },
 }))
 
 jest.mock('../modals/ConfirmModal', () => ({
@@ -426,7 +442,10 @@ jest.mock('./ChatListDropdown', () => {
 
 jest.mock('./QueryProgress', () => ({
   __esModule: true,
-  default: () => null,
+  default: (props: CapturedQueryProgressProps) => {
+    lastQueryProgressProps = props
+    return null
+  },
 }))
 
 jest.mock('./ChatErrorCard', () => ({
@@ -520,13 +539,17 @@ jest.mock('./ObsidianMarkdown', () => ({
 jest.mock('./MarkdownCodeComponent', () => ({
   __esModule: true,
   default: ({
+    blockId,
     children,
     onApply,
   }: {
+    blockId?: string
     children: string
-    onApply: (blockToApply: string, filename?: string) => void
+    onApply: (blockId: string, blockToApply: string, filename?: string) => void
   }) => {
-    applyHandlersByCode.set(children.trim(), onApply)
+    applyHandlersByCode.set(children.trim(), (blockToApply, filename) =>
+      onApply(blockId ?? '', blockToApply, filename),
+    )
     return null
   },
 }))
@@ -1405,6 +1428,29 @@ function triggerReactClick(node: NodeShim) {
   ;(props.onClick as () => void)()
 }
 
+function triggerReactKeyDown(
+  node: NodeShim,
+  event: {
+    key: string
+    defaultPrevented?: boolean
+    nativeEvent?: { isComposing?: boolean; keyCode?: number }
+    preventDefault: jest.Mock
+    stopPropagation: jest.Mock
+  },
+) {
+  const propsKey = Object.keys(node).find((k) => k.startsWith('__reactProps$'))
+  if (!propsKey) {
+    throw new Error('React props not found on node')
+  }
+  const props = (node as unknown as Record<string, Record<string, unknown>>)[
+    propsKey
+  ]
+  if (typeof props.onKeyDown !== 'function') {
+    throw new Error('onKeyDown handler not found on node')
+  }
+  ;(props.onKeyDown as (evt: typeof event) => void)(event)
+}
+
 describe('Chat scroll behavior and jump-to-bottom control', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -1822,6 +1868,486 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
       { type: 'folder', folder },
       { type: 'file', file: noteB },
     ])
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('exposes hasActiveGeneration and stopGeneration on ChatRef and stops active streaming on Escape', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const chatRef = createRef<ChatRef>()
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat ref={chatRef} />)
+    })
+
+    const chatContainer = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-container',
+    )
+    expect(chatContainer).not.toBeNull()
+
+    // Idle state: hasActiveGeneration is false, stopGeneration returns false, Escape is ignored
+    expect(chatRef.current?.hasActiveGeneration()).toBe(false)
+    expect(chatRef.current?.stopGeneration()).toBe(false)
+    expect(mockStopActiveStreams).not.toHaveBeenCalled()
+
+    const idleEscapePrevent = jest.fn()
+    if (chatContainer) {
+      triggerReactKeyDown(chatContainer, {
+        key: 'Escape',
+        defaultPrevented: false,
+        nativeEvent: { isComposing: false, keyCode: 27 },
+        preventDefault: idleEscapePrevent,
+        stopPropagation: jest.fn(),
+      })
+    }
+    expect(idleEscapePrevent).not.toHaveBeenCalled()
+    expect(mockStopActiveStreams).not.toHaveBeenCalled()
+
+    // Active streaming state
+    isStreamPending = true
+    act(() => {
+      root.render(<Chat ref={chatRef} />)
+    })
+
+    expect(chatRef.current?.hasActiveGeneration()).toBe(true)
+
+    // Escape defers when defaultPrevented is true (e.g. open popover or inline edit)
+    const deferredPrevent = jest.fn()
+    if (chatContainer) {
+      triggerReactKeyDown(chatContainer, {
+        key: 'Escape',
+        defaultPrevented: true,
+        nativeEvent: { isComposing: false, keyCode: 27 },
+        preventDefault: deferredPrevent,
+        stopPropagation: jest.fn(),
+      })
+    }
+    expect(deferredPrevent).not.toHaveBeenCalled()
+    expect(mockStopActiveStreams).not.toHaveBeenCalled()
+
+    // Escape defers during IME composition
+    const composingPrevent = jest.fn()
+    if (chatContainer) {
+      triggerReactKeyDown(chatContainer, {
+        key: 'Escape',
+        defaultPrevented: false,
+        nativeEvent: { isComposing: true, keyCode: 27 },
+        preventDefault: composingPrevent,
+        stopPropagation: jest.fn(),
+      })
+    }
+    expect(composingPrevent).not.toHaveBeenCalled()
+    expect(mockStopActiveStreams).not.toHaveBeenCalled()
+
+    // Unhandled Escape stops active generation
+    const activeEscapePrevent = jest.fn()
+    const activeEscapeStop = jest.fn()
+    if (chatContainer) {
+      triggerReactKeyDown(chatContainer, {
+        key: 'Escape',
+        defaultPrevented: false,
+        nativeEvent: { isComposing: false, keyCode: 27 },
+        preventDefault: activeEscapePrevent,
+        stopPropagation: activeEscapeStop,
+      })
+    }
+    expect(activeEscapePrevent).toHaveBeenCalledTimes(1)
+    expect(activeEscapeStop).toHaveBeenCalledTimes(1)
+    expect(mockStopActiveStreams).toHaveBeenCalledTimes(1)
+
+    // Imperative stopGeneration() also stops active streams and returns true
+    expect(chatRef.current?.stopGeneration()).toBe(true)
+    expect(mockStopActiveStreams).toHaveBeenCalledTimes(2)
+
+    isStreamPending = false
+    act(() => {
+      root.unmount()
+    })
+  })
+})
+
+describe('Vault Search persistence on submit, edit, regenerate, and fallback retry', () => {
+  const makeSimilarityResult = (path: string, content: string) => ({
+    id: 1,
+    path,
+    mtime: 1000,
+    content,
+    model: 'test-embed',
+    dimension: 3,
+    metadata: { startLine: 1, endLine: 5 },
+    similarity: 0.92,
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    lastQueryProgressProps = null
+    inlineEditorOnChange = null
+  })
+
+  it('persists useVaultSearch: true when submitting with Vault Search from the composer', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const vaultHit = makeSimilarityResult('notes/vault.md', 'Vault snippet')
+    const compileSpy = jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'Vault compiled prompt',
+        similaritySearchResults: [vaultHit],
+      })
+
+    isStreamPending = false
+    mockMutate.mockClear()
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    await act(async () => {
+      composerOnSubmit?.(plainTextToEditorState('Search my vault'), true)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(compileSpy).toHaveBeenCalledTimes(1)
+    expect(compileSpy.mock.calls[0][0].useVaultSearch).toBe(true)
+    expect(compileSpy.mock.calls[0][0].message.useVaultSearch).toBe(true)
+
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    const submittedMessages = mockMutate.mock.calls[0][0]
+      .chatMessages as ChatMessage[]
+    expect(submittedMessages).toHaveLength(1)
+    const submittedUser = submittedMessages[0] as ChatUserMessage
+    expect(submittedUser.useVaultSearch).toBe(true)
+    expect(submittedUser.similaritySearchResults).toEqual([vaultHit])
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('preserves useVaultSearch: true and refreshes similaritySearchResults when regenerating a Vault Chat turn', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const initialHit = makeSimilarityResult('notes/old.md', 'Initial snippet')
+    const refreshedHit = makeSimilarityResult(
+      'notes/fresh.md',
+      'Refreshed snippet',
+    )
+    const compileSpy = jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'Refreshed vault prompt',
+        similaritySearchResults: [refreshedHit],
+      })
+
+    const vaultUserMessage: ChatUserMessage = {
+      role: 'user',
+      id: 'u-vault',
+      content: plainTextToEditorState('What are my roadmap goals?'),
+      promptContent: 'Initial vault prompt',
+      mentionables: [],
+      similaritySearchResults: [initialHit],
+      useVaultSearch: true,
+    }
+    const assistantMessage: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a-vault',
+      content: 'Initial grounded answer',
+    }
+
+    isStreamPending = false
+    mockMutate.mockClear()
+    regenerateHandlersByFirstMessageId.clear()
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => [vaultUserMessage, assistantMessage])
+    })
+
+    const regenerateHandler = regenerateHandlersByFirstMessageId.get('a-vault')
+    expect(regenerateHandler).toBeDefined()
+
+    await act(async () => {
+      regenerateHandler?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(compileSpy).toHaveBeenCalledTimes(1)
+    expect(compileSpy.mock.calls[0][0].useVaultSearch).toBe(true)
+
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    const submittedMessages = mockMutate.mock.calls[0][0]
+      .chatMessages as ChatMessage[]
+    expect(submittedMessages).toHaveLength(1)
+    const regeneratedUser = submittedMessages[0] as ChatUserMessage
+    expect(regeneratedUser.id).toBe('u-vault')
+    expect(regeneratedUser.useVaultSearch).toBe(true)
+    expect(regeneratedUser.similaritySearchResults).toEqual([refreshedHit])
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('preserves useVaultSearch: true and updates similaritySearchResults when saving an inline edit on a Vault Chat turn', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const initialHit = makeSimilarityResult('notes/old.md', 'Old snippet')
+    const editedHit = makeSimilarityResult('notes/edited.md', 'Edited snippet')
+    const compileSpy = jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'Edited vault prompt',
+        similaritySearchResults: [editedHit],
+      })
+
+    const vaultUserMessage: ChatUserMessage = {
+      role: 'user',
+      id: 'u-edit-vault',
+      content: plainTextToEditorState('Original vault question'),
+      promptContent: 'Original vault prompt',
+      mentionables: [],
+      similaritySearchResults: [initialHit],
+      useVaultSearch: true,
+    }
+    const assistantMessage: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a-edit-vault',
+      content: 'Original reply',
+    }
+
+    isStreamPending = false
+    mockMutate.mockClear()
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => [vaultUserMessage, assistantMessage])
+    })
+
+    const editButton = findNode(
+      container,
+      (node) => node.attributes.get('aria-label') === 'Edit message',
+    )
+    expect(editButton).not.toBeNull()
+
+    act(() => {
+      if (editButton) triggerReactClick(editButton)
+    })
+
+    act(() => {
+      inlineEditorOnChange?.(plainTextToEditorState('Refined vault question'))
+    })
+
+    const saveButton = findNode(container, (node) =>
+      getClassName(node).includes('smtcmp-user-message-edit-save'),
+    )
+    expect(saveButton).not.toBeNull()
+
+    await act(async () => {
+      if (saveButton) triggerReactClick(saveButton)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(compileSpy).toHaveBeenCalledTimes(1)
+    expect(compileSpy.mock.calls[0][0].useVaultSearch).toBe(true)
+
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    const submittedMessages = mockMutate.mock.calls[0][0]
+      .chatMessages as ChatMessage[]
+    expect(submittedMessages).toHaveLength(1)
+    const editedUser = submittedMessages[0] as ChatUserMessage
+    expect(editedUser.id).toBe('u-edit-vault')
+    expect(editedUser.useVaultSearch).toBe(true)
+    expect(editedUser.similaritySearchResults).toEqual([editedHit])
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('keeps useVaultSearch disabled on edit and regenerate for plain messages even when similaritySearchResults exist', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const thresholdRagHit = makeSimilarityResult(
+      'notes/big-file.md',
+      'Token-threshold RAG snippet',
+    )
+    const compileSpy = jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'Plain compiled prompt',
+        similaritySearchResults: undefined,
+      })
+
+    const plainUserMessage: ChatUserMessage = {
+      role: 'user',
+      id: 'u-plain-rag',
+      content: plainTextToEditorState('Summarize this large file'),
+      promptContent: 'Plain prompt',
+      mentionables: [],
+      similaritySearchResults: [thresholdRagHit],
+    }
+    const assistantMessage: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a-plain-rag',
+      content: 'Summary reply',
+    }
+
+    isStreamPending = false
+    mockMutate.mockClear()
+    regenerateHandlersByFirstMessageId.clear()
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => [plainUserMessage, assistantMessage])
+    })
+
+    // Regenerate plain turn
+    await act(async () => {
+      regenerateHandlersByFirstMessageId.get('a-plain-rag')?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(compileSpy).toHaveBeenCalledTimes(1)
+    expect(compileSpy.mock.calls[0][0].useVaultSearch).toBe(false)
+    expect(
+      (mockMutate.mock.calls[0][0].chatMessages[0] as ChatUserMessage)
+        .useVaultSearch,
+    ).toBeUndefined()
+
+    // Edit plain turn
+    const editButton = findNode(
+      container,
+      (node) => node.attributes.get('aria-label') === 'Edit message',
+    )
+    expect(editButton).not.toBeNull()
+
+    act(() => {
+      if (editButton) triggerReactClick(editButton)
+    })
+    act(() => {
+      inlineEditorOnChange?.(plainTextToEditorState('Edited plain question'))
+    })
+
+    const saveButton = findNode(container, (node) =>
+      getClassName(node).includes('smtcmp-user-message-edit-save'),
+    )
+    expect(saveButton).not.toBeNull()
+
+    await act(async () => {
+      if (saveButton) triggerReactClick(saveButton)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(compileSpy).toHaveBeenCalledTimes(2)
+    expect(compileSpy.mock.calls[1][0].useVaultSearch).toBe(false)
+    expect(
+      (mockMutate.mock.calls[1][0].chatMessages[0] as ChatUserMessage)
+        .useVaultSearch,
+    ).toBeUndefined()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('clears useVaultSearch when retrying a failed Vault Search turn as plain chat so later regenerations stay plain', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const compileSpy = jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockRejectedValueOnce(new Error('Embedding service unavailable'))
+      .mockResolvedValue({
+        promptContent: 'Plain fallback prompt',
+        similaritySearchResults: undefined,
+      })
+
+    isStreamPending = false
+    mockMutate.mockClear()
+    regenerateHandlersByFirstMessageId.clear()
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    // 1. Submit with Vault Search -> fails during compileUserMessage
+    await act(async () => {
+      composerOnSubmit?.(plainTextToEditorState('Search my notes'), true)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(compileSpy).toHaveBeenCalledTimes(1)
+    expect(compileSpy.mock.calls[0][0].useVaultSearch).toBe(true)
+    expect(lastQueryProgressProps?.onSendWithoutVaultSearch).toBeDefined()
+
+    // 2. Click plain-chat fallback in QueryProgress
+    await act(async () => {
+      lastQueryProgressProps?.onSendWithoutVaultSearch?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(compileSpy).toHaveBeenCalledTimes(2)
+    expect(compileSpy.mock.calls[1][0].useVaultSearch).toBe(false)
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    const fallbackUser = mockMutate.mock.calls[0][0]
+      .chatMessages[0] as ChatUserMessage
+    expect(fallbackUser.useVaultSearch).toBeUndefined()
+
+    // 3. Simulate assistant reply arriving, then regenerate
+    act(() => {
+      streamSetChatMessages?.((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          id: 'a-after-fallback',
+          content: 'Plain answer',
+        },
+      ])
+    })
+
+    const regenerateHandler =
+      regenerateHandlersByFirstMessageId.get('a-after-fallback')
+    expect(regenerateHandler).toBeDefined()
+
+    await act(async () => {
+      regenerateHandler?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(compileSpy).toHaveBeenCalledTimes(3)
+    expect(compileSpy.mock.calls[2][0].useVaultSearch).toBe(false)
+    const regeneratedUser = mockMutate.mock.calls[1][0]
+      .chatMessages[0] as ChatUserMessage
+    expect(regeneratedUser.useVaultSearch).toBeUndefined()
 
     act(() => {
       root.unmount()

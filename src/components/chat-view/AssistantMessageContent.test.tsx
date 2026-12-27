@@ -2,7 +2,10 @@ import { MarkdownRenderer } from 'obsidian'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 
+import { ChatAssistantMessage } from '../../types/chat'
+
 import AssistantMessageContent from './AssistantMessageContent'
+import AssistantToolMessageGroupItem from './AssistantToolMessageGroupItem'
 
 jest.mock('../../contexts/app-context', () => ({
   useApp: () => ({
@@ -21,10 +24,53 @@ jest.mock('../../contexts/chat-view-context', () => ({
   useChatView: () => ({}),
 }))
 
+jest.mock('../../contexts/settings-context', () => ({
+  useSettings: () => ({ settings: {} }),
+}))
+
+const mockSyntaxHighlighterRender = jest.fn()
+
 jest.mock('./SyntaxHighlighterWrapper', () => ({
-  MemoizedSyntaxHighlighterWrapper: ({ children }: { children: string }) => (
-    <pre>{children}</pre>
-  ),
+  MemoizedSyntaxHighlighterWrapper: ({
+    language,
+    isStreaming = false,
+    children,
+  }: {
+    language?: string
+    isStreaming?: boolean
+    children: string
+  }) => {
+    mockSyntaxHighlighterRender({ language, isStreaming, children })
+    return (
+      <pre
+        data-testid="syntax-highlighter"
+        data-language={language ?? ''}
+        data-is-streaming={String(isStreaming)}
+      >
+        {children}
+      </pre>
+    )
+  },
+}))
+
+jest.mock('./AssistantToolMessageGroupActions', () => ({
+  __esModule: true,
+  default: () => null,
+}))
+
+jest.mock('./StreamStats', () => ({
+  __esModule: true,
+  default: () => null,
+}))
+
+jest.mock('./ToolMessage', () => ({
+  __esModule: true,
+  default: () => null,
+}))
+
+jest.mock('./AssistantWorkGroup', () => ({
+  __esModule: true,
+  default: () => null,
 }))
 
 class NodeShim {
@@ -222,6 +268,7 @@ describe('AssistantMessageContent markdown neutralization', () => {
       .spyOn(MarkdownRenderer, 'render')
       .mockResolvedValue(undefined)
     renderSpy.mockClear()
+    mockSyntaxHighlighterRender.mockClear()
   })
 
   afterEach(() => {
@@ -311,6 +358,201 @@ describe('AssistantMessageContent markdown neutralization', () => {
       blockToApply: rawSmtcmpBlock,
       filename: 'note.md',
     })
+
+    await act(async () => {
+      root.unmount()
+    })
+  })
+})
+
+describe('AssistantMessageContent streaming and sibling memoization', () => {
+  let renderSpy: jest.SpyInstance
+
+  beforeEach(() => {
+    renderSpy = jest
+      .spyOn(MarkdownRenderer, 'render')
+      .mockResolvedValue(undefined)
+    renderSpy.mockClear()
+    mockSyntaxHighlighterRender.mockClear()
+  })
+
+  afterEach(() => {
+    renderSpy.mockRestore()
+  })
+
+  it('does not re-render completed sibling code blocks while a later block streams and preserves onApply args', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as HTMLElement)
+
+    const handleApply = jest.fn()
+    const onCancelApply = jest.fn()
+
+    const firstBlock =
+      '<smtcmp_block filename="first.ts" language="typescript">\nconst a = 1\n</smtcmp_block>'
+
+    // Step 1: First block is closed while still streaming, second block starts streaming.
+    const frame1 =
+      `${firstBlock}\n\nNext:\n` +
+      '<smtcmp_block filename="second.ts" language="typescript">\nconst b = 1'
+    await act(async () => {
+      root.render(
+        <AssistantMessageContent
+          messageId="msg-stream"
+          content={frame1}
+          handleApply={handleApply}
+          onCancelApply={onCancelApply}
+          applyingBlockId={null}
+          isStreaming={true}
+        />,
+      )
+    })
+
+    const countRendersFor = (code: string) =>
+      mockSyntaxHighlighterRender.mock.calls.filter(
+        (call: [{ children: string }]) => call[0].children === code,
+      ).length
+
+    expect(countRendersFor('const a = 1')).toBe(1)
+
+    const preNodesFrame1 = findNodes(
+      container,
+      (n) => n.getAttribute('data-testid') === 'syntax-highlighter',
+    )
+    expect(preNodesFrame1).toHaveLength(2)
+    expect(preNodesFrame1[0].getAttribute('data-is-streaming')).toBe('false')
+    expect(preNodesFrame1[1].getAttribute('data-is-streaming')).toBe('true')
+
+    // Step 2: Stream additional chunks into the second block.
+    const frame2 =
+      `${firstBlock}\n\nNext:\n` +
+      '<smtcmp_block filename="second.ts" language="typescript">\nconst b = 1\nconst c = 2'
+    const frame3 =
+      `${firstBlock}\n\nNext:\n` +
+      '<smtcmp_block filename="second.ts" language="typescript">\nconst b = 1\nconst c = 2\n</smtcmp_block>'
+
+    for (const nextFrame of [frame2, frame3]) {
+      await act(async () => {
+        root.render(
+          <AssistantMessageContent
+            messageId="msg-stream"
+            content={nextFrame}
+            handleApply={handleApply}
+            onCancelApply={onCancelApply}
+            applyingBlockId={null}
+            isStreaming={true}
+          />,
+        )
+      })
+    }
+
+    // Completed sibling block must never re-render while later blocks stream.
+    expect(countRendersFor('const a = 1')).toBe(1)
+
+    // Once the closing tag arrives on frame3, the second block immediately stops streaming.
+    const preNodesFrame3 = findNodes(
+      container,
+      (n) => n.getAttribute('data-testid') === 'syntax-highlighter',
+    )
+    expect(preNodesFrame3).toHaveLength(2)
+    expect(preNodesFrame3[0].getAttribute('data-is-streaming')).toBe('false')
+    expect(preNodesFrame3[1].getAttribute('data-is-streaming')).toBe('false')
+
+    // Clicking Apply on each block still passes the exact blockId, code, and filename.
+    const applyButtons = findNodes(
+      container,
+      (node) =>
+        node.tagName === 'BUTTON' &&
+        node.getAttribute('aria-label') === 'Apply',
+    )
+    // Two Apply buttons per code block (header + footer) => 4 total.
+    expect(applyButtons).toHaveLength(4)
+
+    await act(async () => {
+      invokeReactOnClick(applyButtons[0])
+      invokeReactOnClick(applyButtons[2])
+    })
+
+    expect(handleApply).toHaveBeenNthCalledWith(1, {
+      messageId: 'msg-stream',
+      blockId: 'msg-stream:0',
+      blockToApply: 'const a = 1',
+      filename: 'first.ts',
+    })
+    expect(handleApply).toHaveBeenNthCalledWith(2, {
+      messageId: 'msg-stream',
+      blockId: 'msg-stream:2',
+      blockToApply: 'const b = 1\nconst c = 2',
+      filename: 'second.ts',
+    })
+
+    await act(async () => {
+      root.unmount()
+    })
+  })
+
+  it('resets isStreaming to false and highlights a partial block when a stream is aborted', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as HTMLElement)
+
+    const partialMessage: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'assistant-abort-1',
+      content:
+        'Partial response:\n<smtcmp_block filename="partial.ts" language="typescript">\nconst unfinished = true',
+    }
+
+    const onApply = jest.fn()
+    const onCancelApply = jest.fn()
+    const onToolCallUpdate = jest.fn()
+
+    await act(async () => {
+      root.render(
+        <AssistantToolMessageGroupItem
+          messages={[partialMessage]}
+          conversationId="conv-1"
+          applyingBlockId={null}
+          onApply={onApply}
+          onCancelApply={onCancelApply}
+          onToolCallUpdate={onToolCallUpdate}
+          streamStartedAt={123456}
+        />,
+      )
+    })
+
+    const streamingPre = findNodes(
+      container,
+      (n) => n.getAttribute('data-testid') === 'syntax-highlighter',
+    )
+    expect(streamingPre).toHaveLength(1)
+    expect(streamingPre[0].getAttribute('data-is-streaming')).toBe('true')
+    expect(streamingPre[0].textContent).toBe('const unfinished = true')
+
+    // Aborting the stream clears streamStartedAt.
+    await act(async () => {
+      root.render(
+        <AssistantToolMessageGroupItem
+          messages={[partialMessage]}
+          conversationId="conv-1"
+          applyingBlockId={null}
+          onApply={onApply}
+          onCancelApply={onCancelApply}
+          onToolCallUpdate={onToolCallUpdate}
+          streamStartedAt={undefined}
+        />,
+      )
+    })
+
+    const abortedPre = findNodes(
+      container,
+      (n) => n.getAttribute('data-testid') === 'syntax-highlighter',
+    )
+    expect(abortedPre).toHaveLength(1)
+    expect(abortedPre[0].getAttribute('data-is-streaming')).toBe('false')
+    expect(abortedPre[0].textContent).toBe('const unfinished = true')
 
     await act(async () => {
       root.unmount()

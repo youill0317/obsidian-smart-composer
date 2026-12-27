@@ -766,3 +766,79 @@ describe('PromptGenerator client compaction anchoring', () => {
     expect(serialized).toContain('CURRENT_TURN_3')
   })
 })
+
+describe('PromptGenerator Vault Search flag handling', () => {
+  it('uses message.useVaultSearch when compileUserMessagePrompt omits the explicit parameter', async () => {
+    const processQuery = jest.fn().mockResolvedValue([
+      {
+        id: 1,
+        path: 'notes/vault-hit.md',
+        mtime: 1000,
+        content: 'Vault hit content',
+        model: 'test-embed',
+        dimension: 3,
+        metadata: { startLine: 1, endLine: 2 },
+        similarity: 0.95,
+      },
+    ])
+    const app = {
+      vault: { cachedRead: async () => '' },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const generator = new PromptGenerator(
+      jest.fn().mockResolvedValue({ processQuery }),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'vault-fallback-1',
+      content: plainTextToEditorState('Find project decisions'),
+      promptContent: null,
+      mentionables: [],
+      useVaultSearch: true,
+    }
+
+    const result = await generator.compileUserMessagePrompt({ message })
+
+    expect(processQuery).toHaveBeenCalledWith({
+      query: 'Find project decisions',
+      onQueryProgressChange: undefined,
+    })
+    expect(result.shouldUseRAG).toBe(true)
+    expect(result.similaritySearchResults).toHaveLength(1)
+    expect(result.similaritySearchResults?.[0].path).toBe('notes/vault-hit.md')
+  })
+
+  it('allows explicit useVaultSearch: false to override message.useVaultSearch', async () => {
+    const processQuery = jest.fn()
+    const app = {
+      vault: { cachedRead: async () => '' },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const generator = new PromptGenerator(
+      jest.fn().mockResolvedValue({ processQuery }),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'vault-override-false',
+      content: plainTextToEditorState('Retry as plain chat'),
+      promptContent: null,
+      mentionables: [],
+      useVaultSearch: true,
+    }
+
+    const result = await generator.compileUserMessagePrompt({
+      message,
+      useVaultSearch: false,
+    })
+
+    expect(processQuery).not.toHaveBeenCalled()
+    expect(result.shouldUseRAG).toBe(false)
+    expect(result.similaritySearchResults).toBeUndefined()
+  })
+})

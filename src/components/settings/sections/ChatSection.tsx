@@ -84,6 +84,29 @@ export function ChatSection() {
       </ObsidianSetting>
 
       <ObsidianSetting
+        name="Send shortcut"
+        desc="Choose which key combination sends a chat message. The other inserts a newline."
+      >
+        <ObsidianDropdown
+          value={settings.chatOptions.sendShortcut}
+          options={{
+            enter: 'Enter',
+            'shift-enter': 'Shift + Enter',
+          }}
+          onChange={async (value) => {
+            if (value !== 'enter' && value !== 'shift-enter') return
+            await setSettings((current) => ({
+              ...current,
+              chatOptions: {
+                ...current.chatOptions,
+                sendShortcut: value,
+              },
+            }))
+          }}
+        />
+      </ObsidianSetting>
+
+      <ObsidianSetting
         name="Include current file"
         desc="Automatically include the content of your current file in chats."
       >

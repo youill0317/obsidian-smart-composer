@@ -1,21 +1,30 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import { COMMAND_PRIORITY_LOW, KEY_ENTER_COMMAND } from 'lexical'
 import { Platform } from 'obsidian'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
+
+import { SendShortcut } from '../../../../../settings/schema/setting.types'
 
 export default function OnEnterPlugin({
   onEnter,
   onVaultChat,
+  sendShortcut = 'enter',
 }: {
   onEnter: (evt: KeyboardEvent) => void
   onVaultChat?: () => void
+  sendShortcut?: SendShortcut
 }) {
   const [editor] = useLexicalComposerContext()
+  const sendShortcutRef = useRef<SendShortcut>(sendShortcut)
+  sendShortcutRef.current = sendShortcut
 
   useEffect(() => {
     const removeListener = editor.registerCommand(
       KEY_ENTER_COMMAND,
-      (evt: KeyboardEvent) => {
+      (evt: KeyboardEvent | null) => {
+        if (!evt || evt.isComposing || evt.keyCode === 229) {
+          return false
+        }
         if (
           onVaultChat &&
           evt.shiftKey &&
@@ -26,7 +35,11 @@ export default function OnEnterPlugin({
           onVaultChat()
           return true
         }
-        if (evt.shiftKey) {
+        const shouldSubmit =
+          sendShortcutRef.current === 'shift-enter'
+            ? evt.shiftKey && !evt.metaKey && !evt.ctrlKey && !evt.altKey
+            : !evt.shiftKey
+        if (!shouldSubmit) {
           return false
         }
         evt.preventDefault()

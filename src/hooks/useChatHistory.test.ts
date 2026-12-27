@@ -130,6 +130,69 @@ describe('serializeChatMessage and deserializeChatMessage', () => {
         mentionables: [{ type: 'file', file: existingFile }, { type: 'vault' }],
       })
     })
+
+    it('round-trips useVaultSearch on user messages', () => {
+      const app = createMockApp()
+      const userMessage: ChatUserMessage = {
+        role: 'user',
+        id: 'user-vault-1',
+        content: null,
+        promptContent: 'Find my architecture notes',
+        mentionables: [],
+        useVaultSearch: true,
+      }
+
+      const serialized = serializeChatMessage(userMessage)
+      expect(serialized).toEqual({
+        role: 'user',
+        id: 'user-vault-1',
+        content: null,
+        promptContent: 'Find my architecture notes',
+        mentionables: [],
+        useVaultSearch: true,
+      })
+
+      const deserialized = deserializeChatMessage(serialized, app)
+      expect(deserialized).toEqual(userMessage)
+      expect(
+        deserialized.role === 'user' ? deserialized.useVaultSearch : undefined,
+      ).toBe(true)
+    })
+
+    it('keeps legacy serialized user messages without useVaultSearch backward compatible even with similaritySearchResults', () => {
+      const app = createMockApp()
+      const legacySerialized: SerializedChatMessage = {
+        role: 'user',
+        id: 'user-legacy-rag',
+        content: null,
+        promptContent: 'Summarize large folder',
+        mentionables: [],
+        similaritySearchResults: [
+          {
+            id: 1,
+            path: 'notes/large.md',
+            mtime: 1000,
+            content: 'Chunk from token-threshold RAG',
+            model: 'text-embedding-3-small',
+            dimension: 1536,
+            metadata: {
+              startLine: 1,
+              endLine: 10,
+            },
+            similarity: 0.91,
+          },
+        ],
+      }
+
+      const deserialized = deserializeChatMessage(legacySerialized, app)
+      expect(deserialized.role).toBe('user')
+      if (deserialized.role === 'user') {
+        expect(deserialized.useVaultSearch).toBeUndefined()
+        expect(deserialized.similaritySearchResults).toEqual(
+          legacySerialized.similaritySearchResults,
+        )
+      }
+    })
   })
 
   describe('assistant messages', () => {

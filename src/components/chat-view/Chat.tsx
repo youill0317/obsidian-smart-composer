@@ -11,6 +11,7 @@ import { App, Notice, apiVersion } from 'obsidian'
 import {
   Dispatch,
   Fragment,
+  KeyboardEvent as ReactKeyboardEvent,
   SetStateAction,
   forwardRef,
   useCallback,
@@ -159,6 +160,8 @@ export type ChatRef = {
     mentionables: (MentionableFile | MentionableFolder)[],
   ) => void
   focusMessage: () => void
+  stopGeneration: () => boolean
+  hasActiveGeneration: () => boolean
 }
 
 export type ChatProps = {
@@ -626,10 +629,22 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setFailedSubmission(null)
     setInlineError(null)
 
+    const effectiveUseVaultSearch =
+      useVaultSearch === false
+        ? false
+        : Boolean(useVaultSearch ?? message.useVaultSearch)
+    const {
+      useVaultSearch: _ignoredUseVaultSearch,
+      ...messageWithoutVaultSearch
+    } = message
+    const submittedMessage: ChatUserMessage = effectiveUseVaultSearch
+      ? { ...messageWithoutVaultSearch, useVaultSearch: true }
+      : messageWithoutVaultSearch
+
     // Update the chat history to show the new user message
     updateChatMessages((prev) => {
-      const index = prev.findIndex(({ id }) => id === message.id)
-      return [...(index === -1 ? prev : prev.slice(0, index)), message]
+      const index = prev.findIndex(({ id }) => id === submittedMessage.id)
+      return [...(index === -1 ? prev : prev.slice(0, index)), submittedMessage]
     })
     requestAnimationFrame(() => {
       forceScrollToBottom()
@@ -641,13 +656,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       compiledMessages = await Promise.all(
         messagesToSend.map(async (chatMessage) => {
           if (chatMessage.role !== 'user') return chatMessage
-          if (chatMessage.id === message.id) {
+          if (chatMessage.id === submittedMessage.id) {
             return {
               ...chatMessage,
               ...(await promptGenerator.compileUserMessage({
                 message: chatMessage,
                 previousMessages: messagesToSend.slice(0, -1),
-                useVaultSearch,
+                useVaultSearch: effectiveUseVaultSearch,
                 onQueryProgressChange: (state) => {
                   if (isRequestCurrent(requestGeneration)) {
                     setQueryProgress(state)
@@ -671,7 +686,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     } catch (error) {
       if (!isRequestCurrent(requestGeneration)) return
       const classified = classifyError(error)
-      if (useVaultSearch || error instanceof RAGException) {
+      if (effectiveUseVaultSearch || error instanceof RAGException) {
         const activeEmbeddingModel = settings.embeddingModels.find(
           (m) => m.id === settings.embeddingModelId,
         )
@@ -691,7 +706,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         const summary = classifyRAGError(error, {
           modelId: settings.embeddingModelId,
         })
-        setFailedSubmission({ message, useVaultSearch })
+        setFailedSubmission({
+          message: submittedMessage,
+          useVaultSearch: effectiveUseVaultSearch,
+        })
         setQueryProgress({
           type: 'error',
           error: summary,
@@ -711,7 +729,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           setInlineError({
             kind: 'chat',
             classified: sanitizeClassifiedError(resolvedClassified),
-            retryUserMessage: { message, useVaultSearch },
+            retryUserMessage: {
+              message: submittedMessage,
+              useVaultSearch: effectiveUseVaultSearch,
+            },
           })
         },
       })
@@ -1120,6 +1141,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     ) => {
       if (editorStateToPlainText(content).trim() === '') return
       setEditingMessageId(null)
+      const originalMessage = latestChatMessagesRef.current.find(
+        (message): message is ChatUserMessage =>
+          message.role === 'user' && message.id === messageId,
+      )
+      const preservedUseVaultSearch = originalMessage?.useVaultSearch
       void handleUserMessageSubmitRef.current(
         {
           role: 'user',
@@ -1127,8 +1153,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           promptContent: null,
           id: messageId,
           mentionables,
+          ...(preservedUseVaultSearch ? { useVaultSearch: true } : {}),
         },
-        false,
+        preservedUseVaultSearch,
       )
       bottomComposerRef.current?.focus()
     },
@@ -1156,10 +1183,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     }
     if (!precedingUserMessage) return
 
-    void handleUserMessageSubmitRef.current({
-      ...precedingUserMessage,
-      promptContent: null,
-    })
+    void handleUserMessageSubmitRef.current(
+      {
+        ...precedingUserMessage,
+        promptContent: null,
+      },
+      precedingUserMessage.useVaultSearch,
+    )
   }, [])
 
   const handleToolCallUpdate: ToolCallUpdateHandler = useCallback(
@@ -1294,6 +1324,40 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     }
   }, [app.workspace, handleActiveFileChange])
 
+  const hasActiveGeneration = useCallback(
+    () => isSubmitPendingRef.current || isManualCompactingRef.current,
+    [],
+  )
+
+  const stopGeneration = useCallback(() => {
+    if (!isSubmitPendingRef.current && !isManualCompactingRef.current) {
+      return false
+    }
+    cancelActiveManualCompaction()
+    stopActiveStreams()
+    return true
+  }, [cancelActiveManualCompaction, stopActiveStreams])
+
+  const handleChatContainerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.nativeEvent?.isComposing ||
+        event.nativeEvent?.keyCode === 229
+      ) {
+        return
+      }
+      if (!hasActiveGeneration()) {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      stopGeneration()
+    },
+    [hasActiveGeneration, stopGeneration],
+  )
+
   useImperativeHandle(ref, () => ({
     openNewChat: (selectedBlock?: MentionableBlockData) =>
       handleNewChat(selectedBlock),
@@ -1348,6 +1412,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     focusMessage: () => {
       bottomComposerRef.current?.focus()
     },
+    stopGeneration,
+    hasActiveGeneration,
   }))
 
   // User message IDs where older turns were dropped via requestStartId cutoff
@@ -1379,7 +1445,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   }, [chatMessages])
 
   return (
-    <div className="smtcmp-chat-container">
+    <div
+      className="smtcmp-chat-container"
+      onKeyDown={handleChatContainerKeyDown}
+    >
       <div className="smtcmp-chat-header">
         <h1 className="smtcmp-chat-header-title">Chat</h1>
         <div className="smtcmp-chat-header-buttons">
@@ -1647,8 +1716,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             {(submitChatMutation.isPending || isManualCompacting) && (
               <button
                 onClick={() => {
-                  cancelActiveManualCompaction()
-                  stopActiveStreams()
+                  stopGeneration()
                 }}
                 className="smtcmp-stop-gen-btn"
               >
@@ -1684,6 +1752,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         addedBlockKey={addedBlockKey}
         onToggleLiveVoice={handleToggleLiveVoice}
         isLiveVoiceActive={liveVoice.isActive}
+        sendShortcut={settings.chatOptions.sendShortcut}
       />
     </div>
   )

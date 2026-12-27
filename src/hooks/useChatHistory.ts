@@ -294,6 +294,7 @@ const projectUserMessage = <TMentionable>(
   similaritySearchResults: message.similaritySearchResults,
   currentFile: message.currentFile,
   liveVoice: message.liveVoice,
+  useVaultSearch: message.useVaultSearch,
 })
 
 const projectNonUserMessage = (

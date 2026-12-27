@@ -13,7 +13,10 @@ import {
   ToolCallResponse,
   ToolCallResponseStatus,
 } from '../../types/tool-call.types'
-import { getToolCallExecutionId } from '../../utils/chat/tool-calls'
+import {
+  getToolCallDisplayName,
+  getToolCallExecutionId,
+} from '../../utils/chat/tool-calls'
 import { Disclosure } from '../common/Disclosure'
 import { SplitButton } from '../common/SplitButton'
 
@@ -123,33 +126,14 @@ function ToolCallItem({
     response.status === ToolCallResponseStatus.PendingApproval,
   )
 
-  const { serverName, toolName } = useMemo(() => {
-    try {
-      return parseToolName(request.name)
-    } catch (error) {
-      if (error instanceof InvalidToolNameException) {
-        return {
-          serverName: null,
-          toolName: request.name,
-        }
-      }
-      throw error
-    }
-  }, [request.name])
-  // What a CLI call does, as the model put it
-  const description = useMemo(() => {
-    if (request.name !== CLI_TOOL_NAME || !request.arguments) return null
-    try {
-      const { description } = JSON.parse(request.arguments) as {
-        description?: unknown
-      }
-      return typeof description === 'string' && description.trim()
-        ? description
-        : null
-    } catch {
-      return null
-    }
-  }, [request.name, request.arguments])
+  const displayName = useMemo(
+    () =>
+      getToolCallDisplayName({
+        name: request.name,
+        arguments: request.arguments,
+      }),
+    [request.name, request.arguments],
+  )
   const parameters = useMemo(() => {
     if (!request.arguments) {
       return 'No parameters'
@@ -175,11 +159,11 @@ function ToolCallItem({
             <span className="smtcmp-toolcall-header-content">
               <span>{STATUS_LABELS[response.status] || 'Unknown'}</span>
               <span>&nbsp;&nbsp;</span>
-              {description ? (
-                <span>{description}</span>
+              {request.name === CLI_TOOL_NAME ? (
+                <span>{displayName}</span>
               ) : (
                 <span className="smtcmp-toolcall-header-tool-name">
-                  {serverName ? `${serverName}:${toolName}` : toolName}
+                  {displayName}
                 </span>
               )}
             </span>

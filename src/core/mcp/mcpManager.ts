@@ -27,7 +27,7 @@ export class McpManager {
   public readonly disabled = !Platform.isDesktop // MCP should be disabled on mobile since it doesn't support node.js
 
   private settings: SmartComposerSettings
-  private unsubscribeFromSettings: () => void
+  private unsubscribeFromSettings: (() => void) | null
   private defaultEnv: Record<string, string>
 
   private servers: McpServerState[] = [] // IMPORTANT: Always use this.updateServers() to update this array
@@ -36,6 +36,9 @@ export class McpManager {
   private subscribers = new Set<(servers: McpServerState[]) => void>()
 
   private availableToolsCache: McpTool[] | null = null
+  private isDisposed = false
+  private serverGenerations: Map<string, number> = new Map()
+  private settingsUpdateCount = 0
 
   constructor({
     settings,
@@ -48,43 +51,144 @@ export class McpManager {
   }) {
     this.settings = settings
     this.unsubscribeFromSettings = registerSettingsListener((newSettings) => {
-      this.handleSettingsUpdate(newSettings)
+      void this.handleSettingsUpdate(newSettings)
     })
   }
 
+  private nextServerGeneration(serverId: string): number {
+    const next = (this.serverGenerations.get(serverId) ?? 0) + 1
+    this.serverGenerations.set(serverId, next)
+    return next
+  }
+
+  private isServerGenerationCurrent(
+    serverId: string,
+    generation: number,
+  ): boolean {
+    return (
+      !this.isDisposed && this.serverGenerations.get(serverId) === generation
+    )
+  }
+
+  private async closeClientSafely(client: {
+    close: () => Promise<void>
+  }): Promise<void> {
+    try {
+      await client.close()
+    } catch {
+      // Ignore secondary errors during cleanup or error recovery
+    }
+  }
+
   public async initialize() {
-    if (this.disabled) {
+    if (this.disabled || this.isDisposed) {
       return
     }
 
     // Get default environment variables
     const { shellEnvSync } = await import('shell-env')
+    if (this.isDisposed) {
+      return
+    }
     this.defaultEnv = shellEnvSync()
+    if (this.isDisposed) {
+      return
+    }
+
+    const initSettingsVersion = this.settingsUpdateCount
+    const attempts = this.settings.mcp.servers.map((serverConfig) => ({
+      serverConfig,
+      generation: this.nextServerGeneration(serverConfig.id),
+    }))
 
     // Create MCP servers
-    const servers = await Promise.all(
-      this.settings.mcp.servers.map((serverConfig) =>
-        this.connectServer(serverConfig),
-      ),
+    const results = await Promise.all(
+      attempts.map(async ({ serverConfig, generation }) => ({
+        generation,
+        server: await this.connectServer(serverConfig, generation),
+      })),
     )
-    this.updateServers(servers)
+
+    if (this.isDisposed || this.settingsUpdateCount !== initSettingsVersion) {
+      await Promise.all(
+        results.map(({ server }) =>
+          server?.status === McpServerStatus.Connected
+            ? this.closeClientSafely(server.client)
+            : Promise.resolve(),
+        ),
+      )
+      return
+    }
+
+    const nextServers: McpServerState[] = []
+    const staleClients: { close: () => Promise<void> }[] = []
+
+    for (const { generation, server } of results) {
+      if (!server) {
+        continue
+      }
+      if (!this.isServerGenerationCurrent(server.name, generation)) {
+        if (server.status === McpServerStatus.Connected) {
+          staleClients.push(server.client)
+        }
+        continue
+      }
+      nextServers.push(server)
+    }
+
+    if (staleClients.length > 0) {
+      await Promise.all(
+        staleClients.map((client) => this.closeClientSafely(client)),
+      )
+    }
+
+    if (this.isDisposed || this.settingsUpdateCount !== initSettingsVersion) {
+      await Promise.all(
+        nextServers.map((server) =>
+          server.status === McpServerStatus.Connected
+            ? this.closeClientSafely(server.client)
+            : Promise.resolve(),
+        ),
+      )
+      return
+    }
+
+    this.updateServers(nextServers)
   }
 
   public cleanup() {
-    // Disconnect all clients
+    this.isDisposed = true
+
+    // Advance generation tokens for all tracked and active servers
+    const allServerIds = new Set<string>(this.serverGenerations.keys())
+    for (const server of this.servers) {
+      allServerIds.add(server.name)
+    }
+    for (const serverId of allServerIds) {
+      this.nextServerGeneration(serverId)
+    }
+
+    // Disconnect all connected clients
     void Promise.all(
       this.servers
         .filter((s) => s.status === McpServerStatus.Connected)
-        .map((s) => s.client.close()),
+        .map((s) => this.closeClientSafely(s.client)),
     )
+
+    // Abort all active tool calls
+    for (const controller of this.activeToolCalls.values()) {
+      controller.abort()
+    }
+    this.activeToolCalls.clear()
 
     if (this.unsubscribeFromSettings) {
       this.unsubscribeFromSettings()
+      this.unsubscribeFromSettings = null
     }
 
     this.servers = []
+    this.availableToolsCache = null
     this.subscribers.clear()
-    this.activeToolCalls.clear()
   }
 
   public getServers() {
@@ -97,7 +201,34 @@ export class McpManager {
   }
 
   public async handleSettingsUpdate(settings: SmartComposerSettings) {
+    if (this.isDisposed) {
+      return
+    }
+
     this.settings = settings
+    this.settingsUpdateCount += 1
+
+    const nextServerIds = new Set(settings.mcp.servers.map((s) => s.id))
+    const removedServerIds = new Set<string>()
+    for (const serverId of this.serverGenerations.keys()) {
+      if (!nextServerIds.has(serverId)) {
+        removedServerIds.add(serverId)
+      }
+    }
+    for (const server of this.servers) {
+      if (!nextServerIds.has(server.name)) {
+        removedServerIds.add(server.name)
+      }
+    }
+    for (const serverId of removedServerIds) {
+      this.nextServerGeneration(serverId)
+    }
+
+    const serversToConnect: {
+      config: McpServerConfig
+      generation: number
+    }[] = []
+
     const updatedServers = settings.mcp.servers.map(
       (serverConfig: McpServerConfig): McpServerState => {
         const existingServer = this.servers.find(
@@ -117,6 +248,8 @@ export class McpManager {
             config: serverConfig,
           }
         }
+        const generation = this.nextServerGeneration(serverConfig.id)
+        serversToConnect.push({ config: serverConfig, generation })
         return {
           name: serverConfig.id,
           config: serverConfig,
@@ -128,16 +261,22 @@ export class McpManager {
     this.updateServers(updatedServers)
 
     await Promise.all(
-      updatedServers
-        .filter((s) => s.status === McpServerStatus.Connecting)
-        .map(async (s) => {
-          const server = await this.connectServer(s.config)
-          this.updateServers((prevServers) =>
-            prevServers.map((prevServer) =>
-              prevServer.name === server.name ? server : prevServer,
-            ),
-          )
-        }),
+      serversToConnect.map(async ({ config, generation }) => {
+        const server = await this.connectServer(config, generation)
+        if (!server || !this.isServerGenerationCurrent(config.id, generation)) {
+          if (server?.status === McpServerStatus.Connected) {
+            await this.closeClientSafely(server.client)
+          }
+          return
+        }
+        this.updateServers((prevServers) =>
+          prevServers.map((prevServer) =>
+            prevServer.name === server.name
+              ? { ...server, config: prevServer.config }
+              : prevServer,
+          ),
+        )
+      }),
     )
   }
 
@@ -150,6 +289,10 @@ export class McpManager {
       | McpServerState[]
       | ((prevServers: McpServerState[]) => McpServerState[]),
   ) {
+    if (this.isDisposed) {
+      return
+    }
+
     const currentServers = this.servers
     const nextServers =
       typeof newServersOrUpdater === 'function'
@@ -171,7 +314,9 @@ export class McpManager {
 
     // Disconnect clients in the background
     if (clientsToDisconnect.length > 0) {
-      void Promise.all(clientsToDisconnect.map((client) => client.close()))
+      void Promise.all(
+        clientsToDisconnect.map((client) => this.closeClientSafely(client)),
+      )
     }
 
     this.servers = nextServers
@@ -181,12 +326,17 @@ export class McpManager {
 
   private async connectServer(
     serverConfig: McpServerConfig,
-  ): Promise<McpServerState> {
+    generation: number,
+  ): Promise<McpServerState | null> {
     if (this.disabled) {
       throw new McpNotAvailableException()
     }
 
     const { id: name, parameters: serverParams, enabled } = serverConfig
+
+    if (!this.isServerGenerationCurrent(name, generation)) {
+      return null
+    }
 
     if (!enabled) {
       return {
@@ -211,6 +361,11 @@ export class McpManager {
     const { StdioClientTransport } = await import(
       '@modelcontextprotocol/sdk/client/stdio.js'
     )
+
+    if (!this.isServerGenerationCurrent(name, generation)) {
+      return null
+    }
+
     const client = new Client({ name, version: '1.0.0' })
 
     try {
@@ -224,6 +379,10 @@ export class McpManager {
         }),
       )
     } catch (error) {
+      await this.closeClientSafely(client)
+      if (!this.isServerGenerationCurrent(name, generation)) {
+        return null
+      }
       return {
         name,
         config: serverConfig,
@@ -234,8 +393,17 @@ export class McpManager {
       }
     }
 
+    if (!this.isServerGenerationCurrent(name, generation)) {
+      await this.closeClientSafely(client)
+      return null
+    }
+
     try {
       const toolList = await client.listTools()
+      if (!this.isServerGenerationCurrent(name, generation)) {
+        await this.closeClientSafely(client)
+        return null
+      }
       return {
         name,
         config: serverConfig,
@@ -244,6 +412,10 @@ export class McpManager {
         tools: toolList.tools,
       }
     } catch (error) {
+      await this.closeClientSafely(client)
+      if (!this.isServerGenerationCurrent(name, generation)) {
+        return null
+      }
       return {
         name,
         config: serverConfig,
@@ -256,7 +428,7 @@ export class McpManager {
   }
 
   public async listAvailableTools(): Promise<McpTool[]> {
-    if (this.disabled) {
+    if (this.disabled || this.isDisposed) {
       return []
     }
 
@@ -288,7 +460,9 @@ export class McpManager {
       )
     ).flat()
 
-    this.availableToolsCache = [...availableTools]
+    if (!this.isDisposed) {
+      this.availableToolsCache = [...availableTools]
+    }
     return availableTools
   }
 
