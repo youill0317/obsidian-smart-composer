@@ -10,9 +10,10 @@ import {
 import { confirmAsync } from '../../components/modals/ConfirmModal'
 import { ErrorModal } from '../../components/modals/ErrorModal'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
+import { RequestCancelledError } from '../../utils/request-url'
 
 import { MistralOcrClient, OcrProgressStage } from './mistralOcrClient'
-import { OcrConfigurationError } from './ocrErrors'
+import { OcrCancelledError, OcrConfigurationError } from './ocrErrors'
 import {
   OcrOutputPaths,
   getOcrOutputPaths,
@@ -29,6 +30,16 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function isNoticeDetached(notice: Notice): boolean {
+  const containerEl = notice.containerEl as
+    | { isConnected?: boolean }
+    | undefined
+  const messageEl = notice.messageEl as { isConnected?: boolean } | undefined
+  return containerEl?.isConnected === false || messageEl?.isConnected === false
+}
+
+export type OcrOverwritePolicy = 'ask' | 'overwrite' | 'skip'
+
 export type OcrConvertFileOptions = {
   /** Called with stage status messages instead of creating a standalone progress Notice. */
   onStatus?: (message: string) => void
@@ -36,6 +47,12 @@ export type OcrConvertFileOptions = {
   suppressCompletionNotice?: boolean
   /** Suppresses opening ErrorModal for OcrConfigurationError (handled by batch caller). */
   suppressConfigurationErrorModal?: boolean
+  /** Suppresses the per-file failure Notice (handled by batch summary notice). */
+  suppressErrorNotice?: boolean
+  /** Policy for handling an existing markdown output file. Defaults to 'ask'. */
+  overwritePolicy?: OcrOverwritePolicy
+  /** Cooperative cancellation signal for in-flight conversion. */
+  signal?: AbortSignal
 }
 
 /**
@@ -103,14 +120,28 @@ export class OcrConverter {
     pdf: TFile,
     options?: OcrConvertFileOptions,
   ): Promise<TFile | null> {
+    const signal = options?.signal
+    const throwIfCancelled = () => {
+      if (signal?.aborted) {
+        throw new OcrCancelledError(`OCR cancelled for ${pdf.name}.`)
+      }
+    }
+
     let progress: Notice | null = null
     const reportStatus = (message: string) => {
+      if (signal?.aborted) return
       if (options?.onStatus) {
         options.onStatus(message)
-      } else if (progress) {
-        progress.setMessage(message)
       } else {
-        progress = new Notice(message, 0)
+        if (progress && isNoticeDetached(progress)) {
+          progress.hide()
+          progress = null
+        }
+        if (progress) {
+          progress.setMessage(message)
+        } else {
+          progress = new Notice(message, 0)
+        }
       }
     }
     const hideProgress = () => {
@@ -119,6 +150,7 @@ export class OcrConverter {
     }
 
     try {
+      throwIfCancelled()
       const { ocr } = this.getSettings()
       const provider = this.validateConfiguration()
 
@@ -129,16 +161,26 @@ export class OcrConverter {
         throw new Error(`${paths.markdownPath} already exists as a folder.`)
       }
       if (target) {
-        const overwrite = await confirmAsync(this.app, {
-          title: 'Overwrite existing file?',
-          message: `${target.path} already exists. Replace it with the OCR result of ${pdf.name}?`,
-          ctaText: 'Overwrite',
-        })
-        if (!overwrite) return null
+        const overwritePolicy = options?.overwritePolicy ?? 'ask'
+        if (overwritePolicy === 'skip') {
+          return null
+        }
+        if (overwritePolicy === 'ask') {
+          const overwrite = await confirmAsync(this.app, {
+            title: 'Overwrite existing file?',
+            message: `${target.path} already exists. Replace it with the OCR result of ${pdf.name}?`,
+            ctaText: 'Overwrite',
+          })
+          throwIfCancelled()
+          if (!overwrite) return null
+        }
       }
 
+      throwIfCancelled()
       reportStatus(`Reading ${pdf.name}...`)
       const data = await this.app.vault.readBinary(pdf)
+      throwIfCancelled()
+
       const client = new MistralOcrClient({
         apiKey: provider.apiKey,
         baseUrl: provider.baseUrl,
@@ -153,15 +195,19 @@ export class OcrConverter {
               : `Running OCR on ${pdf.name}...`,
           )
         },
+        signal,
       )
+      throwIfCancelled()
 
       reportStatus(`Saving OCR result for ${pdf.name}...`)
       const result = combineOcrPages(response.pages, pdf.basename)
 
+      throwIfCancelled()
       await this.ensureFolder(paths.outputDir)
       if (result.images.length > 0 || ocr.moveOriginalPdf) {
         await this.ensureFolder(paths.assetDir)
       }
+      throwIfCancelled()
       // A leading rule would otherwise be parsed as a frontmatter fence.
       const md = await this.writeText(
         paths.markdownPath,
@@ -172,6 +218,7 @@ export class OcrConverter {
 
       let failedImages = 0
       for (const image of result.images) {
+        throwIfCancelled()
         try {
           await this.writeBinary(
             joinVaultPath(paths.assetDir, image.fileName),
@@ -184,6 +231,7 @@ export class OcrConverter {
       }
 
       if (ocr.moveOriginalPdf) {
+        throwIfCancelled()
         await this.moveOriginal(pdf, paths.movedPdfPath)
       }
 
@@ -200,6 +248,15 @@ export class OcrConverter {
       }
       return md
     } catch (error) {
+      if (
+        error instanceof OcrCancelledError ||
+        error instanceof RequestCancelledError ||
+        signal?.aborted
+      ) {
+        throw error instanceof OcrCancelledError
+          ? error
+          : new OcrCancelledError(`OCR cancelled for ${pdf.name}.`)
+      }
       if (error instanceof OcrConfigurationError) {
         if (!options?.suppressConfigurationErrorModal) {
           new ErrorModal(
@@ -210,7 +267,7 @@ export class OcrConverter {
             { showSettingsButton: true },
           ).open()
         }
-      } else {
+      } else if (!options?.suppressErrorNotice) {
         new Notice(`OCR failed for ${pdf.name}: ${errorMessage(error)}`, 10000)
       }
       throw error

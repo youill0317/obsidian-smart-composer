@@ -1,14 +1,16 @@
 import { App, Notice, TFile, TFolder } from 'obsidian'
 
+import { confirmAsync } from '../../components/modals/ConfirmModal'
 import {
   SmartComposerSettings,
   smartComposerSettingsSchema,
 } from '../../settings/schema/setting.types'
 import { LLMProvider } from '../../types/provider.types'
+import { RequestCancelledError } from '../../utils/request-url'
 
 import { MistralOcrClient } from './mistralOcrClient'
 import { OcrConverter } from './ocrConverter'
-import { OcrConfigurationError } from './ocrErrors'
+import { OcrCancelledError, OcrConfigurationError } from './ocrErrors'
 import { MistralOcrResponse } from './ocrTypes'
 
 jest.mock('obsidian', () => {
@@ -62,7 +64,12 @@ jest.mock('../../components/modals/ErrorModal', () => ({
 
 const mockProcess = jest.fn<
   Promise<MistralOcrResponse>,
-  [ArrayBuffer, string, ((stage: 'uploading' | 'processing') => void)?]
+  [
+    ArrayBuffer,
+    string,
+    ((stage: 'uploading' | 'processing') => void)?,
+    AbortSignal?,
+  ]
 >()
 const mockClientCtor = jest.fn()
 
@@ -103,6 +110,7 @@ function createMockApp() {
     files.set(filePath, file)
     return Promise.resolve(file)
   })
+  const modifyMock = jest.fn().mockResolvedValue(undefined)
   const renameFileMock = jest.fn().mockResolvedValue(undefined)
 
   const app = {
@@ -116,7 +124,7 @@ function createMockApp() {
       readBinary: jest.fn().mockResolvedValue(new ArrayBuffer(8)),
       createFolder: createFolderMock,
       create: createMock,
-      modify: jest.fn().mockResolvedValue(undefined),
+      modify: modifyMock,
       createBinary: createBinaryMock,
       modifyBinary: jest.fn().mockResolvedValue(undefined),
     },
@@ -130,6 +138,7 @@ function createMockApp() {
     files,
     createFolderMock,
     createMock,
+    modifyMock,
     createBinaryMock,
     renameFileMock,
   }
@@ -416,5 +425,194 @@ describe('OcrConverter', () => {
       'OCR failed for corrupt.pdf: Malformed PDF',
       10000,
     )
+  })
+
+  it('suppresses per-file error Notice when suppressErrorNotice is enabled', async () => {
+    const { app } = createMockApp()
+    const pdf = createPdf('corrupt.pdf')
+    mockProcess.mockRejectedValueOnce(new Error('Malformed PDF'))
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    await expect(
+      converter.convertFile(pdf, {
+        onStatus: jest.fn(),
+        suppressErrorNotice: true,
+      }),
+    ).rejects.toThrow('Malformed PDF')
+
+    expect(Notice).not.toHaveBeenCalled()
+  })
+
+  it('skips existing markdown output without prompting or calling Mistral when overwritePolicy is skip', async () => {
+    const { app, files } = createMockApp()
+    const pdf = createPdf('docs/report.pdf')
+    files.set('docs/report.md', createPdf('docs/report.md'))
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    const result = await converter.convertFile(pdf, {
+      overwritePolicy: 'skip',
+      onStatus: jest.fn(),
+    })
+
+    expect(result).toBeNull()
+    expect(confirmAsync).not.toHaveBeenCalled()
+    expect(MistralOcrClient).not.toHaveBeenCalled()
+  })
+
+  it('overwrites existing markdown output without prompting when overwritePolicy is overwrite', async () => {
+    const { app, files, modifyMock } = createMockApp()
+    const pdf = createPdf('docs/report.pdf')
+    const existingMd = createPdf('docs/report.md')
+    files.set('docs/report.md', existingMd)
+    mockProcess.mockResolvedValueOnce({
+      pages: [{ index: 0, markdown: 'Updated text', images: [] }],
+    })
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    const result = await converter.convertFile(pdf, {
+      overwritePolicy: 'overwrite',
+      onStatus: jest.fn(),
+      suppressCompletionNotice: true,
+    })
+
+    expect(result).toBe(existingMd)
+    expect(confirmAsync).not.toHaveBeenCalled()
+    expect(modifyMock).toHaveBeenCalledWith(existingMd, 'Updated text\n')
+  })
+
+  it('cancels cooperatively via AbortSignal without writing markdown, assets, or showing error Notices', async () => {
+    const { app, createMock, createBinaryMock, renameFileMock } =
+      createMockApp()
+    const pdf = createPdf('docs/slow.pdf')
+    const abortController = new AbortController()
+
+    mockProcess.mockImplementationOnce(
+      (_data, _name, _onProgress, signal?: AbortSignal) => {
+        expect(signal).toBe(abortController.signal)
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener(
+            'abort',
+            () => reject(new RequestCancelledError('Cancelled')),
+            { once: true },
+          )
+        })
+      },
+    )
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: true },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    const pending = converter.convertFile(pdf, {
+      onStatus: jest.fn(),
+      signal: abortController.signal,
+    })
+
+    // Allow readBinary microtask to resolve before aborting
+    await Promise.resolve()
+    abortController.abort()
+
+    await expect(pending).rejects.toBeInstanceOf(OcrCancelledError)
+    expect(createMock).not.toHaveBeenCalled()
+    expect(createBinaryMock).not.toHaveBeenCalled()
+    expect(renameFileMock).not.toHaveBeenCalled()
+    expect(Notice).not.toHaveBeenCalled()
+    expect(mockErrorModalCtor).not.toHaveBeenCalled()
+  })
+
+  it('suppresses vault writes if signal aborts right after Mistral returns pages', async () => {
+    const { app, createMock, createBinaryMock } = createMockApp()
+    const pdf = createPdf('docs/race.pdf')
+    const abortController = new AbortController()
+
+    mockProcess.mockImplementationOnce(() => {
+      abortController.abort()
+      return Promise.resolve({
+        pages: [
+          {
+            index: 0,
+            markdown: 'Should not be written',
+            images: [{ id: 'img.png', image_base64: 'AAAA' }],
+          },
+        ],
+      })
+    })
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    await expect(
+      converter.convertFile(pdf, {
+        onStatus: jest.fn(),
+        signal: abortController.signal,
+      }),
+    ).rejects.toBeInstanceOf(OcrCancelledError)
+
+    expect(createMock).not.toHaveBeenCalled()
+    expect(createBinaryMock).not.toHaveBeenCalled()
+    expect(Notice).not.toHaveBeenCalled()
+  })
+
+  it('recreates standalone progress Notice if it becomes detached between status updates', async () => {
+    const { app } = createMockApp()
+    const pdf = createPdf('docs/detach.pdf')
+    const noticeMock = Notice as unknown as jest.Mock
+    const createdNotices: {
+      containerEl: { isConnected: boolean }
+      setMessage: jest.Mock
+      hide: jest.Mock
+    }[] = []
+
+    noticeMock.mockImplementation(() => {
+      const inst = {
+        containerEl: { isConnected: true },
+        setMessage: jest.fn(),
+        hide: jest.fn(),
+      }
+      createdNotices.push(inst)
+      return inst
+    })
+
+    mockProcess.mockImplementationOnce((_data, _name, onProgress) => {
+      // Simulate detachment before next status update
+      createdNotices[0].containerEl.isConnected = false
+      onProgress?.('processing')
+      return Promise.resolve({
+        pages: [{ index: 0, markdown: 'Recovered', images: [] }],
+      })
+    })
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    await converter.convertFile(pdf, { suppressCompletionNotice: true })
+
+    // First notice detached and hidden, second notice created for 'processing' and hidden on finish
+    expect(createdNotices).toHaveLength(2)
+    expect(createdNotices[0].hide).toHaveBeenCalledTimes(1)
+    expect(createdNotices[1].hide).toHaveBeenCalledTimes(1)
   })
 })

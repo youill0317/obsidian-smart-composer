@@ -3,6 +3,13 @@ export type OcrConfigurationErrorReason =
   | 'missing-api-key'
   | 'authentication-failed'
 
+export class OcrCancelledError extends Error {
+  constructor(message = 'OCR conversion was cancelled.') {
+    super(message)
+    this.name = 'OcrCancelledError'
+  }
+}
+
 export class OcrConfigurationError extends Error {
   readonly reason: OcrConfigurationErrorReason
   readonly status?: number

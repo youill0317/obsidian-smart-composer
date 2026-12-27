@@ -568,7 +568,7 @@ export default class SmartComposerPlugin extends Plugin {
 
     this.addCommand({
       id: 'cancel-pdf-ocr',
-      name: 'Cancel remaining PDF OCR',
+      name: 'Cancel PDF OCR',
       checkCallback: (checking) => {
         if (!this.ocrBatchController.hasActiveBatchToCancel()) return false
         if (!checking) this.ocrBatchController.cancelRemaining()

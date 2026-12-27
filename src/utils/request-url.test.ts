@@ -1,6 +1,7 @@
 import { RequestUrlResponse, requestUrl } from 'obsidian'
 
 import {
+  RequestCancelledError,
   isOkResponse,
   requestJsonWithTimeout,
   requestUrlWithTimeout,
@@ -144,6 +145,61 @@ describe('request-url helpers', () => {
         ).rejects.toThrow('ECONNREFUSED')
         expect(jest.getTimerCount()).toBe(0)
       } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it('rejects immediately with RequestCancelledError if signal is already aborted', async () => {
+      const controller = new AbortController()
+      controller.abort()
+
+      await expect(
+        requestUrlWithTimeout(
+          'Mistral OCR request',
+          { url: 'https://api.mistral.ai/v1/ocr', method: 'POST' },
+          5000,
+          { signal: controller.signal },
+        ),
+      ).rejects.toBeInstanceOf(RequestCancelledError)
+      expect(mockRequestUrl).not.toHaveBeenCalled()
+    })
+
+    it('races against AbortSignal, clears timer, and suppresses late rejections after cancel', async () => {
+      jest.useFakeTimers()
+      const unhandledRejections: unknown[] = []
+      const onUnhandledRejection = (reason: unknown) => {
+        unhandledRejections.push(reason)
+      }
+      process.on('unhandledRejection', onUnhandledRejection)
+
+      try {
+        let rejectRequest: ((error: Error) => void) | undefined
+        mockRequestUrl.mockReturnValueOnce(
+          new Promise<RequestUrlResponse>((_, reject) => {
+            rejectRequest = reject
+          }),
+        )
+
+        const controller = new AbortController()
+        const pending = requestUrlWithTimeout(
+          'Mistral OCR request',
+          { url: 'https://api.mistral.ai/v1/ocr', method: 'POST' },
+          10000,
+          { signal: controller.signal },
+        )
+
+        controller.abort()
+
+        await expect(pending).rejects.toBeInstanceOf(RequestCancelledError)
+        expect(jest.getTimerCount()).toBe(0)
+
+        rejectRequest?.(new Error('late network failure after cancel'))
+        await Promise.resolve()
+        await Promise.resolve()
+
+        expect(unhandledRejections).toEqual([])
+      } finally {
+        process.off('unhandledRejection', onUnhandledRejection)
         jest.useRealTimers()
       }
     })

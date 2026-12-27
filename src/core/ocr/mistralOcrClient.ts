@@ -2,6 +2,7 @@ import { Notice, RequestUrlParam, arrayBufferToBase64 } from 'obsidian'
 import { v4 as uuidv4 } from 'uuid'
 
 import {
+  RequestCancelledError,
   RequestUrlError,
   buildMultipartBody,
   createRequestError,
@@ -32,9 +33,12 @@ async function requestMistralJson<T>(
   action: string,
   params: Omit<RequestUrlParam, 'throw'>,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<T> {
   try {
-    return await requestJsonWithTimeout<T>(action, params, timeoutMs)
+    return await requestJsonWithTimeout<T>(action, params, timeoutMs, {
+      signal,
+    })
   } catch (error) {
     if (
       error instanceof RequestUrlError &&
@@ -70,27 +74,44 @@ export class MistralOcrClient {
     pdf: ArrayBuffer,
     fileName: string,
     onProgress?: (stage: OcrProgressStage) => void,
+    signal?: AbortSignal,
   ): Promise<MistralOcrResponse> {
+    if (signal?.aborted) {
+      throw new RequestCancelledError('Mistral OCR request was cancelled.')
+    }
+
     if (pdf.byteLength <= MAX_INLINE_PDF_BYTES) {
       onProgress?.('processing')
       return this.runOcr(
         `data:application/pdf;base64,${arrayBufferToBase64(pdf)}`,
+        signal,
       )
     }
 
     onProgress?.('uploading')
-    const fileId = await this.uploadFile(pdf, fileName)
+    const fileId = await this.uploadFile(pdf, fileName, signal)
     let result: MistralOcrResponse
     try {
-      const url = await this.getSignedUrl(fileId)
+      const url = await this.getSignedUrl(fileId, signal)
       onProgress?.('processing')
-      result = await this.runOcr(url)
+      result = await this.runOcr(url, signal)
     } catch (error) {
+      if (error instanceof RequestCancelledError || signal?.aborted) {
+        // Best-effort remote cleanup without blocking cancellation or surfacing Notices.
+        void this.deleteFile(fileId)
+        throw error instanceof RequestCancelledError
+          ? error
+          : new RequestCancelledError('Mistral OCR request was cancelled.')
+      }
       if (!(await this.deleteFile(fileId)) && error instanceof Error) {
         // One message for both failures instead of two stacked Notices.
         error.message += ` ${leftoverUploadMessage(fileId)}`
       }
       throw error
+    }
+    if (signal?.aborted) {
+      void this.deleteFile(fileId)
+      throw new RequestCancelledError('Mistral OCR request was cancelled.')
     }
     if (!(await this.deleteFile(fileId))) {
       new Notice(leftoverUploadMessage(fileId))
@@ -106,7 +127,10 @@ export class MistralOcrClient {
     }
   }
 
-  private async runOcr(documentUrl: string): Promise<MistralOcrResponse> {
+  private async runOcr(
+    documentUrl: string,
+    signal?: AbortSignal,
+  ): Promise<MistralOcrResponse> {
     const result = await requestMistralJson<MistralOcrResponse | null>(
       'Mistral OCR request',
       {
@@ -117,6 +141,7 @@ export class MistralOcrClient {
         body: JSON.stringify(buildOcrRequestBody(documentUrl)),
       },
       LONG_REQUEST_TIMEOUT_MS,
+      signal,
     )
     if (!result || !Array.isArray(result.pages) || result.pages.length === 0) {
       throw new Error('Mistral OCR response did not contain any pages')
@@ -124,7 +149,11 @@ export class MistralOcrClient {
     return result
   }
 
-  private async uploadFile(pdf: ArrayBuffer, fileName: string) {
+  private async uploadFile(
+    pdf: ArrayBuffer,
+    fileName: string,
+    signal?: AbortSignal,
+  ) {
     const boundary = `----smtcmp-ocr-${uuidv4().replace(/-/g, '')}`
     const result = await requestMistralJson<{ id?: unknown } | null>(
       'Mistral file upload',
@@ -145,6 +174,7 @@ export class MistralOcrClient {
         ),
       },
       LONG_REQUEST_TIMEOUT_MS,
+      signal,
     )
     const id = result?.id
     if (typeof id !== 'string' || !id) {
@@ -153,7 +183,7 @@ export class MistralOcrClient {
     return id
   }
 
-  private async getSignedUrl(fileId: string) {
+  private async getSignedUrl(fileId: string, signal?: AbortSignal) {
     const result = await requestMistralJson<{ url?: unknown } | null>(
       'Mistral signed URL request',
       {
@@ -162,6 +192,7 @@ export class MistralOcrClient {
         headers: this.headers(),
       },
       SHORT_REQUEST_TIMEOUT_MS,
+      signal,
     )
     const url = result?.url
     if (typeof url !== 'string' || !url) {

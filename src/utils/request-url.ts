@@ -12,6 +12,17 @@ export class RequestUrlError extends Error {
   }
 }
 
+export class RequestCancelledError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'RequestCancelledError'
+  }
+}
+
+export type RequestUrlTimeoutOptions = {
+  signal?: AbortSignal
+}
+
 export function isOkResponse(response: RequestUrlResponse): boolean {
   return response.status >= 200 && response.status < 300
 }
@@ -35,18 +46,26 @@ export function createRequestError(
 }
 
 /**
- * Wraps Obsidian's requestUrl with a timeout and `throw: false`.
- * requestUrl cannot be cancelled, so this only stops waiting and suppresses
- * late rejections if the underlying request settles after timing out.
+ * Wraps Obsidian's requestUrl with a timeout, optional AbortSignal, and
+ * `throw: false`. requestUrl cannot abort underlying sockets, so this only
+ * stops waiting and suppresses late rejections if the underlying request
+ * settles after timing out or being cancelled.
  */
 export async function requestUrlWithTimeout(
   action: string,
   params: Omit<RequestUrlParam, 'throw'>,
   timeoutMs: number,
+  options?: RequestUrlTimeoutOptions,
 ): Promise<RequestUrlResponse> {
+  const signal = options?.signal
+  if (signal?.aborted) {
+    throw new RequestCancelledError(`${action} was cancelled.`)
+  }
+
   let timer: ReturnType<typeof setTimeout> | undefined
+  let onAbort: (() => void) | undefined
   const requestPromise = requestUrl({ ...params, throw: false })
-  // Prevent unhandled rejection if requestUrl rejects after timeout wins.
+  // Prevent unhandled rejection if requestUrl rejects after timeout or cancel wins.
   void requestPromise.catch(() => undefined)
 
   const timeoutPromise = new Promise<never>((_, reject) => {
@@ -59,11 +78,26 @@ export async function requestUrlWithTimeout(
     }, timeoutMs)
   })
 
+  const racers: Promise<RequestUrlResponse>[] = [requestPromise, timeoutPromise]
+  if (signal) {
+    racers.push(
+      new Promise<never>((_, reject) => {
+        onAbort = () => {
+          reject(new RequestCancelledError(`${action} was cancelled.`))
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }),
+    )
+  }
+
   try {
-    return await Promise.race([requestPromise, timeoutPromise])
+    return await Promise.race(racers)
   } finally {
     if (timer !== undefined) {
       clearTimeout(timer)
+    }
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort)
     }
   }
 }
@@ -72,8 +106,14 @@ export async function requestJsonWithTimeout<T>(
   action: string,
   params: Omit<RequestUrlParam, 'throw'>,
   timeoutMs: number,
+  options?: RequestUrlTimeoutOptions,
 ): Promise<T> {
-  const response = await requestUrlWithTimeout(action, params, timeoutMs)
+  const response = await requestUrlWithTimeout(
+    action,
+    params,
+    timeoutMs,
+    options,
+  )
 
   if (!isOkResponse(response)) {
     throw createRequestError(action, response)

@@ -1,10 +1,19 @@
-import { App, Notice, TFile } from 'obsidian'
+import { App, TFile } from 'obsidian'
 
+import {
+  OcrBatchConflictChoice,
+  promptOcrBatchConflictPolicy,
+} from '../../components/modals/OcrBatchConflictModal'
 import { openMarkdownFile } from '../../utils/obsidian'
 
 import { MAX_OCR_SUMMARY_LINKS, OcrBatchController } from './ocrBatch'
 import { OcrConvertFileOptions } from './ocrConverter'
-import { OcrConfigurationError } from './ocrErrors'
+import { OcrCancelledError, OcrConfigurationError } from './ocrErrors'
+
+type MockEvent = {
+  preventDefault: jest.Mock
+  stopPropagation: jest.Mock
+}
 
 type MockNode = {
   tagName?: string
@@ -13,22 +22,10 @@ type MockNode = {
   href: string
   type: string
   children: MockNode[]
-  listeners: Record<
-    string,
-    ((event: {
-      preventDefault: () => void
-      stopPropagation: () => void
-    }) => void)[]
-  >
+  listeners: Record<string, ((event: MockEvent) => void)[]>
   appendChild: (child: MockNode) => MockNode
-  addEventListener: (
-    event: string,
-    handler: (event: {
-      preventDefault: () => void
-      stopPropagation: () => void
-    }) => void,
-  ) => void
-  click: () => void
+  addEventListener: (event: string, handler: (event: MockEvent) => void) => void
+  click: () => MockEvent
 }
 
 function createMockNode(tagName?: string, text = ''): MockNode {
@@ -49,13 +46,14 @@ function createMockNode(tagName?: string, text = ''): MockNode {
       node.listeners[event].push(handler)
     },
     click() {
-      const event = {
+      const event: MockEvent = {
         preventDefault: jest.fn(),
         stopPropagation: jest.fn(),
       }
       for (const handler of node.listeners.click ?? []) {
         handler(event)
       }
+      return event
     },
   }
   return node
@@ -89,7 +87,11 @@ function createMockDocument() {
 type MockNoticeInstance = {
   initialMessage: unknown
   duration?: number
-  messageEl: { ownerDocument: ReturnType<typeof createMockDocument> }
+  containerEl: { isConnected: boolean }
+  messageEl: {
+    ownerDocument: ReturnType<typeof createMockDocument>
+    isConnected: boolean
+  }
   messages: unknown[]
   setMessage: jest.Mock
   hide: jest.Mock
@@ -103,7 +105,8 @@ jest.mock('obsidian', () => ({
     const instance: MockNoticeInstance = {
       initialMessage: message,
       duration,
-      messageEl: { ownerDocument: mockDoc },
+      containerEl: { isConnected: true },
+      messageEl: { ownerDocument: mockDoc, isConnected: true },
       messages: [message],
       setMessage: jest.fn((next: unknown) => {
         instance.messages.push(next)
@@ -131,6 +134,18 @@ jest.mock('../../components/modals/ErrorModal', () => ({
   }),
 }))
 
+jest.mock('../../components/modals/OcrBatchConflictModal', () => ({
+  promptOcrBatchConflictPolicy: jest.fn<
+    Promise<OcrBatchConflictChoice>,
+    [App, string[]]
+  >(),
+}))
+
+const mockPromptConflictPolicy =
+  promptOcrBatchConflictPolicy as jest.MockedFunction<
+    typeof promptOcrBatchConflictPolicy
+  >
+
 function createFile(path: string): TFile {
   const name = path.slice(path.lastIndexOf('/') + 1)
   return { path, name } as TFile
@@ -138,39 +153,186 @@ function createFile(path: string): TFile {
 
 describe('OcrBatchController', () => {
   const openFileMock = jest.fn().mockResolvedValue(undefined)
-  const mockApp = {
-    workspace: {
-      getLeaf: jest.fn(() => ({ openFile: openFileMock })),
-    },
-  } as unknown as App
+  let existingVaultFiles: Map<string, TFile>
+  let mockApp: App
 
   beforeEach(() => {
     jest.clearAllMocks()
     noticeInstances.length = 0
     mockDoc = createMockDocument()
     ;(globalThis as unknown as { document?: unknown }).document = mockDoc
+    existingVaultFiles = new Map()
+    mockApp = {
+      workspace: {
+        getLeaf: jest.fn(() => ({ openFile: openFileMock })),
+      },
+      vault: {
+        getAbstractFileByPath: jest.fn(
+          (p: string) => existingVaultFiles.get(p) ?? null,
+        ),
+      },
+    } as unknown as App
   })
 
   afterAll(() => {
     delete (globalThis as unknown as { document?: unknown }).document
   })
 
-  it('preserves lightweight single-PDF conversion and auto-opens the converted note', async () => {
+  it('routes single-PDF runs through OcrBatchController with progress notice and auto-opens on success', async () => {
     const pdf = createFile('docs/one.pdf')
     const md = createFile('docs/one.md')
-    const convertFile = jest.fn().mockResolvedValue(md)
+    const convertFile = jest.fn(
+      (_file: TFile, options?: OcrConvertFileOptions) => {
+        options?.onStatus?.('Running OCR on one.pdf...')
+        return Promise.resolve(md)
+      },
+    )
     const controller = new OcrBatchController(mockApp, { convertFile })
 
     await controller.convertPdfs([pdf])
 
-    expect(convertFile).toHaveBeenCalledWith(pdf)
+    expect(convertFile).toHaveBeenCalledWith(
+      pdf,
+      expect.objectContaining({
+        suppressCompletionNotice: false,
+        suppressConfigurationErrorModal: true,
+        suppressErrorNotice: true,
+        overwritePolicy: 'ask',
+        signal: expect.any(AbortSignal),
+      }),
+    )
     expect(openFileMock).toHaveBeenCalledWith(md)
-    expect(Notice).not.toHaveBeenCalled()
+    expect(noticeInstances).toHaveLength(1)
+    expect(noticeInstances[0].hide).toHaveBeenCalledTimes(1)
+    const latestFragment = noticeInstances[0].messages[
+      noticeInstances[0].messages.length - 1
+    ] as MockNode
+    expect(collectText(latestFragment)).toContain(
+      'OCR: Running OCR on one.pdf...',
+    )
   })
 
-  it('shows i of N progress and cancels remaining queued files when Cancel remaining button is clicked', async () => {
+  it('prevents accidental click dismissal and recreates detached progress notice on next update', async () => {
+    const pdf = createFile('docs/large.pdf')
+    const md = createFile('docs/large.md')
+    let reportStatus: ((msg: string) => void) | undefined
+    let resolveConvert!: (file: TFile | null) => void
+
+    const convertFile = jest.fn(
+      (_file: TFile, options?: OcrConvertFileOptions) => {
+        reportStatus = options?.onStatus
+        return new Promise<TFile | null>((resolve) => {
+          resolveConvert = resolve
+        })
+      },
+    )
+
+    const controller = new OcrBatchController(mockApp, { convertFile })
+    const runPromise = controller.convertPdfs([pdf])
+
+    expect(noticeInstances).toHaveLength(1)
+    const firstNotice = noticeInstances[0]
+    const initialFragment = firstNotice.messages[
+      firstNotice.messages.length - 1
+    ] as MockNode
+    const containers = findNodes(
+      initialFragment,
+      (n) => n.className === 'smtcmp-ocr-notice',
+    )
+    expect(containers).toHaveLength(1)
+
+    // Clicking non-button notice content stops propagation so Obsidian does not dismiss it
+    const clickEvent = containers[0].click()
+    expect(clickEvent.stopPropagation).toHaveBeenCalledTimes(1)
+
+    // Simulate external detachment of the progress notice
+    firstNotice.containerEl.isConnected = false
+    reportStatus?.('Running OCR on large.pdf...')
+
+    expect(firstNotice.hide).toHaveBeenCalledTimes(1)
+    expect(noticeInstances).toHaveLength(2)
+    const recreatedNotice = noticeInstances[1]
+    const recreatedFragment = recreatedNotice.messages[
+      recreatedNotice.messages.length - 1
+    ] as MockNode
+    expect(collectText(recreatedFragment)).toContain(
+      'OCR: Running OCR on large.pdf...',
+    )
+
+    resolveConvert(md)
+    await runPromise
+
+    expect(recreatedNotice.hide).toHaveBeenCalledTimes(1)
+    expect(openFileMock).toHaveBeenCalledWith(md)
+  })
+
+  it('cancels an in-flight single-PDF run via the Cancel button promptly without opening any file', async () => {
+    const pdf = createFile('docs/slow.pdf')
+    let receivedSignal: AbortSignal | undefined
+    const convertFile = jest.fn(
+      (_file: TFile, options?: OcrConvertFileOptions) => {
+        receivedSignal = options?.signal
+        options?.onStatus?.('Running OCR on slow.pdf...')
+        return new Promise<TFile | null>(() => {})
+      },
+    )
+
+    const controller = new OcrBatchController(mockApp, { convertFile })
+    const runPromise = controller.convertPdfs([pdf])
+
+    expect(controller.hasActiveBatchToCancel()).toBe(true)
+    const progressNotice = noticeInstances[0]
+    const latestFragment = progressNotice.messages[
+      progressNotice.messages.length - 1
+    ] as MockNode
+    const cancelButtons = findNodes(
+      latestFragment,
+      (n) => n.tagName === 'BUTTON' && n.textContent === 'Cancel',
+    )
+    expect(cancelButtons).toHaveLength(1)
+
+    cancelButtons[0].click()
+    await runPromise
+
+    expect(receivedSignal?.aborted).toBe(true)
+    expect(controller.hasActiveBatchToCancel()).toBe(false)
+    expect(progressNotice.hide).toHaveBeenCalledTimes(1)
+    expect(openFileMock).not.toHaveBeenCalled()
+    expect(noticeInstances).toHaveLength(1)
+  })
+
+  it('cancels an in-flight single-PDF run via cancelRemaining() command helper', async () => {
+    const pdf = createFile('docs/cmd.pdf')
+    let receivedSignal: AbortSignal | undefined
+    const convertFile = jest.fn(
+      (_file: TFile, options?: OcrConvertFileOptions) => {
+        receivedSignal = options?.signal
+        return new Promise<TFile | null>(() => {})
+      },
+    )
+
+    const controller = new OcrBatchController(mockApp, { convertFile })
+    const runPromise = controller.convertPdfs([pdf])
+
+    expect(controller.hasActiveBatchToCancel()).toBe(true)
+    expect(controller.cancelRemaining()).toBe(true)
+    expect(controller.hasActiveBatchToCancel()).toBe(false)
+
+    await runPromise
+
+    expect(receivedSignal?.aborted).toBe(true)
+    expect(noticeInstances[0].hide).toHaveBeenCalledTimes(1)
+    expect(openFileMock).not.toHaveBeenCalled()
+  })
+
+  it('shows i of N progress and cancels an in-flight multi-PDF batch promptly when Cancel is clicked', async () => {
     const pdfs = [createFile('a.pdf'), createFile('b.pdf'), createFile('c.pdf')]
     let resolveFirst!: (file: TFile | null) => void
+    let secondStarted!: () => void
+    const secondInFlight = new Promise<void>((resolve) => {
+      secondStarted = resolve
+    })
+
     const convertFile = jest.fn(
       (pdf: TFile, options?: OcrConvertFileOptions) => {
         options?.onStatus?.(`Running OCR on ${pdf.name}...`)
@@ -179,6 +341,10 @@ describe('OcrBatchController', () => {
             resolveFirst = resolve
           })
         }
+        if (pdf.path === 'b.pdf') {
+          secondStarted()
+          return new Promise<TFile | null>(() => {})
+        }
         return Promise.resolve(createFile(pdf.path.replace('.pdf', '.md')))
       },
     )
@@ -186,48 +352,44 @@ describe('OcrBatchController', () => {
     const controller = new OcrBatchController(mockApp, { convertFile })
     const batchPromise = controller.convertPdfs(pdfs)
 
-    // Progress notice created for 1 of 3
     expect(noticeInstances).toHaveLength(1)
     expect(controller.hasActiveBatchToCancel()).toBe(true)
 
     const progressNotice = noticeInstances[0]
-    const latestFragment = progressNotice.messages[
+    let latestFragment = progressNotice.messages[
       progressNotice.messages.length - 1
     ] as MockNode
     expect(collectText(latestFragment)).toContain(
       'OCR 1 of 3: Running OCR on a.pdf...',
     )
 
+    // Complete first PDF, then cancel while second PDF is in flight
+    resolveFirst(createFile('a.md'))
+    await secondInFlight
+
+    latestFragment = progressNotice.messages[
+      progressNotice.messages.length - 1
+    ] as MockNode
     const cancelButtons = findNodes(
       latestFragment,
-      (n) => n.tagName === 'BUTTON' && n.textContent === 'Cancel remaining',
+      (n) => n.tagName === 'BUTTON' && n.textContent === 'Cancel',
     )
     expect(cancelButtons).toHaveLength(1)
 
-    // Click Cancel remaining while first PDF is still in flight
     cancelButtons[0].click()
-    expect(controller.hasActiveBatchToCancel()).toBe(false)
-
-    const cancellingFragment = progressNotice.messages[
-      progressNotice.messages.length - 1
-    ] as MockNode
-    expect(collectText(cancellingFragment)).toContain(
-      'Cancelling remaining files after current PDF finishes',
-    )
-
-    // Finish the in-flight first PDF
-    resolveFirst(createFile('a.md'))
     await batchPromise
 
-    // Remaining queued files (b.pdf, c.pdf) were skipped
-    expect(convertFile).toHaveBeenCalledTimes(1)
+    expect(convertFile).toHaveBeenCalledTimes(2)
     expect(progressNotice.hide).toHaveBeenCalledTimes(1)
 
-    // Summary notice reports 1 of 3 converted (2 skipped) with clickable link
+    // Summary notice reports 1 of 3 converted (2 cancelled) with clickable link
     expect(noticeInstances).toHaveLength(2)
-    const summaryFragment = noticeInstances[1].initialMessage as MockNode
+    const summaryNotice = noticeInstances[1]
+    const summaryFragment = summaryNotice.messages[
+      summaryNotice.messages.length - 1
+    ] as MockNode
     expect(collectText(summaryFragment)).toContain(
-      'OCR cancelled: 1 of 3 PDFs converted (2 skipped).',
+      'OCR cancelled: 1 of 3 PDFs converted (2 cancelled).',
     )
     const links = findNodes(summaryFragment, (n) => n.tagName === 'A')
     expect(links).toHaveLength(1)
@@ -237,29 +399,83 @@ describe('OcrBatchController', () => {
     expect(openMarkdownFile).toHaveBeenCalledWith(mockApp, 'a.md')
   })
 
-  it('cancels remaining queued files via cancelRemaining() command helper', async () => {
-    const pdfs = [createFile('1.pdf'), createFile('2.pdf'), createFile('3.pdf')]
-    let resolveFirst!: (file: TFile | null) => void
-    const convertFile = jest.fn((pdf: TFile) => {
-      if (pdf.path === '1.pdf') {
-        return new Promise<TFile | null>((resolve) => {
-          resolveFirst = resolve
-        })
+  it('prompts once before multi-PDF API calls and respects Overwrite all, Skip existing, and Cancel', async () => {
+    const pdfs = [
+      createFile('docs/a.pdf'),
+      createFile('docs/b.pdf'),
+      createFile('docs/c.pdf'),
+    ]
+    existingVaultFiles.set('docs/a.md', createFile('docs/a.md'))
+    existingVaultFiles.set('docs/c.md', createFile('docs/c.md'))
+
+    // 1) Cancel policy: no API calls, no progress or summary notices
+    mockPromptConflictPolicy.mockResolvedValueOnce('cancel')
+    const convertCancel = jest.fn()
+    const cancelController = new OcrBatchController(mockApp, {
+      convertFile: convertCancel,
+    })
+    await cancelController.convertPdfs(pdfs)
+
+    expect(mockPromptConflictPolicy).toHaveBeenCalledWith(mockApp, [
+      'docs/a.md',
+      'docs/c.md',
+    ])
+    expect(convertCancel).not.toHaveBeenCalled()
+    expect(noticeInstances).toHaveLength(0)
+
+    // 2) Overwrite all policy: passes overwritePolicy: 'overwrite' for all PDFs
+    mockPromptConflictPolicy.mockResolvedValueOnce('overwrite')
+    const convertOverwrite = jest.fn(
+      (pdf: TFile, _opts?: OcrConvertFileOptions) =>
+        Promise.resolve(createFile(pdf.path.replace('.pdf', '.md'))),
+    )
+    const overwriteController = new OcrBatchController(mockApp, {
+      convertFile: convertOverwrite,
+    })
+    await overwriteController.convertPdfs(pdfs)
+
+    expect(mockPromptConflictPolicy).toHaveBeenCalledTimes(2)
+    expect(convertOverwrite).toHaveBeenCalledTimes(3)
+    for (const call of convertOverwrite.mock.calls) {
+      expect(call[1]).toEqual(
+        expect.objectContaining({ overwritePolicy: 'overwrite' }),
+      )
+    }
+
+    // 3) Skip existing policy: passes overwritePolicy: 'skip' and reports skipped existing count
+    noticeInstances.length = 0
+    mockPromptConflictPolicy.mockResolvedValueOnce('skip')
+    const convertSkip = jest.fn((pdf: TFile, opts?: OcrConvertFileOptions) => {
+      if (
+        opts?.overwritePolicy === 'skip' &&
+        existingVaultFiles.has(pdf.path.replace('.pdf', '.md'))
+      ) {
+        return Promise.resolve(null)
       }
       return Promise.resolve(createFile(pdf.path.replace('.pdf', '.md')))
     })
+    const skipController = new OcrBatchController(mockApp, {
+      convertFile: convertSkip,
+    })
+    await skipController.convertPdfs(pdfs)
 
-    const controller = new OcrBatchController(mockApp, { convertFile })
-    const batchPromise = controller.convertPdfs(pdfs)
+    expect(mockPromptConflictPolicy).toHaveBeenCalledTimes(3)
+    expect(convertSkip).toHaveBeenCalledTimes(3)
+    for (const call of convertSkip.mock.calls) {
+      expect(call[1]).toEqual(
+        expect.objectContaining({ overwritePolicy: 'skip' }),
+      )
+    }
 
-    expect(controller.hasActiveBatchToCancel()).toBe(true)
-    expect(controller.cancelRemaining()).toBe(true)
-    expect(controller.hasActiveBatchToCancel()).toBe(false)
-
-    resolveFirst(createFile('1.md'))
-    await batchPromise
-
-    expect(convertFile).toHaveBeenCalledTimes(1)
+    expect(noticeInstances).toHaveLength(2)
+    const summaryFragment = noticeInstances[1].messages[
+      noticeInstances[1].messages.length - 1
+    ] as MockNode
+    expect(collectText(summaryFragment)).toContain(
+      'OCR finished: 1 of 3 PDFs converted (2 skipped existing).',
+    )
+    const links = findNodes(summaryFragment, (n) => n.tagName === 'A')
+    expect(links.map((l) => l.textContent)).toEqual(['docs/b.md'])
   })
 
   it('caps summary notice note links at MAX_OCR_SUMMARY_LINKS and shows remaining count', async () => {
@@ -280,7 +496,9 @@ describe('OcrBatchController', () => {
     expect(convertFile).toHaveBeenCalledTimes(5)
     expect(noticeInstances).toHaveLength(2)
 
-    const summaryFragment = noticeInstances[1].initialMessage as MockNode
+    const summaryFragment = noticeInstances[1].messages[
+      noticeInstances[1].messages.length - 1
+    ] as MockNode
     const summaryText = collectText(summaryFragment)
     expect(summaryText).toContain('OCR finished: 5 of 5 PDFs converted.')
     expect(summaryText).toContain(`and ${5 - MAX_OCR_SUMMARY_LINKS} more`)
@@ -328,7 +546,7 @@ describe('OcrBatchController', () => {
   })
 
   it.each([401, 403])(
-    'fails fast on HTTP %i authentication error during a batch, hides progress notice, and opens one ErrorModal',
+    'fails fast on HTTP %i authentication error on first PDF, hides progress notice, and opens ErrorModal without empty summary',
     async (status) => {
       const consoleErrorSpy = jest
         .spyOn(console, 'error')
@@ -362,10 +580,10 @@ describe('OcrBatchController', () => {
         expect.objectContaining({
           suppressCompletionNotice: true,
           suppressConfigurationErrorModal: true,
+          suppressErrorNotice: true,
         }),
       )
 
-      // Only the progress notice was created and then hidden; no summary notice.
       expect(noticeInstances).toHaveLength(1)
       expect(noticeInstances[0].hide).toHaveBeenCalledTimes(1)
 
@@ -382,14 +600,69 @@ describe('OcrBatchController', () => {
     },
   )
 
-  it('continues remaining PDFs when a non-authentication per-file error occurs and reports accurate summary', async () => {
+  it.each([401, 403])(
+    'opens ErrorModal and emits summary notice linking already-converted notes on mid-batch HTTP %i auth error',
+    async (status) => {
+      const consoleErrorSpy = jest
+        .spyOn(console, 'error')
+        .mockImplementation(() => {})
+      const pdfs = [
+        createFile('1.pdf'),
+        createFile('2.pdf'),
+        createFile('3.pdf'),
+      ]
+      const authError = new OcrConfigurationError(
+        'Mistral rejected your API key for OCR. Check your Mistral provider credentials in Settings > Providers.',
+        {
+          reason: 'authentication-failed',
+          status,
+          rawError: new Error(`Mistral OCR request failed (HTTP ${status})`),
+        },
+      )
+      const convertFile = jest
+        .fn()
+        .mockResolvedValueOnce(createFile('1.md'))
+        .mockRejectedValueOnce(authError)
+
+      const controller = new OcrBatchController(mockApp, {
+        convertFile,
+        validateConfiguration: jest.fn(),
+      })
+      await controller.convertPdfs(pdfs)
+
+      expect(convertFile).toHaveBeenCalledTimes(2)
+      expect(mockErrorModalCtor).toHaveBeenCalledTimes(1)
+      expect(mockErrorModalOpen).toHaveBeenCalledTimes(1)
+
+      // Progress notice + summary notice for already-converted 1.md
+      expect(noticeInstances).toHaveLength(2)
+      const summaryFragment = noticeInstances[1].messages[
+        noticeInstances[1].messages.length - 1
+      ] as MockNode
+      expect(collectText(summaryFragment)).toContain(
+        'OCR stopped (authentication error): 1 of 3 PDFs converted.',
+      )
+      const links = findNodes(summaryFragment, (n) => n.tagName === 'A')
+      expect(links.map((l) => l.textContent)).toEqual(['1.md'])
+
+      links[0].click()
+      expect(openMarkdownFile).toHaveBeenCalledWith(mockApp, '1.md')
+      consoleErrorSpy.mockRestore()
+    },
+  )
+
+  it('keeps failure summary notice open until Dismiss is clicked, lists exact failed filenames and reasons, and keeps converted links clickable', async () => {
     const consoleErrorSpy = jest
       .spyOn(console, 'error')
       .mockImplementation(() => {})
-    const pdfs = [createFile('1.pdf'), createFile('2.pdf'), createFile('3.pdf')]
+    const pdfs = [
+      createFile('docs/good.pdf'),
+      createFile('docs/corrupt.pdf'),
+      createFile('docs/ok.pdf'),
+    ]
     const convertFile = jest.fn((pdf: TFile) => {
-      if (pdf.path === '2.pdf') {
-        return Promise.reject(new Error('Corrupt PDF'))
+      if (pdf.path === 'docs/corrupt.pdf') {
+        return Promise.reject(new Error('Corrupt PDF payload'))
       }
       return Promise.resolve(createFile(pdf.path.replace('.pdf', '.md')))
     })
@@ -404,12 +677,66 @@ describe('OcrBatchController', () => {
     expect(mockErrorModalCtor).not.toHaveBeenCalled()
     expect(noticeInstances).toHaveLength(2)
 
-    const summaryFragment = noticeInstances[1].initialMessage as MockNode
-    expect(collectText(summaryFragment)).toContain(
-      'OCR finished: 2 of 3 PDFs converted.',
+    const summaryNotice = noticeInstances[1]
+    // Stays open until dismissed
+    expect(summaryNotice.duration).toBe(0)
+
+    const summaryFragment = summaryNotice.messages[
+      summaryNotice.messages.length - 1
+    ] as MockNode
+    const summaryText = collectText(summaryFragment)
+    expect(summaryText).toContain(
+      'OCR finished: 2 of 3 PDFs converted (1 failed).',
     )
+    expect(summaryText).toContain('corrupt.pdf: Corrupt PDF payload')
+
     const links = findNodes(summaryFragment, (n) => n.tagName === 'A')
-    expect(links.map((l) => l.textContent)).toEqual(['1.md', '3.md'])
+    expect(links.map((l) => l.textContent)).toEqual([
+      'docs/good.md',
+      'docs/ok.md',
+    ])
+    const linkEvent = links[0].click()
+    expect(linkEvent.stopPropagation).toHaveBeenCalledTimes(1)
+    expect(openMarkdownFile).toHaveBeenCalledWith(mockApp, 'docs/good.md')
+
+    // Clicking container does not dismiss
+    const containers = findNodes(
+      summaryFragment,
+      (n) => n.className === 'smtcmp-ocr-notice',
+    )
+    expect(containers[0].click().stopPropagation).toHaveBeenCalledTimes(1)
+    expect(summaryNotice.hide).not.toHaveBeenCalled()
+
+    // Clicking Dismiss hides the notice
+    const dismissButtons = findNodes(
+      summaryFragment,
+      (n) => n.tagName === 'BUTTON' && n.textContent === 'Dismiss',
+    )
+    expect(dismissButtons).toHaveLength(1)
+    dismissButtons[0].click()
+    expect(summaryNotice.hide).toHaveBeenCalledTimes(1)
+
     consoleErrorSpy.mockRestore()
+  })
+
+  it('treats OcrCancelledError from converter as cancelled without recording it as a failure', async () => {
+    const pdfs = [createFile('1.pdf'), createFile('2.pdf')]
+    const convertFile = jest
+      .fn()
+      .mockResolvedValueOnce(createFile('1.md'))
+      .mockRejectedValueOnce(new OcrCancelledError())
+
+    const controller = new OcrBatchController(mockApp, { convertFile })
+    await controller.convertPdfs(pdfs)
+
+    expect(noticeInstances).toHaveLength(2)
+    const summaryNotice = noticeInstances[1]
+    expect(summaryNotice.duration).toBe(10000)
+    const summaryFragment = summaryNotice.messages[
+      summaryNotice.messages.length - 1
+    ] as MockNode
+    expect(collectText(summaryFragment)).toContain(
+      'OCR cancelled: 1 of 2 PDFs converted (1 cancelled).',
+    )
   })
 })

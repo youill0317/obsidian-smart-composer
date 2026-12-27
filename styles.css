@@ -3189,6 +3189,16 @@ button.smtcmp-voice-note__btn--discard {
   word-break: break-word;
 }
 
+.smtcmp-ocr-notice__failures {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-1);
+  color: var(--text-error);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
 .smtcmp-chat-user-input-controls button.smtcmp-live-button--active,
 .smtcmp-chat-user-input-controls button.smtcmp-live-button--active:hover {
   color: var(--text-error);

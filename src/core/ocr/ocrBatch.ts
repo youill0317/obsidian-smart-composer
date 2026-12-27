@@ -1,12 +1,16 @@
-import { App, Notice, TFile } from 'obsidian'
+import { App, Notice, TFile, TFolder } from 'obsidian'
 
 import { ErrorModal } from '../../components/modals/ErrorModal'
+import { promptOcrBatchConflictPolicy } from '../../components/modals/OcrBatchConflictModal'
 import { openMarkdownFile } from '../../utils/obsidian'
+import { RequestCancelledError } from '../../utils/request-url'
 
-import { OcrConvertFileOptions } from './ocrConverter'
-import { OcrConfigurationError } from './ocrErrors'
+import { OcrConvertFileOptions, OcrOverwritePolicy } from './ocrConverter'
+import { OcrCancelledError, OcrConfigurationError } from './ocrErrors'
+import { getOcrOutputPaths } from './ocrPaths'
 
 export const MAX_OCR_SUMMARY_LINKS = 3
+const MAX_ERROR_REASON_LENGTH = 160
 
 type OcrConverterLike = {
   convertFile: (
@@ -16,13 +20,37 @@ type OcrConverterLike = {
   validateConfiguration?: () => void
 }
 
+export type OcrFailedItem = {
+  fileName: string
+  path: string
+  reason: string
+}
+
+export type OcrBatchSummary = {
+  total: number
+  converted: TFile[]
+  failed: OcrFailedItem[]
+  skippedExisting: TFile[]
+  cancelled: TFile[]
+  stoppedByAuthError?: boolean
+}
+
 type ActiveOcrBatch = {
   total: number
   currentIndex: number
   currentStatus: string
   cancelled: boolean
+  abortController: AbortController
   notice: Notice
   render: () => void
+}
+
+function isNoticeDetached(notice: Notice): boolean {
+  const containerEl = notice.containerEl as
+    | { isConnected?: boolean }
+    | undefined
+  const messageEl = notice.messageEl as { isConnected?: boolean } | undefined
+  return containerEl?.isConnected === false || messageEl?.isConnected === false
 }
 
 function getNoticeDocument(notice?: Notice | null): Document | null {
@@ -32,10 +60,56 @@ function getNoticeDocument(notice?: Notice | null): Document | null {
   )
 }
 
+function isExistingVaultFile(file: unknown): boolean {
+  if (!file || typeof file !== 'object') return false
+  if (typeof TFile === 'function' && file instanceof TFile) return true
+  if (typeof TFolder === 'function' && file instanceof TFolder) return false
+  return !('children' in file)
+}
+
+function formatConciseErrorReason(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  const normalized = raw.replace(/\s+/g, ' ').trim()
+  if (!normalized) return 'Unknown error'
+  if (normalized.length <= MAX_ERROR_REASON_LENGTH) return normalized
+  return `${normalized.slice(0, MAX_ERROR_REASON_LENGTH - 3)}...`
+}
+
+function isCancellationError(error: unknown): boolean {
+  return (
+    error instanceof OcrCancelledError || error instanceof RequestCancelledError
+  )
+}
+
+async function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  // Suppress late rejections if cancellation settles first.
+  void promise.catch(() => undefined)
+  if (signal.aborted) {
+    throw new OcrCancelledError()
+  }
+
+  let onAbort: (() => void) | undefined
+  const abortPromise = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new OcrCancelledError())
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+
+  try {
+    return await Promise.race([promise, abortPromise])
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+}
+
 /**
- * Coordinates single and multi-PDF OCR conversions with a non-blocking
- * interactive progress Notice, queued-file cancellation, and clickable result
- * links.
+ * Coordinates single and multi-PDF OCR conversions with click-safe,
+ * detachment-guarded progress Notices, cooperative cancellation, upfront
+ * multi-PDF overwrite conflict resolution, and structured result summaries.
  */
 export class OcrBatchController {
   private activeBatches = new Set<ActiveOcrBatch>()
@@ -47,7 +121,7 @@ export class OcrBatchController {
 
   hasActiveBatchToCancel(): boolean {
     for (const batch of this.activeBatches) {
-      if (!batch.cancelled && batch.currentIndex < batch.total) {
+      if (!batch.cancelled) {
         return true
       }
     }
@@ -57,66 +131,94 @@ export class OcrBatchController {
   cancelRemaining(): boolean {
     let cancelledAny = false
     for (const batch of this.activeBatches) {
-      if (!batch.cancelled && batch.currentIndex < batch.total) {
-        batch.cancelled = true
-        batch.render()
+      if (!batch.cancelled) {
+        this.cancelBatch(batch)
         cancelledAny = true
       }
     }
     return cancelledAny
   }
 
+  private cancelBatch(batch: ActiveOcrBatch): void {
+    if (batch.cancelled) return
+    batch.cancelled = true
+    batch.abortController.abort()
+  }
+
+  private findConflictingMarkdownPaths(pdfs: TFile[]): string[] {
+    const getAbstractFileByPath = this.app.vault?.getAbstractFileByPath?.bind(
+      this.app.vault,
+    )
+    if (!getAbstractFileByPath) return []
+
+    const seen = new Set<string>()
+    const conflicts: string[] = []
+    for (const pdf of pdfs) {
+      const { markdownPath } = getOcrOutputPaths(pdf.path)
+      if (seen.has(markdownPath)) continue
+      const existing = getAbstractFileByPath(markdownPath)
+      if (isExistingVaultFile(existing)) {
+        seen.add(markdownPath)
+        conflicts.push(markdownPath)
+      }
+    }
+    return conflicts
+  }
+
   async convertPdfs(pdfs: TFile[]): Promise<void> {
     if (pdfs.length === 0) return
-
-    // Preserve lightweight single-PDF behavior and auto-open the converted note.
-    if (pdfs.length === 1) {
-      const pdf = pdfs[0]
-      try {
-        const md = await this.converter.convertFile(pdf)
-        if (md) {
-          try {
-            await this.app.workspace.getLeaf('tab').openFile(md)
-          } catch (error) {
-            console.error(`Failed to open ${md.path}`, error)
-          }
-        }
-      } catch (error) {
-        // The converter already showed a Notice.
-        console.error(`OCR conversion failed for ${pdf.path}`, error)
-      }
-      return
-    }
 
     try {
       this.converter.validateConfiguration?.()
     } catch (error) {
       if (error instanceof OcrConfigurationError) {
         this.openConfigurationErrorModal(error)
-        console.error('OCR batch preflight validation failed', error)
+        console.error('OCR preflight validation failed', error)
         return
       }
       throw error
     }
 
-    const notice = new Notice('', 0)
+    const isSinglePdf = pdfs.length === 1
+    let overwritePolicy: OcrOverwritePolicy = 'ask'
+
+    if (!isSinglePdf) {
+      const conflictingPaths = this.findConflictingMarkdownPaths(pdfs)
+      if (conflictingPaths.length > 0) {
+        const choice = await promptOcrBatchConflictPolicy(
+          this.app,
+          conflictingPaths,
+        )
+        if (choice === 'cancel') {
+          return
+        }
+        overwritePolicy = choice
+      }
+    }
+
     const batch: ActiveOcrBatch = {
       total: pdfs.length,
       currentIndex: 1,
       currentStatus: `Preparing ${pdfs[0].name}...`,
       cancelled: false,
-      notice,
+      abortController: new AbortController(),
+      notice: new Notice('', 0),
       render: () => this.renderProgressNotice(batch),
     }
 
     this.activeBatches.add(batch)
-    const convertedFiles: TFile[] = []
-    let processedCount = 0
+    const converted: TFile[] = []
+    const failed: OcrFailedItem[] = []
+    const skippedExisting: TFile[] = []
+    const cancelled: TFile[] = []
     let configurationError: OcrConfigurationError | null = null
 
     try {
       for (let i = 0; i < pdfs.length; i++) {
-        if (batch.cancelled) break
+        if (batch.cancelled) {
+          cancelled.push(...pdfs.slice(i))
+          break
+        }
 
         const pdf = pdfs[i]
         batch.currentIndex = i + 1
@@ -124,38 +226,85 @@ export class OcrBatchController {
         batch.render()
 
         try {
-          const md = await this.converter.convertFile(pdf, {
-            onStatus: (message) => {
-              batch.currentStatus = message
-              batch.render()
-            },
-            suppressCompletionNotice: true,
-            suppressConfigurationErrorModal: true,
-          })
+          const md = await raceWithAbort(
+            this.converter.convertFile(pdf, {
+              onStatus: (message) => {
+                if (batch.cancelled) return
+                batch.currentStatus = message
+                batch.render()
+              },
+              suppressCompletionNotice: !isSinglePdf,
+              suppressConfigurationErrorModal: true,
+              suppressErrorNotice: true,
+              overwritePolicy,
+              signal: batch.abortController.signal,
+            }),
+            batch.abortController.signal,
+          )
+          if (batch.cancelled) {
+            cancelled.push(...pdfs.slice(i))
+            break
+          }
           if (md) {
-            convertedFiles.push(md)
+            converted.push(md)
+          } else {
+            skippedExisting.push(pdf)
           }
         } catch (error) {
+          if (isCancellationError(error) || batch.cancelled) {
+            cancelled.push(...pdfs.slice(i))
+            break
+          }
           console.error(`OCR conversion failed for ${pdf.path}`, error)
           if (error instanceof OcrConfigurationError) {
             configurationError = error
             break
           }
+          failed.push({
+            fileName: pdf.name,
+            path: pdf.path,
+            reason: formatConciseErrorReason(error),
+          })
         }
-        processedCount++
       }
     } finally {
       this.activeBatches.delete(batch)
-      notice.hide()
+      batch.notice.hide()
+    }
+
+    const summary: OcrBatchSummary = {
+      total: pdfs.length,
+      converted,
+      failed,
+      skippedExisting,
+      cancelled,
+      stoppedByAuthError: configurationError !== null,
     }
 
     if (configurationError) {
       this.openConfigurationErrorModal(configurationError)
+      if (converted.length > 0 || failed.length > 0) {
+        this.showSummaryNotice(summary)
+      }
       return
     }
 
-    const skippedCount = batch.cancelled ? pdfs.length - processedCount : 0
-    this.showSummaryNotice(convertedFiles, pdfs.length, skippedCount)
+    if (isSinglePdf) {
+      if (converted.length === 1 && !batch.cancelled) {
+        try {
+          await this.app.workspace.getLeaf('tab').openFile(converted[0])
+        } catch (error) {
+          console.error(`Failed to open ${converted[0].path}`, error)
+        }
+        return
+      }
+      if (failed.length > 0) {
+        this.showSummaryNotice(summary)
+      }
+      return
+    }
+
+    this.showSummaryNotice(summary)
   }
 
   private openConfigurationErrorModal(error: OcrConfigurationError): void {
@@ -165,13 +314,19 @@ export class OcrBatchController {
   }
 
   private renderProgressNotice(batch: ActiveOcrBatch): void {
-    const progressText = `OCR ${batch.currentIndex} of ${batch.total}: ${batch.currentStatus}`
+    if (isNoticeDetached(batch.notice)) {
+      batch.notice.hide()
+      batch.notice = new Notice('', 0)
+    }
+
+    const progressText =
+      batch.total === 1
+        ? `OCR: ${batch.currentStatus}`
+        : `OCR ${batch.currentIndex} of ${batch.total}: ${batch.currentStatus}`
     const doc = getNoticeDocument(batch.notice)
     if (!doc) {
       batch.notice.setMessage(
-        batch.cancelled
-          ? `${progressText} (cancelling remaining files after current PDF finishes)`
-          : progressText,
+        batch.cancelled ? `${progressText} (cancelling...)` : progressText,
       )
       return
     }
@@ -179,6 +334,9 @@ export class OcrBatchController {
     const fragment = doc.createDocumentFragment()
     const container = doc.createElement('div')
     container.className = 'smtcmp-ocr-notice'
+    // Prevent clicks on non-button notice content from bubbling to Obsidian
+    // and dismissing the active OCR progress notice.
+    container.addEventListener('click', (event) => event.stopPropagation())
 
     const textEl = doc.createElement('div')
     textEl.className = 'smtcmp-ocr-notice__text'
@@ -188,24 +346,20 @@ export class OcrBatchController {
     if (batch.cancelled) {
       const noteEl = doc.createElement('div')
       noteEl.className = 'smtcmp-ocr-notice__subtext'
-      noteEl.textContent =
-        'Cancelling remaining files after current PDF finishes...'
+      noteEl.textContent = 'Cancelling...'
       container.appendChild(noteEl)
-    } else if (batch.currentIndex < batch.total) {
+    } else {
       const actionsEl = doc.createElement('div')
       actionsEl.className = 'smtcmp-ocr-notice__actions'
 
       const cancelBtn = doc.createElement('button')
       cancelBtn.type = 'button'
       cancelBtn.className = 'smtcmp-ocr-notice__btn'
-      cancelBtn.textContent = 'Cancel remaining'
+      cancelBtn.textContent = 'Cancel'
       cancelBtn.addEventListener('click', (event) => {
         event.preventDefault()
         event.stopPropagation()
-        if (!batch.cancelled) {
-          batch.cancelled = true
-          batch.render()
-        }
+        this.cancelBatch(batch)
       })
       actionsEl.appendChild(cancelBtn)
       container.appendChild(actionsEl)
@@ -215,56 +369,114 @@ export class OcrBatchController {
     batch.notice.setMessage(fragment)
   }
 
-  private showSummaryNotice(
-    convertedFiles: TFile[],
-    total: number,
-    skippedCount: number,
-  ): void {
-    const summaryText =
-      skippedCount > 0
-        ? `OCR cancelled: ${convertedFiles.length} of ${total} PDFs converted (${skippedCount} skipped).`
-        : `OCR finished: ${convertedFiles.length} of ${total} PDFs converted.`
+  private formatSummaryHeadline(summary: OcrBatchSummary): string {
+    const unit = summary.total === 1 ? 'PDF' : 'PDFs'
+    const base = `${summary.converted.length} of ${summary.total} ${unit} converted`
+    const details: string[] = []
+    if (summary.failed.length > 0) {
+      details.push(`${summary.failed.length} failed`)
+    }
+    if (summary.skippedExisting.length > 0) {
+      details.push(`${summary.skippedExisting.length} skipped existing`)
+    }
+    if (summary.cancelled.length > 0) {
+      details.push(`${summary.cancelled.length} cancelled`)
+    }
+
+    let prefix = 'OCR finished'
+    if (summary.stoppedByAuthError) {
+      prefix = 'OCR stopped (authentication error)'
+    } else if (summary.cancelled.length > 0) {
+      prefix = 'OCR cancelled'
+    } else if (summary.converted.length === 0 && summary.failed.length > 0) {
+      prefix = 'OCR failed'
+    }
+
+    return details.length > 0
+      ? `${prefix}: ${base} (${details.join(', ')}).`
+      : `${prefix}: ${base}.`
+  }
+
+  private showSummaryNotice(summary: OcrBatchSummary): void {
+    const summaryText = this.formatSummaryHeadline(summary)
+    const hasFailures = summary.failed.length > 0
+    const hasConverted = summary.converted.length > 0
 
     const doc = getNoticeDocument()
-    if (!doc || convertedFiles.length === 0) {
-      new Notice(summaryText, 6000)
+    if (!doc || (!hasConverted && !hasFailures)) {
+      new Notice(summaryText, hasFailures ? 0 : 6000)
       return
     }
 
+    const notice = new Notice('', hasFailures ? 0 : 10000)
     const fragment = doc.createDocumentFragment()
     const container = doc.createElement('div')
     container.className = 'smtcmp-ocr-notice'
+    if (hasFailures) {
+      container.addEventListener('click', (event) => event.stopPropagation())
+    }
 
     const textEl = doc.createElement('div')
     textEl.className = 'smtcmp-ocr-notice__text'
     textEl.textContent = summaryText
     container.appendChild(textEl)
 
-    const linksEl = doc.createElement('div')
-    linksEl.className = 'smtcmp-ocr-notice__links'
+    if (hasConverted) {
+      const linksEl = doc.createElement('div')
+      linksEl.className = 'smtcmp-ocr-notice__links'
 
-    const visibleFiles = convertedFiles.slice(0, MAX_OCR_SUMMARY_LINKS)
-    visibleFiles.forEach((file, index) => {
-      if (index > 0) {
-        linksEl.appendChild(doc.createTextNode(', '))
-      }
-      const link = doc.createElement('a')
-      link.textContent = file.path
-      link.href = '#'
-      link.addEventListener('click', (event) => {
-        event.preventDefault()
-        openMarkdownFile(this.app, file.path)
+      const visibleFiles = summary.converted.slice(0, MAX_OCR_SUMMARY_LINKS)
+      visibleFiles.forEach((file, index) => {
+        if (index > 0) {
+          linksEl.appendChild(doc.createTextNode(', '))
+        }
+        const link = doc.createElement('a')
+        link.textContent = file.path
+        link.href = '#'
+        link.addEventListener('click', (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          openMarkdownFile(this.app, file.path)
+        })
+        linksEl.appendChild(link)
       })
-      linksEl.appendChild(link)
-    })
 
-    const remainingCount = convertedFiles.length - visibleFiles.length
-    if (remainingCount > 0) {
-      linksEl.appendChild(doc.createTextNode(` and ${remainingCount} more`))
+      const remainingCount = summary.converted.length - visibleFiles.length
+      if (remainingCount > 0) {
+        linksEl.appendChild(doc.createTextNode(` and ${remainingCount} more`))
+      }
+
+      container.appendChild(linksEl)
     }
 
-    container.appendChild(linksEl)
+    if (hasFailures) {
+      const failuresEl = doc.createElement('div')
+      failuresEl.className = 'smtcmp-ocr-notice__failures'
+      for (const item of summary.failed) {
+        const itemEl = doc.createElement('div')
+        itemEl.className = 'smtcmp-ocr-notice__failure-item'
+        itemEl.textContent = `${item.fileName}: ${item.reason}`
+        failuresEl.appendChild(itemEl)
+      }
+      container.appendChild(failuresEl)
+
+      const actionsEl = doc.createElement('div')
+      actionsEl.className = 'smtcmp-ocr-notice__actions'
+
+      const dismissBtn = doc.createElement('button')
+      dismissBtn.type = 'button'
+      dismissBtn.className = 'smtcmp-ocr-notice__btn'
+      dismissBtn.textContent = 'Dismiss'
+      dismissBtn.addEventListener('click', (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        notice.hide()
+      })
+      actionsEl.appendChild(dismissBtn)
+      container.appendChild(actionsEl)
+    }
+
     fragment.appendChild(container)
-    new Notice(fragment, 10000)
+    notice.setMessage(fragment)
   }
 }
