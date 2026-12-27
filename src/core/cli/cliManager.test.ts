@@ -364,6 +364,117 @@ it('isolates testing runs from the shared chat queue and skips executed/recent d
   expect(run).toHaveBeenCalledTimes(3)
 })
 
+it('keeps custom CLI tests serialized on the chat queue while still capping timeout and allowing cancellation', async () => {
+  const { manager, connection, cliId } = setup()
+  const toolPath = join(directory, 'custom.exe')
+  writeFileSync(toolPath, '')
+  connection.preset = 'custom'
+  connection.command = toolPath
+  connection.args = ['--profile', 'work']
+  connection.timeoutSeconds = 90
+  connection.enabled = true
+
+  const customTestExecution = await manager.prepare(
+    { cliId, args: ['--help'] },
+    true,
+  )
+  expect(customTestExecution.timeoutSeconds).toBe(15)
+
+  const chatRequest = { cliId, args: ['sync'] }
+  const approvedChat = await manager.prepare(chatRequest)
+  expect(approvedChat.timeoutSeconds).toBe(90)
+
+  let releaseChat!: () => void
+  let notifyChatStarted!: () => void
+  const chatStarted = new Promise<void>((resolve) => {
+    notifyChatStarted = resolve
+  })
+  const chatDone = new Promise<void>((resolve) => {
+    releaseChat = resolve
+  })
+
+  const events: string[] = []
+  run.mockImplementation(async (execution, signal) => {
+    const label = execution.args.includes('--help') ? 'test' : 'chat'
+    events.push(`start:${label}`)
+    if (label === 'chat' && events.length === 1) {
+      notifyChatStarted()
+      await chatDone
+    } else if (label === 'test' && events.includes('end:chat')) {
+      return new Promise((resolve) => {
+        const onAbort = () =>
+          resolve({
+            stdout: '',
+            stderr: '',
+            exitCode: null,
+            signal: null,
+            truncated: false,
+            aborted: true,
+          })
+        if (signal.aborted) {
+          onAbort()
+          return
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      })
+    }
+    events.push(`end:${label}`)
+    return {
+      stdout: 'ok',
+      stderr: '',
+      exitCode: 0,
+      signal: null,
+      truncated: false,
+    }
+  })
+
+  // 1. A custom test queued while a chat command is running must not run concurrently.
+  const chatPromise = manager.execute(
+    'custom-chat-1',
+    chatRequest,
+    approvedChat,
+  )
+  await chatStarted
+  const testPromise = manager.execute(
+    'custom-test-1',
+    { cliId, args: ['--help'] },
+    undefined,
+    undefined,
+    true,
+  )
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(events).toEqual(['start:chat'])
+
+  releaseChat()
+  expect((await chatPromise).status).toBe(Status.Success)
+
+  // Wait until the queued custom test starts.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(events).toEqual(['start:chat', 'end:chat', 'start:test'])
+
+  // 2. A chat command queued behind a running custom test waits until the test is cancelled.
+  const secondChatPromise = manager.execute(
+    'custom-chat-2',
+    chatRequest,
+    approvedChat,
+  )
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(events).toEqual(['start:chat', 'end:chat', 'start:test'])
+
+  expect(manager.abortToolCall('custom-test-1')).toBe(true)
+  expect((await testPromise).status).toBe(Status.Aborted)
+  expect((await secondChatPromise).status).toBe(Status.Success)
+  expect(events).toEqual([
+    'start:chat',
+    'end:chat',
+    'start:test',
+    'start:chat',
+    'end:chat',
+  ])
+})
+
 it('cancels running testing calls via AbortSignal and abortToolCall', async () => {
   const { manager, cliId } = setup()
   let onRunStarted: ((signal: AbortSignal) => void) | undefined

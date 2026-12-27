@@ -3,6 +3,7 @@ import { App, FileSystemAdapter, Platform } from 'obsidian'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
 import {
   CLI_TOOL_NAME,
+  CliConnection,
   CliExecution,
   cliRequestSchema,
 } from '../../types/cli.types'
@@ -19,6 +20,28 @@ import { isObsidianReadOnly, validateObsidianArgs } from './obsidian-policy'
 // CLI output can be large. Keep only recent results for other open views.
 const MAX_RECENT_RESULTS = 32
 const TEST_TIMEOUT_SECONDS = 15
+
+function isFixedPresetTest(
+  connection: CliConnection,
+  request: { args: string[]; stdin?: string },
+): boolean {
+  if (request.stdin !== undefined || connection.args.length > 0) {
+    return false
+  }
+  if (connection.preset === 'gwscli') {
+    return request.args.length === 1 && request.args[0] === 'version'
+  }
+  if (connection.preset === 'obsidian') {
+    return (
+      (request.args.length === 1 &&
+        (request.args[0] === 'version' || request.args[0] === 'help')) ||
+      (request.args.length === 2 &&
+        request.args[0] === 'vault' &&
+        request.args[1] === 'info=path')
+    )
+  }
+  return false
+}
 
 export class CliManager {
   readonly disabled = !Platform.isDesktop || !Platform.isWin
@@ -272,8 +295,10 @@ export class CliManager {
       }
     }
     // One queue for all CLIs; per-connection queues if measured latency warrants it.
-    // Testing calls run outside the chat queue so a hanging test cannot block chat or other tests.
-    const runWork = testing
+    // Only side-effect-free fixed preset tests run outside the chat queue; custom CLI
+    // tests run the configured executable/fixed args and stay serialized with chat commands.
+    const isolateFromQueue = testing && this.canIsolateTest(args)
+    const runWork = isolateFromQueue
       ? Promise.resolve().then(work)
       : this.queue.then(work, work)
     const promise = runWork.then((response) => {
@@ -288,11 +313,25 @@ export class CliManager {
       }
       return response
     })
-    if (!testing) {
+    if (!isolateFromQueue) {
       this.queue = promise
     }
     this.active.set(id, { controller, promise })
     return promise
+  }
+
+  private canIsolateTest(args: unknown): boolean {
+    try {
+      const request = cliRequestSchema.parse(
+        typeof args === 'string' ? JSON.parse(args) : args,
+      )
+      const connection = this.settings().cli.connections.find(
+        (c) => c.id === request.cliId,
+      )
+      return !!connection && isFixedPresetTest(connection, request)
+    } catch {
+      return false
+    }
   }
 
   abortToolCall(id: string): boolean {
