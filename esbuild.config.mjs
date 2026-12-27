@@ -1,7 +1,7 @@
 import path from 'path'
 import esbuild from 'esbuild'
 import process from 'process'
-import { builtinModules } from 'node:module'
+import { builtinModules, createRequire } from 'node:module'
 import fs from 'fs'
 
 const normalizedBuiltins = [
@@ -32,6 +32,47 @@ const pgliteShimPlugin = {
       const shimSource = `const process = {};\n${source}`
       return { contents: shimSource, loader: 'js' }
     })
+  },
+}
+
+const require = createRequire(import.meta.url)
+const mcpSdkDir = path.dirname(
+  require.resolve('@modelcontextprotocol/sdk/package.json'),
+)
+
+/**
+ * Deduplicate ajv and json-schema-traverse across @modelcontextprotocol/sdk
+ * and ajv-formats by anchoring resolution at @modelcontextprotocol/sdk.
+ * Root node_modules holds dev-only ajv@6 for ESLint, so npm nests identical
+ * ajv@8 copies under both packages.
+ */
+const dedupeAjvPlugin = {
+  name: 'dedupe-ajv-plugin',
+  setup(build) {
+    build.onResolve(
+      { filter: /^(ajv|json-schema-traverse)(\/.*)?$/ },
+      async (args) => {
+        if (args.pluginData?.dedupeAjvResolved) {
+          return null
+        }
+        const result = await build.resolve(args.path, {
+          resolveDir: mcpSdkDir,
+          kind: args.kind,
+          pluginData: { ...args.pluginData, dedupeAjvResolved: true },
+        })
+        if (result.errors.length > 0) {
+          return { errors: result.errors }
+        }
+        return {
+          path: result.path,
+          namespace: result.namespace,
+          external: result.external,
+          sideEffects: result.sideEffects,
+          suffix: result.suffix,
+          warnings: result.warnings,
+        }
+      },
+    )
   },
 }
 
@@ -79,7 +120,7 @@ const context = await esbuild.context({
   outfile: 'main.js',
   minify: prod,
   metafile: true,
-  plugins: [pgliteShimPlugin],
+  plugins: [pgliteShimPlugin, dedupeAjvPlugin],
 })
 
 if (prod) {
