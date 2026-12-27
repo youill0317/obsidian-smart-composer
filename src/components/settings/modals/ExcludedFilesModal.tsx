@@ -2,8 +2,14 @@ import { App, TFile } from 'obsidian'
 
 import { ReactModal } from '../../common/ReactModal'
 
+import { PatternMatchedFileList } from './PatternMatchedFileList'
+
 type ExcludedFilesModalComponentProps = {
   files: TFile[]
+}
+
+export function getExcludedFilesModalTitle(fileCount: number): string {
+  return `${fileCount} ${fileCount === 1 ? 'File' : 'Files'} Excluded`
 }
 
 export class ExcludedFilesModal extends ReactModal<ExcludedFilesModalComponentProps> {
@@ -13,22 +19,18 @@ export class ExcludedFilesModal extends ReactModal<ExcludedFilesModalComponentPr
       Component: ExcludedFilesModalComponent,
       props: { files },
       options: {
-        title: `${files.length} Files Excluded`,
+        title: getExcludedFilesModalTitle(files.length),
       },
     })
   }
 }
 
-function ExcludedFilesModalComponent({
+export function ExcludedFilesModalComponent({
   files,
 }: ExcludedFilesModalComponentProps) {
   return files.length === 0 ? (
     <div>No files match the exclusion patterns</div>
   ) : (
-    <ul>
-      {files.map((file) => (
-        <li key={file.path}>{file.path}</li>
-      ))}
-    </ul>
+    <PatternMatchedFileList files={files} />
   )
 }

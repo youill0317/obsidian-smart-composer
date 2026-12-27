@@ -2,9 +2,21 @@ import { App, TFile } from 'obsidian'
 
 import { ReactModal } from '../../common/ReactModal'
 
+import { PatternMatchedFileList } from './PatternMatchedFileList'
+
 type IncludedFilesModalComponentProps = {
   files: TFile[]
   patterns: string[]
+}
+
+export function getIncludedFilesModalTitle(
+  fileCount: number,
+  patterns: string[],
+): string {
+  if (patterns.length === 0) {
+    return 'All Files Included'
+  }
+  return `${fileCount} ${fileCount === 1 ? 'File' : 'Files'} Included`
 }
 
 export class IncludedFilesModal extends ReactModal<IncludedFilesModalComponentProps> {
@@ -14,13 +26,13 @@ export class IncludedFilesModal extends ReactModal<IncludedFilesModalComponentPr
       Component: IncludedFilesModalComponent,
       props: { files, patterns },
       options: {
-        title: `${files.length} Files Included`,
+        title: getIncludedFilesModalTitle(files.length, patterns),
       },
     })
   }
 }
 
-function IncludedFilesModalComponent({
+export function IncludedFilesModalComponent({
   files,
   patterns,
 }: IncludedFilesModalComponentProps) {
@@ -32,10 +44,6 @@ function IncludedFilesModalComponent({
   ) : files.length === 0 ? (
     <div>No files match the inclusion patterns</div>
   ) : (
-    <ul>
-      {files.map((file) => (
-        <li key={file.path}>{file.path}</li>
-      ))}
-    </ul>
+    <PatternMatchedFileList files={files} />
   )
 }
