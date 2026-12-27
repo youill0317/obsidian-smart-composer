@@ -234,6 +234,10 @@ describe('desktop requestPublicUrl SSRF protections', () => {
     })
     expect(res.text).toBe('ok')
     expect(lookupSpy).toHaveBeenCalledTimes(1)
+    expect(lookupSpy).toHaveBeenCalledWith('public.example.test', {
+      all: true,
+      order: 'verbatim',
+    })
     expect(capturedOptions?.hostname).toBe('public.example.test')
     expect(capturedOptions?.servername).toBe('public.example.test')
     expect(typeof capturedOptions?.lookup).toBe('function')

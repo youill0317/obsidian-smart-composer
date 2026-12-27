@@ -263,7 +263,7 @@ async function resolvePublicAddresses(
   let addresses: LookupAddress[]
   try {
     addresses = await Promise.race([
-      dns.promises.lookup(normalizedHost, { all: true, verbatim: true }),
+      dns.promises.lookup(normalizedHost, { all: true, order: 'verbatim' }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
           () => reject(new Error(`Request timed out: ${originalUrl}`)),
