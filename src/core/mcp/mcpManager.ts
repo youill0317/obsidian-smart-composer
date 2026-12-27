@@ -1,4 +1,3 @@
-import isEqual from 'lodash.isequal'
 import { Platform } from 'obsidian'
 
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
@@ -13,6 +12,7 @@ import {
   ToolCallResponse,
   ToolCallResponseStatus,
 } from '../../types/tool-call.types'
+import { deepEqual } from '../../utils/common/deep-equal'
 
 import { InvalidToolNameException, McpNotAvailableException } from './exception'
 import {
@@ -105,7 +105,10 @@ export class McpManager {
         )
         if (
           existingServer &&
-          isEqual(existingServer.config.parameters, serverConfig.parameters) &&
+          deepEqual(
+            existingServer.config.parameters,
+            serverConfig.parameters,
+          ) &&
           existingServer.config.enabled === serverConfig.enabled
         ) {
           // Server is already up to date
