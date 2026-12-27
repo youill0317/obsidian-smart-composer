@@ -1200,6 +1200,330 @@ describe('ApplyViewRoot undo history, active hunk focus, and imperative actions'
     })
   })
 
+  it('recomputes Reload diff from state.newContent after rejecting a hunk and preserves external edits on Accept', async () => {
+    const createDiffBlocksSpy = jest.spyOn(diffModule, 'createDiffBlocks')
+    const { originalContent, newContent } = buildThreeHunkFixture()
+    const file = makeTFile('Project/A.md')
+    vaultFiles = { 'Project/A.md': file }
+    fileContents = { 'Project/A.md': originalContent }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const actionsRef = createRef<ApplyViewActions>()
+    const closeMock = jest.fn()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          ref={actionsRef}
+          state={{ file, originalContent, newContent }}
+          close={closeMock}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const getNavCounterText = () =>
+      findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-navigation'),
+      )[0]?.textContent ?? ''
+
+    // Reject hunk 1 (via rejectIncoming -> keeps stale pre-edit text in diffRef)
+    act(() => {
+      actionsRef.current?.rejectIncoming()
+    })
+    expect(getNavCounterText()).toContain('1 of 2')
+
+    // Simulate external disk edit on hunk 1
+    const latestDiskContent = [
+      '# Note',
+      'External disk edit on paragraph one.',
+      'Middle unchanged section.',
+      'Second original paragraph.',
+      'Second unchanged section.',
+      'Third original paragraph.',
+    ].join('\n')
+    fileContents['Project/A.md'] = latestDiskContent
+
+    await act(async () => {
+      for (const handler of vaultListeners.modify ?? []) {
+        handler(file)
+      }
+      await flushMicrotasks()
+    })
+
+    const reloadButton = findNodes(
+      container,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Reload diff',
+    )[0]
+    expect(reloadButton).toBeDefined()
+
+    await act(async () => {
+      await clickNode(reloadButton)
+      await flushMicrotasks()
+    })
+
+    // Reload diff must recompute from latestDiskContent -> state.newContent
+    expect(createDiffBlocksSpy).toHaveBeenLastCalledWith(
+      latestDiskContent,
+      newContent,
+    )
+    expect(getNavCounterText()).toContain('1 of 3')
+    expect(container.textContent).toContain(
+      'External disk edit on paragraph one.',
+    )
+    expect(container.textContent).toContain('First incoming paragraph.')
+    expect(container.textContent).not.toContain('First original paragraph.')
+
+    // Rejecting reloaded hunk 1 preserves the external disk edit when Accept writes
+    act(() => {
+      const acceptCurrentButtons = findNodes(
+        container,
+        (n) =>
+          n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-exclude'),
+      )
+      clickNode(acceptCurrentButtons[0])
+    })
+
+    const acceptButton = findNodes(
+      container,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Accept changes',
+    )[0]
+    expect(acceptButton).toBeDefined()
+
+    await act(async () => {
+      await clickNode(acceptButton)
+      await flushMicrotasks()
+    })
+
+    const expectedWrittenContent = [
+      '# Note',
+      'External disk edit on paragraph one.',
+      'Middle unchanged section.',
+      'Second incoming paragraph.',
+      'Second unchanged section.',
+      'Third incoming paragraph.',
+    ].join('\n')
+
+    expect(mockApp.vault.modify).toHaveBeenCalledTimes(1)
+    expect(mockApp.vault.modify).toHaveBeenCalledWith(
+      file,
+      expectedWrittenContent,
+    )
+    expect(fileContents['Project/A.md']).toBe(expectedWrittenContent)
+    expect(closeMock).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('discards partial hunk decisions (Accept Current and Accept Both) on Reload diff and writes state.newContent on Accept', async () => {
+    const createDiffBlocksSpy = jest.spyOn(diffModule, 'createDiffBlocks')
+    const { originalContent, newContent } = buildThreeHunkFixture()
+    const file = makeTFile('notes/partial-reload.md')
+    vaultFiles = { 'notes/partial-reload.md': file }
+    fileContents = { 'notes/partial-reload.md': originalContent }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const closeMock = jest.fn()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{ file, originalContent, newContent }}
+          close={closeMock}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const getNavCounterText = () =>
+      findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-navigation'),
+      )[0]?.textContent ?? ''
+
+    const getUndoButton = () =>
+      findNodes(
+        container,
+        (n) =>
+          n.nodeName === 'BUTTON' &&
+          n.getAttribute('aria-label') === 'Undo last hunk decision',
+      )[0]
+
+    // Partial selections before external edit: Accept Current on hunk 1, Accept Both on hunk 2
+    act(() => {
+      const acceptCurrentButtons = findNodes(
+        container,
+        (n) =>
+          n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-exclude'),
+      )
+      clickNode(acceptCurrentButtons[0])
+    })
+    act(() => {
+      const acceptBothButtons = findNodes(
+        container,
+        (n) => n.nodeName === 'BUTTON' && n.textContent === 'Accept Both',
+      )
+      clickNode(acceptBothButtons[0])
+    })
+    expect(getNavCounterText()).toContain('1 of 1')
+    expect(getReactProps(getUndoButton()).disabled).toBe(false)
+
+    // External disk edit modifies an unrelated section
+    const latestDiskContent = [
+      '# Note',
+      'First original paragraph.',
+      'Middle externally updated section.',
+      'Second original paragraph.',
+      'Second unchanged section.',
+      'Third original paragraph.',
+    ].join('\n')
+    fileContents['notes/partial-reload.md'] = latestDiskContent
+
+    await act(async () => {
+      for (const handler of vaultListeners.modify ?? []) {
+        handler(file)
+      }
+      await flushMicrotasks()
+    })
+
+    const reloadButton = findNodes(
+      container,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Reload diff',
+    )[0]
+    expect(reloadButton).toBeDefined()
+
+    await act(async () => {
+      await clickNode(reloadButton)
+      await flushMicrotasks()
+    })
+
+    expect(createDiffBlocksSpy).toHaveBeenLastCalledWith(
+      latestDiskContent,
+      newContent,
+    )
+    expect(getReactProps(getUndoButton()).disabled).toBe(true)
+    expect(
+      findNodes(container, (n) => n.classList.contains('smtcmp-apply-banner'))
+        .length,
+    ).toBe(0)
+
+    // Accepting after reload writes clean state.newContent without pre-reload Accept Current / Accept Both residue
+    const acceptButton = findNodes(
+      container,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Accept changes',
+    )[0]
+    expect(acceptButton).toBeDefined()
+
+    await act(async () => {
+      await clickNode(acceptButton)
+      await flushMicrotasks()
+    })
+
+    expect(mockApp.vault.modify).toHaveBeenCalledTimes(1)
+    expect(mockApp.vault.modify).toHaveBeenCalledWith(file, newContent)
+    expect(fileContents['notes/partial-reload.md']).toBe(newContent)
+    expect(closeMock).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('shows zero pending hunks, disabled Undo, and clean banner when latestDiskContent equals state.newContent after Reload diff', async () => {
+    const createDiffBlocksSpy = jest.spyOn(diffModule, 'createDiffBlocks')
+    const { originalContent, newContent } = buildThreeHunkFixture()
+    const file = makeTFile('notes/identical-reload.md')
+    vaultFiles = { 'notes/identical-reload.md': file }
+    fileContents = { 'notes/identical-reload.md': originalContent }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const actionsRef = createRef<ApplyViewActions>()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          ref={actionsRef}
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const getNavCounterText = () =>
+      findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-navigation'),
+      )[0]?.textContent ?? ''
+
+    const getUndoButton = () =>
+      findNodes(
+        container,
+        (n) =>
+          n.nodeName === 'BUTTON' &&
+          n.getAttribute('aria-label') === 'Undo last hunk decision',
+      )[0]
+
+    // Reject a hunk before the external edit brings disk to match state.newContent
+    act(() => {
+      actionsRef.current?.rejectIncoming()
+    })
+    expect(getReactProps(getUndoButton()).disabled).toBe(false)
+
+    fileContents['notes/identical-reload.md'] = newContent
+
+    await act(async () => {
+      for (const handler of vaultListeners.modify ?? []) {
+        handler(file)
+      }
+      await flushMicrotasks()
+    })
+
+    const reloadButton = findNodes(
+      container,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Reload diff',
+    )[0]
+    expect(reloadButton).toBeDefined()
+
+    await act(async () => {
+      await clickNode(reloadButton)
+      await flushMicrotasks()
+    })
+
+    expect(createDiffBlocksSpy).toHaveBeenLastCalledWith(newContent, newContent)
+    expect(getNavCounterText()).toContain('0 of 0')
+    expect(
+      findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-block-container'),
+      ).length,
+    ).toBe(0)
+    expect(getReactProps(getUndoButton()).disabled).toBe(true)
+    expect(
+      findNodes(container, (n) => n.classList.contains('smtcmp-apply-banner'))
+        .length,
+    ).toBe(0)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
   it('auto-advances and clamps active hunk index across resolutions and safely no-ops when zero hunks remain', async () => {
     const { originalContent, newContent } = buildThreeHunkFixture()
     const file = makeTFile('notes/clamp.md')

@@ -285,10 +285,9 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
       }
       try {
         const latestDiskContent = await readTFileContent(existing, app)
-        const proposedContent = assembleDiffContent(diffRef.current)
         const reloadedDiff = createDiffBlocks(
           latestDiskContent,
-          proposedContent,
+          state.newContent,
         )
         trackedFileRef.current = existing
         setTrackedFile(existing)
