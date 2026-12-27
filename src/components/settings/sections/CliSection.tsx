@@ -1,6 +1,7 @@
 import {
   Check,
   CircleMinus,
+  Copy,
   Edit,
   Loader2,
   Play,
@@ -8,11 +9,10 @@ import {
   X,
 } from 'lucide-react'
 import { App, FileSystemAdapter, Notice } from 'obsidian'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 
 import { useSettings } from '../../../contexts/settings-context'
-import { InstallAction, managedGwscli } from '../../../core/cli/gwscli-install'
 import SmartComposerPlugin from '../../../main'
 import {
   CLI_PRESETS,
@@ -28,11 +28,7 @@ import { ObsidianTextArea } from '../../common/ObsidianTextArea'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { ObsidianToggle } from '../../common/ObsidianToggle'
 import { ReactModal } from '../../common/ReactModal'
-import {
-  ConfirmModal,
-  ConfirmModalOptions,
-  confirmAsync,
-} from '../../modals/ConfirmModal'
+import { ConfirmModal, ConfirmModalOptions } from '../../modals/ConfirmModal'
 
 export function buildDeleteCliConfirmOptions(
   connection: Pick<CliConnection, 'name'>,
@@ -123,6 +119,9 @@ export function CliSection({
         const result = JSON.parse(response.data.text) as { stdout: string }
         if (connection.preset === 'obsidian' && !result.stdout.trim()) {
           throw new Error('Obsidian CLI returned no output.')
+        }
+        if (connection.preset === 'gwscli' && !result.stdout.trim()) {
+          throw new Error('Google Workspace CLI returned no output.')
         }
         if (args[0] === 'vault') {
           if (!(app.vault.adapter instanceof FileSystemAdapter)) {
@@ -246,22 +245,6 @@ export function CliSection({
                     </button>
                   </div>
                 </div>
-                {connection.preset === 'gwscli' && (
-                  <WorkspaceInstall
-                    app={app}
-                    plugin={plugin}
-                    external={connection.command.toLowerCase() !== 'gwscli.exe'}
-                    onChange={() =>
-                      setStatus((current) => {
-                        return Object.fromEntries(
-                          Object.entries(current).filter(
-                            ([id]) => id !== connection.id,
-                          ),
-                        )
-                      })
-                    }
-                  />
-                )}
                 {result?.state === 'error' && (
                   <div className="smtcmp-server-expanded-info">
                     <div className="smtcmp-server-expanded-info-header">
@@ -319,7 +302,94 @@ function CliTestStatusBadge({ result }: { result?: CliTestResult }) {
   )
 }
 
-function CliForm({
+export const GWSCLI_DOCS_URL =
+  'https://developers.google.com/workspace/guides/workspace-cli'
+
+export const GWSCLI_SETUP_STEPS = [
+  {
+    label: 'Install Google Workspace CLI in PowerShell:',
+    command:
+      "iex ((New-Object Net.WebClient).DownloadString('https://dl.google.com/workspace-cli/install.ps1'))",
+  },
+  {
+    label:
+      'Create a Desktop OAuth client (Personal mode in Google Cloud) and register it in the same terminal:',
+    command: 'gwscli auth setup',
+  },
+  {
+    label: 'Sign in and authorize scopes (start with read-only):',
+    command: 'gwscli auth login --bundle=readonly',
+  },
+] as const
+
+export function GoogleWorkspaceSetupGuide() {
+  const [copiedCommand, setCopiedCommand] = useState<string | null>(null)
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+    }
+  }, [])
+
+  const copyCommand = async (command: string) => {
+    try {
+      await navigator.clipboard.writeText(command)
+      setCopiedCommand(command)
+      new Notice('Command copied to clipboard')
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+      resetTimerRef.current = setTimeout(() => {
+        setCopiedCommand((current) => (current === command ? null : current))
+      }, 1500)
+    } catch {
+      new Notice('Failed to copy command')
+    }
+  }
+
+  return (
+    <div className="smtcmp-plan-connect-steps smtcmp-cli-setup-steps">
+      <div className="smtcmp-cli-setup-header">
+        <div className="smtcmp-plan-connect-steps-title">
+          Setup (Windows PowerShell)
+        </div>
+        <a href={GWSCLI_DOCS_URL} target="_blank" rel="noreferrer">
+          Official guide
+        </a>
+      </div>
+      <ol>
+        {GWSCLI_SETUP_STEPS.map((step) => (
+          <li key={step.command}>
+            <div>{step.label}</div>
+            <div className="smtcmp-cli-setup-command">
+              <code>{step.command}</code>
+              <button
+                type="button"
+                className="clickable-icon"
+                aria-label={`Copy command: ${step.command}`}
+                onClick={() => {
+                  void copyCommand(step.command)
+                }}
+              >
+                {copiedCommand === step.command ? (
+                  <Check size={14} />
+                ) : (
+                  <Copy size={14} />
+                )}
+              </button>
+            </div>
+          </li>
+        ))}
+        <li>
+          Close this modal, click Test to verify the installation, then enable
+          the preset. If you installed gwscli.exe to a custom location, restart
+          Obsidian after updating PATH or set the executable path below.
+        </li>
+      </ol>
+    </div>
+  )
+}
+
+export function CliForm({
   plugin,
   connection,
   onClose,
@@ -382,6 +452,7 @@ function CliForm({
   }
   return (
     <>
+      {draft.preset === 'gwscli' && <GoogleWorkspaceSetupGuide />}
       <ObsidianSetting name="Name" required>
         <ObsidianTextInput
           value={draft.name}
@@ -451,110 +522,5 @@ function CliForm({
         <ObsidianButton text="Cancel" onClick={onClose} />
       </ObsidianSetting>
     </>
-  )
-}
-
-function WorkspaceInstall({
-  app,
-  plugin,
-  external,
-  onChange,
-}: {
-  app: App
-  plugin: SmartComposerPlugin
-  external: boolean
-  onChange: () => void
-}) {
-  const [version, setVersion] = useState<string | null>()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  useEffect(() => {
-    let live = true
-    void managedGwscli(app).then(
-      (value) => {
-        if (live) setVersion(value?.version ?? null)
-      },
-      () => {
-        if (live)
-          setError(
-            'Cannot verify the managed CLI. Check local storage or use an external path.',
-          )
-      },
-    )
-    return () => {
-      live = false
-    }
-  }, [app])
-  const change = async (action: InstallAction) => {
-    if (busy) return
-    setBusy(true)
-    try {
-      if (
-        action === 'uninstall' &&
-        !(await confirmAsync(app, {
-          title: 'Uninstall managed Google Workspace CLI?',
-          message:
-            'Remove only the Smart Composer copy of gwscli.exe for this vault on this PC. External installations and Google credentials are untouched. The default command will use PATH again.',
-          ctaText: 'Uninstall',
-        }))
-      )
-        return
-      setError('')
-      await plugin.toolManager.cli.changeWorkspaceCli(action)
-      setVersion((await managedGwscli(app))?.version ?? null)
-      onChange()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Managed CLI operation failed.')
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <div className="smtcmp-settings-desc-container">
-      <div className="smtcmp-settings-desc" role="status">
-        {busy
-          ? 'Working…'
-          : version
-            ? 'Managed ' + version
-            : version === null
-              ? 'No managed copy'
-              : error
-                ? 'Unavailable'
-                : 'Checking managed CLI…'}
-        {external ? ' · External path selected' : ''}
-        {' · '}
-        <a
-          href="https://developers.google.com/workspace/guides/workspace-cli"
-          target="_blank"
-          rel="noreferrer"
-        >
-          Manual install
-        </a>
-        {error && <div>{error}</div>}
-      </div>
-      <div className="smtcmp-settings-actions">
-        {version === null && !external && (
-          <ObsidianButton
-            text="Install"
-            disabled={busy}
-            onClick={() => void change('install')}
-          />
-        )}
-        {version && (
-          <>
-            <ObsidianButton
-              text="Update"
-              disabled={busy}
-              onClick={() => void change('update')}
-            />
-            <ObsidianButton
-              text="Uninstall"
-              disabled={busy}
-              onClick={() => void change('uninstall')}
-            />
-          </>
-        )}
-      </div>
-    </div>
   )
 }

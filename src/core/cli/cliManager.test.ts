@@ -401,4 +401,89 @@ describe('Google Workspace preset', () => {
     ).rejects.toThrow(/fixed arguments/)
     expect(run).not.toHaveBeenCalled()
   })
+
+  it('falls back to %USERPROFILE%\\bin\\gwscli.exe using async fs APIs when missing from PATH', async () => {
+    const { cli, connection, cliId } = workspace()
+    connection.enabled = true
+    const homeDir = mkdtempSync(join(tmpdir(), 'gws-home-'))
+    const binDir = join(homeDir, 'bin')
+    fs.mkdirSync(binDir)
+    const fallbackExe = join(binDir, 'gwscli.exe')
+    writeFileSync(fallbackExe, '', { mode: 0o755 })
+
+    const originalPath = process.env.PATH
+    const originalUserProfile = process.env.USERPROFILE
+    process.env.PATH = ''
+    process.env.USERPROFILE = homeDir
+
+    try {
+      const statSyncSpy = jest.spyOn(fs, 'statSync')
+      const existsSyncSpy = jest.spyOn(fs, 'existsSync')
+      const realpathSyncSpy = jest.spyOn(fs, 'realpathSync')
+      const statSpy = jest.spyOn(fs.promises, 'stat')
+
+      const execution = await cli.prepare({ cliId, args: ['version'] })
+
+      expect(execution.command).toBe(await fs.promises.realpath(fallbackExe))
+      expect(statSpy).toHaveBeenCalledWith(fallbackExe)
+      expect(statSyncSpy).not.toHaveBeenCalled()
+      expect(existsSyncSpy).not.toHaveBeenCalled()
+      expect(realpathSyncSpy).not.toHaveBeenCalled()
+    } finally {
+      process.env.PATH = originalPath
+      if (originalUserProfile === undefined) delete process.env.USERPROFILE
+      else process.env.USERPROFILE = originalUserProfile
+      rmSync(homeDir, { recursive: true, force: true })
+    }
+  })
+
+  it('reports setup instructions when gwscli.exe is missing from PATH and %USERPROFILE%\\bin', async () => {
+    const { cli, connection, cliId } = workspace()
+    connection.enabled = true
+    const emptyDir = mkdtempSync(join(tmpdir(), 'gws-empty-'))
+
+    const originalPath = process.env.PATH
+    const originalUserProfile = process.env.USERPROFILE
+    process.env.PATH = ''
+    process.env.USERPROFILE = emptyDir
+
+    try {
+      await expect(cli.prepare({ cliId, args: ['version'] })).rejects.toThrow(
+        /Open Edit for setup instructions/,
+      )
+    } finally {
+      process.env.PATH = originalPath
+      if (originalUserProfile === undefined) delete process.env.USERPROFILE
+      else process.env.USERPROFILE = originalUserProfile
+      rmSync(emptyDir, { recursive: true, force: true })
+    }
+  })
+
+  it('prefers an explicit absolute path over PATH and %USERPROFILE%\\bin', async () => {
+    const { cli, connection, exe, cliId } = workspace()
+    connection.enabled = true
+    const pathDir = mkdtempSync(join(tmpdir(), 'gws-path-'))
+    const homeDir = mkdtempSync(join(tmpdir(), 'gws-home-'))
+    const binDir = join(homeDir, 'bin')
+    fs.mkdirSync(binDir)
+    writeFileSync(join(pathDir, 'gwscli.exe'), '', { mode: 0o755 })
+    writeFileSync(join(binDir, 'gwscli.exe'), '', { mode: 0o755 })
+    connection.command = exe
+
+    const originalPath = process.env.PATH
+    const originalUserProfile = process.env.USERPROFILE
+    process.env.PATH = pathDir
+    process.env.USERPROFILE = homeDir
+
+    try {
+      const execution = await cli.prepare({ cliId, args: ['version'] })
+      expect(execution.command).toBe(await fs.promises.realpath(exe))
+    } finally {
+      process.env.PATH = originalPath
+      if (originalUserProfile === undefined) delete process.env.USERPROFILE
+      else process.env.USERPROFILE = originalUserProfile
+      rmSync(pathDir, { recursive: true, force: true })
+      rmSync(homeDir, { recursive: true, force: true })
+    }
+  })
 })

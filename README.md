@@ -86,14 +86,11 @@ MCP lets you use powerful third-party tools and data sources right inside your c
 
 ### Google Workspace CLI (Windows desktop)
 
-Under **Smart Composer → CLI Connections**, add the Google Workspace preset if missing. It uses Google's [official Workspace CLI](https://developers.google.com/workspace/guides/workspace-cli) (`gwscli.exe`, distinct from `gws`). Choose either setup.
+Under **Smart Composer → CLI Connections**, add the Google Workspace preset if missing, then open **Edit** to follow the PowerShell setup commands (`install.ps1`, `gwscli auth setup`, `gwscli auth login --bundle=readonly`) or Google's [official Workspace CLI guide](https://developers.google.com/workspace/guides/workspace-cli) (`gwscli.exe`, distinct from `gws`).
 
-- **Managed** (Windows x64 or ARM64, NTFS, Obsidian 1.8.7+). With the default command, click **Install**. **Update** fetches the build supported by this plugin. **Uninstall** removes only this vault's managed copy under `%LOCALAPPDATA%\SmartComposer-gwscli-…` and restores PATH lookup. These actions leave the enable switch and Google credentials alone.
-- **External**. Install manually using Google's guide. Restart Obsidian after changing PATH or set the absolute executable path, which takes precedence over any managed copy.
+Set up authentication and choose services and scopes in your terminal. An explicit absolute executable path takes precedence; otherwise Smart Composer looks up `gwscli.exe` on `PATH` and falls back to `%USERPROFILE%\bin\gwscli.exe`. If you installed it elsewhere, restart Obsidian after updating `PATH` or set the absolute path in **Edit**.
 
-Set up authentication and choose services and scopes in your terminal. **Test** runs `gwscli version` to check the installation. Enable the preset to make it available to chat.
-
-Downloads happen only on Install or Update. Smart Composer preserves the Windows Internet zone and requires an exact SHA-256 match before probing the version. If Google changes the download, use manual installation or wait for an updated plugin. For maintainers, verify both Windows binaries' Google LLC Authenticode signatures, trusted chains and timestamps before adding their locally computed hashes and version at the top of `src/core/cli/gwscli-release.ts`. Keep previous pins for existing copies.
+**Test** runs `gwscli version` to verify the installation (not your Google account). Enable the preset to make it available to chat.
 
 Review each command before allowing it. The working directory is your vault and CLI results go back to chat. Keep credentials out of chat. If Google requires interactive confirmation, review the action separately in a terminal. The preset cannot answer prompts.
 
