@@ -671,6 +671,7 @@ export class VectorManager {
       includeMatchers: compileGlobPatterns(options.includePatterns),
     }
     let filesToIndex: TFile[]
+    let stalePaths: string[]
     if (options.reindexAll) {
       filesToIndex = await this.getFilesToIndex({
         index,
@@ -680,9 +681,12 @@ export class VectorManager {
       if (runSignal.aborted) {
         throw createAbortError('Vault indexing aborted')
       }
-      index.clear()
+      const filesToIndexPathSet = new Set(filesToIndex.map((file) => file.path))
+      stalePaths = index
+        .paths()
+        .filter((filePath) => !filesToIndexPathSet.has(filePath))
     } else {
-      this.deleteStaleVectors(index, compiledPatterns)
+      stalePaths = this.getStaleVectorPaths(index, compiledPatterns)
       filesToIndex = await this.getFilesToIndex({
         index,
         compiledPatterns,
@@ -691,13 +695,20 @@ export class VectorManager {
       if (runSignal.aborted) {
         throw createAbortError('Vault indexing aborted')
       }
-      index.deleteFiles(filesToIndex.map((file) => file.path))
     }
 
     if (filesToIndex.length === 0) {
       // Validate provider readiness even when zero files need indexing so
       // missing credentials fail cleanly before query embedding runs.
       embeddingModel.validateReady?.()
+      if (runSignal.aborted) {
+        throw createAbortError('Vault indexing aborted')
+      }
+      if (options.reindexAll) {
+        index.clear()
+      } else if (stalePaths.length > 0) {
+        index.deleteFiles(stalePaths)
+      }
       // Persists the deletions above; writes nothing if there were none.
       await this.requestSave(index, embeddingModel)
       return { indexedFiles: 0, failedFiles: [] }
@@ -708,6 +719,7 @@ export class VectorManager {
     })
 
     const failedFiles: RAGFailedFile[] = []
+    const emptyFilePaths: string[] = []
     const contentChunks = (
       await Promise.all(
         filesToIndex.map(async (file) => {
@@ -724,6 +736,10 @@ export class VectorManager {
             const sanitizedContent = fileContent.replace(/\x00/g, '')
 
             const fileChunks = textSplitter.splitWithLines(sanitizedContent)
+            if (fileChunks.length === 0) {
+              emptyFilePaths.push(file.path)
+              return []
+            }
             return fileChunks.map((chunk): ContentChunk => {
               return {
                 path: file.path,
@@ -747,13 +763,6 @@ export class VectorManager {
     ).flat()
 
     if (runSignal.aborted) {
-      if (index.hasDirtyShards) {
-        try {
-          await this.requestSave(index, embeddingModel)
-        } catch (err) {
-          console.error('Failed to save vector index after abort', err)
-        }
-      }
       throw createAbortError('Vault indexing aborted')
     }
 
@@ -1093,6 +1102,11 @@ export class VectorManager {
       if (runSignal.aborted) {
         throw createAbortError('Vault indexing aborted')
       }
+
+      const pathsToDelete = [...stalePaths, ...emptyFilePaths]
+      if (pathsToDelete.length > 0) {
+        index.deleteFiles(pathsToDelete)
+      }
     } catch (error) {
       if (runSignal.aborted || isAbortError(error)) {
         const abortError = isAbortError(error)
@@ -1111,7 +1125,10 @@ export class VectorManager {
       indexingError = error
       throw error
     } finally {
-      if (!runSignal.aborted || index.hasDirtyShards) {
+      if (
+        !runSignal.aborted ||
+        (indexedFilesCount > 0 && index.hasDirtyShards)
+      ) {
         try {
           await this.requestSave(index, embeddingModel)
         } catch (err) {
@@ -1190,21 +1207,19 @@ export class VectorManager {
     await this.requestSave(index, embeddingModel)
   }
 
-  // Remove vectors of deleted files and of files the current include/exclude
-  // patterns no longer allow, so they cannot be retrieved.
-  private deleteStaleVectors(
+  // Identify vectors of deleted files and of files the current include/exclude
+  // patterns no longer allow, so they can be removed once indexing completes.
+  private getStaleVectorPaths(
     index: ModelVectorIndex,
     patterns: CompiledIndexPatterns,
-  ) {
-    index.deleteFiles(
-      index
-        .paths()
-        .filter(
-          (filePath) =>
-            !this.app.vault.getAbstractFileByPath(filePath) ||
-            !matchesIndexPatterns(filePath, patterns),
-        ),
-    )
+  ): string[] {
+    return index
+      .paths()
+      .filter(
+        (filePath) =>
+          !this.app.vault.getAbstractFileByPath(filePath) ||
+          !matchesIndexPatterns(filePath, patterns),
+      )
   }
 
   private async getFilesToIndex({

@@ -788,7 +788,7 @@ describe('VectorManager per-model serialization and AbortSignal propagation', ()
 
     expect(getEmbeddingsMock).toHaveBeenCalledTimes(4)
     expect(flushSpy).toHaveBeenCalledTimes(1)
-    expect(clearSpy).toHaveBeenCalledTimes(1)
+    expect(clearSpy).not.toHaveBeenCalled()
     expect(deleteFilesSpy).not.toHaveBeenCalled()
     expect(rebuildResult).toEqual({ indexedFiles: 360, failedFiles: [] })
     expect(queryResult).toEqual({ indexedFiles: 360, failedFiles: [] })
@@ -932,7 +932,6 @@ describe('VectorManager per-model serialization and AbortSignal propagation', ()
       'embed-end-1',
       'embed-start-2',
       'embed-end-2',
-      'index-clear',
       'embed-start-3',
       'embed-end-3',
       'index-clear',
@@ -1299,5 +1298,298 @@ describe('VectorManager per-model serialization and AbortSignal propagation', ()
         includePatterns: [],
       }),
     ).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('preserves the entire previous index in memory and on disk when reindexAll is aborted before any file completes', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 200; i++) {
+      fileContents[`notes/existing-${i}.md`] = `Existing note ${i}`
+    }
+
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    const initialModel = createModel({
+      id: 'openai/rebuild-abort-early',
+      getEmbeddings: jest.fn(async (texts: string[]) =>
+        texts.map(() => [1, 0, 0]),
+      ),
+    })
+
+    // Seed initial searchable index on memory and disk
+    await manager.updateVaultIndex(initialModel, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    const index = await store.getIndex(initialModel)
+    expect(index.paths()).toHaveLength(200)
+
+    const flushSpy = jest.spyOn(index, 'flush')
+    const controller = new AbortController()
+    const rebuildModel = createModel({
+      id: 'openai/rebuild-abort-early',
+      getEmbeddings: jest.fn(async () => {
+        controller.abort()
+        return await new Promise<number[][]>(() => {})
+      }),
+    })
+
+    await expect(
+      manager.updateVaultIndex(
+        rebuildModel,
+        {
+          chunkSize: 1000,
+          excludePatterns: [],
+          includePatterns: [],
+          reindexAll: true,
+        },
+        undefined,
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    // No shards flushed and all 200 previously indexed notes remain searchable
+    expect(flushSpy).not.toHaveBeenCalled()
+    expect(index.paths()).toHaveLength(200)
+    const diskIndex = await store.readFromDisk(rebuildModel)
+    expect(diskIndex.paths()).toHaveLength(200)
+    const searchResults = diskIndex.search([1, 0, 0], {
+      minSimilarity: 0.9,
+      limit: 5,
+    })
+    expect(searchResults).toHaveLength(5)
+  })
+
+  it('preserves unreplaced notes and saves only completed replacements when reindexAll is aborted mid-rebuild', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 300; i++) {
+      fileContents[`notes/rebuild-${i}.md`] = `Rebuild note ${i}`
+    }
+
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    const initialModel = createModel({
+      id: 'openai/rebuild-abort-mid',
+      getEmbeddings: jest.fn(async (texts: string[]) =>
+        texts.map(() => [1, 0, 0]),
+      ),
+    })
+
+    // Seed all 300 notes with old embedding [1, 0, 0]
+    await manager.updateVaultIndex(initialModel, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    const index = await store.getIndex(initialModel)
+    expect(index.paths()).toHaveLength(300)
+
+    const controller = new AbortController()
+    let startedBatches = 0
+    const rebuildModel = createModel({
+      id: 'openai/rebuild-abort-mid',
+      getEmbeddings: jest.fn(async (texts: string[]) => {
+        const current = ++startedBatches
+        if (current === 1) {
+          // Batch 1 replaces 100 notes with new embedding [0, 1, 0]
+          return texts.map(() => [0, 1, 0])
+        }
+        return await new Promise<number[][]>(() => {})
+      }),
+    })
+
+    const origSetFile = index.setFile.bind(index)
+    let replacedCount = 0
+    jest.spyOn(index, 'setFile').mockImplementation((path, mtime, chunks) => {
+      origSetFile(path, mtime, chunks)
+      replacedCount += 1
+      if (replacedCount === 100) {
+        controller.abort()
+      }
+    })
+
+    await expect(
+      manager.updateVaultIndex(
+        rebuildModel,
+        {
+          chunkSize: 1000,
+          excludePatterns: [],
+          includePatterns: [],
+          reindexAll: true,
+        },
+        undefined,
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    // Wait for finally flush to settle
+    await new Promise((resolve) => setImmediate(resolve))
+
+    // All 300 notes must still exist in memory AND on disk (zero missing notes)
+    expect(index.paths()).toHaveLength(300)
+    const diskIndex = await store.readFromDisk(rebuildModel)
+    expect(diskIndex.paths()).toHaveLength(300)
+
+    // The 100 completed replacements have new embedding [0, 1, 0]
+    const newMatches = diskIndex.search([0, 1, 0], {
+      minSimilarity: 0.9,
+      limit: 300,
+    })
+    expect(newMatches).toHaveLength(100)
+
+    // The 200 unreplaced notes keep their previous embedding [1, 0, 0]
+    const oldMatches = diskIndex.search([1, 0, 0], {
+      minSimilarity: 0.9,
+      limit: 300,
+    })
+    expect(oldMatches).toHaveLength(200)
+  })
+
+  it('preserves previous vectors for modified notes when an incremental update is aborted mid-run', async () => {
+    const fileContents: Record<string, string> = {}
+    const files: TFile[] = []
+    for (let i = 0; i < 200; i++) {
+      const path = `notes/inc-${i}.md`
+      fileContents[path] = `Original note ${i}`
+      files.push({ path, stat: { mtime: 1000 } } as unknown as TFile)
+    }
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead: async (file: TFile) => fileContents[file.path] ?? '',
+      },
+    } as unknown as App
+
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+
+    const initialModel = createModel({
+      id: 'openai/inc-abort-preserve',
+      getEmbeddings: jest.fn(async (texts: string[]) =>
+        texts.map(() => [1, 0, 0]),
+      ),
+    })
+
+    await manager.updateVaultIndex(initialModel, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    // Modify all 200 notes
+    for (const file of files) {
+      file.stat.mtime = 2000
+      fileContents[file.path] = `Updated ${file.path}`
+    }
+
+    const index = await store.getIndex(initialModel)
+    const controller = new AbortController()
+    let startedBatches = 0
+    const updateModel = createModel({
+      id: 'openai/inc-abort-preserve',
+      getEmbeddings: jest.fn(async (texts: string[]) => {
+        const current = ++startedBatches
+        if (current === 1) {
+          return texts.map(() => [0, 1, 0])
+        }
+        return await new Promise<number[][]>(() => {})
+      }),
+    })
+
+    const origSetFile = index.setFile.bind(index)
+    let replacedCount = 0
+    jest.spyOn(index, 'setFile').mockImplementation((path, mtime, chunks) => {
+      origSetFile(path, mtime, chunks)
+      replacedCount += 1
+      if (replacedCount === 100) {
+        controller.abort()
+      }
+    })
+
+    await expect(
+      manager.updateVaultIndex(
+        updateModel,
+        {
+          chunkSize: 1000,
+          excludePatterns: [],
+          includePatterns: [],
+          reindexAll: false,
+        },
+        undefined,
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    await new Promise((resolve) => setImmediate(resolve))
+
+    // All 200 notes remain searchable on disk: 100 updated, 100 preserved at old mtime
+    const diskIndex = await store.readFromDisk(updateModel)
+    expect(diskIndex.paths()).toHaveLength(200)
+    expect(
+      diskIndex.search([0, 1, 0], { minSimilarity: 0.9, limit: 200 }),
+    ).toHaveLength(100)
+    expect(
+      diskIndex.search([1, 0, 0], { minSimilarity: 0.9, limit: 200 }),
+    ).toHaveLength(100)
+  })
+
+  it('removes stale and newly-empty files only after reindexAll completes without abort', async () => {
+    const fileContents: Record<string, string> = {
+      'notes/keep.md': 'Keep note',
+      'notes/deleted.md': 'Will be deleted',
+      'notes/emptied.md': 'Will become empty',
+    }
+    let files: TFile[] = Object.keys(fileContents).map(
+      (path, idx) =>
+        ({
+          path,
+          stat: { mtime: 1000 + idx },
+        }) as unknown as TFile,
+    )
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) =>
+          files.find((f) => f.path === path) ?? null,
+        cachedRead: async (file: TFile) => fileContents[file.path] ?? '',
+      },
+    } as unknown as App
+
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel({
+      id: 'openai/rebuild-stale-cleanup',
+      getEmbeddings: jest.fn(async (texts: string[]) =>
+        texts.map(() => [0.5, 0.5, 0.5]),
+      ),
+    })
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    // Delete one note and empty another
+    files = files.filter((f) => f.path !== 'notes/deleted.md')
+    fileContents['notes/emptied.md'] = ''
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: true,
+    })
+
+    const diskIndex = await store.readFromDisk(model)
+    expect(diskIndex.paths()).toEqual(['notes/keep.md'])
   })
 })
