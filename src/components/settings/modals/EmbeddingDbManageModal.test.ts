@@ -43,4 +43,20 @@ describe('EmbeddingDbManageModal confirmation options', () => {
     expect(options.message).toContain('nomic-embed-text')
     expect(options.message).toContain('1 embedding.')
   })
+
+  it('returns async onConfirm promises directly so ConfirmModal can await errors', async () => {
+    const options = buildRemoveIndexConfirmOptions(
+      { model: 'text-embedding-3-small', rowCount: 5 },
+      () => Promise.reject(new Error('DB locked')),
+    )
+
+    expect(options.busyText).toBe('Removing...')
+    expect(options.successNotice).toBe(
+      'Removed embedding index for "text-embedding-3-small"',
+    )
+    expect(options.errorMessage).toBe(
+      'Failed to remove embedding index for "text-embedding-3-small"',
+    )
+    await expect(options.onConfirm()).rejects.toThrow('DB locked')
+  })
 })

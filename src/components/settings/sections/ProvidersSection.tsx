@@ -33,7 +33,7 @@ export function ProvidersSection({ app, plugin }: ProvidersSectionProps) {
     (p) => !PLAN_PROVIDER_TYPES.includes(p.type),
   )
 
-  const handleDeleteProvider = async (provider: LLMProvider) => {
+  const handleDeleteProvider = (provider: LLMProvider) => {
     const activeRoles = getActiveModelRolesForProvider(settings, provider.id)
     if (activeRoles.length > 0) {
       new Notice(
@@ -61,6 +61,9 @@ export function ProvidersSection({ app, plugin }: ProvidersSectionProps) {
       title: 'Delete Provider',
       message: message,
       ctaText: 'Delete',
+      busyText: 'Deleting...',
+      successNotice: `Deleted provider "${provider.id}"`,
+      errorMessage: `Failed to delete provider "${provider.id}"`,
       onConfirm: async () => {
         const vectorManager = await plugin.getVectorManager()
         const embeddingStats = await vectorManager.getEmbeddingStats()

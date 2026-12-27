@@ -10,7 +10,29 @@ import {
 } from '../../../utils/diagnostics/diagnostics'
 import { ObsidianButton } from '../../common/ObsidianButton'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
-import { ConfirmModal } from '../../modals/ConfirmModal'
+import { ConfirmModal, ConfirmModalOptions } from '../../modals/ConfirmModal'
+
+export const RESET_SETTINGS_CONFIRM_MESSAGE =
+  'Are you sure you want to reset all settings to default values?\n\n' +
+  'This will permanently clear:\n' +
+  '- Keychain API keys and OAuth tokens\n' +
+  '- Custom providers and custom models\n' +
+  '- MCP servers and CLI connections\n\n' +
+  'This cannot be undone.'
+
+export function buildResetSettingsConfirmOptions(
+  onConfirm: () => void | Promise<void>,
+): ConfirmModalOptions {
+  return {
+    title: 'Reset settings',
+    message: RESET_SETTINGS_CONFIRM_MESSAGE,
+    ctaText: 'Reset',
+    busyText: 'Resetting...',
+    successNotice: 'Settings have been reset to defaults',
+    errorMessage: 'Failed to reset settings',
+    onConfirm,
+  }
+}
 
 type EtcSectionProps = {
   app: App
@@ -30,8 +52,15 @@ export function EtcSection({ app, plugin }: EtcSectionProps) {
 
   const handleCopyDiagnostics = async () => {
     const report = buildReport()
-    await navigator.clipboard.writeText(report)
-    new Notice('Diagnostics copied to clipboard')
+    try {
+      await navigator.clipboard.writeText(report)
+      new Notice('Diagnostics copied to clipboard')
+    } catch (error) {
+      console.error('Failed to copy diagnostics to clipboard:', error)
+      new Notice(
+        'Failed to copy diagnostics to clipboard. Please use Export Diagnostics instead.',
+      )
+    }
   }
 
   const handleExportDiagnostics = () => {
@@ -41,17 +70,13 @@ export function EtcSection({ app, plugin }: EtcSectionProps) {
   }
 
   const handleResetSettings = () => {
-    new ConfirmModal(app, {
-      title: 'Reset settings',
-      message:
-        'Are you sure you want to reset all settings to default values? This cannot be undone.',
-      ctaText: 'Reset',
-      onConfirm: async () => {
+    new ConfirmModal(
+      app,
+      buildResetSettingsConfirmOptions(async () => {
         const defaultSettings = smartComposerSettingsSchema.parse({})
         await setSettings(defaultSettings)
-        new Notice('Settings have been reset to defaults')
-      },
-    }).open()
+      }),
+    ).open()
   }
 
   return (

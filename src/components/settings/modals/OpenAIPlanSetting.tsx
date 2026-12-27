@@ -53,6 +53,9 @@ export function OpenAIPlanSetting({ plugin }: { plugin: SmartComposerPlugin }) {
       title: 'Disconnect subscription',
       message: 'Disconnect OpenAI from Smart Composer?',
       ctaText: 'Disconnect',
+      busyText: 'Disconnecting...',
+      successNotice: 'Disconnected OpenAI from Smart Composer',
+      errorMessage: 'Failed to disconnect OpenAI',
       onConfirm: async () => {
         await revokeSession()
         await plugin.setSettings((current) => ({

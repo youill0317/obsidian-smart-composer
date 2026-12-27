@@ -62,14 +62,12 @@ export function TemplateSection({ app }: TemplateSectionProps) {
         title: 'Delete Template',
         message: message,
         ctaText: 'Delete',
+        busyText: 'Deleting...',
+        successNotice: `Deleted template "${template.name}"`,
+        errorMessage: `Failed to delete template "${template.name}"`,
         onConfirm: async () => {
-          try {
-            await templateManager.deleteTemplate(template.id)
-            fetchTemplateList()
-          } catch (error) {
-            console.error('Failed to delete template:', error)
-            new Notice('Failed to delete template. Please try again.')
-          }
+          await templateManager.deleteTemplate(template.id)
+          void fetchTemplateList()
         },
       }).open()
     },

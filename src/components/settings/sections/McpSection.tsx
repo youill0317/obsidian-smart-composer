@@ -129,6 +129,9 @@ function McpServerComponent({
       title: 'Delete MCP Server',
       message: message,
       ctaText: 'Delete',
+      busyText: 'Deleting...',
+      successNotice: `Deleted MCP server "${server.name}"`,
+      errorMessage: `Failed to delete MCP server "${server.name}"`,
       onConfirm: async () => {
         await setSettings((current) => ({
           ...current,

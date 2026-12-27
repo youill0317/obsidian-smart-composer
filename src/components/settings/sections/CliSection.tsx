@@ -38,9 +38,10 @@ export function buildDeleteCliConfirmOptions(
     title: 'Delete CLI Connection',
     message: `Are you sure you want to delete CLI connection "${connection.name}"?`,
     ctaText: 'Delete',
-    onConfirm: () => {
-      void onConfirm()
-    },
+    busyText: 'Deleting...',
+    successNotice: `Deleted CLI connection "${connection.name}"`,
+    errorMessage: `Failed to delete CLI connection "${connection.name}"`,
+    onConfirm,
   }
 }
 

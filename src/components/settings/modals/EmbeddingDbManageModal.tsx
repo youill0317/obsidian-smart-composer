@@ -37,9 +37,10 @@ export function buildRemoveIndexConfirmOptions(
       `Are you sure you want to remove the embedding index for "${stat.model}"?\n\n` +
       `This will delete ${stat.rowCount} ${embeddingLabel}. You will need to rebuild the index to use vault search with this model again.`,
     ctaText: 'Remove',
-    onConfirm: () => {
-      void onConfirm()
-    },
+    busyText: 'Removing...',
+    successNotice: `Removed embedding index for "${stat.model}"`,
+    errorMessage: `Failed to remove embedding index for "${stat.model}"`,
+    onConfirm,
   }
 }
 
@@ -177,9 +178,6 @@ function EmbeddingDbManageModalComponent() {
             embeddingModelId: stat.model,
           })
           await (await getVectorManager()).clearAllVectors(embeddingModel)
-        } catch (error) {
-          console.error(error)
-          new Notice('Failed to remove index')
         } finally {
           await refetch()
         }

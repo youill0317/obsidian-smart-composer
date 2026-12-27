@@ -20,7 +20,7 @@ export function EmbeddingModelsSubSection({
 }: EmbeddingModelsSubSectionProps) {
   const { settings, setSettings } = useSettings()
 
-  const handleDeleteEmbeddingModel = async (modelId: string) => {
+  const handleDeleteEmbeddingModel = (modelId: string) => {
     if (modelId === settings.embeddingModelId) {
       new Notice(
         'Cannot remove model that is currently selected as Embedding Model',
@@ -36,6 +36,9 @@ export function EmbeddingModelsSubSection({
       title: 'Delete Embedding Model',
       message: message,
       ctaText: 'Delete',
+      busyText: 'Deleting...',
+      successNotice: `Deleted embedding model "${modelId}"`,
+      errorMessage: `Failed to delete embedding model "${modelId}"`,
       onConfirm: async () => {
         const vectorManager = await plugin.getVectorManager()
         const embeddingStats = await vectorManager.getEmbeddingStats()

@@ -2207,6 +2207,13 @@ button.smtcmp-chat-input-model-select {
   font-size: var(--font-ui-small);
 }
 
+.smtcmp-confirm-modal-error {
+  margin-top: var(--size-4-3);
+  font-size: var(--font-ui-small);
+  color: var(--text-error);
+  white-space: pre-wrap;
+}
+
 .smtcmp-assistant-message-metadata {
   display: flex;
   flex-direction: column;

@@ -65,6 +65,20 @@ describe('CliSection confirmation options', () => {
     options.onConfirm()
     expect(onConfirm).toHaveBeenCalledTimes(1)
   })
+
+  it('returns async onConfirm promises directly so ConfirmModal can await errors', async () => {
+    const error = new Error('Save failed')
+    const options = buildDeleteCliConfirmOptions({ name: 'Obsidian CLI' }, () =>
+      Promise.reject(error),
+    )
+
+    expect(options.busyText).toBe('Deleting...')
+    expect(options.successNotice).toBe('Deleted CLI connection "Obsidian CLI"')
+    expect(options.errorMessage).toBe(
+      'Failed to delete CLI connection "Obsidian CLI"',
+    )
+    await expect(options.onConfirm()).rejects.toThrow('Save failed')
+  })
 })
 
 describe('CliForm Google Workspace setup guide', () => {

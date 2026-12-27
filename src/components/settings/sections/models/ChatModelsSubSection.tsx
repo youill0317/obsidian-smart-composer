@@ -27,7 +27,7 @@ export function ChatModelsSubSection({
 }: ChatModelsSubSectionProps) {
   const { settings, setSettings } = useSettings()
 
-  const handleDeleteChatModel = async (modelId: string) => {
+  const handleDeleteChatModel = (modelId: string) => {
     if (modelId === settings.chatModelId || modelId === settings.applyModelId) {
       new Notice(
         'Cannot remove model that is currently selected as Chat Model or Apply Model',
@@ -40,6 +40,9 @@ export function ChatModelsSubSection({
       title: 'Delete Chat Model',
       message: message,
       ctaText: 'Delete',
+      busyText: 'Deleting...',
+      successNotice: `Deleted chat model "${modelId}"`,
+      errorMessage: `Failed to delete chat model "${modelId}"`,
       onConfirm: async () => {
         await setSettings((current) => ({
           ...current,
