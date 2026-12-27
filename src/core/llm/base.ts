@@ -28,6 +28,9 @@ type ModelLimitKind = 'contextWindow' | 'maxOutputTokens'
 type ModelLimitCacheEntry = {
   promise: Promise<number | undefined>
   expiresAt?: number
+  inFlight: boolean
+  activeWaiters: number
+  controller?: AbortController
 }
 
 const modelLimits = new Map<string, ModelLimitCacheEntry>()
@@ -54,36 +57,102 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
     return Promise.resolve(undefined)
   }
 
+  private static waitForModelLimit(
+    key: string,
+    entry: ModelLimitCacheEntry,
+    signal?: AbortSignal,
+  ): Promise<number | undefined> {
+    if (!entry.inFlight) {
+      return entry.promise
+    }
+
+    entry.activeWaiters += 1
+
+    if (!signal) {
+      return entry.promise
+    }
+
+    return new Promise<number | undefined>((resolve) => {
+      let done = false
+
+      const onAbort = () => {
+        if (done) return
+        done = true
+        signal.removeEventListener('abort', onAbort)
+        entry.activeWaiters -= 1
+        if (entry.inFlight && entry.activeWaiters <= 0) {
+          entry.inFlight = false
+          if (modelLimits.get(key) === entry) {
+            modelLimits.delete(key)
+          }
+          entry.controller?.abort()
+        }
+        resolve(undefined)
+      }
+
+      signal.addEventListener('abort', onAbort, { once: true })
+
+      void entry.promise.then((found) => {
+        if (done) return
+        done = true
+        signal.removeEventListener('abort', onAbort)
+        resolve(found)
+      })
+    })
+  }
+
   // Looks a model limit up once per session for positive integer results;
   // failed or empty lookups are cached for a bounded cooldown TTL before
-  // retrying, unless the caller's abort signal was aborted.
+  // retrying. In-flight lookups use a shared internal AbortController so one
+  // caller aborting does not cancel the lookup for other active callers; the
+  // lookup is aborted and evicted only when all waiters abort.
   protected lookupModelLimit(
     limitKind: ModelLimitKind,
     model: string,
-    lookup: () => Promise<unknown>,
+    lookup: (signal: AbortSignal) => Promise<unknown>,
     signal?: AbortSignal,
   ): Promise<number | undefined> {
+    if (signal?.aborted) {
+      return Promise.resolve(undefined)
+    }
+
     const key = `${limitKind}/${this.provider.id}/${model}`
     const existing = modelLimits.get(key)
     if (
       existing &&
       (existing.expiresAt === undefined || existing.expiresAt > Date.now())
     ) {
-      return existing.promise
+      return BaseLLMProvider.waitForModelLimit(key, existing, signal)
     }
 
+    const controller = new AbortController()
     const entry: ModelLimitCacheEntry = {
-      promise: lookup().then(
-        (found) =>
-          typeof found === 'number' && Number.isInteger(found) && found > 0
-            ? found
-            : undefined,
-        () => undefined,
-      ),
+      promise: Promise.resolve(undefined),
+      inFlight: true,
+      activeWaiters: 0,
+      controller,
     }
+
+    let rawPromise: Promise<unknown>
+    try {
+      rawPromise = lookup(controller.signal)
+    } catch {
+      rawPromise = Promise.reject(new Error('Model limit lookup failed'))
+    }
+
+    entry.promise = rawPromise.then(
+      (found) =>
+        typeof found === 'number' && Number.isInteger(found) && found > 0
+          ? found
+          : undefined,
+      () => undefined,
+    )
+
     void entry.promise.then((found) => {
+      entry.inFlight = false
+      entry.controller = undefined
       if (found === undefined && modelLimits.get(key) === entry) {
-        if (signal?.aborted) {
+        if (controller.signal.aborted) {
           modelLimits.delete(key)
         } else {
           entry.expiresAt =
@@ -92,7 +161,7 @@ export abstract class BaseLLMProvider<P extends LLMProvider> {
       }
     })
     modelLimits.set(key, entry)
-    return entry.promise
+    return BaseLLMProvider.waitForModelLimit(key, entry, signal)
   }
 
   protected lookupContextWindow(

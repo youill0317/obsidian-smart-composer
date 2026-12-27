@@ -780,13 +780,13 @@ describe('AnthropicProvider', () => {
     )
   })
 
-  it('does not negative-cache aborted max_tokens lookups and preserves concurrent non-aborted callers', async () => {
+  it('preserves the real model limit for a surviving concurrent chat when the first chat aborts', async () => {
     const provider = createProvider('sk-ant-valid')
     const lookupModel: ChatModel = {
       providerType: 'anthropic',
       providerId: 'anthropic-test',
-      id: 'claude-abort',
-      model: 'claude-abort-model',
+      id: 'claude-abort-surviving',
+      model: 'claude-abort-surviving-model',
     }
     const client = (
       provider as unknown as {
@@ -797,20 +797,28 @@ describe('AnthropicProvider', () => {
       }
     ).client
 
-    const controller = new AbortController()
-    let rejectRetrieve: (reason?: unknown) => void = () => {}
-    client.models.retrieve = jest
-      .fn()
-      .mockImplementationOnce(
-        () =>
-          new Promise((_, reject) => {
-            rejectRetrieve = reject
-          }),
-      )
-      .mockResolvedValueOnce({
-        id: 'claude-abort-model',
-        max_tokens: 49152,
-      })
+    const controller1 = new AbortController()
+    const controller2 = new AbortController()
+    let resolveRetrieve: (value: {
+      id: string
+      max_tokens: number
+    }) => void = () => {}
+    let retrieveSignal: AbortSignal | undefined
+    client.models.retrieve = jest.fn(
+      (_id: string, _params: unknown, opts?: { signal?: AbortSignal }) => {
+        retrieveSignal = opts?.signal
+        return new Promise<{ id: string; max_tokens: number }>(
+          (resolve, reject) => {
+            resolveRetrieve = resolve
+            opts?.signal?.addEventListener(
+              'abort',
+              () => reject(new Error('Aborted')),
+              { once: true },
+            )
+          },
+        )
+      },
+    )
     client.beta.messages.stream = jest.fn(
       (_body: unknown, opts?: { signal?: AbortSignal }) => ({
         finalMessage: jest.fn().mockImplementation(async () => {
@@ -818,8 +826,8 @@ describe('AnthropicProvider', () => {
             throw new Error('Request aborted')
           }
           return {
-            id: 'msg-abort',
-            model: 'claude-abort-model',
+            id: 'msg-surviving',
+            model: 'claude-abort-surviving-model',
             role: 'assistant',
             content: [{ type: 'text', text: 'OK', citations: null }],
             stop_reason: 'end_turn',
@@ -836,24 +844,116 @@ describe('AnthropicProvider', () => {
     )
 
     const request = {
-      model: 'claude-abort-model',
+      model: 'claude-abort-surviving-model',
       messages: [{ role: 'user' as const, content: 'Hi' }],
     }
-    const abortedCall = provider.generateResponse(lookupModel, request, {
-      signal: controller.signal,
+    const firstChat = provider.generateResponse(lookupModel, request, {
+      signal: controller1.signal,
     })
-    const concurrentCall = provider.generateResponse(lookupModel, request)
+    const secondChat = provider.generateResponse(lookupModel, request, {
+      signal: controller2.signal,
+    })
 
     expect(client.models.retrieve).toHaveBeenCalledTimes(1)
-    controller.abort()
-    rejectRetrieve(new Error('Aborted'))
 
-    await expect(abortedCall).rejects.toThrow('Request aborted')
-    await expect(concurrentCall).resolves.toMatchObject({ id: 'msg-abort' })
-    expect(client.beta.messages.stream).toHaveBeenCalledWith(
-      expect.objectContaining({ max_tokens: 8192 }),
-      { signal: undefined },
+    // Cancelling the first chat aborts it immediately without cancelling the
+    // shared lookup for the still-running second chat.
+    controller1.abort()
+    await expect(firstChat).rejects.toThrow('Request aborted')
+    expect(retrieveSignal?.aborted).toBe(false)
+
+    resolveRetrieve({
+      id: 'claude-abort-surviving-model',
+      max_tokens: 49152,
+    })
+    await expect(secondChat).resolves.toMatchObject({ id: 'msg-surviving' })
+    expect(client.beta.messages.stream).toHaveBeenLastCalledWith(
+      expect.objectContaining({ max_tokens: 49152 }),
+      { signal: controller2.signal },
     )
+  })
+
+  it('evicts the cache entry and retries immediately when a solo or all concurrent callers abort', async () => {
+    const provider = createProvider('sk-ant-valid')
+    const lookupModel: ChatModel = {
+      providerType: 'anthropic',
+      providerId: 'anthropic-test',
+      id: 'claude-abort-all',
+      model: 'claude-abort-all-model',
+    }
+    const client = (
+      provider as unknown as {
+        client: {
+          models: { retrieve: jest.Mock }
+          beta: { messages: { stream: jest.Mock } }
+        }
+      }
+    ).client
+
+    const controller1 = new AbortController()
+    const controller2 = new AbortController()
+    let retrieveSignal: AbortSignal | undefined
+    client.models.retrieve = jest
+      .fn()
+      .mockImplementationOnce(
+        (_id: string, _params: unknown, opts?: { signal?: AbortSignal }) => {
+          retrieveSignal = opts?.signal
+          return new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener(
+              'abort',
+              () => reject(new Error('Aborted')),
+              { once: true },
+            )
+          })
+        },
+      )
+      .mockResolvedValueOnce({
+        id: 'claude-abort-all-model',
+        max_tokens: 49152,
+      })
+    client.beta.messages.stream = jest.fn(
+      (_body: unknown, opts?: { signal?: AbortSignal }) => ({
+        finalMessage: jest.fn().mockImplementation(async () => {
+          if (opts?.signal?.aborted) {
+            throw new Error('Request aborted')
+          }
+          return {
+            id: 'msg-retry',
+            model: 'claude-abort-all-model',
+            role: 'assistant',
+            content: [{ type: 'text', text: 'OK', citations: null }],
+            stop_reason: 'end_turn',
+            usage: {
+              input_tokens: 5,
+              output_tokens: 2,
+              cache_creation_input_tokens: null,
+              cache_read_input_tokens: null,
+              iterations: null,
+            },
+          }
+        }),
+      }),
+    )
+
+    const request = {
+      model: 'claude-abort-all-model',
+      messages: [{ role: 'user' as const, content: 'Hi' }],
+    }
+    const firstChat = provider.generateResponse(lookupModel, request, {
+      signal: controller1.signal,
+    })
+    const secondChat = provider.generateResponse(lookupModel, request, {
+      signal: controller2.signal,
+    })
+
+    expect(client.models.retrieve).toHaveBeenCalledTimes(1)
+    controller1.abort()
+    await expect(firstChat).rejects.toThrow('Request aborted')
+    expect(retrieveSignal?.aborted).toBe(false)
+
+    controller2.abort()
+    await expect(secondChat).rejects.toThrow('Request aborted')
+    expect(retrieveSignal?.aborted).toBe(true)
 
     // Next request retries immediately without waiting for the 60s negative TTL
     await provider.generateResponse(lookupModel, request)

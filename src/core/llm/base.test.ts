@@ -34,7 +34,7 @@ class ChatOnlyProvider extends BaseLLMProvider<LLMProvider> {
   lookupLimit(
     limitKind: 'contextWindow' | 'maxOutputTokens',
     model: string,
-    lookup: () => Promise<unknown>,
+    lookup: (signal: AbortSignal) => Promise<unknown>,
     signal?: AbortSignal,
   ): Promise<number | undefined> {
     return this.lookupModelLimit(limitKind, model, lookup, signal)
@@ -294,20 +294,22 @@ describe('BaseLLMProvider.lookupModelLimit', () => {
     expect(await Promise.all([first, second])).toEqual([65_536, 65_536])
   })
 
-  it('evicts the cache entry instead of negative-caching when the caller aborts', async () => {
+  it('aborts the underlying lookup and evicts the cache entry when the sole caller aborts', async () => {
     const now = 6_000_000
     jest.spyOn(Date, 'now').mockImplementation(() => now)
 
     const controller = new AbortController()
+    let receivedSignal: AbortSignal | undefined
     const lookup = jest
       .fn()
-      .mockImplementationOnce(
-        () =>
-          new Promise<number>((_, reject) => {
-            controller.abort()
-            reject(new Error('Aborted'))
-          }),
-      )
+      .mockImplementationOnce((signal: AbortSignal) => {
+        receivedSignal = signal
+        return new Promise<number>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('Aborted')), {
+            once: true,
+          })
+        })
+      })
       .mockResolvedValueOnce(64_000)
 
     const provider = new ChatOnlyProvider({
@@ -315,15 +317,18 @@ describe('BaseLLMProvider.lookupModelLimit', () => {
       type: 'anthropic',
     })
 
-    expect(
-      await provider.lookupLimit(
-        'maxOutputTokens',
-        'claude-aborted',
-        lookup,
-        controller.signal,
-      ),
-    ).toBeUndefined()
+    const pending = provider.lookupLimit(
+      'maxOutputTokens',
+      'claude-aborted',
+      lookup,
+      controller.signal,
+    )
     expect(lookup).toHaveBeenCalledTimes(1)
+    expect(receivedSignal?.aborted).toBe(false)
+
+    controller.abort()
+    expect(receivedSignal?.aborted).toBe(true)
+    expect(await pending).toBeUndefined()
 
     // Immediate retry without advancing time succeeds because the aborted
     // lookup was evicted rather than negative-cached for 60 seconds.
@@ -333,49 +338,180 @@ describe('BaseLLMProvider.lookupModelLimit', () => {
     expect(lookup).toHaveBeenCalledTimes(2)
   })
 
-  it('does not reject concurrent non-aborted callers when an aborting caller cancels an in-flight lookup', async () => {
-    const controller = new AbortController()
-    let rejectLookup: (reason?: unknown) => void = () => {}
-    const lookup = jest
-      .fn()
-      .mockImplementationOnce(
-        () =>
-          new Promise<number>((_, reject) => {
-            rejectLookup = reject
-          }),
-      )
-      .mockResolvedValueOnce(48_000)
+  it('keeps the shared lookup alive for surviving concurrent callers when one caller aborts', async () => {
+    const controller1 = new AbortController()
+    const controller2 = new AbortController()
+    let resolveLookup: (value: number) => void = () => {}
+    let receivedSignal: AbortSignal | undefined
+    const lookup = jest.fn((signal: AbortSignal) => {
+      receivedSignal = signal
+      return new Promise<number>((resolve, reject) => {
+        resolveLookup = resolve
+        signal.addEventListener('abort', () => reject(new Error('Aborted')), {
+          once: true,
+        })
+      })
+    })
 
     const provider = new ChatOnlyProvider({
-      id: 'test-limit-abort-concurrent',
+      id: 'test-limit-abort-concurrent-first',
       type: 'anthropic',
     })
 
-    const abortedCaller = provider.lookupLimit(
+    const firstCaller = provider.lookupLimit(
       'maxOutputTokens',
       'claude-shared',
       lookup,
-      controller.signal,
+      controller1.signal,
     )
-    const nonAbortedCaller = provider.lookupLimit(
+    const secondCaller = provider.lookupLimit(
       'maxOutputTokens',
       'claude-shared',
       lookup,
+      controller2.signal,
     )
     expect(lookup).toHaveBeenCalledTimes(1)
 
-    controller.abort()
-    rejectLookup(new Error('Aborted'))
+    // Aborting the first caller unblocks it immediately without cancelling the
+    // shared lookup for the still-running second caller.
+    controller1.abort()
+    expect(await firstCaller).toBeUndefined()
+    expect(receivedSignal?.aborted).toBe(false)
 
-    expect(await Promise.all([abortedCaller, nonAbortedCaller])).toEqual([
-      undefined,
-      undefined,
-    ])
+    resolveLookup(48_000)
+    expect(await secondCaller).toBe(48_000)
 
-    // Subsequent call retries immediately since the aborted entry was evicted.
+    // Subsequent caller hits the cached positive value.
     expect(
       await provider.lookupLimit('maxOutputTokens', 'claude-shared', lookup),
     ).toBe(48_000)
+    expect(lookup).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the shared lookup alive for the first caller when a second concurrent caller aborts', async () => {
+    const controller1 = new AbortController()
+    const controller2 = new AbortController()
+    let resolveLookup: (value: number) => void = () => {}
+    let receivedSignal: AbortSignal | undefined
+    const lookup = jest.fn((signal: AbortSignal) => {
+      receivedSignal = signal
+      return new Promise<number>((resolve, reject) => {
+        resolveLookup = resolve
+        signal.addEventListener('abort', () => reject(new Error('Aborted')), {
+          once: true,
+        })
+      })
+    })
+
+    const provider = new ChatOnlyProvider({
+      id: 'test-limit-abort-concurrent-second',
+      type: 'anthropic',
+    })
+
+    const firstCaller = provider.lookupLimit(
+      'maxOutputTokens',
+      'claude-shared-2',
+      lookup,
+      controller1.signal,
+    )
+    const secondCaller = provider.lookupLimit(
+      'maxOutputTokens',
+      'claude-shared-2',
+      lookup,
+      controller2.signal,
+    )
+    expect(lookup).toHaveBeenCalledTimes(1)
+
+    controller2.abort()
+    expect(await secondCaller).toBeUndefined()
+    expect(receivedSignal?.aborted).toBe(false)
+
+    resolveLookup(52_000)
+    expect(await firstCaller).toBe(52_000)
+  })
+
+  it('aborts and evicts immediately only when all concurrent callers abort', async () => {
+    const controller1 = new AbortController()
+    const controller2 = new AbortController()
+    let receivedSignal: AbortSignal | undefined
+    const lookup = jest
+      .fn()
+      .mockImplementationOnce((signal: AbortSignal) => {
+        receivedSignal = signal
+        return new Promise<number>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('Aborted')), {
+            once: true,
+          })
+        })
+      })
+      .mockResolvedValueOnce(64_000)
+
+    const provider = new ChatOnlyProvider({
+      id: 'test-limit-abort-all',
+      type: 'anthropic',
+    })
+
+    const firstCaller = provider.lookupLimit(
+      'maxOutputTokens',
+      'claude-all-aborted',
+      lookup,
+      controller1.signal,
+    )
+    const secondCaller = provider.lookupLimit(
+      'maxOutputTokens',
+      'claude-all-aborted',
+      lookup,
+      controller2.signal,
+    )
+    expect(lookup).toHaveBeenCalledTimes(1)
+
+    controller1.abort()
+    expect(await firstCaller).toBeUndefined()
+    expect(receivedSignal?.aborted).toBe(false)
+
+    controller2.abort()
+    expect(receivedSignal?.aborted).toBe(true)
+    expect(await secondCaller).toBeUndefined()
+
+    // Immediate retry starts a fresh lookup because eviction happened on abort.
+    expect(
+      await provider.lookupLimit(
+        'maxOutputTokens',
+        'claude-all-aborted',
+        lookup,
+      ),
+    ).toBe(64_000)
     expect(lookup).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns undefined without invoking lookup when given an already-aborted signal', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const lookup = jest.fn().mockResolvedValue(64_000)
+
+    const provider = new ChatOnlyProvider({
+      id: 'test-limit-preaborted',
+      type: 'anthropic',
+    })
+
+    expect(
+      await provider.lookupLimit(
+        'maxOutputTokens',
+        'claude-preaborted',
+        lookup,
+        controller.signal,
+      ),
+    ).toBeUndefined()
+    expect(lookup).not.toHaveBeenCalled()
+
+    // Subsequent non-aborted caller performs the lookup normally.
+    expect(
+      await provider.lookupLimit(
+        'maxOutputTokens',
+        'claude-preaborted',
+        lookup,
+      ),
+    ).toBe(64_000)
+    expect(lookup).toHaveBeenCalledTimes(1)
   })
 })

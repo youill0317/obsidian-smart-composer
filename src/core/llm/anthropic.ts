@@ -258,12 +258,12 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
     const max = await this.lookupModelLimit(
       'maxOutputTokens',
       model.model,
-      async () => {
+      async (signal) => {
         const info = await this.client.models.retrieve(
           encodeURIComponent(model.model),
           undefined,
           {
-            signal: options?.signal,
+            signal,
             timeout: BaseLLMProvider.MODEL_LIMIT_LOOKUP_TIMEOUT_MS,
             maxRetries: 0,
           },
