@@ -14,6 +14,7 @@ import {
 } from 'react'
 
 import { useApp } from '../../../contexts/app-context'
+import { SendShortcut } from '../../../settings/schema/setting.types'
 import { Mentionable } from '../../../types/mentionable'
 import {
   hasDraggableVaultItems,
@@ -54,6 +55,7 @@ type ChatUserInputProps = {
   addedBlockKey?: string | null
   onToggleLiveVoice?: () => void
   isLiveVoiceActive?: boolean
+  sendShortcut?: SendShortcut
 }
 
 const ChatUserInput = memo(
@@ -70,6 +72,7 @@ const ChatUserInput = memo(
         addedBlockKey,
         onToggleLiveVoice,
         isLiveVoiceActive = false,
+        sendShortcut = 'enter',
       },
       ref,
     ) => {
@@ -241,6 +244,7 @@ const ChatUserInput = memo(
             plugins={{
               onEnter: {
                 onVaultChat: handleVaultChat,
+                sendShortcut,
               },
               templatePopover: {
                 anchorElement: containerRef.current,

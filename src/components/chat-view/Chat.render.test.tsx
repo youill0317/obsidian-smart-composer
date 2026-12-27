@@ -242,6 +242,7 @@ const toolCallUpdateHandlersByMessageId = new Map<
 >()
 
 const mockMutate = jest.fn()
+const mockStopActiveStreams = jest.fn()
 const mockGetChatMessagesById = jest.fn<
   Promise<ChatMessage[] | null>,
   [string]
@@ -343,7 +344,6 @@ jest.mock('../../hooks/useChatHistory', () => {
 
 jest.mock('./useChatStreamManager', () => {
   const abortActiveStreams = jest.fn(() => 1)
-  const stopActiveStreams = jest.fn()
   const isRequestCurrent = jest.fn(() => true)
   const isResponding = jest.fn(() => isStreamPending)
   return {
@@ -357,7 +357,7 @@ jest.mock('./useChatStreamManager', () => {
       streamSetChatMessages = setChatMessages
       return {
         abortActiveStreams,
-        stopActiveStreams,
+        stopActiveStreams: mockStopActiveStreams,
         isRequestCurrent,
         isResponding,
         submitChatMutation: {
@@ -1428,6 +1428,29 @@ function triggerReactClick(node: NodeShim) {
   ;(props.onClick as () => void)()
 }
 
+function triggerReactKeyDown(
+  node: NodeShim,
+  event: {
+    key: string
+    defaultPrevented?: boolean
+    nativeEvent?: { isComposing?: boolean; keyCode?: number }
+    preventDefault: jest.Mock
+    stopPropagation: jest.Mock
+  },
+) {
+  const propsKey = Object.keys(node).find((k) => k.startsWith('__reactProps$'))
+  if (!propsKey) {
+    throw new Error('React props not found on node')
+  }
+  const props = (node as unknown as Record<string, Record<string, unknown>>)[
+    propsKey
+  ]
+  if (typeof props.onKeyDown !== 'function') {
+    throw new Error('onKeyDown handler not found on node')
+  }
+  ;(props.onKeyDown as (evt: typeof event) => void)(event)
+}
+
 describe('Chat scroll behavior and jump-to-bottom control', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -1846,6 +1869,103 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
       { type: 'file', file: noteB },
     ])
 
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('exposes hasActiveGeneration and stopGeneration on ChatRef and stops active streaming on Escape', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const chatRef = createRef<ChatRef>()
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat ref={chatRef} />)
+    })
+
+    const chatContainer = findNode(
+      container,
+      (n) => getClassName(n) === 'smtcmp-chat-container',
+    )
+    expect(chatContainer).not.toBeNull()
+
+    // Idle state: hasActiveGeneration is false, stopGeneration returns false, Escape is ignored
+    expect(chatRef.current?.hasActiveGeneration()).toBe(false)
+    expect(chatRef.current?.stopGeneration()).toBe(false)
+    expect(mockStopActiveStreams).not.toHaveBeenCalled()
+
+    const idleEscapePrevent = jest.fn()
+    if (chatContainer) {
+      triggerReactKeyDown(chatContainer, {
+        key: 'Escape',
+        defaultPrevented: false,
+        nativeEvent: { isComposing: false, keyCode: 27 },
+        preventDefault: idleEscapePrevent,
+        stopPropagation: jest.fn(),
+      })
+    }
+    expect(idleEscapePrevent).not.toHaveBeenCalled()
+    expect(mockStopActiveStreams).not.toHaveBeenCalled()
+
+    // Active streaming state
+    isStreamPending = true
+    act(() => {
+      root.render(<Chat ref={chatRef} />)
+    })
+
+    expect(chatRef.current?.hasActiveGeneration()).toBe(true)
+
+    // Escape defers when defaultPrevented is true (e.g. open popover or inline edit)
+    const deferredPrevent = jest.fn()
+    if (chatContainer) {
+      triggerReactKeyDown(chatContainer, {
+        key: 'Escape',
+        defaultPrevented: true,
+        nativeEvent: { isComposing: false, keyCode: 27 },
+        preventDefault: deferredPrevent,
+        stopPropagation: jest.fn(),
+      })
+    }
+    expect(deferredPrevent).not.toHaveBeenCalled()
+    expect(mockStopActiveStreams).not.toHaveBeenCalled()
+
+    // Escape defers during IME composition
+    const composingPrevent = jest.fn()
+    if (chatContainer) {
+      triggerReactKeyDown(chatContainer, {
+        key: 'Escape',
+        defaultPrevented: false,
+        nativeEvent: { isComposing: true, keyCode: 27 },
+        preventDefault: composingPrevent,
+        stopPropagation: jest.fn(),
+      })
+    }
+    expect(composingPrevent).not.toHaveBeenCalled()
+    expect(mockStopActiveStreams).not.toHaveBeenCalled()
+
+    // Unhandled Escape stops active generation
+    const activeEscapePrevent = jest.fn()
+    const activeEscapeStop = jest.fn()
+    if (chatContainer) {
+      triggerReactKeyDown(chatContainer, {
+        key: 'Escape',
+        defaultPrevented: false,
+        nativeEvent: { isComposing: false, keyCode: 27 },
+        preventDefault: activeEscapePrevent,
+        stopPropagation: activeEscapeStop,
+      })
+    }
+    expect(activeEscapePrevent).toHaveBeenCalledTimes(1)
+    expect(activeEscapeStop).toHaveBeenCalledTimes(1)
+    expect(mockStopActiveStreams).toHaveBeenCalledTimes(1)
+
+    // Imperative stopGeneration() also stops active streams and returns true
+    expect(chatRef.current?.stopGeneration()).toBe(true)
+    expect(mockStopActiveStreams).toHaveBeenCalledTimes(2)
+
+    isStreamPending = false
     act(() => {
       root.unmount()
     })

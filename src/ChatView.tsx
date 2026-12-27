@@ -116,4 +116,12 @@ export class ChatView extends ItemView {
   focusMessage() {
     this.chatRef.current?.focusMessage()
   }
+
+  stopGeneration(): boolean {
+    return this.chatRef.current?.stopGeneration() ?? false
+  }
+
+  hasActiveGeneration(): boolean {
+    return this.chatRef.current?.hasActiveGeneration() ?? false
+  }
 }

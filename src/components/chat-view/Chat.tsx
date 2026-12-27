@@ -11,6 +11,7 @@ import { App, Notice, apiVersion } from 'obsidian'
 import {
   Dispatch,
   Fragment,
+  KeyboardEvent as ReactKeyboardEvent,
   SetStateAction,
   forwardRef,
   useCallback,
@@ -159,6 +160,8 @@ export type ChatRef = {
     mentionables: (MentionableFile | MentionableFolder)[],
   ) => void
   focusMessage: () => void
+  stopGeneration: () => boolean
+  hasActiveGeneration: () => boolean
 }
 
 export type ChatProps = {
@@ -1321,6 +1324,40 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     }
   }, [app.workspace, handleActiveFileChange])
 
+  const hasActiveGeneration = useCallback(
+    () => isSubmitPendingRef.current || isManualCompactingRef.current,
+    [],
+  )
+
+  const stopGeneration = useCallback(() => {
+    if (!isSubmitPendingRef.current && !isManualCompactingRef.current) {
+      return false
+    }
+    cancelActiveManualCompaction()
+    stopActiveStreams()
+    return true
+  }, [cancelActiveManualCompaction, stopActiveStreams])
+
+  const handleChatContainerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.nativeEvent?.isComposing ||
+        event.nativeEvent?.keyCode === 229
+      ) {
+        return
+      }
+      if (!hasActiveGeneration()) {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      stopGeneration()
+    },
+    [hasActiveGeneration, stopGeneration],
+  )
+
   useImperativeHandle(ref, () => ({
     openNewChat: (selectedBlock?: MentionableBlockData) =>
       handleNewChat(selectedBlock),
@@ -1375,6 +1412,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     focusMessage: () => {
       bottomComposerRef.current?.focus()
     },
+    stopGeneration,
+    hasActiveGeneration,
   }))
 
   // User message IDs where older turns were dropped via requestStartId cutoff
@@ -1406,7 +1445,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   }, [chatMessages])
 
   return (
-    <div className="smtcmp-chat-container">
+    <div
+      className="smtcmp-chat-container"
+      onKeyDown={handleChatContainerKeyDown}
+    >
       <div className="smtcmp-chat-header">
         <h1 className="smtcmp-chat-header-title">Chat</h1>
         <div className="smtcmp-chat-header-buttons">
@@ -1674,8 +1716,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             {(submitChatMutation.isPending || isManualCompacting) && (
               <button
                 onClick={() => {
-                  cancelActiveManualCompaction()
-                  stopActiveStreams()
+                  stopGeneration()
                 }}
                 className="smtcmp-stop-gen-btn"
               >
@@ -1711,6 +1752,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         addedBlockKey={addedBlockKey}
         onToggleLiveVoice={handleToggleLiveVoice}
         isLiveVoiceActive={liveVoice.isActive}
+        sendShortcut={settings.chatOptions.sendShortcut}
       />
     </div>
   )

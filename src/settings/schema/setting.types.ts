@@ -59,6 +59,9 @@ const liveVoiceOptionsSchema = z.object({
   voice: z.string().catch(DEFAULT_LIVE_VOICE_OPTIONS.voice),
 })
 
+export const sendShortcutSchema = z.enum(['enter', 'shift-enter'])
+export type SendShortcut = z.infer<typeof sendShortcutSchema>
+
 /**
  * Settings
  */
@@ -122,6 +125,7 @@ export const smartComposerSettingsSchema = z.object({
       exportFolder: z.string().catch(''),
       includeThinkingInExport: z.boolean().catch(false),
       enableAutoCompaction: z.boolean().catch(false),
+      sendShortcut: sendShortcutSchema.catch('enter'),
     })
     .catch({
       includeCurrentFileContent: true,
@@ -130,6 +134,7 @@ export const smartComposerSettingsSchema = z.object({
       exportFolder: '',
       includeThinkingInExport: false,
       enableAutoCompaction: false,
+      sendShortcut: 'enter',
     }),
 
   // Document OCR options

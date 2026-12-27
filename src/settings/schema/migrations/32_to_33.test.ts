@@ -2,6 +2,8 @@ import { parseSmartComposerSettings } from '../settings'
 
 import { migrateFrom32To33 } from './32_to_33'
 
+import { SETTINGS_SCHEMA_VERSION } from './index'
+
 describe('migrateFrom32To33', () => {
   const obsidianConnection = {
     id: 'obsidian',
@@ -114,7 +116,7 @@ describe('migrateFrom32To33', () => {
       })
 
       const parsed = parseSmartComposerSettings({ version: 32 })
-      expect(parsed.version).toBe(33)
+      expect(parsed.version).toBe(SETTINGS_SCHEMA_VERSION)
       expect(parsed.cli.connections.map((c) => c.preset)).toEqual([
         'obsidian',
         'gwscli',
@@ -134,7 +136,7 @@ describe('migrateFrom32To33', () => {
         },
       })
 
-      expect(parsed.version).toBe(33)
+      expect(parsed.version).toBe(SETTINGS_SCHEMA_VERSION)
       expect(parsed.cli.connections).toHaveLength(2)
       expect(parsed.cli.connections[0]).toMatchObject({
         id: 'obsidian',

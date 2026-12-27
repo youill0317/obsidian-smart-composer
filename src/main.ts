@@ -99,11 +99,39 @@ export default class SmartComposerPlugin extends Plugin {
       this.openChatView(),
     )
 
-    // This adds a simple command that can be triggered anywhere
+    this.addCommand({
+      id: 'open-chat',
+      name: 'Open chat',
+      callback: () => this.openChatView(false),
+    })
+
+    // Keep the existing open-new-chat command ID to preserve user hotkeys
     this.addCommand({
       id: 'open-new-chat',
-      name: 'Open chat',
+      name: 'New chat',
       callback: () => this.openChatView(true),
+    })
+
+    this.addCommand({
+      id: 'stop-chat-generation',
+      name: 'Stop chat generation',
+      checkCallback: (checking: boolean) => {
+        const activeView = this.app.workspace.getActiveViewOfType(ChatView)
+        const chatView = activeView?.hasActiveGeneration()
+          ? activeView
+          : this.app.workspace
+              .getLeavesOfType(CHAT_VIEW_TYPE)
+              .map((leaf) => leaf.view)
+              .find(
+                (view): view is ChatView =>
+                  view instanceof ChatView && view.hasActiveGeneration(),
+              )
+        if (!chatView) return false
+        if (!checking) {
+          chatView.stopGeneration()
+        }
+        return true
+      },
     })
 
     this.addCommand({
@@ -443,9 +471,13 @@ export default class SmartComposerPlugin extends Plugin {
       leaf.view.openNewChat(chatProps?.selectedBlock)
     }
 
-    this.app.workspace.revealLeaf(
-      this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0],
-    )
+    const targetLeaf = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0]
+    if (targetLeaf) {
+      await this.app.workspace.revealLeaf(targetLeaf)
+      if (!openNewChat && targetLeaf.view instanceof ChatView) {
+        targetLeaf.view.focusMessage()
+      }
+    }
   }
 
   async addSelectionToChat(
