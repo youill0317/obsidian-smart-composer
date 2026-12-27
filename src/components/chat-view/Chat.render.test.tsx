@@ -13,10 +13,6 @@ import {
 import { createRoot } from 'react-dom/client'
 
 import {
-  DarkModeProvider,
-  useDarkModeContext,
-} from '../../contexts/dark-mode-context'
-import {
   ChatAssistantMessage,
   ChatMessage,
   ChatToolMessage,
@@ -1049,40 +1045,6 @@ describe('Chat memoization and callback stability', () => {
         conversationId: 'conv-2',
       }),
     )
-
-    act(() => {
-      root.unmount()
-    })
-  })
-
-  it('memoizes DarkModeProvider context value across parent re-renders', () => {
-    const doc = installDomShim()
-    const container = doc.createElement('div')
-    const root = createRoot(container as unknown as Element)
-
-    const seenValues: { isDarkMode: boolean }[] = []
-    function Consumer() {
-      seenValues.push(useDarkModeContext())
-      return null
-    }
-
-    act(() => {
-      root.render(
-        <DarkModeProvider>
-          <Consumer />
-        </DarkModeProvider>,
-      )
-    })
-    act(() => {
-      root.render(
-        <DarkModeProvider>
-          <Consumer />
-        </DarkModeProvider>,
-      )
-    })
-
-    expect(seenValues.length).toBeGreaterThanOrEqual(2)
-    expect(seenValues[0]).toBe(seenValues[seenValues.length - 1])
 
     act(() => {
       root.unmount()

@@ -7,7 +7,6 @@ import Chat, { ChatProps, ChatRef } from './components/chat-view/Chat'
 import { CHAT_VIEW_TYPE } from './constants'
 import { AppProvider } from './contexts/app-context'
 import { ChatViewProvider } from './contexts/chat-view-context'
-import { DarkModeProvider } from './contexts/dark-mode-context'
 import { DatabaseProvider } from './contexts/database-context'
 import { PluginProvider } from './contexts/plugin-context'
 import { RAGProvider } from './contexts/rag-context'
@@ -84,19 +83,17 @@ export class ChatView extends ItemView {
                 this.plugin.addSettingsChangeListener(listener)
               }
             >
-              <DarkModeProvider>
-                <DatabaseProvider
-                  getVectorManager={() => this.plugin.getVectorManager()}
-                >
-                  <RAGProvider getRAGEngine={() => this.plugin.getRAGEngine()}>
-                    <QueryClientProvider client={queryClient}>
-                      <React.StrictMode>
-                        <Chat ref={this.chatRef} {...this.initialChatProps} />
-                      </React.StrictMode>
-                    </QueryClientProvider>
-                  </RAGProvider>
-                </DatabaseProvider>
-              </DarkModeProvider>
+              <DatabaseProvider
+                getVectorManager={() => this.plugin.getVectorManager()}
+              >
+                <RAGProvider getRAGEngine={() => this.plugin.getRAGEngine()}>
+                  <QueryClientProvider client={queryClient}>
+                    <React.StrictMode>
+                      <Chat ref={this.chatRef} {...this.initialChatProps} />
+                    </React.StrictMode>
+                  </QueryClientProvider>
+                </RAGProvider>
+              </DatabaseProvider>
             </SettingsProvider>
           </AppProvider>
         </PluginProvider>
