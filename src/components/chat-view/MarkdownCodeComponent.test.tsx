@@ -4,10 +4,6 @@ import { createRoot } from 'react-dom/client'
 
 import MarkdownCodeComponent from './MarkdownCodeComponent'
 
-jest.mock('../../contexts/dark-mode-context', () => ({
-  useDarkModeContext: () => ({ isDarkMode: false }),
-}))
-
 jest.mock('../common/FileLinkButton', () => ({
   FileLinkButton: ({
     children,

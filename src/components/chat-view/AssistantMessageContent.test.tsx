@@ -21,10 +21,6 @@ jest.mock('../../contexts/chat-view-context', () => ({
   useChatView: () => ({}),
 }))
 
-jest.mock('../../contexts/dark-mode-context', () => ({
-  useDarkModeContext: () => ({ isDarkMode: false }),
-}))
-
 jest.mock('./SyntaxHighlighterWrapper', () => ({
   MemoizedSyntaxHighlighterWrapper: ({ children }: { children: string }) => (
     <pre>{children}</pre>
