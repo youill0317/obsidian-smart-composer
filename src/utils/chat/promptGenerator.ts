@@ -43,6 +43,7 @@ import {
   getRequestMessageChars,
   isClientCompactionOnlyMessage,
 } from './compaction'
+import { filterValidToolPairs } from './tool-calls'
 import { YoutubeTranscript, isYoutubeUrl } from './youtube-transcript'
 
 export class PromptGenerator {
@@ -467,53 +468,7 @@ export class PromptGenerator {
       },
     )
 
-    const toolResultIds = new Set<string>()
-    const assistantToolCallIds = new Set<string>()
-    for (const msg of requestMessages) {
-      if (msg.role === 'tool') {
-        toolResultIds.add(msg.tool_call.id)
-      } else if (msg.role === 'assistant' && msg.tool_calls) {
-        for (const toolCall of msg.tool_calls) {
-          assistantToolCallIds.add(toolCall.id)
-        }
-      }
-    }
-
-    // TODO: Also verify that tool messages appear right after their corresponding assistant tool calls
-    const filteredRequestMessages: RequestMessage[] = []
-    for (const msg of requestMessages) {
-      switch (msg.role) {
-        case 'user':
-          filteredRequestMessages.push(msg)
-          break
-        case 'assistant': {
-          // Filter out tool calls that don't have a corresponding tool message
-          const filteredToolCalls = msg.tool_calls?.filter((t) =>
-            toolResultIds.has(t.id),
-          )
-          filteredRequestMessages.push({
-            ...msg,
-            tool_calls:
-              filteredToolCalls && filteredToolCalls.length > 0
-                ? filteredToolCalls
-                : undefined,
-          })
-          break
-        }
-        case 'tool': {
-          // Filter out tool messages that don't have a corresponding assistant message
-          if (assistantToolCallIds.has(msg.tool_call.id)) {
-            filteredRequestMessages.push(msg)
-          }
-          break
-        }
-        default:
-          filteredRequestMessages.push(msg)
-          break
-      }
-    }
-
-    return filteredRequestMessages
+    return filterValidToolPairs(requestMessages)
   }
 
   private parseAssistantMessage({

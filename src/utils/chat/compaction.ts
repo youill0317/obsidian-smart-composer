@@ -11,6 +11,7 @@ import { RequestMessage } from '../../types/llm/request'
 import { LLMProvider } from '../../types/provider.types'
 
 import type { PromptGenerator } from './promptGenerator'
+import { filterValidToolPairs } from './tool-calls'
 
 const COMPACT_COMMAND_REGEX = /^\/compact(?:\s+([\s\S]*))?$/i
 const COMPACTION_SUMMARY_TAG = '<conversation_summary>'
@@ -126,34 +127,6 @@ function truncateMessageToBudget(
     ...sanitized,
     content: truncateTextToBudget(content, maxChars),
   }
-}
-
-function filterValidToolPairs(messages: RequestMessage[]): RequestMessage[] {
-  return messages
-    .map((msg): RequestMessage | null => {
-      if (msg.role === 'assistant') {
-        const filteredToolCalls = msg.tool_calls?.filter((t) =>
-          messages.some((rm) => rm.role === 'tool' && rm.tool_call.id === t.id),
-        )
-        return {
-          ...msg,
-          tool_calls:
-            filteredToolCalls && filteredToolCalls.length > 0
-              ? filteredToolCalls
-              : undefined,
-        }
-      }
-      if (msg.role === 'tool') {
-        const hasAssistant = messages.some(
-          (rm) =>
-            rm.role === 'assistant' &&
-            rm.tool_calls?.some((t) => t.id === msg.tool_call.id),
-        )
-        return hasAssistant ? msg : null
-      }
-      return msg
-    })
-    .filter((m): m is RequestMessage => m !== null)
 }
 
 /**
