@@ -3,25 +3,41 @@ import path from 'path'
 import process from 'process'
 import { fileURLToPath } from 'url'
 
-const ZOD_PACKAGE_REGEX = /^(.*(?:^|\/)node_modules\/zod)\//
+const SINGLETON_PACKAGES = [
+  { name: 'zod', rootOnly: true },
+  { name: 'ajv', rootOnly: false },
+  { name: 'json-schema-traverse', rootOnly: false },
+]
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
 
 /**
- * Inspects an esbuild metafile and verifies that `main.js` only bundles a single
- * root `node_modules/zod` package copy (no nested duplicate `zod` installations).
+ * Inspects an esbuild metafile for a specific package in `main.js`.
+ * When `rootOnly` is true, only `node_modules/<packageName>` is permitted.
+ * Otherwise, at most one package path (nested or hoisted) is permitted.
  */
-export function inspectZodBundle(metafile) {
+export function inspectPackageBundle(
+  metafile,
+  packageName,
+  { rootOnly = false } = {},
+) {
   const mainOutput = metafile?.outputs?.['main.js']
   if (!mainOutput || typeof mainOutput.inputs !== 'object') {
     throw new Error('metafile is missing outputs["main.js"].inputs')
   }
 
+  const packageRegex = new RegExp(
+    `^(.*(?:^|/)node_modules/${escapeRegex(packageName)})/`,
+  )
   const packages = new Map()
   let totalModules = 0
   let totalBytes = 0
 
   for (const [rawPath, info] of Object.entries(mainOutput.inputs)) {
     const normalizedPath = rawPath.replace(/\\/g, '/').replace(/^\.\//, '')
-    const match = normalizedPath.match(ZOD_PACKAGE_REGEX)
+    const match = normalizedPath.match(packageRegex)
     if (!match) continue
 
     const pkgPath = match[1]
@@ -37,11 +53,15 @@ export function inspectZodBundle(metafile) {
   }
 
   const packagePaths = [...packages.keys()].sort()
-  const nestedPackages = packagePaths.filter(
-    (pkg) => pkg !== 'node_modules/zod',
-  )
+  const rootPath = `node_modules/${packageName}`
+  const nestedPackages = packagePaths.filter((pkg) => pkg !== rootPath)
+  const ok = rootOnly
+    ? packagePaths.length <= 1 && nestedPackages.length === 0
+    : packagePaths.length <= 1
 
   return {
+    packageName,
+    rootOnly,
     totalModules,
     totalBytes,
     packages: Object.fromEntries(
@@ -49,7 +69,35 @@ export function inspectZodBundle(metafile) {
     ),
     packagePaths,
     nestedPackages,
-    ok: packagePaths.length <= 1 && nestedPackages.length === 0,
+    ok,
+  }
+}
+
+/**
+ * Inspects an esbuild metafile and verifies that `main.js` only bundles a single
+ * root `node_modules/zod` package copy (no nested duplicate `zod` installations).
+ */
+export function inspectZodBundle(metafile) {
+  return inspectPackageBundle(metafile, 'zod', { rootOnly: true })
+}
+
+/**
+ * Inspects an esbuild metafile for all enforced singleton packages:
+ * - `zod`: root `node_modules/zod` only
+ * - `ajv`: at most one package copy (nested or hoisted)
+ * - `json-schema-traverse`: at most one package copy (nested or hoisted)
+ */
+export function inspectBundleSingletons(metafile) {
+  const results = Object.fromEntries(
+    SINGLETON_PACKAGES.map(({ name, rootOnly }) => [
+      name,
+      inspectPackageBundle(metafile, name, { rootOnly }),
+    ]),
+  )
+
+  return {
+    results,
+    ok: Object.values(results).every((result) => result.ok),
   }
 }
 
@@ -73,30 +121,52 @@ function main() {
     process.exit(1)
   }
 
-  let result
+  let inspection
   try {
-    result = inspectZodBundle(metafile)
+    inspection = inspectBundleSingletons(metafile)
   } catch (error) {
     console.error(`Zod bundle check failed: ${error.message}`)
     process.exit(1)
   }
 
-  if (!result.ok) {
-    console.error(
-      `Zod bundle check failed: expected only root "node_modules/zod" in main.js, found ${result.packagePaths.length} Zod package path(s):`,
-    )
-    for (const pkgPath of result.packagePaths) {
-      const stats = result.packages[pkgPath]
-      console.error(
-        `  - ${pkgPath} (${stats.modules} modules, ${stats.bytes} bytes)`,
-      )
+  if (!inspection.ok) {
+    for (const { name, rootOnly } of SINGLETON_PACKAGES) {
+      const result = inspection.results[name]
+      if (result.ok) continue
+
+      if (name === 'zod') {
+        console.error(
+          `Zod bundle check failed: expected only root "node_modules/zod" in main.js, found ${result.packagePaths.length} Zod package path(s):`,
+        )
+      } else {
+        const expectation = rootOnly
+          ? `only root "node_modules/${name}"`
+          : `at most 1 "${name}" package path`
+        console.error(
+          `Bundle check failed for "${name}": expected ${expectation} in main.js, found ${result.packagePaths.length}:`,
+        )
+      }
+
+      for (const pkgPath of result.packagePaths) {
+        const stats = result.packages[pkgPath]
+        console.error(
+          `  - ${pkgPath} (${stats.modules} modules, ${stats.bytes} bytes)`,
+        )
+      }
     }
     process.exit(1)
   }
 
-  console.log(
-    `Zod bundle check passed: ${result.packagePaths.join(', ') || 'none'} (${result.totalModules} modules, ${result.totalBytes} bytes)`,
-  )
+  for (const { name } of SINGLETON_PACKAGES) {
+    const result = inspection.results[name]
+    const label =
+      name === 'zod'
+        ? 'Zod bundle check passed'
+        : `Bundle check passed (${name})`
+    console.log(
+      `${label}: ${result.packagePaths.join(', ') || 'none'} (${result.totalModules} modules, ${result.totalBytes} bytes)`,
+    )
+  }
 }
 
 if (
