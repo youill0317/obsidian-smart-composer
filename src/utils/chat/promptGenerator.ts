@@ -44,7 +44,11 @@ import {
   isClientCompactionOnlyMessage,
 } from './compaction'
 import { filterValidToolPairs } from './tool-calls'
-import { YoutubeTranscript, isYoutubeUrl } from './youtube-transcript'
+import {
+  YoutubeTranscript,
+  YoutubeTranscriptError,
+  isYoutubeUrl,
+} from './youtube-transcript'
 
 export class PromptGenerator {
   private getRagEngine: () => Promise<RAGEngine>
@@ -557,16 +561,18 @@ ${message.annotations
       'promptContent' | 'similaritySearchResults' | 'currentFile'
     >
   > {
-    const { promptContent, similaritySearchResults } =
-      await this.compileUserMessagePrompt({
-        message,
-        useVaultSearch,
-        onQueryProgressChange,
-      })
-    const currentFile = await this.captureCurrentFile({
-      message,
-      previousMessages,
-    })
+    const [{ promptContent, similaritySearchResults }, currentFile] =
+      await Promise.all([
+        this.compileUserMessagePrompt({
+          message,
+          useVaultSearch,
+          onQueryProgressChange,
+        }),
+        this.captureCurrentFile({
+          message,
+          previousMessages,
+        }),
+      ])
     return { promptContent, similaritySearchResults, currentFile }
   }
 
@@ -593,7 +599,6 @@ ${message.annotations
         }
       }
       const query = editorStateToPlainText(message.content)
-      let similaritySearchResults = undefined
 
       useVaultSearch =
         useVaultSearch ||
@@ -604,52 +609,82 @@ ${message.annotations
       onQueryProgressChange?.({
         type: 'reading-mentionables',
       })
-      const files = message.mentionables
-        .filter((m): m is MentionableFile => m.type === 'file')
-        .map((m) => m.file)
-      const folders = message.mentionables
-        .filter((m): m is MentionableFolder => m.type === 'folder')
-        .map((m) => m.folder)
-      const nestedFiles = folders.flatMap((folder) =>
-        getNestedFiles(folder, this.app.vault),
-      )
-      const allFiles = [...files, ...nestedFiles]
-      const fileContents = await readMultipleTFiles(allFiles, this.app)
 
-      // Count tokens incrementally to avoid long processing times on large content sets
-      const exceedsTokenThreshold = async () => {
-        let accTokenCount = 0
-        for (const content of fileContents) {
-          const count = await tokenCount(content)
-          accTokenCount += count
-          if (accTokenCount > this.settings.ragOptions.thresholdTokens) {
-            return true
+      const urls = Platform.isDesktop
+        ? message.mentionables.filter(
+            (m): m is MentionableUrl => m.type === 'url',
+          )
+        : []
+
+      const urlPromptPromise: Promise<string> =
+        urls.length > 0
+          ? Promise.all(
+              urls.map(
+                async ({ url }) => `\`\`\`
+Website URL: ${url}
+Website Content:
+${await this.getWebsiteContent(url)}
+\`\`\``,
+              ),
+            ).then(
+              (urlContents) => `## Potentially Relevant Websearch Results
+${urlContents.join('\n')}
+`,
+            )
+          : Promise.resolve('')
+
+      const fileContextPromise = (async () => {
+        const files = message.mentionables
+          .filter((m): m is MentionableFile => m.type === 'file')
+          .map((m) => m.file)
+        const folders = message.mentionables
+          .filter((m): m is MentionableFolder => m.type === 'folder')
+          .map((m) => m.folder)
+        const nestedFiles = folders.flatMap((folder) =>
+          getNestedFiles(folder, this.app.vault),
+        )
+        const allFiles = [...files, ...nestedFiles]
+        const fileContents = await readMultipleTFiles(allFiles, this.app)
+
+        // Count tokens incrementally to avoid long processing times on large content sets
+        const exceedsTokenThreshold = async () => {
+          let accTokenCount = 0
+          for (const content of fileContents) {
+            const count = await tokenCount(content)
+            accTokenCount += count
+            if (accTokenCount > this.settings.ragOptions.thresholdTokens) {
+              return true
+            }
           }
+          return false
         }
-        return false
-      }
-      const shouldUseRAG = useVaultSearch || (await exceedsTokenThreshold())
+        const shouldUseRAG = useVaultSearch || (await exceedsTokenThreshold())
 
-      let filePrompt: string
-      if (shouldUseRAG) {
-        similaritySearchResults = useVaultSearch
-          ? await (
-              await this.getRagEngine()
-            ).processQuery({
-              query,
-              onQueryProgressChange: onQueryProgressChange,
-            }) // TODO: Add similarity boosting for mentioned files or folders
-          : await (
-              await this.getRagEngine()
-            ).processQuery({
-              query,
-              scope: {
-                files: files.map((f) => f.path),
-                folders: folders.map((f) => f.path),
-              },
-              onQueryProgressChange: onQueryProgressChange,
-            })
-        filePrompt = `## Potentially Relevant Snippets from the current vault
+        let similaritySearchResults:
+          | (Omit<SelectEmbedding, 'embedding'> & {
+              similarity: number
+            })[]
+          | undefined = undefined
+        let filePrompt: string
+        if (shouldUseRAG) {
+          similaritySearchResults = useVaultSearch
+            ? await (
+                await this.getRagEngine()
+              ).processQuery({
+                query,
+                onQueryProgressChange: onQueryProgressChange,
+              }) // TODO: Add similarity boosting for mentioned files or folders
+            : await (
+                await this.getRagEngine()
+              ).processQuery({
+                query,
+                scope: {
+                  files: files.map((f) => f.path),
+                  folders: folders.map((f) => f.path),
+                },
+                onQueryProgressChange: onQueryProgressChange,
+              })
+          filePrompt = `## Potentially Relevant Snippets from the current vault
 ${similaritySearchResults
   .map(({ path, content, metadata }) => {
     const newContent =
@@ -662,17 +697,23 @@ ${similaritySearchResults
     return `\`\`\`${path}\n${newContent}\n\`\`\`\n`
   })
   .join('')}\n${
-          this.getModelPromptLevel() == PromptLevel.Default
-            ? this.getRagInstructionPrompt()
-            : ''
-        }`
-      } else {
-        filePrompt = allFiles
-          .map((file, index) => {
-            return `\`\`\`${file.path}\n${fileContents[index]}\n\`\`\`\n`
-          })
-          .join('')
-      }
+            this.getModelPromptLevel() == PromptLevel.Default
+              ? this.getRagInstructionPrompt()
+              : ''
+          }`
+        } else {
+          filePrompt = allFiles
+            .map((file, index) => {
+              return `\`\`\`${file.path}\n${fileContents[index]}\n\`\`\`\n`
+            })
+            .join('')
+        }
+
+        return { filePrompt, shouldUseRAG, similaritySearchResults }
+      })()
+
+      const [{ filePrompt, shouldUseRAG, similaritySearchResults }, urlPrompt] =
+        await Promise.all([fileContextPromise, urlPromptPromise])
 
       const blocks = message.mentionables.filter(
         (m): m is MentionableBlock => m.type === 'block',
@@ -682,29 +723,6 @@ ${similaritySearchResults
           return `\`\`\`${file.path}\n${content}\n\`\`\`\n`
         })
         .join('')
-
-      const urls = Platform.isDesktop
-        ? message.mentionables.filter(
-            (m): m is MentionableUrl => m.type === 'url',
-          )
-        : []
-
-      const urlPrompt =
-        urls.length > 0
-          ? `## Potentially Relevant Websearch Results
-${(
-  await Promise.all(
-    urls.map(
-      async ({ url }) => `\`\`\`
-Website URL: ${url}
-Website Content:
-${await this.getWebsiteContent(url)}
-\`\`\``,
-    ),
-  )
-).join('\n')}
-`
-          : ''
 
       const imageDataUrls = message.mentionables
         .filter((m): m is MentionableImage => m.type === 'image')
@@ -885,6 +903,11 @@ ${transcript
   .slice(0, MAX_FETCHED_TEXT_LENGTH)}`
       } catch (error) {
         console.error('Error fetching YouTube transcript', error)
+        if (error instanceof YoutubeTranscriptError && error.videoPageHtml) {
+          return htmlToMarkdown(
+            error.videoPageHtml.slice(0, MAX_FETCHED_TEXT_LENGTH),
+          )
+        }
       }
     }
 

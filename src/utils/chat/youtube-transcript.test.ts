@@ -4,6 +4,7 @@ import * as fetchUtils from '../fetch-utils'
 
 import {
   YoutubeTranscript,
+  YoutubeTranscriptError,
   YoutubeTranscriptNotAvailableError,
   isAllowedYoutubeCaptionUrl,
 } from './youtube-transcript'
@@ -60,4 +61,61 @@ describe('YoutubeTranscript caption URL gating', () => {
     ).rejects.toThrow(YoutubeTranscriptNotAvailableError)
     expect(publicFetchSpy).not.toHaveBeenCalled()
   })
+
+  it.each([
+    {
+      name: 'disabled captions without captions block',
+      pageHtml:
+        '<html><title>No Captions - YouTube</title>"playabilityStatus":{"status":"OK"}</html>',
+      setupPublicFetch: undefined,
+    },
+    {
+      name: 'unavailable video without playabilityStatus',
+      pageHtml: '<html><title>Unavailable - YouTube</title></html>',
+      setupPublicFetch: undefined,
+    },
+    {
+      name: 'missing captionTracks',
+      pageHtml:
+        '<title>Empty Tracks - YouTube</title>"captions":{"playerCaptionsTracklistRenderer":{}},"videoDetails":{}',
+      setupPublicFetch: undefined,
+    },
+    {
+      name: 'rejected caption baseUrl',
+      pageHtml:
+        '<title>Tampered - YouTube</title>"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[{"baseUrl":"https://evil.example/ssrf","languageCode":"en"}]}},"videoDetails":{}',
+      setupPublicFetch: undefined,
+    },
+    {
+      name: 'non-200 caption fetch response',
+      pageHtml:
+        '<title>Non-200 - YouTube</title>"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[{"baseUrl":"https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ","languageCode":"en"}]}},"videoDetails":{}',
+      setupPublicFetch: () =>
+        jest.spyOn(fetchUtils, 'requestPublicUrl').mockResolvedValueOnce({
+          status: 500,
+          text: '',
+        } as Awaited<ReturnType<typeof fetchUtils.requestPublicUrl>>),
+    },
+  ])(
+    'attaches downloaded watch-page HTML to error on $name',
+    async ({ pageHtml, setupPublicFetch }) => {
+      ;(requestUrl as jest.Mock).mockResolvedValueOnce({
+        status: 200,
+        text: pageHtml,
+      })
+      setupPublicFetch?.()
+
+      let caughtError: unknown
+      try {
+        await YoutubeTranscript.fetchTranscriptAndMetadata('dQw4w9WgXcQ')
+      } catch (error) {
+        caughtError = error
+      }
+
+      expect(caughtError).toBeInstanceOf(YoutubeTranscriptError)
+      expect((caughtError as YoutubeTranscriptError).videoPageHtml).toBe(
+        pageHtml,
+      )
+    },
+  )
 })

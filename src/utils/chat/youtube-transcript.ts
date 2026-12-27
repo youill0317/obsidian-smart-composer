@@ -37,35 +37,47 @@ export function isAllowedYoutubeCaptionUrl(url: string): boolean {
   )
 }
 
-class YoutubeTranscriptError extends Error {
-  constructor(message: string) {
+export class YoutubeTranscriptError extends Error {
+  public readonly videoPageHtml?: string
+
+  constructor(message: string, videoPageHtml?: string) {
     super(`[YoutubeTranscript] 🚨 ${message}`)
+    if (videoPageHtml !== undefined) {
+      Object.defineProperty(this, 'videoPageHtml', {
+        value: videoPageHtml,
+        enumerable: false,
+      })
+    }
   }
 }
 
 class YoutubeTranscriptTooManyRequestError extends YoutubeTranscriptError {
-  constructor() {
+  constructor(videoPageHtml?: string) {
     super(
       'YouTube is receiving too many requests from this IP and now requires solving a captcha to continue',
+      videoPageHtml,
     )
   }
 }
 
 class YoutubeTranscriptVideoUnavailableError extends YoutubeTranscriptError {
-  constructor(videoId: string) {
-    super(`The video is no longer available (${videoId})`)
+  constructor(videoId: string, videoPageHtml?: string) {
+    super(`The video is no longer available (${videoId})`, videoPageHtml)
   }
 }
 
 class YoutubeTranscriptDisabledError extends YoutubeTranscriptError {
-  constructor(videoId: string) {
-    super(`Transcript is disabled on this video (${videoId})`)
+  constructor(videoId: string, videoPageHtml?: string) {
+    super(`Transcript is disabled on this video (${videoId})`, videoPageHtml)
   }
 }
 
 export class YoutubeTranscriptNotAvailableError extends YoutubeTranscriptError {
-  constructor(videoId: string) {
-    super(`No transcripts are available for this video (${videoId})`)
+  constructor(videoId: string, videoPageHtml?: string) {
+    super(
+      `No transcripts are available for this video (${videoId})`,
+      videoPageHtml,
+    )
   }
 }
 
@@ -111,12 +123,12 @@ export class YoutubeTranscript {
 
     if (splittedHTML.length <= 1) {
       if (videoPageBody.includes('class="g-recaptcha"')) {
-        throw new YoutubeTranscriptTooManyRequestError()
+        throw new YoutubeTranscriptTooManyRequestError(videoPageBody)
       }
       if (!videoPageBody.includes('"playabilityStatus":')) {
-        throw new YoutubeTranscriptVideoUnavailableError(videoId)
+        throw new YoutubeTranscriptVideoUnavailableError(videoId, videoPageBody)
       }
-      throw new YoutubeTranscriptDisabledError(videoId)
+      throw new YoutubeTranscriptDisabledError(videoId, videoPageBody)
     }
 
     const captions = (() => {
@@ -131,11 +143,11 @@ export class YoutubeTranscript {
     })()?.playerCaptionsTracklistRenderer
 
     if (!captions) {
-      throw new YoutubeTranscriptDisabledError(videoId)
+      throw new YoutubeTranscriptDisabledError(videoId, videoPageBody)
     }
 
     if (!('captionTracks' in captions)) {
-      throw new YoutubeTranscriptNotAvailableError(videoId)
+      throw new YoutubeTranscriptNotAvailableError(videoId, videoPageBody)
     }
 
     const selectedTrack = captions.captionTracks[0]
@@ -145,7 +157,7 @@ export class YoutubeTranscript {
       typeof transcriptURL !== 'string' ||
       !isAllowedYoutubeCaptionUrl(transcriptURL)
     ) {
-      throw new YoutubeTranscriptNotAvailableError(videoId)
+      throw new YoutubeTranscriptNotAvailableError(videoId, videoPageBody)
     }
 
     const transcriptResponse = await requestPublicUrl({
@@ -155,7 +167,7 @@ export class YoutubeTranscript {
       },
     })
     if (transcriptResponse.status !== 200) {
-      throw new YoutubeTranscriptNotAvailableError(videoId)
+      throw new YoutubeTranscriptNotAvailableError(videoId, videoPageBody)
     }
     const transcriptBody = transcriptResponse.text
     const results = [...transcriptBody.matchAll(RE_XML_TRANSCRIPT)]

@@ -1,6 +1,8 @@
-import { App, Platform, TFile, requestUrl } from 'obsidian'
+import { App, Platform, TFile, htmlToMarkdown, requestUrl } from 'obsidian'
 
 import { plainTextToEditorState } from '../../components/chat-view/chat-input/utils/plain-text-to-editor-state'
+import { QueryProgressState } from '../../components/chat-view/QueryProgress'
+import { RAGEngine } from '../../core/rag/ragEngine'
 import { smartComposerSettingsSchema } from '../../settings/schema/setting.types'
 import { ChatMessage, ChatUserMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
@@ -764,5 +766,338 @@ describe('PromptGenerator client compaction anchoring', () => {
     expect(serialized).not.toContain('EXCLUDED_VAULT_CONTEXT_TURN_1')
     expect(serialized).toContain('ACTIVE_TURN_2')
     expect(serialized).toContain('CURRENT_TURN_3')
+  })
+})
+
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+describe('PromptGenerator parallel compilation and YouTube HTML reuse', () => {
+  const originalIsDesktop = Platform.isDesktop
+  const requestUrlMock = requestUrl as jest.Mock
+  const htmlToMarkdownMock = htmlToMarkdown as jest.Mock
+
+  afterEach(() => {
+    Platform.isDesktop = originalIsDesktop
+    requestUrlMock.mockReset()
+    htmlToMarkdownMock.mockClear()
+    jest.restoreAllMocks()
+  })
+
+  it('overlaps ragEngine.processQuery, desktop URL fetching, and captureCurrentFile while preserving prompt section and image order', async () => {
+    Platform.isDesktop = true
+
+    const ragDeferred = createDeferred<
+      {
+        id: number
+        path: string
+        mtime: number
+        content: string
+        model: string
+        dimension: number
+        metadata: { startLine: number; endLine: number }
+        similarity: number
+      }[]
+    >()
+    const urlDeferred = createDeferred<{ text: string }>()
+    const currentFileDeferred = createDeferred<string>()
+
+    const started: string[] = []
+    const ragEngine = {
+      processQuery: jest.fn(() => {
+        started.push('rag')
+        return ragDeferred.promise
+      }),
+    } as unknown as RAGEngine
+
+    jest.spyOn(fetchUtils, 'requestPublicUrl').mockImplementation(() => {
+      started.push('url')
+      return urlDeferred.promise as ReturnType<
+        typeof fetchUtils.requestPublicUrl
+      >
+    })
+
+    const app = {
+      vault: {
+        cachedRead: jest.fn(() => {
+          started.push('current-file')
+          return currentFileDeferred.promise
+        }),
+      },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      async () => ragEngine,
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'parallel-msg',
+      content: plainTextToEditorState('Compare these sources'),
+      promptContent: null,
+      mentionables: [
+        { type: 'vault' },
+        {
+          type: 'block',
+          content: 'Quoted block text',
+          file: { path: 'block-note.md' } as TFile,
+          startLine: 1,
+          endLine: 2,
+        },
+        { type: 'url', url: 'https://example.com/guide' },
+        {
+          type: 'image',
+          name: 'first.png',
+          mimeType: 'image/png',
+          data: 'data:image/png;base64,FIRST',
+        },
+        {
+          type: 'image',
+          name: 'second.png',
+          mimeType: 'image/png',
+          data: 'data:image/png;base64,SECOND',
+        },
+        { type: 'current-file', file: { path: 'active.md' } as TFile },
+      ],
+    }
+
+    const compilePromise = generator.compileUserMessage({
+      message,
+      previousMessages: [],
+    })
+
+    // Flush microtasks so all independent branches have started before any resolves
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(started).toEqual(
+      expect.arrayContaining(['rag', 'url', 'current-file']),
+    )
+
+    // Resolve out of original sequential order (URL -> current-file -> RAG)
+    urlDeferred.resolve({ text: '<p>Guide content</p>' })
+    currentFileDeferred.resolve('Active note body')
+    ragDeferred.resolve([
+      {
+        id: 1,
+        path: 'vault-note.md',
+        mtime: 1,
+        content: 'Vault snippet line',
+        model: 'test-model',
+        dimension: 3,
+        metadata: { startLine: 10, endLine: 10 },
+        similarity: 0.95,
+      },
+    ])
+
+    const compiled = await compilePromise
+
+    expect(compiled.currentFile).toEqual({
+      path: 'active.md',
+      content: 'Active note body',
+    })
+    expect(compiled.similaritySearchResults).toHaveLength(1)
+    expect(Array.isArray(compiled.promptContent)).toBe(true)
+
+    const parts = Array.isArray(compiled.promptContent)
+      ? compiled.promptContent
+      : []
+    expect(parts).toHaveLength(3)
+    expect(parts[0]).toEqual({
+      type: 'image_url',
+      image_url: { url: 'data:image/png;base64,FIRST' },
+    })
+    expect(parts[1]).toEqual({
+      type: 'image_url',
+      image_url: { url: 'data:image/png;base64,SECOND' },
+    })
+    const textPart = parts[2]
+    expect(textPart.type).toBe('text')
+    const text = textPart.type === 'text' ? textPart.text : ''
+
+    const fileIdx = text.indexOf(
+      '## Potentially Relevant Snippets from the current vault',
+    )
+    const blockIdx = text.indexOf('```block-note.md\nQuoted block text\n```')
+    const urlIdx = text.indexOf('## Potentially Relevant Websearch Results')
+    const queryIdx = text.indexOf('\n\nCompare these sources\n\n')
+
+    expect(fileIdx).toBeGreaterThanOrEqual(0)
+    expect(blockIdx).toBeGreaterThan(fileIdx)
+    expect(urlIdx).toBeGreaterThan(blockIdx)
+    expect(queryIdx).toBeGreaterThan(urlIdx)
+  })
+
+  it('reuses downloaded YouTube watch-page HTML on disabled captions without calling requestPublicUrl a second time', async () => {
+    Platform.isDesktop = true
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    const watchPageHtml =
+      '<html><title>No Captions Video - YouTube</title><body>"playabilityStatus":{"status":"OK"}<p>Watch page description</p></body></html>'
+    requestUrlMock.mockResolvedValueOnce({
+      status: 200,
+      text: watchPageHtml,
+    })
+    const requestPublicUrlSpy = jest.spyOn(fetchUtils, 'requestPublicUrl')
+
+    const app = {
+      vault: { cachedRead: async () => '' },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'yt-fallback-msg',
+      content: plainTextToEditorState('Summarize this video'),
+      promptContent: null,
+      mentionables: [
+        { type: 'url', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessage({
+      message,
+      previousMessages: [],
+    })
+
+    expect(requestUrlMock).toHaveBeenCalledTimes(1)
+    expect(requestPublicUrlSpy).not.toHaveBeenCalled()
+    expect(htmlToMarkdownMock).toHaveBeenCalledWith(watchPageHtml)
+    expect(JSON.stringify(compiled.promptContent)).toContain(
+      'Watch page description',
+    )
+  })
+
+  it('falls back to requestPublicUrl when initial YouTube watch-page fetch fails before returning HTML', async () => {
+    Platform.isDesktop = true
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    requestUrlMock.mockRejectedValueOnce(new Error('network error'))
+    const requestPublicUrlSpy = jest
+      .spyOn(fetchUtils, 'requestPublicUrl')
+      .mockResolvedValueOnce({
+        text: '<p>Fallback fetched page</p>',
+      } as Awaited<ReturnType<typeof fetchUtils.requestPublicUrl>>)
+
+    const app = {
+      vault: { cachedRead: async () => '' },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'yt-network-fail-msg',
+      content: plainTextToEditorState('Summarize this video'),
+      promptContent: null,
+      mentionables: [
+        { type: 'url', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessage({
+      message,
+      previousMessages: [],
+    })
+
+    expect(requestPublicUrlSpy).toHaveBeenCalledTimes(1)
+    expect(requestPublicUrlSpy).toHaveBeenCalledWith({
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    })
+    expect(JSON.stringify(compiled.promptContent)).toContain(
+      'Fallback fetched page',
+    )
+  })
+
+  it('resets onQueryProgressChange to idle when either the RAG branch or the URL branch rejects', async () => {
+    Platform.isDesktop = true
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    const app = {
+      vault: { cachedRead: async () => '' },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    // Case 1: RAG branch rejects
+    const ragErrorStates: QueryProgressState[] = []
+    jest.spyOn(fetchUtils, 'requestPublicUrl').mockResolvedValueOnce({
+      text: '<p>OK</p>',
+    } as Awaited<ReturnType<typeof fetchUtils.requestPublicUrl>>)
+    const failingRagGenerator = new PromptGenerator(
+      async () =>
+        ({
+          processQuery: jest
+            .fn()
+            .mockRejectedValueOnce(new Error('RAG failure')),
+        }) as unknown as RAGEngine,
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    await expect(
+      failingRagGenerator.compileUserMessagePrompt({
+        message: {
+          role: 'user',
+          id: 'rag-fail',
+          content: plainTextToEditorState('Search'),
+          promptContent: null,
+          mentionables: [
+            { type: 'vault' },
+            { type: 'url', url: 'https://example.com/a' },
+          ],
+        },
+        onQueryProgressChange: (state) => ragErrorStates.push(state),
+      }),
+    ).rejects.toThrow('RAG failure')
+    expect(ragErrorStates[ragErrorStates.length - 1]).toEqual({ type: 'idle' })
+
+    // Case 2: URL branch rejects
+    const urlErrorStates: QueryProgressState[] = []
+    jest
+      .spyOn(fetchUtils, 'requestPublicUrl')
+      .mockRejectedValueOnce(new Error('URL failure'))
+    const failingUrlGenerator = new PromptGenerator(
+      async () =>
+        ({
+          processQuery: jest.fn().mockResolvedValueOnce([]),
+        }) as unknown as RAGEngine,
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    await expect(
+      failingUrlGenerator.compileUserMessagePrompt({
+        message: {
+          role: 'user',
+          id: 'url-fail',
+          content: plainTextToEditorState('Search'),
+          promptContent: null,
+          mentionables: [
+            { type: 'vault' },
+            { type: 'url', url: 'https://example.com/b' },
+          ],
+        },
+        onQueryProgressChange: (state) => urlErrorStates.push(state),
+      }),
+    ).rejects.toThrow('URL failure')
+    expect(urlErrorStates[urlErrorStates.length - 1]).toEqual({ type: 'idle' })
   })
 })
