@@ -12,6 +12,7 @@ import {
   sanitizeExecutableFenceLanguage,
 } from '../markdown/neutralize-executable-blocks'
 
+import { buildChatLink } from './chat-link'
 import {
   ParsedTagContent,
   isReferenceBlock,
@@ -360,11 +361,16 @@ export async function formatConversationToMarkdown(
   },
 ): Promise<string> {
   const safeTitle = neutralizeExecutableCodeBlocks(conversation.title)
+  const chatLink = buildChatLink(
+    conversation.id,
+    options.app.vault?.getName?.(),
+  )
   const frontmatter = [
     '---',
     `title: ${JSON.stringify(safeTitle)}`,
     `createdAt: ${new Date(conversation.createdAt).toISOString()}`,
     `updatedAt: ${new Date(conversation.updatedAt).toISOString()}`,
+    `chatLink: ${JSON.stringify(chatLink)}`,
     '---',
   ].join('\n')
 

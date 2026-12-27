@@ -7,9 +7,11 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { ChatConversationMetadata } from '../../database/json/chat/types'
 
 import {
+  BODY_SEARCH_DEBOUNCE_MS,
   ChatListDropdown,
   ChatListItem,
   TitleInput,
+  computeRangeSelection,
   filterChatList,
   finishConversationRename,
   formatChatTimestamp,
@@ -874,6 +876,365 @@ describe('ChatListDropdown memoization and handler stability', () => {
         root.unmount()
       })
       dateNowSpy.mockRestore()
+      restore()
+    }
+  })
+})
+
+function getReactProps(node: NodeShim): Record<string, unknown> {
+  const key = Object.keys(node).find((k) => k.startsWith('__reactProps$'))
+  return key
+    ? ((node as unknown as Record<string, Record<string, unknown>>)[key] ?? {})
+    : {}
+}
+
+describe('ChatListDropdown body search, multi-select, bulk actions, and copy link', () => {
+  beforeEach(() => {
+    lastPopoverRootProps = null
+    lastPopoverContentProps = null
+    jest.useRealTimers()
+  })
+
+  it('computes contiguous range selection in both directions', () => {
+    expect(computeRangeSelection(sampleChats, 'chat-1', 'chat-3')).toEqual([
+      'chat-1',
+      'chat-2',
+      'chat-3',
+    ])
+    expect(computeRangeSelection(sampleChats, 'chat-3', 'chat-1')).toEqual([
+      'chat-1',
+      'chat-2',
+      'chat-3',
+    ])
+    expect(computeRangeSelection(sampleChats, null, 'chat-2')).toEqual([
+      'chat-2',
+    ])
+  })
+
+  it('keeps title search immediate, debounces body search with snippets, and cancels stale searches', async () => {
+    jest.useFakeTimers()
+    const { doc, restore } = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const signals: AbortSignal[] = []
+    let resolveFirst:
+      | ((val: Map<string, { id: string; snippet: string }>) => void)
+      | null = null
+    const onSearchBodies = jest.fn(
+      (
+        query: string,
+        options?: { candidateIds?: readonly string[]; signal?: AbortSignal },
+      ) => {
+        if (options?.signal) signals.push(options.signal)
+        if (query === 'first') {
+          return new Promise<Map<string, { id: string; snippet: string }>>(
+            (resolve) => {
+              resolveFirst = resolve
+            },
+          )
+        }
+        return Promise.resolve(
+          new Map([
+            [
+              'chat-3',
+              {
+                id: 'chat-3',
+                snippet: '…discussed quantum encryption in detail…',
+              },
+            ],
+          ]),
+        )
+      },
+    )
+
+    try {
+      act(() => {
+        root.render(
+          <ChatListDropdown
+            chatList={sampleChats}
+            currentConversationId="chat-1"
+            onSelect={jest.fn().mockResolvedValue(undefined)}
+            onDelete={jest.fn().mockResolvedValue(true)}
+            onUpdateTitle={jest.fn().mockResolvedValue(undefined)}
+            onSearchBodies={onSearchBodies}
+          >
+            <span>History</span>
+          </ChatListDropdown>,
+        )
+      })
+
+      // Opening with empty query triggers zero body searches
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+      act(() => {
+        jest.advanceTimersByTime(BODY_SEARCH_DEBOUNCE_MS + 50)
+      })
+      expect(onSearchBodies).not.toHaveBeenCalled()
+
+      const searchInput = findNodes(
+        container,
+        (n) =>
+          n.tagName === 'INPUT' &&
+          n.className.includes('smtcmp-chat-list-dropdown-search-input'),
+      )[0]
+      expect(searchInput).toBeDefined()
+
+      // Type "first": title matches immediately, body search waits for debounce
+      act(() => {
+        const onChange = getReactProps(searchInput).onChange as (e: {
+          target: { value: string }
+        }) => void
+        onChange({ target: { value: 'first' } })
+      })
+      expect(onSearchBodies).not.toHaveBeenCalled()
+      const immediateTitles = findNodes(
+        container,
+        (n) =>
+          n.tagName === 'BUTTON' &&
+          n.className.includes('smtcmp-chat-list-dropdown-item-title'),
+      ).map((n) => n.textContent)
+      expect(immediateTitles).toEqual(['First conversation'])
+
+      // Debounce fires for "first" (excluding already title-matched chat-1)
+      act(() => {
+        jest.advanceTimersByTime(BODY_SEARCH_DEBOUNCE_MS)
+      })
+      expect(onSearchBodies).toHaveBeenCalledTimes(1)
+      expect(onSearchBodies).toHaveBeenLastCalledWith(
+        'first',
+        expect.objectContaining({
+          candidateIds: ['chat-2', 'chat-3'],
+        }),
+      )
+
+      // Rapidly type a new query "quantum" before the first search resolves
+      act(() => {
+        const onChange = getReactProps(searchInput).onChange as (e: {
+          target: { value: string }
+        }) => void
+        onChange({ target: { value: 'quantum' } })
+      })
+      expect(signals[0]?.aborted).toBe(true)
+
+      // Stale first search resolves late — must NOT flash stale results
+      await act(async () => {
+        resolveFirst?.(
+          new Map([['chat-2', { id: 'chat-2', snippet: 'stale snippet' }]]),
+        )
+        await Promise.resolve()
+      })
+      expect(
+        findNodes(container, (n) =>
+          n.className.includes('smtcmp-chat-list-dropdown-item-snippet'),
+        ),
+      ).toHaveLength(0)
+
+      // Second debounced search resolves and renders body match + snippet
+      await act(async () => {
+        jest.advanceTimersByTime(BODY_SEARCH_DEBOUNCE_MS)
+        await Promise.resolve()
+      })
+      const snippets = findNodes(container, (n) =>
+        n.className.includes('smtcmp-chat-list-dropdown-item-snippet'),
+      )
+      expect(snippets).toHaveLength(1)
+      expect(snippets[0].textContent).toBe(
+        '…discussed quantum encryption in detail…',
+      )
+
+      // Closing popover aborts / clears body matches
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(false)
+      })
+      expect(
+        findNodes(container, (n) =>
+          n.className.includes('smtcmp-chat-list-dropdown-item-snippet'),
+        ),
+      ).toHaveLength(0)
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+      jest.useRealTimers()
+      restore()
+    }
+  })
+
+  it('supports Cmd/Ctrl-click, Shift-click, selection toggle, bulk archive/unarchive, bulk delete, and copy link', async () => {
+    const { doc, restore } = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const onSelect = jest.fn().mockResolvedValue(undefined)
+    const onBulkArchive = jest.fn().mockResolvedValue(undefined)
+    const onBulkDelete = jest.fn().mockResolvedValue(true)
+    const onCopyLink = jest.fn().mockResolvedValue(undefined)
+
+    const chats: ChatConversationMetadata[] = [
+      { id: 'chat-1', title: 'Alpha', updatedAt: 1, schemaVersion: 1 },
+      { id: 'chat-2', title: 'Beta', updatedAt: 2, schemaVersion: 1 },
+      { id: 'chat-3', title: 'Gamma', updatedAt: 3, schemaVersion: 1 },
+      {
+        id: 'chat-4',
+        title: 'Old Archived',
+        updatedAt: 4,
+        schemaVersion: 1,
+        archived: true,
+      },
+    ]
+
+    try {
+      act(() => {
+        root.render(
+          <ChatListDropdown
+            chatList={chats}
+            currentConversationId="chat-1"
+            onSelect={onSelect}
+            onDelete={jest.fn().mockResolvedValue(true)}
+            onUpdateTitle={jest.fn().mockResolvedValue(undefined)}
+            onBulkArchive={onBulkArchive}
+            onBulkDelete={onBulkDelete}
+            onCopyLink={onCopyLink}
+          >
+            <span>History</span>
+          </ChatListDropdown>,
+        )
+      })
+
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+
+      // Bulk bar is hidden when no rows are selected
+      expect(
+        findNodes(container, (n) =>
+          n.className.includes('smtcmp-chat-list-dropdown-bulk-bar'),
+        ),
+      ).toHaveLength(0)
+
+      // Copy link row button works
+      const copyBtn = findNodes(
+        container,
+        (n) => n.attributes.get('aria-label') === 'Copy link to Alpha',
+      )[0]
+      expect(copyBtn).toBeDefined()
+      await act(async () => {
+        const onClick = getReactProps(copyBtn).onClick as (e: {
+          stopPropagation: () => void
+        }) => Promise<void>
+        await onClick({ stopPropagation: jest.fn() })
+      })
+      expect(onCopyLink).toHaveBeenCalledWith('chat-1')
+
+      // Cmd-click first row, then Shift-click third row -> selects all 3
+      const getTitleButtons = () =>
+        findNodes(
+          container,
+          (n) =>
+            n.tagName === 'BUTTON' &&
+            n.className.includes('smtcmp-chat-list-dropdown-item-title'),
+        )
+
+      await act(async () => {
+        const onClick = getReactProps(getTitleButtons()[0]).onClick as (e: {
+          metaKey?: boolean
+        }) => Promise<void>
+        await onClick({ metaKey: true })
+      })
+      expect(onSelect).not.toHaveBeenCalled()
+
+      await act(async () => {
+        const onClick = getReactProps(getTitleButtons()[2]).onClick as (e: {
+          shiftKey?: boolean
+        }) => Promise<void>
+        await onClick({ shiftKey: true })
+      })
+
+      const bulkCount = findNodes(container, (n) =>
+        n.className.includes('smtcmp-chat-list-dropdown-bulk-count'),
+      )[0]
+      expect(bulkCount?.textContent).toBe('3 selected')
+
+      // Click Archive in bulk bar
+      const archiveBtn = findNodes(
+        container,
+        (n) =>
+          n.className.includes('smtcmp-chat-list-dropdown-bulk-btn') &&
+          n.textContent.includes('Archive'),
+      )[0]
+      await act(async () => {
+        const onClick = getReactProps(archiveBtn).onClick as () => void
+        onClick()
+        await Promise.resolve()
+      })
+      expect(onBulkArchive).toHaveBeenCalledWith(
+        ['chat-1', 'chat-2', 'chat-3'],
+        true,
+      )
+
+      // Switch to Archived tab, enable selection mode toggle, select chat-4, click Unarchive
+      const archivedTab = findNodes(
+        container,
+        (n) => n.tagName === 'BUTTON' && n.textContent === 'Archived',
+      )[0]
+      act(() => {
+        ;(getReactProps(archivedTab).onClick as () => void)()
+      })
+
+      const selectToggle = findNodes(
+        container,
+        (n) => n.attributes.get('aria-label') === 'Select conversations',
+      )[0]
+      act(() => {
+        ;(getReactProps(selectToggle).onClick as () => void)()
+      })
+
+      await act(async () => {
+        const onClick = getReactProps(getTitleButtons()[0]).onClick as (
+          e: Record<string, unknown>,
+        ) => Promise<void>
+        await onClick({})
+      })
+
+      const unarchiveBtn = findNodes(
+        container,
+        (n) =>
+          n.className.includes('smtcmp-chat-list-dropdown-bulk-btn') &&
+          n.textContent.includes('Unarchive'),
+      )[0]
+      expect(unarchiveBtn).toBeDefined()
+      await act(async () => {
+        ;(getReactProps(unarchiveBtn).onClick as () => void)()
+        await Promise.resolve()
+      })
+      expect(onBulkArchive).toHaveBeenLastCalledWith(['chat-4'], false)
+
+      // Select chat-4 again and test bulk Delete
+      await act(async () => {
+        const onClick = getReactProps(getTitleButtons()[0]).onClick as (e: {
+          ctrlKey?: boolean
+        }) => Promise<void>
+        await onClick({ ctrlKey: true })
+      })
+      const deleteBtn = findNodes(
+        container,
+        (n) =>
+          n.className.includes('smtcmp-chat-list-dropdown-bulk-btn') &&
+          n.textContent.includes('Delete'),
+      )[0]
+      await act(async () => {
+        ;(getReactProps(deleteBtn).onClick as () => void)()
+        await Promise.resolve()
+      })
+      expect(onBulkDelete).toHaveBeenCalledWith(['chat-4'])
+    } finally {
+      act(() => {
+        root.unmount()
+      })
       restore()
     }
   })

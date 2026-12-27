@@ -3,18 +3,26 @@ import { clsx } from 'clsx'
 import {
   Archive,
   ArchiveRestore,
+  Link2,
+  ListChecks,
   Pencil,
   Pin,
   PinOff,
   Search,
   Trash2,
+  X,
 } from 'lucide-react'
 import { Notice } from 'obsidian'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import {
+  ChatBodySearchMatch,
+  ChatBodySearchOptions,
+} from '../../database/json/chat/ChatManager'
 import { ChatConversationMetadata } from '../../database/json/chat/types'
 
 export type ChatListFilterTab = 'all' | 'pinned' | 'archived'
+export const BODY_SEARCH_DEBOUNCE_MS = 150
 
 const MONTH_NAMES = [
   'Jan',
@@ -189,10 +197,26 @@ export function TitleInput({
   )
 }
 
+export function computeRangeSelection(
+  list: readonly ChatConversationMetadata[],
+  anchorId: string | null,
+  targetId: string,
+): string[] {
+  const targetIndex = list.findIndex((chat) => chat.id === targetId)
+  if (targetIndex === -1) return []
+  if (!anchorId) return [targetId]
+  const anchorIndex = list.findIndex((chat) => chat.id === anchorId)
+  if (anchorIndex === -1) return [targetId]
+  const start = Math.min(anchorIndex, targetIndex)
+  const end = Math.max(anchorIndex, targetIndex)
+  return list.slice(start, end + 1).map((chat) => chat.id)
+}
+
 export const ChatListItem = memo(function ChatListItem({
   id,
   index,
   title,
+  snippet,
   updatedAt,
   referenceNow,
   pinned,
@@ -200,6 +224,8 @@ export const ChatListItem = memo(function ChatListItem({
   isCurrent,
   isFocused,
   isEditing,
+  isMultiSelected,
+  isMultiSelectActive,
   onTitleButtonRef,
   onMouseEnter,
   onFocus,
@@ -210,10 +236,12 @@ export const ChatListItem = memo(function ChatListItem({
   onCancelEdit,
   onTogglePin,
   onToggleArchive,
+  onCopyLink,
 }: {
   id: string
   index: number
   title: string
+  snippet?: string
   updatedAt?: number
   referenceNow?: number
   pinned?: boolean
@@ -221,16 +249,19 @@ export const ChatListItem = memo(function ChatListItem({
   isCurrent: boolean
   isFocused: boolean
   isEditing: boolean
+  isMultiSelected?: boolean
+  isMultiSelectActive?: boolean
   onTitleButtonRef?: (id: string, el: HTMLButtonElement | null) => void
   onMouseEnter: (index: number) => void
   onFocus: (index: number) => void
-  onSelect: (id: string) => Promise<void>
+  onSelect: (id: string, e?: React.MouseEvent) => Promise<void>
   onDelete: (id: string, index: number) => Promise<void>
   onStartEdit: (id: string) => void
   onFinishEdit: (id: string, title: string) => Promise<void>
   onCancelEdit: () => void
   onTogglePin?: (id: string) => Promise<void>
   onToggleArchive?: (id: string) => Promise<void>
+  onCopyLink?: (id: string) => Promise<void>
 }) {
   const itemRef = useRef<HTMLLIElement>(null)
   const renameButtonRef = useRef<HTMLButtonElement>(null)
@@ -279,8 +310,26 @@ export const ChatListItem = memo(function ChatListItem({
       ref={itemRef}
       onMouseEnter={() => onMouseEnter(index)}
       onFocus={() => onFocus(index)}
-      className={clsx(isFocused && 'selected', pinned && 'pinned')}
+      className={clsx(
+        isFocused && 'selected',
+        pinned && 'pinned',
+        isMultiSelected && 'is-multi-selected',
+      )}
     >
+      {isMultiSelectActive && !isEditing && (
+        <input
+          type="checkbox"
+          tabIndex={-1}
+          aria-label={`Select ${title}`}
+          checked={Boolean(isMultiSelected)}
+          onChange={() => {}}
+          onClick={(e) => {
+            e.stopPropagation()
+            void onSelect(id, e)
+          }}
+          className="smtcmp-chat-list-dropdown-item-checkbox"
+        />
+      )}
       {isEditing ? (
         <TitleInput
           title={title}
@@ -305,12 +354,17 @@ export const ChatListItem = memo(function ChatListItem({
             type="button"
             className="smtcmp-chat-list-dropdown-item-title"
             aria-current={isCurrent ? 'true' : undefined}
-            onClick={async () => {
-              await onSelect(id)
+            onClick={async (e) => {
+              await onSelect(id, e)
             }}
           >
             {title}
           </button>
+          {snippet && (
+            <span className="smtcmp-chat-list-dropdown-item-snippet">
+              {snippet}
+            </span>
+          )}
           {formattedTimestamp && (
             <span className="smtcmp-chat-list-dropdown-item-timestamp">
               {formattedTimestamp}
@@ -319,6 +373,19 @@ export const ChatListItem = memo(function ChatListItem({
         </div>
       )}
       <div className="smtcmp-chat-list-dropdown-item-actions">
+        {onCopyLink && (
+          <button
+            type="button"
+            aria-label={`Copy link to ${title}`}
+            onClick={async (e) => {
+              e.stopPropagation()
+              await onCopyLink(id)
+            }}
+            className="clickable-icon smtcmp-chat-list-dropdown-item-icon"
+          >
+            <Link2 aria-hidden="true" />
+          </button>
+        )}
         {onTogglePin && (
           <button
             type="button"
@@ -421,6 +488,10 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   onUpdateTitle,
   onTogglePin,
   onToggleArchive,
+  onSearchBodies,
+  onBulkArchive,
+  onBulkDelete,
+  onCopyLink,
   children,
 }: {
   chatList: ChatConversationMetadata[]
@@ -430,6 +501,16 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   onUpdateTitle: (conversationId: string, newTitle: string) => Promise<void>
   onTogglePin?: (conversationId: string) => Promise<void>
   onToggleArchive?: (conversationId: string) => Promise<void>
+  onSearchBodies?: (
+    query: string,
+    options?: ChatBodySearchOptions,
+  ) => Promise<Map<string, ChatBodySearchMatch>>
+  onBulkArchive?: (
+    conversationIds: string[],
+    archived: boolean,
+  ) => Promise<void>
+  onBulkDelete?: (conversationIds: string[]) => Promise<boolean>
+  onCopyLink?: (conversationId: string) => Promise<void>
   children: React.ReactNode
 }) {
   const [open, setOpen] = useState(false)
@@ -438,22 +519,113 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   const [activeTab, setActiveTab] = useState<ChatListFilterTab>('all')
   const [focusedIndex, setFocusedIndex] = useState<number>(0)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [bodyMatches, setBodyMatches] = useState<
+    Map<string, ChatBodySearchMatch>
+  >(() => new Map())
+  const [isSelectionMode, setIsSelectionMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [isBulkPending, setIsBulkPending] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const titleButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
   const emptyStateRef = useRef<HTMLLIElement>(null)
   const wasOpenRef = useRef(false)
   const pendingDeleteRef = useRef<{ id: string; index: number } | null>(null)
+  const searchRequestIdRef = useRef(0)
+  const lastSelectedIdRef = useRef<string | null>(null)
 
-  const filteredChatList = useMemo(
+  const tabChatList = useMemo(
+    () => filterChatList(chatList, { query: '', tab: activeTab }),
+    [chatList, activeTab],
+  )
+
+  const titleMatchedChatList = useMemo(
     () => filterChatList(chatList, { query: searchQuery, tab: activeTab }),
     [chatList, searchQuery, activeTab],
   )
+
+  const nonTitleCandidateIds = useMemo(() => {
+    if (searchQuery.trim().length === 0) return []
+    const titleMatchedIds = new Set(titleMatchedChatList.map((chat) => chat.id))
+    return tabChatList
+      .filter((chat) => !titleMatchedIds.has(chat.id))
+      .map((chat) => chat.id)
+  }, [tabChatList, titleMatchedChatList, searchQuery])
+
+  const filteredChatList = useMemo(() => {
+    if (searchQuery.trim().length === 0 || bodyMatches.size === 0) {
+      return titleMatchedChatList
+    }
+    const titleMatchedIds = new Set(titleMatchedChatList.map((chat) => chat.id))
+    const bodyMatchedChats = tabChatList.filter(
+      (chat) => !titleMatchedIds.has(chat.id) && bodyMatches.has(chat.id),
+    )
+    if (bodyMatchedChats.length === 0) {
+      return titleMatchedChatList
+    }
+    return [...titleMatchedChatList, ...bodyMatchedChats]
+  }, [tabChatList, titleMatchedChatList, searchQuery, bodyMatches])
+
+  const filteredChatListRef = useRef(filteredChatList)
+  filteredChatListRef.current = filteredChatList
+  const isSelectionModeRef = useRef(isSelectionMode)
+  isSelectionModeRef.current = isSelectionMode
+  const selectedIdsRef = useRef(selectedIds)
+  selectedIdsRef.current = selectedIds
+
+  const isMultiSelectActive = isSelectionMode || selectedIds.size > 0
+
+  useEffect(() => {
+    const trimmedQuery = searchQuery.trim()
+    if (
+      !open ||
+      trimmedQuery.length === 0 ||
+      !onSearchBodies ||
+      nonTitleCandidateIds.length === 0
+    ) {
+      searchRequestIdRef.current += 1
+      setBodyMatches((prev) => (prev.size === 0 ? prev : new Map()))
+      return
+    }
+
+    const requestId = ++searchRequestIdRef.current
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => {
+      void (async () => {
+        try {
+          const matches = await onSearchBodies(trimmedQuery, {
+            candidateIds: nonTitleCandidateIds,
+            signal: controller.signal,
+          })
+          if (
+            controller.signal.aborted ||
+            searchRequestIdRef.current !== requestId
+          ) {
+            return
+          }
+          setBodyMatches(matches)
+        } catch (error) {
+          if (!controller.signal.aborted) {
+            console.error('Failed to search chat bodies', error)
+          }
+        }
+      })()
+    }, BODY_SEARCH_DEBOUNCE_MS)
+
+    return () => {
+      clearTimeout(timeoutId)
+      controller.abort()
+    }
+  }, [open, searchQuery, activeTab, onSearchBodies, nonTitleCandidateIds])
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setOpenTimestamp(Date.now())
       setSearchQuery('')
       setActiveTab('all')
+      setBodyMatches(new Map())
+      setIsSelectionMode(false)
+      setSelectedIds(new Set())
+      lastSelectedIdRef.current = null
       const activeChats = filterChatList(chatList, { query: '', tab: 'all' })
       const currentIndex = activeChats.findIndex(
         (chat) => chat.id === currentConversationId,
@@ -461,9 +633,29 @@ export const ChatListDropdown = memo(function ChatListDropdown({
       setFocusedIndex(currentIndex === -1 ? 0 : currentIndex)
       setEditingId(null)
       pendingDeleteRef.current = null
+    } else if (!open && wasOpenRef.current) {
+      searchRequestIdRef.current += 1
+      setBodyMatches(new Map())
+      setIsSelectionMode(false)
+      setSelectedIds(new Set())
+      lastSelectedIdRef.current = null
     }
     wasOpenRef.current = open
   }, [open, chatList, currentConversationId])
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev
+      const validIds = new Set(tabChatList.map((chat) => chat.id))
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (validIds.has(id)) {
+          next.add(id)
+        }
+      }
+      return next.size === prev.size ? prev : next
+    })
+  }, [tabChatList])
 
   useEffect(() => {
     if (!open) return
@@ -548,12 +740,99 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   }, [])
 
   const handleSelectChat = useCallback(
-    async (id: string) => {
+    async (id: string, e?: React.MouseEvent) => {
+      const isToggleModifier = Boolean(e?.metaKey || e?.ctrlKey)
+      const isRangeModifier = Boolean(e?.shiftKey)
+
+      if (isRangeModifier) {
+        const rangeIds = computeRangeSelection(
+          filteredChatListRef.current,
+          lastSelectedIdRef.current,
+          id,
+        )
+        setSelectedIds((prev) => {
+          const next = new Set(prev)
+          for (const rangeId of rangeIds) {
+            next.add(rangeId)
+          }
+          return next
+        })
+        if (!lastSelectedIdRef.current) {
+          lastSelectedIdRef.current = id
+        }
+        return
+      }
+
+      if (
+        isToggleModifier ||
+        isSelectionModeRef.current ||
+        selectedIdsRef.current.size > 0
+      ) {
+        setSelectedIds((prev) => {
+          const next = new Set(prev)
+          if (next.has(id)) {
+            next.delete(id)
+          } else {
+            next.add(id)
+          }
+          return next
+        })
+        lastSelectedIdRef.current = id
+        return
+      }
+
       await onSelect(id)
       setOpen(false)
     },
     [onSelect],
   )
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedIds(new Set())
+    setIsSelectionMode(false)
+    lastSelectedIdRef.current = null
+  }, [])
+
+  const handleToggleSelectionMode = useCallback(() => {
+    setIsSelectionMode((prev) => {
+      if (prev) {
+        setSelectedIds(new Set())
+        lastSelectedIdRef.current = null
+      }
+      return !prev
+    })
+  }, [])
+
+  const handleBulkArchive = useCallback(async () => {
+    if (!onBulkArchive || selectedIdsRef.current.size === 0) return
+    const ids = Array.from(selectedIdsRef.current)
+    const shouldArchive = activeTab !== 'archived'
+    setIsBulkPending(true)
+    try {
+      await onBulkArchive(ids, shouldArchive)
+      setSelectedIds(new Set())
+      setIsSelectionMode(false)
+      lastSelectedIdRef.current = null
+    } finally {
+      setIsBulkPending(false)
+    }
+  }, [activeTab, onBulkArchive])
+
+  const handleBulkDelete = useCallback(async () => {
+    if (!onBulkDelete || selectedIdsRef.current.size === 0) return
+    const ids = Array.from(selectedIdsRef.current)
+    setIsBulkPending(true)
+    try {
+      const deleted = await onBulkDelete(ids)
+      if (deleted) {
+        setSelectedIds(new Set())
+        setIsSelectionMode(false)
+        lastSelectedIdRef.current = null
+      }
+    } finally {
+      setIsBulkPending(false)
+    }
+  }, [onBulkDelete])
 
   const handleDeleteChat = useCallback(
     async (id: string, index: number) => {
@@ -616,6 +895,11 @@ export const ChatListDropdown = memo(function ChatListDropdown({
           onEscapeKeyDown={(e) => {
             if (editingId !== null) {
               e.preventDefault()
+              return
+            }
+            if (isSelectionMode || selectedIds.size > 0) {
+              e.preventDefault()
+              handleClearSelection()
             }
           }}
           onOpenAutoFocus={(e) => {
@@ -638,24 +922,38 @@ export const ChatListDropdown = memo(function ChatListDropdown({
           }}
         >
           <div className="smtcmp-chat-list-dropdown-header">
-            <div className="smtcmp-chat-list-dropdown-search">
-              <Search
-                size={14}
-                aria-hidden="true"
-                className="smtcmp-chat-list-dropdown-search-icon"
-              />
-              <input
-                ref={searchInputRef}
-                type="search"
-                aria-label="Search conversations"
-                placeholder="Search chats..."
-                value={searchQuery}
-                className="smtcmp-chat-list-dropdown-search-input"
-                onChange={(e) => {
-                  setSearchQuery(e.target.value)
-                  setFocusedIndex(0)
-                }}
-              />
+            <div className="smtcmp-chat-list-dropdown-search-row">
+              <div className="smtcmp-chat-list-dropdown-search">
+                <Search
+                  size={14}
+                  aria-hidden="true"
+                  className="smtcmp-chat-list-dropdown-search-icon"
+                />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  aria-label="Search conversations"
+                  placeholder="Search chats..."
+                  value={searchQuery}
+                  className="smtcmp-chat-list-dropdown-search-input"
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value)
+                    setFocusedIndex(0)
+                  }}
+                />
+              </div>
+              <button
+                type="button"
+                aria-label="Select conversations"
+                aria-pressed={isSelectionMode}
+                className={clsx(
+                  'clickable-icon smtcmp-chat-list-dropdown-select-toggle',
+                  isSelectionMode && 'is-active',
+                )}
+                onClick={handleToggleSelectionMode}
+              >
+                <ListChecks size={14} aria-hidden="true" />
+              </button>
             </div>
             <div
               role="tablist"
@@ -674,6 +972,8 @@ export const ChatListDropdown = memo(function ChatListDropdown({
                   )}
                   onClick={() => {
                     setActiveTab(tab.id)
+                    setSelectedIds(new Set())
+                    lastSelectedIdRef.current = null
                     setFocusedIndex(0)
                   }}
                 >
@@ -681,6 +981,63 @@ export const ChatListDropdown = memo(function ChatListDropdown({
                 </button>
               ))}
             </div>
+            {selectedIds.size > 0 && (
+              <div
+                className="smtcmp-chat-list-dropdown-bulk-bar"
+                role="toolbar"
+                aria-label="Bulk conversation actions"
+              >
+                <span className="smtcmp-chat-list-dropdown-bulk-count">
+                  {selectedIds.size} selected
+                </span>
+                <div className="smtcmp-chat-list-dropdown-bulk-actions">
+                  {onBulkArchive && (
+                    <button
+                      type="button"
+                      disabled={isBulkPending}
+                      className="smtcmp-chat-list-dropdown-bulk-btn"
+                      onClick={() => {
+                        void handleBulkArchive()
+                      }}
+                    >
+                      {activeTab === 'archived' ? (
+                        <>
+                          <ArchiveRestore size={13} aria-hidden="true" />
+                          <span>Unarchive</span>
+                        </>
+                      ) : (
+                        <>
+                          <Archive size={13} aria-hidden="true" />
+                          <span>Archive</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                  {onBulkDelete && (
+                    <button
+                      type="button"
+                      disabled={isBulkPending}
+                      className="smtcmp-chat-list-dropdown-bulk-btn is-danger"
+                      onClick={() => {
+                        void handleBulkDelete()
+                      }}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      <span>Delete</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isBulkPending}
+                    aria-label="Clear selection"
+                    className="clickable-icon smtcmp-chat-list-dropdown-bulk-clear"
+                    onClick={handleClearSelection}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
           <ul aria-label="Conversations">
             {filteredChatList.length === 0 ? (
@@ -698,6 +1055,7 @@ export const ChatListDropdown = memo(function ChatListDropdown({
                   id={chat.id}
                   index={index}
                   title={chat.title}
+                  snippet={bodyMatches.get(chat.id)?.snippet}
                   updatedAt={chat.updatedAt}
                   referenceNow={openTimestamp}
                   pinned={chat.pinned}
@@ -705,6 +1063,8 @@ export const ChatListDropdown = memo(function ChatListDropdown({
                   isCurrent={chat.id === currentConversationId}
                   isFocused={focusedIndex === index}
                   isEditing={editingId === chat.id}
+                  isMultiSelected={selectedIds.has(chat.id)}
+                  isMultiSelectActive={isMultiSelectActive}
                   onTitleButtonRef={handleTitleButtonRef}
                   onMouseEnter={handleFocusIndex}
                   onFocus={handleFocusIndex}
@@ -715,6 +1075,7 @@ export const ChatListDropdown = memo(function ChatListDropdown({
                   onCancelEdit={handleCancelEdit}
                   onTogglePin={onTogglePin}
                   onToggleArchive={onToggleArchive}
+                  onCopyLink={onCopyLink}
                 />
               ))
             )}

@@ -1,5 +1,8 @@
 import { App, TFile, TFolder } from 'obsidian'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 
+import { useApp } from '../contexts/app-context'
 import {
   ChatAssistantMessage,
   ChatToolMessage,
@@ -8,7 +11,17 @@ import {
 } from '../types/chat'
 import { ToolCallResponseStatus } from '../types/tool-call.types'
 
-import { deserializeChatMessage, serializeChatMessage } from './useChatHistory'
+import {
+  deserializeChatMessage,
+  serializeChatMessage,
+  useChatHistory,
+} from './useChatHistory'
+import { useChatManager } from './useJsonManagers'
+
+jest.mock('lodash.debounce', () => ({
+  __esModule: true,
+  default: jest.requireActual('lodash.debounce'),
+}))
 
 jest.mock('../contexts/app-context', () => ({
   useApp: jest.fn(),
@@ -333,5 +346,129 @@ describe('serializeChatMessage and deserializeChatMessage', () => {
       expect('unknownPersistedField' in deserializedAssistant).toBe(false)
       expect('unknownPersistedField' in deserializedTool).toBe(false)
     })
+  })
+})
+
+describe('useChatHistory batch and body search methods', () => {
+  it('refreshes chatList once for batch archive and batch delete and delegates searchChatBodies', async () => {
+    const prevGlobal = {
+      window: (globalThis as Record<string, unknown>).window,
+      document: (globalThis as Record<string, unknown>).document,
+      HTMLElement: (globalThis as Record<string, unknown>).HTMLElement,
+      Element: (globalThis as Record<string, unknown>).Element,
+      Node: (globalThis as Record<string, unknown>).Node,
+      HTMLIFrameElement: (globalThis as Record<string, unknown>)
+        .HTMLIFrameElement,
+      IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>)
+        .IS_REACT_ACT_ENVIRONMENT,
+    }
+
+    class MinimalNode {
+      tagName?: string
+      childNodes: MinimalNode[] = []
+      parentNode: MinimalNode | null = null
+      ownerDocument: MinimalDoc | null = null
+      constructor(
+        public nodeType: number,
+        public nodeName: string,
+      ) {}
+      appendChild(child: MinimalNode) {
+        child.parentNode = this
+        this.childNodes.push(child)
+        return child
+      }
+      removeChild(child: MinimalNode) {
+        this.childNodes = this.childNodes.filter((c) => c !== child)
+        child.parentNode = null
+        return child
+      }
+      addEventListener() {}
+      removeEventListener() {}
+    }
+    class MinimalDoc extends MinimalNode {
+      documentElement = new MinimalNode(1, 'HTML')
+      body = new MinimalNode(1, 'BODY')
+      defaultView = globalThis
+      constructor() {
+        super(9, '#document')
+        this.documentElement.ownerDocument = this
+        this.body.ownerDocument = this
+      }
+      createElement(tag: string) {
+        const el = new MinimalNode(1, tag.toUpperCase())
+        el.tagName = tag.toUpperCase()
+        el.ownerDocument = this
+        return el
+      }
+    }
+
+    const doc = new MinimalDoc()
+    Object.assign(globalThis, {
+      window: globalThis,
+      document: doc,
+      HTMLElement: MinimalNode,
+      Element: MinimalNode,
+      Node: MinimalNode,
+      HTMLIFrameElement: MinimalNode,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    })
+
+    const listChats = jest.fn().mockResolvedValue([])
+    const setArchivedChats = jest.fn().mockResolvedValue(['c1', 'c2'])
+    const deleteChats = jest.fn().mockResolvedValue(['c1', 'c2'])
+    const searchChatBodies = jest.fn().mockResolvedValue(new Map())
+
+    ;(useApp as jest.Mock).mockReturnValue(createMockApp())
+    ;(useChatManager as jest.Mock).mockReturnValue({
+      listChats,
+      setArchivedChats,
+      deleteChats,
+      searchChatBodies,
+    })
+
+    const hookResultRef: { current: ReturnType<typeof useChatHistory> | null } =
+      { current: null }
+    function Harness() {
+      hookResultRef.current = useChatHistory()
+      return null
+    }
+
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    try {
+      await act(async () => {
+        root.render(createElement(Harness))
+      })
+      listChats.mockClear()
+
+      await act(async () => {
+        await hookResultRef.current?.setArchiveConversations(['c1', 'c2'], true)
+      })
+      expect(setArchivedChats).toHaveBeenCalledWith(['c1', 'c2'], true)
+      expect(listChats).toHaveBeenCalledTimes(1)
+
+      listChats.mockClear()
+      await act(async () => {
+        await hookResultRef.current?.deleteConversations(['c1', 'c2'])
+      })
+      expect(deleteChats).toHaveBeenCalledWith(['c1', 'c2'])
+      expect(listChats).toHaveBeenCalledTimes(1)
+
+      const controller = new AbortController()
+      await hookResultRef.current?.searchChatBodies('query', {
+        candidateIds: ['c1'],
+        signal: controller.signal,
+      })
+      expect(searchChatBodies).toHaveBeenCalledWith('query', {
+        candidateIds: ['c1'],
+        signal: controller.signal,
+      })
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+      Object.assign(globalThis, prevGlobal)
+    }
   })
 })

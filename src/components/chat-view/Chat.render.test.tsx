@@ -1,5 +1,5 @@
 import { SerializedEditorState } from 'lexical'
-import { TFile, TFolder } from 'obsidian'
+import { Notice, TFile, TFolder } from 'obsidian'
 import {
   Dispatch,
   ReactNode,
@@ -25,6 +25,7 @@ import {
   resolveApplyTargetFile,
 } from '../../utils/chat/apply'
 import { readTFileContent } from '../../utils/obsidian'
+import { confirmAsync } from '../modals/ConfirmModal'
 
 import Chat, { ChatRef } from './Chat'
 import { plainTextToEditorState } from './chat-input/utils/plain-text-to-editor-state'
@@ -221,6 +222,30 @@ const getLastErrorCardProps = (): CapturedErrorCardProps | null =>
   lastErrorCardProps
 let chatDropdownOnSelect: ((conversationId: string) => Promise<void>) | null =
   null
+let chatDropdownOnBulkDelete:
+  | ((conversationIds: string[]) => Promise<boolean>)
+  | null = null
+let chatDropdownOnCopyLink: ((conversationId: string) => Promise<void>) | null =
+  null
+const mockDeleteConversations = jest
+  .fn<Promise<void>, [string[]]>()
+  .mockResolvedValue(undefined)
+const mockSetArchiveConversations = jest
+  .fn<Promise<void>, [string[], boolean]>()
+  .mockResolvedValue(undefined)
+const mockSearchChatBodies = jest
+  .fn<
+    Promise<Map<string, { id: string; snippet: string }>>,
+    [string, unknown]
+  >()
+  .mockResolvedValue(new Map())
+let mockChatList: {
+  id: string
+  title: string
+  updatedAt: number
+  schemaVersion: number
+  archived?: boolean
+}[] = []
 const regenerateHandlersByFirstMessageId = new Map<string, () => void>()
 const mockGenerateResponse = jest.fn<Promise<unknown>, unknown[]>()
 const applyHandlersByCode = new Map<
@@ -242,6 +267,9 @@ const mockSetViewState = jest.fn().mockResolvedValue(undefined)
 
 jest.mock('../../contexts/app-context', () => {
   const app = {
+    vault: {
+      getName: () => 'Test Vault',
+    },
     workspace: {
       getActiveFile: () => null,
       on: jest.fn(),
@@ -322,12 +350,19 @@ jest.mock('../../hooks/useChatHistory', () => {
     createOrUpdateConversation: jest.fn(),
     saveConversation: jest.fn().mockResolvedValue(undefined),
     deleteConversation: jest.fn().mockResolvedValue(undefined),
+    deleteConversations: (ids: string[]) => mockDeleteConversations(ids),
     getChatMessagesById: (id: string) => mockGetChatMessagesById(id),
     updateConversationTitle: jest.fn().mockResolvedValue(undefined),
     togglePinConversation: jest.fn().mockResolvedValue(undefined),
     toggleArchiveConversation: jest.fn().mockResolvedValue(undefined),
+    setArchiveConversations: (ids: string[], archived: boolean) =>
+      mockSetArchiveConversations(ids, archived),
+    searchChatBodies: (query: string, options?: unknown) =>
+      mockSearchChatBodies(query, options),
     exportConversationToMarkdown: jest.fn().mockResolvedValue(null),
-    chatList: [],
+    get chatList() {
+      return mockChatList
+    },
   }
   return { useChatHistory: () => history }
 })
@@ -411,12 +446,18 @@ jest.mock('./ChatListDropdown', () => {
   const MockChatListDropdown = memo(function MockChatListDropdown({
     children,
     onSelect,
+    onBulkDelete,
+    onCopyLink,
   }: {
     children: ReactNode
     onSelect: (conversationId: string) => Promise<void>
+    onBulkDelete?: (conversationIds: string[]) => Promise<boolean>
+    onCopyLink?: (conversationId: string) => Promise<void>
   }) {
     renderCounts.chatListDropdown++
     chatDropdownOnSelect = onSelect
+    chatDropdownOnBulkDelete = onBulkDelete ?? null
+    chatDropdownOnCopyLink = onCopyLink ?? null
     return <div>{children}</div>
   })
   return {
@@ -712,6 +753,7 @@ function runStreamingAndTypingSimulation(turns: number) {
 describe('Chat memoization and callback stability', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockChatList = []
     applyHandlersByCode.clear()
     toolCallUpdateHandlersByMessageId.clear()
     resetRenderCounts()
@@ -1826,5 +1868,72 @@ describe('Chat scroll behavior and jump-to-bottom control', () => {
     act(() => {
       root.unmount()
     })
+  })
+
+  it('prompts once for bulk delete, switches to next remaining chat when active chat is deleted, and copies obsidian:// chat links', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const chatRef = createRef<ChatRef>()
+
+    mockChatList = [
+      { id: 'chat-a', title: 'Chat A', updatedAt: 3, schemaVersion: 1 },
+      { id: 'chat-b', title: 'Chat B', updatedAt: 2, schemaVersion: 1 },
+      { id: 'chat-c', title: 'Chat C', updatedAt: 1, schemaVersion: 1 },
+    ]
+    mockGetChatMessagesById.mockImplementation(async (id: string) => [
+      {
+        role: 'assistant',
+        id: `msg-${id}`,
+        content: `Loaded ${id}`,
+      },
+    ])
+
+    const writeText = jest.fn().mockResolvedValue(undefined)
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { clipboard: { writeText } },
+      configurable: true,
+    })
+
+    try {
+      await act(async () => {
+        root.render(<Chat ref={chatRef} initialConversationId="chat-a" />)
+        await Promise.resolve()
+      })
+      expect(mockGetChatMessagesById).toHaveBeenCalledWith('chat-a')
+
+      // Copy link copies obsidian:// URI with vault and conversation ID
+      await act(async () => {
+        await chatDropdownOnCopyLink?.('chat-a')
+      })
+      expect(writeText).toHaveBeenCalledWith(
+        'obsidian://smart-composer-chat?vault=Test%20Vault&id=chat-a',
+      )
+      expect(Notice).toHaveBeenCalledWith('Chat link copied to clipboard')
+
+      // Bulk delete chat-a and chat-b with one confirmAsync modal -> loads chat-c
+      ;(confirmAsync as jest.Mock).mockClear()
+      mockGetChatMessagesById.mockClear()
+      await act(async () => {
+        const result = await chatDropdownOnBulkDelete?.(['chat-a', 'chat-b'])
+        expect(result).toBe(true)
+        await Promise.resolve()
+      })
+      expect(confirmAsync).toHaveBeenCalledTimes(1)
+      expect(mockDeleteConversations).toHaveBeenCalledWith(['chat-a', 'chat-b'])
+      expect(mockGetChatMessagesById).toHaveBeenCalledWith('chat-c')
+
+      // Imperative openConversation via ChatRef loads target conversation
+      mockGetChatMessagesById.mockClear()
+      await act(async () => {
+        const opened = await chatRef.current?.openConversation('chat-b')
+        expect(opened).toBe(true)
+      })
+      expect(mockGetChatMessagesById).toHaveBeenCalledWith('chat-b')
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+    }
   })
 })

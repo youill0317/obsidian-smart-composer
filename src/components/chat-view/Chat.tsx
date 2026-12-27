@@ -5,6 +5,7 @@ import {
   CircleStop,
   Download,
   History,
+  Link2,
   Plus,
 } from 'lucide-react'
 import { App, Notice, apiVersion } from 'obsidian'
@@ -51,6 +52,7 @@ import {
   isAbortError,
   resolveApplyTargetFile,
 } from '../../utils/chat/apply'
+import { buildChatLink } from '../../utils/chat/chat-link'
 import {
   applyClientCompactionToMessages,
   isClientCompactionOnlyMessage,
@@ -154,6 +156,7 @@ const getNewInputMessage = (app: App): ChatUserMessage => {
 
 export type ChatRef = {
   openNewChat: (selectedBlock?: MentionableBlockData) => void
+  openConversation: (conversationId: string) => Promise<boolean>
   addSelectionToChat: (selectedBlock: MentionableBlockData) => void
   addMentionablesToChat: (
     mentionables: (MentionableFile | MentionableFolder)[],
@@ -164,6 +167,7 @@ export type ChatRef = {
 export type ChatProps = {
   selectedBlock?: MentionableBlockData
   initialMentionables?: (MentionableFile | MentionableFolder)[]
+  initialConversationId?: string
 }
 
 const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
@@ -176,10 +180,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     createOrUpdateConversation,
     saveConversation,
     deleteConversation,
+    deleteConversations,
     getChatMessagesById,
     updateConversationTitle,
     togglePinConversation,
     toggleArchiveConversation,
+    setArchiveConversations,
+    searchChatBodies,
     exportConversationToMarkdown,
     chatList,
   } = useChatHistory()
@@ -503,7 +510,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const handleLoadConversation = async (
     conversationId: string,
     options?: { skipSaveCurrentDraft?: boolean },
-  ) => {
+  ): Promise<boolean> => {
     const load = {}
     conversationLoadRef.current = load
     try {
@@ -516,11 +523,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         await saveCurrentConversation()
       } catch (error) {
         notifySaveError(error)
-        return
+        return false
       }
-      if (conversationLoadRef.current !== load) return
+      if (conversationLoadRef.current !== load) return false
       const conversation = await getChatMessagesById(conversationId)
-      if (conversationLoadRef.current !== load) return
+      if (conversationLoadRef.current !== load) return false
       if (!conversation) {
         throw new Error('Conversation not found')
       }
@@ -554,9 +561,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       requestAnimationFrame(() => {
         forceScrollToBottom()
       })
+      return true
     } catch (error) {
       new Notice('Failed to load conversation')
       console.error('Failed to load conversation', error)
+      return false
     } finally {
       if (conversationLoadRef.current === load) {
         conversationLoadRef.current = null
@@ -1073,6 +1082,89 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     [toggleArchiveConversation],
   )
 
+  const handleBulkArchiveConversations = useCallback(
+    async (conversationIds: string[], archived: boolean) => {
+      await setArchiveConversations(conversationIds, archived)
+    },
+    [setArchiveConversations],
+  )
+
+  const handleBulkDeleteConversations = useCallback(
+    async (conversationIds: string[]): Promise<boolean> => {
+      const uniqueIds = Array.from(new Set(conversationIds))
+      if (uniqueIds.length === 0) return false
+
+      const singleTarget =
+        uniqueIds.length === 1
+          ? chatList.find((chat) => chat.id === uniqueIds[0])
+          : undefined
+      const confirmed = await confirmAsync(app, {
+        title:
+          uniqueIds.length === 1
+            ? 'Delete conversation'
+            : 'Delete conversations',
+        message:
+          uniqueIds.length === 1
+            ? singleTarget
+              ? `Delete "${singleTarget.title}"?`
+              : 'Delete this conversation?'
+            : `Delete ${uniqueIds.length} conversations?`,
+        ctaText: 'Delete',
+      })
+      if (!confirmed) return false
+
+      await deleteConversations(uniqueIds)
+      const deletedSet = new Set(uniqueIds)
+      for (const id of deletedSet) {
+        clearConversationDraft(draftsByConversationIdRef.current, id)
+      }
+      if (deletedSet.has(currentConversationIdRef.current)) {
+        const nextConversation =
+          chatList.find((chat) => !deletedSet.has(chat.id) && !chat.archived) ??
+          chatList.find((chat) => !deletedSet.has(chat.id))
+        if (nextConversation) {
+          void handleLoadConversationRef.current(nextConversation.id, {
+            skipSaveCurrentDraft: true,
+          })
+        } else {
+          handleNewChatRef.current(undefined, { skipSaveCurrentDraft: true })
+        }
+      }
+      return true
+    },
+    [app, chatList, deleteConversations],
+  )
+
+  const handleCopyConversationLink = useCallback(
+    async (conversationId: string) => {
+      try {
+        if (
+          conversationId === currentConversationIdRef.current &&
+          latestChatMessagesRef.current.length > 0
+        ) {
+          await saveCurrentConversation()
+        }
+        const link = buildChatLink(conversationId, app.vault?.getName?.())
+        await navigator.clipboard.writeText(link)
+        new Notice('Chat link copied to clipboard')
+      } catch (error) {
+        new Notice('Failed to copy chat link')
+        console.error('Failed to copy chat link', error)
+      }
+    },
+    [app, saveCurrentConversation],
+  )
+
+  const initialConversationIdRef = useRef(props.initialConversationId)
+  useEffect(() => {
+    const conversationId = initialConversationIdRef.current
+    if (!conversationId) return
+    initialConversationIdRef.current = undefined
+    void handleLoadConversationRef.current(conversationId, {
+      skipSaveCurrentDraft: true,
+    })
+  }, [])
+
   const handleComposerSubmit = useCallback(
     (content: SerializedEditorState, useVaultSearch?: boolean) => {
       const plainText = editorStateToPlainText(content).trim()
@@ -1297,6 +1389,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   useImperativeHandle(ref, () => ({
     openNewChat: (selectedBlock?: MentionableBlockData) =>
       handleNewChat(selectedBlock),
+    openConversation: (conversationId: string) =>
+      handleLoadConversationRef.current(conversationId),
     addSelectionToChat: (selectedBlock: MentionableBlockData) => {
       const mentionable: Omit<MentionableBlock, 'id'> = {
         type: 'block',
@@ -1393,6 +1487,17 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           <button
             type="button"
             onClick={() => {
+              void handleCopyConversationLink(currentConversationId)
+            }}
+            disabled={chatMessages.length === 0}
+            className="clickable-icon"
+            aria-label="Copy chat link"
+          >
+            <Link2 size={18} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               void handleExportConversation()
             }}
             disabled={chatMessages.length === 0}
@@ -1409,6 +1514,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
             onUpdateTitle={handleUpdateConversationTitle}
             onTogglePin={handleTogglePinConversation}
             onToggleArchive={handleToggleArchiveConversation}
+            onSearchBodies={searchChatBodies}
+            onBulkArchive={handleBulkArchiveConversations}
+            onBulkDelete={handleBulkDeleteConversations}
+            onCopyLink={handleCopyConversationLink}
           >
             {chatHistoryIcon}
           </ChatListDropdown>

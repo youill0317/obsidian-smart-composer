@@ -323,10 +323,31 @@ describe('export-markdown', () => {
       expect(markdown).toContain('---\ntitle: "Project: \\"Summary\\""')
       expect(markdown).toContain('createdAt: 2026-01-10T12:00:00.000Z')
       expect(markdown).toContain('updatedAt: 2026-01-10T12:30:00.000Z')
+      expect(markdown).toContain(
+        'chatLink: "obsidian://smart-composer-chat?id=conv-1"',
+      )
       expect(markdown).toContain('## User\n\nSummarize Doc.md')
       expect(markdown).toContain('> [!note]- Thinking\n> Checking doc')
       expect(markdown).toContain('> Alpha\n> Beta')
       expect(markdown).not.toContain('<smtcmp_block')
+
+      const appWithVaultName = {
+        ...app,
+        vault: {
+          ...app.vault,
+          getName: () => 'My Vault',
+        },
+      } as unknown as App
+      const markdownWithVault = await formatConversationToMarkdown(
+        conversation,
+        {
+          app: appWithVaultName,
+          includeThinking: false,
+        },
+      )
+      expect(markdownWithVault).toContain(
+        'chatLink: "obsidian://smart-composer-chat?vault=My%20Vault&id=conv-1"',
+      )
     })
 
     it('neutralizes executable fences and inline DataviewJS across full exported conversation while keeping YAML frontmatter valid', async () => {

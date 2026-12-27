@@ -995,10 +995,35 @@ button.smtcmp-chat-user-input-url-mobile-notice-button {
   margin-bottom: var(--size-4-1);
 }
 
+.smtcmp-chat-list-dropdown-search-row {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+}
+
 .smtcmp-chat-list-dropdown-search {
   position: relative;
   display: flex;
   align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+
+.smtcmp-chat-list-dropdown-select-toggle {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  border-radius: var(--radius-s);
+}
+
+.smtcmp-chat-list-dropdown-select-toggle.is-active {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-accent);
 }
 
 .smtcmp-chat-list-dropdown-search-icon {
@@ -1018,6 +1043,62 @@ input[type='search'].smtcmp-chat-list-dropdown-search-input {
 .smtcmp-chat-list-dropdown-tabs {
   display: flex;
   gap: var(--size-4-1);
+}
+
+.smtcmp-chat-list-dropdown-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-1);
+  padding: var(--size-2-1) var(--size-4-1);
+  border-radius: var(--radius-s);
+  background-color: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.smtcmp-chat-list-dropdown-bulk-count {
+  font-size: var(--font-smallest);
+  font-weight: var(--font-medium);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.smtcmp-chat-list-dropdown-bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-1);
+}
+
+.smtcmp-chat-list-dropdown-bulk-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 var(--size-2-3);
+  font-size: var(--font-smallest);
+  color: var(--text-normal);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-s);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.smtcmp-chat-list-dropdown-bulk-btn:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.smtcmp-chat-list-dropdown-bulk-btn.is-danger:hover {
+  color: var(--text-error);
+}
+
+.smtcmp-chat-list-dropdown-bulk-clear {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .smtcmp-chat-list-dropdown-tab {
@@ -1051,12 +1132,31 @@ input[type='search'].smtcmp-chat-list-dropdown-search-input {
   gap: var(--size-4-1);
 }
 
+.smtcmp-chat-list-dropdown-content li.is-multi-selected {
+  background-color: var(--background-modifier-active-hover);
+}
+
+.smtcmp-chat-list-dropdown-item-checkbox {
+  flex-shrink: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
 .smtcmp-chat-list-dropdown-item-main {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-width: 0;
   gap: 2px;
+}
+
+.smtcmp-chat-list-dropdown-item-snippet {
+  font-size: var(--font-smallest);
+  color: var(--text-muted);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .smtcmp-chat-list-dropdown-item-timestamp {

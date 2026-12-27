@@ -4,6 +4,7 @@ import {
   MarkdownView,
   Menu,
   Notice,
+  ObsidianProtocolData,
   Platform,
   Plugin,
   TAbstractFile,
@@ -29,6 +30,7 @@ import { VoiceNoteGenerator } from './core/transcription/voiceNoteGenerator'
 import { VoiceRecordingController } from './core/transcription/voiceRecordingController'
 import { DatabaseManager } from './database/DatabaseManager'
 import { PGLiteAbortedException } from './database/exception'
+import { ChatManager } from './database/json/chat/ChatManager'
 import { migrateToJsonDatabase } from './database/json/migrateToJsonDatabase'
 import { migrateVectorsFromPglite } from './database/modules/vector/migrateFromPglite'
 import { VectorManager } from './database/modules/vector/VectorManager'
@@ -41,6 +43,10 @@ import {
 import { SmartComposerSettingTab } from './settings/SettingTab'
 import { UpdateVaultIndexResult } from './types/embedding'
 import { MentionableFile, MentionableFolder } from './types/mentionable'
+import {
+  CHAT_PROTOCOL_ACTION,
+  parseChatProtocolId,
+} from './utils/chat/chat-link'
 import { filterContextMenuMentionables } from './utils/chat/mentionable'
 import { getMentionableBlockData, openPluginSettings } from './utils/obsidian'
 
@@ -93,6 +99,9 @@ export default class SmartComposerPlugin extends Plugin {
 
     this.registerView(CHAT_VIEW_TYPE, (leaf) => new ChatView(leaf, this))
     this.registerView(APPLY_VIEW_TYPE, (leaf) => new ApplyView(leaf))
+    this.registerObsidianProtocolHandler(CHAT_PROTOCOL_ACTION, (params) => {
+      void this.openChatById(params)
+    })
 
     // This creates an icon in the left ribbon.
     this.addRibbonIcon('wand-sparkles', 'Open smart composer', () =>
@@ -446,6 +455,32 @@ export default class SmartComposerPlugin extends Plugin {
     this.app.workspace.revealLeaf(
       this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0],
     )
+  }
+
+  async openChatById(params: ObsidianProtocolData) {
+    const conversationId = parseChatProtocolId(params)
+    if (!conversationId) {
+      new Notice('Invalid chat link: missing or invalid conversation ID.')
+      return
+    }
+
+    const chatManager = new ChatManager(this.app)
+    const conversation = await chatManager.findById(conversationId)
+    if (!conversation) {
+      new Notice('Conversation not found. It may have been deleted.')
+      return
+    }
+
+    const leaves = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)
+    if (leaves.length === 0 || !(leaves[0].view instanceof ChatView)) {
+      await this.activateChatView({
+        initialConversationId: conversationId,
+      })
+      return
+    }
+
+    await this.app.workspace.revealLeaf(leaves[0])
+    await leaves[0].view.openConversation(conversationId)
   }
 
   async addSelectionToChat(

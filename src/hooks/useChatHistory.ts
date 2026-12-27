@@ -5,6 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { editorStateToPlainText } from '../components/chat-view/chat-input/utils/editor-state-to-plain-text'
 import { useApp } from '../contexts/app-context'
 import {
+  ChatBodySearchMatch,
+  ChatBodySearchOptions,
+} from '../database/json/chat/ChatManager'
+import {
   ChatConversation,
   ChatConversationMetadata,
 } from '../database/json/chat/types'
@@ -45,10 +49,16 @@ type UseChatHistory = {
   ) => Promise<void> | undefined
   saveConversation: (id: string, messages: ChatMessage[]) => Promise<void>
   deleteConversation: (id: string) => Promise<void>
+  deleteConversations: (ids: string[]) => Promise<void>
   getChatMessagesById: (id: string) => Promise<ChatMessage[] | null>
   updateConversationTitle: (id: string, title: string) => Promise<void>
   togglePinConversation: (id: string) => Promise<void>
   toggleArchiveConversation: (id: string) => Promise<void>
+  setArchiveConversations: (ids: string[], archived: boolean) => Promise<void>
+  searchChatBodies: (
+    query: string,
+    options?: ChatBodySearchOptions,
+  ) => Promise<Map<string, ChatBodySearchMatch>>
   exportConversationToMarkdown: (
     id: string,
     options?: ExportConversationOptions,
@@ -173,6 +183,15 @@ export function useChatHistory(): UseChatHistory {
     [chatManager, fetchChatList],
   )
 
+  const deleteConversations = useCallback(
+    async (ids: string[]): Promise<void> => {
+      if (ids.length === 0) return
+      await chatManager.deleteChats(ids)
+      await fetchChatList()
+    },
+    [chatManager, fetchChatList],
+  )
+
   const getChatMessagesById = useCallback(
     async (id: string): Promise<ChatMessage[] | null> => {
       const conversation = await chatManager.findById(id)
@@ -230,6 +249,25 @@ export function useChatHistory(): UseChatHistory {
     [chatManager, fetchChatList],
   )
 
+  const setArchiveConversations = useCallback(
+    async (ids: string[], archived: boolean): Promise<void> => {
+      if (ids.length === 0) return
+      await chatManager.setArchivedChats(ids, archived)
+      await fetchChatList()
+    },
+    [chatManager, fetchChatList],
+  )
+
+  const searchChatBodies = useCallback(
+    (
+      query: string,
+      options?: ChatBodySearchOptions,
+    ): Promise<Map<string, ChatBodySearchMatch>> => {
+      return chatManager.searchChatBodies(query, options)
+    },
+    [chatManager],
+  )
+
   const exportConversationToMarkdown = useCallback(
     async (
       id: string,
@@ -261,10 +299,13 @@ export function useChatHistory(): UseChatHistory {
     createOrUpdateConversation,
     saveConversation,
     deleteConversation,
+    deleteConversations,
     getChatMessagesById,
     updateConversationTitle,
     togglePinConversation,
     toggleArchiveConversation,
+    setArchiveConversations,
+    searchChatBodies,
     exportConversationToMarkdown,
     chatList,
   }

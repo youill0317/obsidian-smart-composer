@@ -105,6 +105,13 @@ export class ChatView extends ItemView {
     this.chatRef.current?.openNewChat(selectedBlock)
   }
 
+  openConversation(conversationId: string): Promise<boolean> {
+    return (
+      this.chatRef.current?.openConversation(conversationId) ??
+      Promise.resolve(false)
+    )
+  }
+
   addSelectionToChat(selectedBlock: MentionableBlockData) {
     this.chatRef.current?.addSelectionToChat(selectedBlock)
   }
