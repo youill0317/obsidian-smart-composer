@@ -1,5 +1,5 @@
 import { DataAdapter, normalizePath } from 'obsidian'
-import { z } from 'zod'
+import * as z from 'zod/v4'
 
 import { ROOT_DIR } from '../../database/json/constants'
 import {

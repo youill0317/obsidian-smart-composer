@@ -1,19 +1,19 @@
-import { z } from 'zod'
+import * as z from 'zod/v4'
 
 const baseEmbeddingModelSchema = z.object({
   providerId: z
     .string({
-      required_error: 'provider ID is required',
+      error: 'provider ID is required',
     })
     .min(1, 'provider ID is required'),
   id: z
     .string({
-      required_error: 'id is required',
+      error: 'id is required',
     })
     .min(1, 'id is required'),
   model: z
     .string({
-      required_error: 'model is required',
+      error: 'model is required',
     })
     .min(1, 'model is required'),
   dimension: z.number(),

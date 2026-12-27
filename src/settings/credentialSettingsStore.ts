@@ -1,5 +1,5 @@
 import type { SecretStorage } from 'obsidian'
-import { z } from 'zod'
+import * as z from 'zod/v4'
 
 import { PLAN_PROVIDER_TYPES } from '../constants'
 import { LLMProvider, llmProviderSchema } from '../types/provider.types'

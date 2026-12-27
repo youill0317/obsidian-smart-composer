@@ -1,7 +1,7 @@
 import { App, Notice } from 'obsidian'
 import { useCallback, useEffect, useState } from 'react'
 import TextareaAutosize from 'react-textarea-autosize'
-import * as z from 'zod'
+import * as z from 'zod/v4'
 
 import { validateServerName } from '../../../core/mcp/tool-name-utils'
 import SmartComposerPlugin from '../../../main'
@@ -43,6 +43,32 @@ export class EditMcpServerModal extends ReactModal<McpServerFormComponentProps> 
         title: 'Edit MCP Server',
       },
     })
+  }
+}
+
+export function validateMcpServerParameters(parameters: string): string | null {
+  try {
+    if (parameters.length === 0) {
+      return 'Parameters are required'
+    }
+    const parsedParameters: unknown = JSON.parse(parameters)
+    mcpServerParametersSchema.strict().parse(parsedParameters)
+    return null
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      // JSON parse error
+      return 'Invalid JSON format'
+    } else if (error instanceof z.ZodError) {
+      // Zod error
+      return error.issues
+        .map((err) => {
+          const path = err.path.length > 0 ? `${err.path.join('.')}: ` : ''
+          return `${path}${err.message}`
+        })
+        .join('\n')
+    } else {
+      return error instanceof Error ? error.message : 'Invalid parameters'
+    }
   }
 }
 
@@ -141,33 +167,7 @@ function McpServerFormComponent({
   }
 
   const validateParameters = useCallback((parameters: string) => {
-    try {
-      if (parameters.length === 0) {
-        setValidationError('Parameters are required')
-        return
-      }
-      const parsedParameters = JSON.parse(parameters)
-      mcpServerParametersSchema.strict().parse(parsedParameters)
-      setValidationError(null)
-    } catch (error) {
-      if (error instanceof SyntaxError) {
-        // JSON parse error
-        setValidationError('Invalid JSON format')
-      } else if (error instanceof z.ZodError) {
-        // Zod error
-        const formattedErrors = error.errors
-          .map((err) => {
-            const path = err.path.length > 0 ? `${err.path.join('.')}: ` : ''
-            return `${path}${err.message}`
-          })
-          .join('\n')
-        setValidationError(formattedErrors)
-      } else {
-        setValidationError(
-          error instanceof Error ? error.message : 'Invalid parameters',
-        )
-      }
-    }
+    setValidationError(validateMcpServerParameters(parameters))
   }, [])
 
   useEffect(() => {
