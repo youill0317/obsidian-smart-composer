@@ -33,6 +33,7 @@ export type ChatUserMessage = {
   // Said in Live voice and answered there. The chat model only reads it as
   // part of the conversation.
   liveVoice?: true
+  useVaultSearch?: boolean
 }
 export type ChatAssistantMessage = {
   role: 'assistant'
@@ -86,6 +87,7 @@ export type SerializedChatUserMessage = Pick<
   | 'similaritySearchResults'
   | 'currentFile'
   | 'liveVoice'
+  | 'useVaultSearch'
 > & {
   mentionables: SerializedMentionable[]
 }
