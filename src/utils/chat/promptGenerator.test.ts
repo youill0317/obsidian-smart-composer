@@ -1069,35 +1069,151 @@ describe('PromptGenerator parallel compilation and YouTube HTML reuse', () => {
     ).rejects.toThrow('RAG failure')
     expect(ragErrorStates[ragErrorStates.length - 1]).toEqual({ type: 'idle' })
 
-    // Case 2: URL branch rejects
+    // Case 2: URL branch rejects while RAG is still in flight
     const urlErrorStates: QueryProgressState[] = []
+    const ragDeferred = createDeferred<
+      {
+        id: number
+        path: string
+        mtime: number
+        content: string
+        model: string
+        dimension: number
+        metadata: { startLine: number; endLine: number }
+        similarity: number
+      }[]
+    >()
+    const urlDeferred = createDeferred<{ text: string }>()
+    let capturedRagProgress: ((state: QueryProgressState) => void) | undefined
+
     jest
       .spyOn(fetchUtils, 'requestPublicUrl')
-      .mockRejectedValueOnce(new Error('URL failure'))
+      .mockImplementationOnce(
+        () =>
+          urlDeferred.promise as ReturnType<typeof fetchUtils.requestPublicUrl>,
+      )
     const failingUrlGenerator = new PromptGenerator(
       async () =>
         ({
-          processQuery: jest.fn().mockResolvedValueOnce([]),
+          processQuery: jest.fn(({ onQueryProgressChange }) => {
+            capturedRagProgress = onQueryProgressChange
+            return ragDeferred.promise
+          }),
         }) as unknown as RAGEngine,
       app,
       smartComposerSettingsSchema.parse({}),
     )
 
-    await expect(
-      failingUrlGenerator.compileUserMessagePrompt({
-        message: {
-          role: 'user',
-          id: 'url-fail',
-          content: plainTextToEditorState('Search'),
-          promptContent: null,
-          mentionables: [
-            { type: 'vault' },
-            { type: 'url', url: 'https://example.com/b' },
-          ],
-        },
-        onQueryProgressChange: (state) => urlErrorStates.push(state),
-      }),
-    ).rejects.toThrow('URL failure')
+    const compilePromise = failingUrlGenerator.compileUserMessagePrompt({
+      message: {
+        role: 'user',
+        id: 'url-fail',
+        content: plainTextToEditorState('Search'),
+        promptContent: null,
+        mentionables: [
+          { type: 'vault' },
+          { type: 'url', url: 'https://example.com/b' },
+        ],
+      },
+      onQueryProgressChange: (state) => urlErrorStates.push(state),
+    })
+
+    // Wait until RAG has started so both branches are actively in flight
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(capturedRagProgress).toBeDefined()
+
+    // URL branch rejects while RAG is still running
+    urlDeferred.reject(new Error('URL failure'))
+    await expect(compilePromise).rejects.toThrow('URL failure')
     expect(urlErrorStates[urlErrorStates.length - 1]).toEqual({ type: 'idle' })
+    const stateCountAfterFailure = urlErrorStates.length
+
+    // Late RAG progress updates after failure must be suppressed
+    capturedRagProgress?.({
+      type: 'indexing',
+      indexProgress: {
+        completedChunks: 1,
+        totalChunks: 2,
+        totalFiles: 1,
+      },
+    })
+    capturedRagProgress?.({ type: 'querying' })
+    capturedRagProgress?.({ type: 'querying-done', queryResult: [] })
+    ragDeferred.resolve([])
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(urlErrorStates).toHaveLength(stateCountAfterFailure)
+    expect(urlErrorStates[urlErrorStates.length - 1]).toEqual({ type: 'idle' })
+  })
+
+  it('resets progress to idle and suppresses late RAG progress updates when captureCurrentFile rejects first', async () => {
+    Platform.isDesktop = true
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    const ragDeferred = createDeferred<
+      {
+        id: number
+        path: string
+        mtime: number
+        content: string
+        model: string
+        dimension: number
+        metadata: { startLine: number; endLine: number }
+        similarity: number
+      }[]
+    >()
+    const currentFileDeferred = createDeferred<string>()
+    let capturedRagProgress: ((state: QueryProgressState) => void) | undefined
+    const progressStates: QueryProgressState[] = []
+
+    const app = {
+      vault: {
+        cachedRead: jest.fn(() => currentFileDeferred.promise),
+      },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      async () =>
+        ({
+          processQuery: jest.fn(({ onQueryProgressChange }) => {
+            capturedRagProgress = onQueryProgressChange
+            return ragDeferred.promise
+          }),
+        }) as unknown as RAGEngine,
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const compilePromise = generator.compileUserMessage({
+      message: {
+        role: 'user',
+        id: 'current-file-fail',
+        content: plainTextToEditorState('Search with active note'),
+        promptContent: null,
+        mentionables: [
+          { type: 'vault' },
+          { type: 'current-file', file: { path: 'active.md' } as TFile },
+        ],
+      },
+      previousMessages: [],
+      onQueryProgressChange: (state) => progressStates.push(state),
+    })
+
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(capturedRagProgress).toBeDefined()
+
+    currentFileDeferred.reject(new Error('Current file read failure'))
+    await expect(compilePromise).rejects.toThrow('Current file read failure')
+    expect(progressStates[progressStates.length - 1]).toEqual({ type: 'idle' })
+    const stateCountAfterFailure = progressStates.length
+
+    capturedRagProgress?.({ type: 'querying' })
+    capturedRagProgress?.({ type: 'querying-done', queryResult: [] })
+    ragDeferred.resolve([])
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(progressStates).toHaveLength(stateCountAfterFailure)
+    expect(progressStates[progressStates.length - 1]).toEqual({ type: 'idle' })
   })
 })

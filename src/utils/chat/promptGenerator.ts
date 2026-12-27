@@ -561,19 +561,40 @@ ${message.annotations
       'promptContent' | 'similaritySearchResults' | 'currentFile'
     >
   > {
-    const [{ promptContent, similaritySearchResults }, currentFile] =
-      await Promise.all([
-        this.compileUserMessagePrompt({
-          message,
-          useVaultSearch,
-          onQueryProgressChange,
-        }),
-        this.captureCurrentFile({
-          message,
-          previousMessages,
-        }),
-      ])
-    return { promptContent, similaritySearchResults, currentFile }
+    let isSettled = false
+    let lastProgressType: QueryProgressState['type'] | undefined
+    const reportQueryProgress = onQueryProgressChange
+      ? (state: QueryProgressState) => {
+          if (!isSettled) {
+            lastProgressType = state.type
+            onQueryProgressChange(state)
+          }
+        }
+      : undefined
+    try {
+      const [{ promptContent, similaritySearchResults }, currentFile] =
+        await Promise.all([
+          this.compileUserMessagePrompt({
+            message,
+            useVaultSearch,
+            onQueryProgressChange: reportQueryProgress,
+          }),
+          this.captureCurrentFile({
+            message,
+            previousMessages,
+          }),
+        ])
+      isSettled = true
+      return { promptContent, similaritySearchResults, currentFile }
+    } catch (error) {
+      isSettled = true
+      if (lastProgressType !== 'idle') {
+        onQueryProgressChange?.({
+          type: 'idle',
+        })
+      }
+      throw error
+    }
   }
 
   public async compileUserMessagePrompt({
@@ -591,6 +612,14 @@ ${message.annotations
       similarity: number
     })[]
   }> {
+    let isSettled = false
+    const reportQueryProgress = onQueryProgressChange
+      ? (state: QueryProgressState) => {
+          if (!isSettled) {
+            onQueryProgressChange(state)
+          }
+        }
+      : undefined
     try {
       if (!message.content) {
         return {
@@ -606,7 +635,7 @@ ${message.annotations
           (m): m is MentionableVault => m.type === 'vault',
         )
 
-      onQueryProgressChange?.({
+      reportQueryProgress?.({
         type: 'reading-mentionables',
       })
 
@@ -645,11 +674,21 @@ ${urlContents.join('\n')}
         )
         const allFiles = [...files, ...nestedFiles]
         const fileContents = await readMultipleTFiles(allFiles, this.app)
+        if (isSettled) {
+          return {
+            filePrompt: '',
+            shouldUseRAG: false,
+            similaritySearchResults: undefined,
+          }
+        }
 
         // Count tokens incrementally to avoid long processing times on large content sets
         const exceedsTokenThreshold = async () => {
           let accTokenCount = 0
           for (const content of fileContents) {
+            if (isSettled) {
+              return false
+            }
             const count = await tokenCount(content)
             accTokenCount += count
             if (accTokenCount > this.settings.ragOptions.thresholdTokens) {
@@ -659,6 +698,13 @@ ${urlContents.join('\n')}
           return false
         }
         const shouldUseRAG = useVaultSearch || (await exceedsTokenThreshold())
+        if (isSettled) {
+          return {
+            filePrompt: '',
+            shouldUseRAG: false,
+            similaritySearchResults: undefined,
+          }
+        }
 
         let similaritySearchResults:
           | (Omit<SelectEmbedding, 'embedding'> & {
@@ -667,22 +713,26 @@ ${urlContents.join('\n')}
           | undefined = undefined
         let filePrompt: string
         if (shouldUseRAG) {
+          const ragEngine = await this.getRagEngine()
+          if (isSettled) {
+            return {
+              filePrompt: '',
+              shouldUseRAG: false,
+              similaritySearchResults: undefined,
+            }
+          }
           similaritySearchResults = useVaultSearch
-            ? await (
-                await this.getRagEngine()
-              ).processQuery({
+            ? await ragEngine.processQuery({
                 query,
-                onQueryProgressChange: onQueryProgressChange,
+                onQueryProgressChange: reportQueryProgress,
               }) // TODO: Add similarity boosting for mentioned files or folders
-            : await (
-                await this.getRagEngine()
-              ).processQuery({
+            : await ragEngine.processQuery({
                 query,
                 scope: {
                   files: files.map((f) => f.path),
                   folders: folders.map((f) => f.path),
                 },
-                onQueryProgressChange: onQueryProgressChange,
+                onQueryProgressChange: reportQueryProgress,
               })
           filePrompt = `## Potentially Relevant Snippets from the current vault
 ${similaritySearchResults
@@ -729,6 +779,7 @@ ${similaritySearchResults
         .map(({ data }) => data)
 
       // Reset query progress
+      isSettled = true
       onQueryProgressChange?.({
         type: 'idle',
       })
@@ -752,6 +803,7 @@ ${similaritySearchResults
         similaritySearchResults: similaritySearchResults,
       }
     } catch (error) {
+      isSettled = true
       console.error('Failed to compile user message', error)
       onQueryProgressChange?.({
         type: 'idle',
