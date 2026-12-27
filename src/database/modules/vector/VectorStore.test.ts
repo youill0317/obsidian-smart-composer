@@ -328,4 +328,156 @@ describe('ModelVectorIndex.flush', () => {
     const reloaded = await new VectorStore(adapter).getIndex(model)
     expect(reloaded.chunkCount).toBe(20)
   })
+
+  it('flushes a single dirty shard without scanning all indexed files', async () => {
+    const { adapter } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+    for (let i = 0; i < 100; i++) {
+      index.setFile(`folder-${i % 10}/doc-${i}.md`, i, [
+        chunk(`content-${i}`, [1, i * 0.01, 0]),
+      ])
+    }
+    await index.flush()
+
+    const internalFiles = (index as unknown as { files: Map<string, unknown> })
+      .files
+    const valuesSpy = jest.spyOn(internalFiles, 'values')
+
+    index.setFile('folder-0/doc-0.md', 999, [chunk('updated-0', [0, 1, 0])])
+    await index.flush()
+
+    expect(valuesSpy).not.toHaveBeenCalled()
+
+    const reloaded = await new VectorStore(adapter).getIndex(model)
+    expect(reloaded.chunkCount).toBe(100)
+    expect(reloaded.getMtime('folder-0/doc-0.md')).toBe(999)
+    const results = reloaded.search([0, 1, 0], {
+      minSimilarity: 0.99,
+      limit: 5,
+    })
+    expect(results[0]).toMatchObject({
+      path: 'folder-0/doc-0.md',
+      content: 'updated-0',
+    })
+  })
+})
+
+describe('ModelVectorIndex folderIndex and shardFiles consistency', () => {
+  it('uses folderIndex for single-folder and overlapping multi-folder/file scopes without scanning all files', async () => {
+    const { adapter } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+    index.setFile('root.md', 1, [chunk('root', [1, 0, 0])])
+    index.setFile('notes/a.md', 2, [chunk('notes-a', [0.95, 0.05, 0])])
+    index.setFile('notes/sub/b.md', 3, [chunk('notes-sub-b', [0.9, 0.1, 0])])
+    index.setFile('notes/sub/deep/c.md', 4, [
+      chunk('notes-deep-c', [0.85, 0.15, 0]),
+    ])
+    index.setFile('notes-archive/d.md', 5, [
+      chunk('notes-archive-d', [1, 0, 0]),
+    ])
+    index.setFile('work/e.md', 6, [chunk('work-e', [0.8, 0.2, 0])])
+
+    const internalFiles = (index as unknown as { files: Map<string, unknown> })
+      .files
+    const valuesSpy = jest.spyOn(internalFiles, 'values')
+
+    // Single folder scope includes nested descendants and excludes prefix collisions
+    const singleFolderResults = index.search([1, 0, 0], {
+      minSimilarity: 0,
+      limit: 10,
+      scope: { files: [], folders: ['notes'] },
+    })
+    expect(singleFolderResults.map((r) => r.path)).toEqual([
+      'notes/a.md',
+      'notes/sub/b.md',
+      'notes/sub/deep/c.md',
+    ])
+    expect(valuesSpy).not.toHaveBeenCalled()
+
+    // Overlapping file + parent folder + child folder scopes deduplicate candidates
+    const overlappingResults = index.search([1, 0, 0], {
+      minSimilarity: 0,
+      limit: 10,
+      scope: {
+        files: ['root.md', 'notes/a.md', 'notes/sub/b.md'],
+        folders: ['notes', 'notes/sub', 'notes'],
+      },
+    })
+    expect(overlappingResults.map((r) => r.path)).toEqual([
+      'root.md',
+      'notes/a.md',
+      'notes/sub/b.md',
+      'notes/sub/deep/c.md',
+    ])
+    expect(valuesSpy).not.toHaveBeenCalled()
+  })
+
+  it('keeps folderIndex and shardFiles consistent across load, setFile overwrite, deleteFiles, and clear', async () => {
+    const { adapter } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+    index.setFile('notes/sub/a.md', 1, [chunk('v1', [1, 0, 0])])
+    index.setFile('notes/sub/b.md', 2, [chunk('b', [0, 1, 0])])
+    await index.flush()
+
+    // Reload from disk and verify folderIndex is populated on load
+    const reloaded = await new VectorStore(adapter).getIndex(model)
+    expect(
+      reloaded
+        .search([1, 0, 0], {
+          minSimilarity: 0.5,
+          limit: 10,
+          scope: { files: [], folders: ['notes/sub'] },
+        })
+        .map((r) => r.content),
+    ).toEqual(['v1'])
+
+    // Overwrite existing file in place
+    reloaded.setFile('notes/sub/a.md', 3, [chunk('v2', [1, 0, 0])])
+    expect(
+      reloaded
+        .search([1, 0, 0], {
+          minSimilarity: 0.5,
+          limit: 10,
+          scope: { files: [], folders: ['notes'] },
+        })
+        .map((r) => r.content),
+    ).toEqual(['v2'])
+
+    // Delete files and verify folderIndex and shardFiles remove them
+    reloaded.deleteFiles(['notes/sub/a.md'])
+    expect(
+      reloaded.search([1, 0, 0], {
+        minSimilarity: 0.5,
+        limit: 10,
+        scope: { files: [], folders: ['notes/sub'] },
+      }),
+    ).toEqual([])
+    expect(
+      reloaded
+        .search([0, 1, 0], {
+          minSimilarity: 0.5,
+          limit: 10,
+          scope: { files: [], folders: ['notes'] },
+        })
+        .map((r) => r.path),
+    ).toEqual(['notes/sub/b.md'])
+
+    // Flush after deletion and reload to confirm shardFiles matched
+    await reloaded.flush()
+    const afterDelete = await new VectorStore(adapter).getIndex(model)
+    expect(afterDelete.paths()).toEqual(['notes/sub/b.md'])
+
+    // Clear resets folderIndex and shardFiles completely
+    afterDelete.clear()
+    expect(
+      afterDelete.search([0, 1, 0], {
+        minSimilarity: 0,
+        limit: 10,
+        scope: { files: [], folders: ['notes'] },
+      }),
+    ).toEqual([])
+    await afterDelete.flush()
+    const afterClear = await new VectorStore(adapter).getIndex(model)
+    expect(afterClear.paths()).toEqual([])
+  })
 })

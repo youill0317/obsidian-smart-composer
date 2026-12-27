@@ -140,6 +140,17 @@ function shardOf(path: string): number {
   return (hash >>> 0) % SHARD_COUNT
 }
 
+function forEachAncestorFolder(
+  path: string,
+  callback: (folder: string) => void,
+) {
+  let slashIndex = path.indexOf('/')
+  while (slashIndex !== -1) {
+    callback(path.slice(0, slashIndex))
+    slashIndex = path.indexOf('/', slashIndex + 1)
+  }
+}
+
 function shardFileName(shard: number): string {
   return `${String(shard).padStart(2, '0')}.bin`
 }
@@ -305,6 +316,11 @@ export class ModelVectorIndex {
   private adapter: VectorStorageAdapter
   private dir: string
   private files = new Map<string, IndexedFile>()
+  private folderIndex = new Map<string, Map<string, IndexedFile>>()
+  private shardFiles: Map<string, IndexedFile>[] = Array.from(
+    { length: SHARD_COUNT },
+    () => new Map<string, IndexedFile>(),
+  )
   private dirtyShards = new Set<number>()
   private flushQueue: Promise<void> = Promise.resolve()
 
@@ -351,7 +367,7 @@ export class ModelVectorIndex {
           return
         }
         for (const file of files) {
-          index.files.set(file.path, file)
+          index.indexFile(file)
           if (file.shard !== shard) {
             index.dirtyShards.add(shard)
             index.dirtyShards.add(file.shard)
@@ -374,6 +390,32 @@ export class ModelVectorIndex {
 
   getMtime(path: string): number | undefined {
     return this.files.get(path)?.mtime
+  }
+
+  private indexFile(file: IndexedFile) {
+    this.files.set(file.path, file)
+    this.shardFiles[file.shard].set(file.path, file)
+    forEachAncestorFolder(file.path, (folder) => {
+      let bucket = this.folderIndex.get(folder)
+      if (!bucket) {
+        bucket = new Map<string, IndexedFile>()
+        this.folderIndex.set(folder, bucket)
+      }
+      bucket.set(file.path, file)
+    })
+  }
+
+  private removeFileFromIndexes(file: IndexedFile) {
+    this.files.delete(file.path)
+    this.shardFiles[file.shard].delete(file.path)
+    forEachAncestorFolder(file.path, (folder) => {
+      const bucket = this.folderIndex.get(folder)
+      if (!bucket) return
+      bucket.delete(file.path)
+      if (bucket.size === 0) {
+        this.folderIndex.delete(folder)
+      }
+    })
   }
 
   // Replaces every chunk of the file.
@@ -403,7 +445,7 @@ export class ModelVectorIndex {
       vectors,
       norms: computeNorms(vectors, this.dimension),
     }
-    this.files.set(path, file)
+    this.indexFile(file)
     this.dirtyShards.add(file.shard)
   }
 
@@ -411,7 +453,7 @@ export class ModelVectorIndex {
     for (const path of paths) {
       const file = this.files.get(path)
       if (file) {
-        this.files.delete(path)
+        this.removeFileFromIndexes(file)
         this.dirtyShards.add(file.shard)
       }
     }
@@ -419,7 +461,9 @@ export class ModelVectorIndex {
 
   clear() {
     this.files.clear()
+    this.folderIndex.clear()
     for (let shard = 0; shard < SHARD_COUNT; shard++) {
+      this.shardFiles[shard].clear()
       this.dirtyShards.add(shard)
     }
   }
@@ -487,11 +531,34 @@ export class ModelVectorIndex {
           scoreFile(file)
         }
       }
-    } else if (scope && (scope.files.length > 0 || scope.folders.length > 0)) {
-      const matchesScope = createScopeMatcher(scope)
-      for (const file of this.files.values()) {
-        if (matchesScope(file.path)) {
+    } else if (
+      scope &&
+      scope.files.length === 0 &&
+      scope.folders.length === 1
+    ) {
+      const bucket = this.folderIndex.get(scope.folders[0])
+      if (bucket) {
+        for (const file of bucket.values()) {
           scoreFile(file)
+        }
+      }
+    } else if (scope && (scope.files.length > 0 || scope.folders.length > 0)) {
+      const visited = new Set<IndexedFile>()
+      for (const path of scope.files) {
+        const file = this.files.get(path)
+        if (file && !visited.has(file)) {
+          visited.add(file)
+          scoreFile(file)
+        }
+      }
+      for (const folder of scope.folders) {
+        const bucket = this.folderIndex.get(folder)
+        if (!bucket) continue
+        for (const file of bucket.values()) {
+          if (!visited.has(file)) {
+            visited.add(file)
+            scoreFile(file)
+          }
         }
       }
     } else {
@@ -529,19 +596,11 @@ export class ModelVectorIndex {
     const shards = [...this.dirtyShards].sort((a, b) => a - b)
     this.dirtyShards.clear()
 
-    const filesByShard: (IndexedFile[] | undefined)[] = new Array(SHARD_COUNT)
-    for (const shard of shards) {
-      filesByShard[shard] = []
-    }
-    for (const file of this.files.values()) {
-      filesByShard[file.shard]?.push(file)
-    }
-
     let dirEnsured = false
     try {
       for (const shard of shards) {
         const filePath = normalizePath(`${this.dir}/${shardFileName(shard)}`)
-        const files = filesByShard[shard] ?? []
+        const files = [...this.shardFiles[shard].values()]
         if (files.length === 0) {
           if (await this.adapter.exists(filePath)) {
             await this.adapter.remove(filePath)

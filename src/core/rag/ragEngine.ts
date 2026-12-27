@@ -69,6 +69,7 @@ export class RAGEngine {
   async updateVaultIndex(
     options: {
       reindexAll: boolean
+      forceFullScan?: boolean
       scope?: { files: string[]; folders: string[] }
     } = {
       reindexAll: false,
@@ -86,6 +87,7 @@ export class RAGEngine {
         excludePatterns: this.settings.ragOptions.excludePatterns,
         includePatterns: this.settings.ragOptions.includePatterns,
         reindexAll: options.reindexAll,
+        forceFullScan: options.forceFullScan,
         scope: options.scope,
       },
       (indexProgress) => {

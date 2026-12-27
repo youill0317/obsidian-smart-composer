@@ -1,6 +1,6 @@
 import { backOff } from 'exponential-backoff'
 import { Minimatch } from 'minimatch'
-import { App, TFile } from 'obsidian'
+import { App, EventRef, TAbstractFile, TFile, TFolder } from 'obsidian'
 
 import { IndexProgress } from '../../../components/chat-view/QueryProgress'
 import {
@@ -35,6 +35,7 @@ import {
   EmbeddedChunk,
   EmbeddingSearchResult,
   ModelVectorIndex,
+  SearchScope,
   VectorStore,
   createScopeMatcher,
 } from './VectorStore'
@@ -63,6 +64,52 @@ type FailedChunkRecord = {
 const EMBEDDING_BATCH_SIZE = 100
 const MAX_CONCURRENT_BATCHES = 3
 const FALLBACK_EMBEDDING_CONCURRENCY = 4
+const MAX_GLOB_CACHE_ENTRIES = 32
+const EMPTY_MATCHERS: Minimatch[] = []
+
+type ModelSyncState = {
+  synced: boolean
+  configSignature: string
+  dirtyPaths: Set<string>
+  deletedPaths: Set<string>
+  invalidationEpoch: number
+}
+
+function isFolder(file: TAbstractFile): file is TFolder {
+  return file instanceof TFolder || 'children' in file
+}
+
+function isMarkdownPath(path: string): boolean {
+  return path.toLowerCase().endsWith('.md')
+}
+
+function isMarkdownFile(file: TAbstractFile): file is TFile {
+  if (isFolder(file)) {
+    return false
+  }
+  if ('extension' in file && typeof (file as TFile).extension === 'string') {
+    return (file as TFile).extension.toLowerCase() === 'md'
+  }
+  return isMarkdownPath(file.path)
+}
+
+function hasActiveScope(scope?: SearchScope): boolean {
+  return Boolean(scope && (scope.files.length > 0 || scope.folders.length > 0))
+}
+
+function buildConfigSignature(options: {
+  dimension: number
+  chunkSize: number
+  excludePatterns: string[]
+  includePatterns: string[]
+}): string {
+  return JSON.stringify([
+    options.dimension,
+    options.chunkSize,
+    options.excludePatterns,
+    options.includePatterns,
+  ])
+}
 
 function isFatalEmbeddingError(error: unknown): boolean {
   return (
@@ -76,6 +123,10 @@ function isFatalEmbeddingError(error: unknown): boolean {
 export class VectorManager {
   private app: App
   private store: VectorStore
+  private vaultEventRefs: EventRef[] = []
+  private trackingVaultEvents = false
+  private modelSyncStates = new Map<string, ModelSyncState>()
+  private compiledGlobCache = new Map<string, Minimatch[]>()
 
   private async requestSave(
     index: ModelVectorIndex,
@@ -116,6 +167,132 @@ export class VectorManager {
   constructor(app: App, store: VectorStore) {
     this.app = app
     this.store = store
+    this.registerVaultListeners()
+  }
+
+  cleanup() {
+    if (typeof this.app.vault?.offref === 'function') {
+      for (const ref of this.vaultEventRefs) {
+        this.app.vault.offref(ref)
+      }
+    }
+    this.vaultEventRefs = []
+    this.trackingVaultEvents = false
+    this.modelSyncStates.clear()
+  }
+
+  private registerVaultListeners() {
+    if (typeof this.app.vault?.on !== 'function') {
+      return
+    }
+    this.trackingVaultEvents = true
+    this.vaultEventRefs.push(
+      this.app.vault.on('create', (file: TAbstractFile) => {
+        if (isMarkdownFile(file)) {
+          this.markDirtyPath(file.path)
+        }
+      }),
+      this.app.vault.on('modify', (file: TAbstractFile) => {
+        if (isMarkdownFile(file)) {
+          this.markDirtyPath(file.path)
+        }
+      }),
+      this.app.vault.on('delete', (file: TAbstractFile) => {
+        if (isFolder(file)) {
+          this.invalidateAllModels()
+          return
+        }
+        if (isMarkdownFile(file)) {
+          this.markDeletedPath(file.path)
+        }
+      }),
+      this.app.vault.on('rename', (file: TAbstractFile, oldPath: string) => {
+        if (isFolder(file)) {
+          this.invalidateAllModels()
+          return
+        }
+        if (isMarkdownPath(oldPath)) {
+          this.markDeletedPath(oldPath)
+        }
+        if (isMarkdownFile(file)) {
+          this.markDirtyPath(file.path)
+        }
+      }),
+    )
+  }
+
+  private getOrCreateModelSyncState(modelId: string): ModelSyncState {
+    let state = this.modelSyncStates.get(modelId)
+    if (!state) {
+      state = {
+        synced: false,
+        configSignature: '',
+        dirtyPaths: new Set<string>(),
+        deletedPaths: new Set<string>(),
+        invalidationEpoch: 0,
+      }
+      this.modelSyncStates.set(modelId, state)
+    }
+    return state
+  }
+
+  private markDirtyPath(path: string) {
+    for (const state of this.modelSyncStates.values()) {
+      state.deletedPaths.delete(path)
+      state.dirtyPaths.add(path)
+    }
+  }
+
+  private markDeletedPath(path: string) {
+    for (const state of this.modelSyncStates.values()) {
+      state.dirtyPaths.delete(path)
+      state.deletedPaths.add(path)
+    }
+  }
+
+  private invalidateAllModels() {
+    for (const state of this.modelSyncStates.values()) {
+      state.synced = false
+      state.dirtyPaths.clear()
+      state.deletedPaths.clear()
+      state.invalidationEpoch += 1
+    }
+  }
+
+  private invalidateModel(modelId: string) {
+    const state = this.modelSyncStates.get(modelId)
+    if (!state) return
+    state.synced = false
+    state.dirtyPaths.clear()
+    state.deletedPaths.clear()
+    state.invalidationEpoch += 1
+  }
+
+  private getCompiledGlobMatchers(patterns: string[]): Minimatch[] {
+    if (patterns.length === 0) {
+      return EMPTY_MATCHERS
+    }
+    const key = JSON.stringify(patterns)
+    const cached = this.compiledGlobCache.get(key)
+    if (cached) {
+      return cached
+    }
+    if (this.compiledGlobCache.size >= MAX_GLOB_CACHE_ENTRIES) {
+      this.compiledGlobCache.clear()
+    }
+    const compiled = compileGlobPatterns(patterns)
+    this.compiledGlobCache.set(key, compiled)
+    return compiled
+  }
+
+  private getCompiledPatterns(
+    excludePatterns: string[],
+    includePatterns: string[],
+  ): CompiledIndexPatterns {
+    return {
+      excludeMatchers: this.getCompiledGlobMatchers(excludePatterns),
+      includeMatchers: this.getCompiledGlobMatchers(includePatterns),
+    }
   }
 
   async performSimilaritySearch(
@@ -141,7 +318,8 @@ export class VectorManager {
       excludePatterns: string[]
       includePatterns: string[]
       reindexAll?: boolean
-      scope?: { files: string[]; folders: string[] }
+      forceFullScan?: boolean
+      scope?: SearchScope
     },
     updateProgress?: (indexProgress: IndexProgress) => void,
   ): Promise<UpdateVaultIndexResult> {
@@ -151,19 +329,68 @@ export class VectorManager {
       modelId: embeddingModel.id,
     }
     const index = await this.store.getIndex(embeddingModel)
-    const compiledPatterns: CompiledIndexPatterns = {
-      excludeMatchers: compileGlobPatterns(options.excludePatterns),
-      includeMatchers: compileGlobPatterns(options.includePatterns),
+    const compiledPatterns = this.getCompiledPatterns(
+      options.excludePatterns,
+      options.includePatterns,
+    )
+    const configSignature = buildConfigSignature({
+      dimension: embeddingModel.dimension,
+      chunkSize: options.chunkSize,
+      excludePatterns: options.excludePatterns,
+      includePatterns: options.includePatterns,
+    })
+    const syncState = this.trackingVaultEvents
+      ? this.getOrCreateModelSyncState(embeddingModel.id)
+      : null
+    const canUseIncrementalDirtyTracking =
+      syncState !== null &&
+      syncState.synced &&
+      syncState.configSignature === configSignature &&
+      !options.reindexAll &&
+      !options.forceFullScan
+    const scoped = hasActiveScope(options.scope)
+    const canMarkSynced =
+      syncState !== null &&
+      !canUseIncrementalDirtyTracking &&
+      (Boolean(options.reindexAll) || !scoped)
+    const baselineEpoch = syncState?.invalidationEpoch ?? 0
+
+    const requeueDirtyPaths = (paths: Iterable<string>) => {
+      if (!syncState) return
+      for (const path of paths) {
+        syncState.dirtyPaths.add(path)
+      }
     }
+
     let filesToIndex: TFile[]
     if (options.reindexAll) {
+      if (syncState) {
+        syncState.synced = false
+        syncState.dirtyPaths.clear()
+        syncState.deletedPaths.clear()
+      }
       filesToIndex = await this.getFilesToIndex({
         index,
         compiledPatterns,
         reindexAll: true,
       })
       index.clear()
+    } else if (canUseIncrementalDirtyTracking) {
+      filesToIndex = await this.reconcileDirtyPaths({
+        index,
+        syncState,
+        compiledPatterns,
+        scope: options.scope,
+      })
+      index.deleteFiles(filesToIndex.map((file) => file.path))
     } else {
+      if (syncState) {
+        syncState.synced = false
+        if (!scoped) {
+          syncState.dirtyPaths.clear()
+          syncState.deletedPaths.clear()
+        }
+      }
       this.deleteStaleVectors(index, compiledPatterns)
       filesToIndex = await this.getFilesToIndex({
         index,
@@ -179,6 +406,14 @@ export class VectorManager {
       embeddingModel.validateReady?.()
       // Persists the deletions above; writes nothing if there were none.
       await this.requestSave(index, embeddingModel)
+      if (
+        canMarkSynced &&
+        syncState &&
+        syncState.invalidationEpoch === baselineEpoch
+      ) {
+        syncState.synced = true
+        syncState.configSignature = configSignature
+      }
       return { indexedFiles: 0, failedFiles: [] }
     }
 
@@ -228,6 +463,9 @@ export class VectorManager {
       })
     }
     if (contentChunks.length === 0) {
+      if (canUseIncrementalDirtyTracking) {
+        requeueDirtyPaths(filesToIndex.map((file) => file.path))
+      }
       const uniqueFailed = deduplicateFailedFiles(failedFiles)
       const primaryReason =
         uniqueFailed[0]?.error ?? 'No indexable text chunks produced'
@@ -499,6 +737,10 @@ export class VectorManager {
         },
       )
     } catch (error) {
+      if (canUseIncrementalDirtyTracking) {
+        requeueDirtyPaths(failedFiles.map((file) => file.path))
+        requeueDirtyPaths(pendingFiles.keys())
+      }
       const classified = classifyError(error)
       diagnosticsBuffer.recordError({
         source: 'vector',
@@ -521,13 +763,31 @@ export class VectorManager {
     }
 
     if (saveError) {
+      if (canUseIncrementalDirtyTracking) {
+        requeueDirtyPaths(failedFiles.map((file) => file.path))
+        requeueDirtyPaths(pendingFiles.keys())
+      }
       throw saveError
+    }
+
+    if (
+      canMarkSynced &&
+      syncState &&
+      syncState.invalidationEpoch === baselineEpoch
+    ) {
+      syncState.synced = true
+      syncState.configSignature = configSignature
     }
 
     const allFailedFiles = deduplicateFailedFiles([
       ...failedFiles,
       ...failedChunks.map(({ path, error }) => ({ path, error })),
     ])
+
+    if (syncState && (syncState.synced || canUseIncrementalDirtyTracking)) {
+      requeueDirtyPaths(allFailedFiles.map((file) => file.path))
+      requeueDirtyPaths(pendingFiles.keys())
+    }
 
     if (allFailedFiles.length > 0) {
       const representativeError =
@@ -560,7 +820,87 @@ export class VectorManager {
   async clearAllVectors(embeddingModel: EmbeddingModelClient) {
     const index = await this.store.getIndex(embeddingModel)
     index.clear()
+    this.invalidateModel(embeddingModel.id)
     await this.requestSave(index, embeddingModel)
+  }
+
+  private async reconcileDirtyPaths({
+    index,
+    syncState,
+    compiledPatterns,
+    scope,
+  }: {
+    index: ModelVectorIndex
+    syncState: ModelSyncState
+    compiledPatterns: CompiledIndexPatterns
+    scope?: SearchScope
+  }): Promise<TFile[]> {
+    if (syncState.deletedPaths.size === 0 && syncState.dirtyPaths.size === 0) {
+      return []
+    }
+
+    const matchesScope = createScopeMatcher(scope)
+    const deletedToProcess: string[] = []
+    for (const path of syncState.deletedPaths) {
+      if (matchesScope(path)) {
+        deletedToProcess.push(path)
+      }
+    }
+    for (const path of deletedToProcess) {
+      syncState.deletedPaths.delete(path)
+    }
+    if (deletedToProcess.length > 0) {
+      index.deleteFiles(deletedToProcess)
+    }
+
+    const dirtyToProcess: string[] = []
+    for (const path of syncState.dirtyPaths) {
+      if (matchesScope(path)) {
+        dirtyToProcess.push(path)
+      }
+    }
+    for (const path of dirtyToProcess) {
+      syncState.dirtyPaths.delete(path)
+    }
+    if (dirtyToProcess.length === 0) {
+      return []
+    }
+
+    const stalePaths: string[] = []
+    const filesToIndex: TFile[] = []
+    for (const path of dirtyToProcess) {
+      if (!matchesIndexPatterns(path, compiledPatterns)) {
+        stalePaths.push(path)
+        continue
+      }
+      const abstractFile = this.app.vault.getAbstractFileByPath(path)
+      if (!abstractFile || !isMarkdownFile(abstractFile)) {
+        stalePaths.push(path)
+        continue
+      }
+      if (abstractFile.stat?.size === 0) {
+        stalePaths.push(path)
+        continue
+      }
+      if (abstractFile.stat?.size === undefined) {
+        try {
+          const fileContent = await this.app.vault.cachedRead(abstractFile)
+          if (fileContent.length === 0) {
+            stalePaths.push(path)
+            continue
+          }
+        } catch {
+          // Defer read error handling to the main indexing loop so it is
+          // recorded and retained in dirtyPaths for retry.
+        }
+      }
+      filesToIndex.push(abstractFile)
+    }
+
+    if (stalePaths.length > 0) {
+      index.deleteFiles(stalePaths)
+    }
+    return filesToIndex
   }
 
   // Remove vectors of deleted files and of files the current include/exclude
@@ -589,47 +929,48 @@ export class VectorManager {
     index: ModelVectorIndex
     compiledPatterns: CompiledIndexPatterns
     reindexAll?: boolean
-    scope?: { files: string[]; folders: string[] }
+    scope?: SearchScope
   }): Promise<TFile[]> {
     const matchesScope = createScopeMatcher(scope)
-    let filesToIndex = this.app.vault
-      .getMarkdownFiles()
-      // Same scope semantics as the similarity search; check scope before glob matching.
-      .filter(
+    const markdownFiles = this.app.vault.getMarkdownFiles()
+    if (reindexAll) {
+      return markdownFiles.filter(
         (file) =>
           matchesScope(file.path) &&
           matchesIndexPatterns(file.path, compiledPatterns),
       )
-
-    if (reindexAll) {
-      return filesToIndex
     }
 
-    // Check for updated or new files
-    filesToIndex = await Promise.all(
-      filesToIndex.map(async (file) => {
-        const indexedMtime = index.getMtime(file.path)
-        if (indexedMtime === undefined) {
-          // File is not indexed, so we need to index it
-          if (file.stat?.size === 0) {
-            // Skip empty files without reading from disk
-            return null
-          }
-          const fileContent = await this.app.vault.cachedRead(file)
-          if (fileContent.length === 0) {
-            // Ignore empty files
-            return null
-          }
-          return file
+    // Check for updated or new files without allocating a Promise per note.
+    const filesToIndex: TFile[] = []
+    for (const file of markdownFiles) {
+      // Same scope semantics as the similarity search; check scope before glob matching.
+      if (
+        !matchesScope(file.path) ||
+        !matchesIndexPatterns(file.path, compiledPatterns)
+      ) {
+        continue
+      }
+      const indexedMtime = index.getMtime(file.path)
+      if (indexedMtime === undefined) {
+        // File is not indexed, so we need to index it
+        if (file.stat?.size === 0) {
+          // Skip empty files without reading from disk
+          continue
         }
-        const outOfDate = file.stat.mtime > indexedMtime
-        if (outOfDate) {
-          // File has changed, so we need to re-index it
-          return file
+        const fileContent = await this.app.vault.cachedRead(file)
+        if (fileContent.length === 0) {
+          // Ignore empty files
+          continue
         }
-        return null
-      }),
-    ).then((files) => files.filter(Boolean) as TFile[])
+        filesToIndex.push(file)
+        continue
+      }
+      if (file.stat.mtime > indexedMtime) {
+        // File has changed, so we need to re-index it
+        filesToIndex.push(file)
+      }
+    }
 
     return filesToIndex
   }

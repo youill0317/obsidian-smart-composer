@@ -1,4 +1,4 @@
-import { App, TFile } from 'obsidian'
+import { App, EventRef, TAbstractFile, TFile, TFolder } from 'obsidian'
 
 import {
   LLMAPIKeyInvalidException,
@@ -708,5 +708,444 @@ describe('VectorManager empty-file handling in getFilesToIndex', () => {
     expect(cachedRead).toHaveBeenCalledWith(
       expect.objectContaining({ path: 'notes/empty-without-size.md' }),
     )
+  })
+})
+
+type VaultEventCallback = (...args: unknown[]) => void
+
+function createEventedMockApp(initialFiles: Record<string, string>) {
+  const fileMap = new Map<string, TFile>()
+  const contentMap = new Map<string, string>()
+  let nextMtime = 1000
+
+  const makeFile = (path: string, content: string): TFile => {
+    const file = Object.assign(Object.create(TFile.prototype) as TFile, {
+      path,
+      extension: path.includes('.')
+        ? path.slice(path.lastIndexOf('.') + 1)
+        : '',
+      stat: { ctime: 0, mtime: nextMtime++, size: content.length },
+    })
+    return file
+  }
+
+  for (const [path, content] of Object.entries(initialFiles)) {
+    fileMap.set(path, makeFile(path, content))
+    contentMap.set(path, content)
+  }
+
+  const listeners = new Map<string, Set<VaultEventCallback>>()
+  const refToEntry = new Map<
+    EventRef,
+    { event: string; callback: VaultEventCallback }
+  >()
+
+  const on = jest.fn((event: string, callback: VaultEventCallback) => {
+    let set = listeners.get(event)
+    if (!set) {
+      set = new Set()
+      listeners.set(event, set)
+    }
+    set.add(callback)
+    const ref = { event, callback } as unknown as EventRef
+    refToEntry.set(ref, { event, callback })
+    return ref
+  })
+
+  const offref = jest.fn((ref: EventRef) => {
+    const entry = refToEntry.get(ref)
+    if (!entry) return
+    listeners.get(entry.event)?.delete(entry.callback)
+    refToEntry.delete(ref)
+  })
+
+  const emit = (event: string, ...args: unknown[]) => {
+    for (const cb of listeners.get(event) ?? []) {
+      cb(...args)
+    }
+  }
+
+  const getMarkdownFiles = jest.fn(() =>
+    [...fileMap.values()].filter((file) => file.extension === 'md'),
+  )
+  const getAbstractFileByPath = jest.fn(
+    (path: string) => fileMap.get(path) ?? null,
+  )
+  const cachedRead = jest.fn(async (file: TFile) => {
+    const content = contentMap.get(file.path)
+    if (content === undefined) {
+      throw new Error(`Missing file: ${file.path}`)
+    }
+    return content
+  })
+
+  const app = {
+    vault: {
+      getMarkdownFiles,
+      getAbstractFileByPath,
+      cachedRead,
+      on,
+      offref,
+    },
+  } as unknown as App
+
+  return {
+    app,
+    spies: {
+      getMarkdownFiles,
+      getAbstractFileByPath,
+      cachedRead,
+      on,
+      offref,
+    },
+    createFile(path: string, content: string) {
+      const file = makeFile(path, content)
+      fileMap.set(path, file)
+      contentMap.set(path, content)
+      emit('create', file)
+      return file
+    },
+    modifyFile(path: string, content: string) {
+      const file = fileMap.get(path) ?? makeFile(path, content)
+      file.stat = { ctime: 0, mtime: nextMtime++, size: content.length }
+      fileMap.set(path, file)
+      contentMap.set(path, content)
+      emit('modify', file)
+      return file
+    },
+    deleteFile(path: string) {
+      const file = fileMap.get(path)
+      if (!file) return
+      fileMap.delete(path)
+      contentMap.delete(path)
+      emit('delete', file)
+    },
+    renameFile(oldPath: string, newPath: string) {
+      const file = fileMap.get(oldPath)
+      const content = contentMap.get(oldPath)
+      if (!file || content === undefined) return
+      fileMap.delete(oldPath)
+      contentMap.delete(oldPath)
+      file.path = newPath
+      file.extension = newPath.includes('.')
+        ? newPath.slice(newPath.lastIndexOf('.') + 1)
+        : ''
+      file.stat = { ctime: 0, mtime: nextMtime++, size: content.length }
+      fileMap.set(newPath, file)
+      contentMap.set(newPath, content)
+      emit('rename', file, oldPath)
+    },
+    renameFolder(oldFolder: string, newFolder: string) {
+      const prefix = `${oldFolder}/`
+      const moved: [string, TFile, string][] = []
+      for (const [path, file] of fileMap.entries()) {
+        if (path.startsWith(prefix)) {
+          const nextPath = `${newFolder}/${path.slice(prefix.length)}`
+          moved.push([path, file, nextPath])
+        }
+      }
+      for (const [oldPath, file, nextPath] of moved) {
+        const content = contentMap.get(oldPath) ?? ''
+        fileMap.delete(oldPath)
+        contentMap.delete(oldPath)
+        file.path = nextPath
+        fileMap.set(nextPath, file)
+        contentMap.set(nextPath, content)
+      }
+      const folder = Object.assign(
+        Object.create(TFolder.prototype) as TFolder,
+        {
+          path: newFolder,
+          children: [],
+        },
+      ) as TAbstractFile
+      emit('rename', folder, oldFolder)
+    },
+    deleteFolder(folderPath: string) {
+      const prefix = `${folderPath}/`
+      for (const path of [...fileMap.keys()]) {
+        if (path.startsWith(prefix)) {
+          fileMap.delete(path)
+          contentMap.delete(path)
+        }
+      }
+      const folder = Object.assign(
+        Object.create(TFolder.prototype) as TFolder,
+        {
+          path: folderPath,
+          children: [],
+        },
+      ) as TAbstractFile
+      emit('delete', folder)
+    },
+  }
+}
+
+describe('VectorManager event-driven dirty-path tracking', () => {
+  it('skips scanning vault.getMarkdownFiles() and index.paths() on zero-change queries after initial sync', async () => {
+    const harness = createEventedMockApp({
+      'notes/a.md': 'Alpha note',
+      'notes/b.md': 'Beta note',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(harness.app, store)
+    const model = createModel()
+
+    // Initial baseline sync scans the vault once
+    const first = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(first.indexedFiles).toBe(2)
+    expect(harness.spies.getMarkdownFiles).toHaveBeenCalledTimes(1)
+
+    const index = await store.getIndex(model)
+    const pathsSpy = jest.spyOn(index, 'paths')
+    harness.spies.getMarkdownFiles.mockClear()
+
+    // Subsequent zero-change incremental call must skip both scans completely
+    const second = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(second).toEqual({ indexedFiles: 0, failedFiles: [] })
+    expect(harness.spies.getMarkdownFiles).not.toHaveBeenCalled()
+    expect(pathsSpy).not.toHaveBeenCalled()
+  })
+
+  it('tracks create, modify, delete, and rename events for TFile and triggers full reconciliation on TFolder events', async () => {
+    const harness = createEventedMockApp({
+      'folder-a/a.md': 'Alpha v1',
+      'folder-b/b.md': 'Beta v1',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(harness.app, store)
+    const getEmbedding = jest.fn(async (text: string) =>
+      text.includes('v2') ? [0, 1, 0] : [1, 0, 0],
+    )
+    const model = createModel({ getEmbedding })
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    harness.spies.getMarkdownFiles.mockClear()
+    getEmbedding.mockClear()
+
+    // Create, modify, rename, delete TFile events
+    harness.createFile('folder-a/c.md', 'Gamma v1')
+    harness.modifyFile('folder-a/a.md', 'Alpha v2')
+    harness.renameFile('folder-b/b.md', 'folder-b/b-renamed.md')
+
+    const update1 = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(update1.indexedFiles).toBe(3)
+    expect(harness.spies.getMarkdownFiles).not.toHaveBeenCalled()
+
+    const index = await store.getIndex(model)
+    expect(index.paths().sort()).toEqual([
+      'folder-a/a.md',
+      'folder-a/c.md',
+      'folder-b/b-renamed.md',
+    ])
+
+    // Delete single TFile
+    harness.deleteFile('folder-a/c.md')
+    const update2 = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(update2.indexedFiles).toBe(0)
+    expect(harness.spies.getMarkdownFiles).not.toHaveBeenCalled()
+    expect(index.paths().sort()).toEqual([
+      'folder-a/a.md',
+      'folder-b/b-renamed.md',
+    ])
+
+    // TFolder rename triggers full reconciliation
+    harness.renameFolder('folder-b', 'folder-c')
+    const update3 = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(harness.spies.getMarkdownFiles).toHaveBeenCalledTimes(1)
+    expect(update3.indexedFiles).toBe(1)
+    expect(index.paths().sort()).toEqual([
+      'folder-a/a.md',
+      'folder-c/b-renamed.md',
+    ])
+
+    // TFolder delete triggers full reconciliation
+    harness.spies.getMarkdownFiles.mockClear()
+    harness.deleteFolder('folder-c')
+    const update4 = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(harness.spies.getMarkdownFiles).toHaveBeenCalledTimes(1)
+    expect(update4.indexedFiles).toBe(0)
+    expect(index.paths().sort()).toEqual(['folder-a/a.md'])
+  })
+
+  it('retains failed file paths in the dirty set and retries them on the next query', async () => {
+    const harness = createEventedMockApp({
+      'notes/good.md': 'Good note',
+      'notes/flaky.md': 'Flaky note',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(harness.app, store)
+    let failFlaky = true
+    const model = createModel({
+      getEmbedding: async (text) => {
+        if (failFlaky && text.includes('Flaky')) {
+          throw new Error('Transient embedding error')
+        }
+        return [1, 0, 0]
+      },
+    })
+
+    const first = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(first.indexedFiles).toBe(1)
+    expect(first.failedFiles.map((f) => f.path)).toEqual(['notes/flaky.md'])
+
+    harness.spies.getMarkdownFiles.mockClear()
+    failFlaky = false
+
+    // Next query retries only notes/flaky.md without a full vault scan
+    const retry = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(retry.indexedFiles).toBe(1)
+    expect(retry.failedFiles).toEqual([])
+    expect(harness.spies.getMarkdownFiles).not.toHaveBeenCalled()
+
+    const index = await store.getIndex(model)
+    expect(index.paths().sort()).toEqual(['notes/flaky.md', 'notes/good.md'])
+  })
+
+  it('consumes only in-scope dirty paths on scoped queries while preserving out-of-scope dirty paths', async () => {
+    const harness = createEventedMockApp({
+      'folder-a/a.md': 'A v1',
+      'folder-b/b.md': 'B v1',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(harness.app, store)
+    const embeddedTexts: string[] = []
+    const model = createModel({
+      getEmbedding: async (text) => {
+        embeddedTexts.push(text)
+        return [1, 0, 0]
+      },
+    })
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    embeddedTexts.length = 0
+    harness.spies.getMarkdownFiles.mockClear()
+
+    // Modify notes in both folders
+    harness.modifyFile('folder-a/a.md', 'A v2')
+    harness.modifyFile('folder-b/b.md', 'B v2')
+
+    // Scoped query for folder-a reconciles only folder-a/a.md
+    const scopedResult = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      scope: { files: [], folders: ['folder-a'] },
+    })
+    expect(scopedResult.indexedFiles).toBe(1)
+    expect(embeddedTexts).toEqual(['A v2'])
+    expect(harness.spies.getMarkdownFiles).not.toHaveBeenCalled()
+
+    // Subsequent global query reconciles the queued folder-b/b.md
+    embeddedTexts.length = 0
+    const globalResult = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    expect(globalResult.indexedFiles).toBe(1)
+    expect(embeddedTexts).toEqual(['B v2'])
+    expect(harness.spies.getMarkdownFiles).not.toHaveBeenCalled()
+  })
+
+  it('triggers full reconciliation on excludePatterns, includePatterns, chunkSize changes, and forceFullScan, and unregisters listeners on cleanup', async () => {
+    const harness = createEventedMockApp({
+      'notes/a.md': 'Note A',
+      'archive/old.md': 'Archive Note',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(harness.app, store)
+    const model = createModel()
+
+    expect(harness.spies.on).toHaveBeenCalledTimes(4)
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    harness.spies.getMarkdownFiles.mockClear()
+
+    // excludePatterns change triggers full reconciliation and removes archive/old.md
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: ['archive/**'],
+      includePatterns: [],
+    })
+    expect(harness.spies.getMarkdownFiles).toHaveBeenCalledTimes(1)
+    const index = await store.getIndex(model)
+    expect(index.paths()).toEqual(['notes/a.md'])
+
+    // includePatterns change triggers full reconciliation
+    harness.spies.getMarkdownFiles.mockClear()
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: ['archive/**'],
+      includePatterns: ['notes/**'],
+    })
+    expect(harness.spies.getMarkdownFiles).toHaveBeenCalledTimes(1)
+
+    // chunkSize change triggers full reconciliation
+    harness.spies.getMarkdownFiles.mockClear()
+    await manager.updateVaultIndex(model, {
+      chunkSize: 500,
+      excludePatterns: ['archive/**'],
+      includePatterns: ['notes/**'],
+    })
+    expect(harness.spies.getMarkdownFiles).toHaveBeenCalledTimes(1)
+
+    // forceFullScan triggers full reconciliation even with unchanged config
+    harness.spies.getMarkdownFiles.mockClear()
+    await manager.updateVaultIndex(model, {
+      chunkSize: 500,
+      excludePatterns: ['archive/**'],
+      includePatterns: ['notes/**'],
+      forceFullScan: true,
+    })
+    expect(harness.spies.getMarkdownFiles).toHaveBeenCalledTimes(1)
+
+    // cleanup unregisters all 4 vault event refs
+    manager.cleanup()
+    expect(harness.spies.offref).toHaveBeenCalledTimes(4)
   })
 })

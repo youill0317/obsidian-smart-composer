@@ -260,6 +260,7 @@ export default class SmartComposerPlugin extends Plugin {
     this.dbManagerInitPromise = null
     this.vectorManagerInitPromise = null
     this.ragEngineInitPromise = null
+    this.vectorManager?.cleanup()
     this.vectorManager = null
 
     // DatabaseManager cleanup
@@ -366,7 +367,7 @@ export default class SmartComposerPlugin extends Plugin {
     try {
       const ragEngine = await this.getRAGEngine()
       const result = await ragEngine.updateVaultIndex(
-        { reindexAll: options.reindexAll },
+        { reindexAll: options.reindexAll, forceFullScan: true },
         (queryProgress) => {
           if (queryProgress.type === 'indexing') {
             options.onProgress?.(queryProgress.indexProgress)
