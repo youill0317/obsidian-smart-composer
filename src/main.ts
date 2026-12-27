@@ -67,10 +67,14 @@ export default class SmartComposerPlugin extends Plugin {
   private dbManagerInitPromise: Promise<DatabaseManager | null> | null = null
   private vectorManagerInitPromise: Promise<VectorManager> | null = null
   private ragEngineInitPromise: Promise<RAGEngine> | null = null
+  private mcpManagerInitPromise: Promise<McpManager> | null = null
+  private pendingMcpManager: McpManager | null = null
+  private isUnloaded = false
   private timeoutIds: ReturnType<typeof setTimeout>[] = [] // Use ReturnType instead of number
   private pendingSettingsSection: 'rag' | null = null
 
   async onload() {
+    this.isUnloaded = false
     await this.loadSettings()
     this.toolManager = new ToolManager(
       new CliManager(this.app, () => this.settings),
@@ -246,6 +250,8 @@ export default class SmartComposerPlugin extends Plugin {
   }
 
   onunload() {
+    this.isUnloaded = true
+
     // clear all timers
     this.timeoutIds.forEach((id) => clearTimeout(id))
     this.timeoutIds = []
@@ -269,6 +275,9 @@ export default class SmartComposerPlugin extends Plugin {
     this.toolManager?.cli.cleanup()
 
     // McpManager cleanup
+    this.mcpManagerInitPromise = null
+    this.pendingMcpManager?.cleanup()
+    this.pendingMcpManager = null
     this.mcpManager?.cleanup()
     this.mcpManager = null
   }
@@ -772,19 +781,44 @@ export default class SmartComposerPlugin extends Plugin {
       return this.mcpManager
     }
 
-    try {
-      this.mcpManager = new McpManager({
-        settings: this.settings,
-        registerSettingsListener: (
-          listener: (settings: SmartComposerSettings) => void,
-        ) => this.addSettingsChangeListener(listener),
-      })
-      await this.mcpManager.initialize()
-      return this.mcpManager
-    } catch (error) {
-      this.mcpManager = null
-      throw error
+    if (this.isUnloaded) {
+      throw new Error('Plugin has been unloaded')
     }
+
+    if (!this.mcpManagerInitPromise) {
+      let initPromise: Promise<McpManager> | null = null
+      initPromise = (async () => {
+        const manager = new McpManager({
+          settings: this.settings,
+          registerSettingsListener: (
+            listener: (settings: SmartComposerSettings) => void,
+          ) => this.addSettingsChangeListener(listener),
+        })
+        this.pendingMcpManager = manager
+        try {
+          await manager.initialize()
+          if (this.isUnloaded || this.mcpManagerInitPromise !== initPromise) {
+            manager.cleanup()
+            return manager
+          }
+          this.mcpManager = manager
+          return manager
+        } catch (error) {
+          manager.cleanup()
+          if (this.mcpManagerInitPromise === initPromise) {
+            this.mcpManagerInitPromise = null
+          }
+          throw error
+        } finally {
+          if (this.pendingMcpManager === manager) {
+            this.pendingMcpManager = null
+          }
+        }
+      })()
+      this.mcpManagerInitPromise = initPromise
+    }
+
+    return this.mcpManagerInitPromise
   }
 
   private registerTimeout(callback: () => void, timeout: number): void {
