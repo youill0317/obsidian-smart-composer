@@ -1,9 +1,10 @@
-import { App, Editor, MarkdownFileInfo, TFile } from 'obsidian'
+import { App, Editor, MarkdownFileInfo, MarkdownView, TFile } from 'obsidian'
 
 import {
   calculatePathDistanceFromSegments,
   getMentionableBlockData,
   insertTextIntoFileContent,
+  openMarkdownFile,
   openPluginSettings,
 } from './obsidian'
 
@@ -176,5 +177,107 @@ describe('openPluginSettings', () => {
     const app = {} as unknown as App
 
     expect(() => openPluginSettings(app)).not.toThrow()
+  })
+})
+
+describe('openMarkdownFile', () => {
+  function createMockFile(path: string): TFile {
+    const file = Object.create(TFile.prototype) as TFile
+    Object.assign(file, { path })
+    return file
+  }
+
+  function createMockMarkdownView(file: TFile) {
+    const setEphemeralState = jest.fn()
+    const view = Object.create(MarkdownView.prototype) as MarkdownView & {
+      file: TFile
+      setEphemeralState: jest.Mock
+    }
+    view.file = file
+    view.setEphemeralState = setEphemeralState
+    return { view, setEphemeralState }
+  }
+
+  it('focuses an existing markdown leaf and scrolls to startLine when newLeaf is omitted', () => {
+    const file = createMockFile('notes/example.md')
+    const { view, setEphemeralState } = createMockMarkdownView(file)
+    const existingLeaf = { view }
+    const setActiveLeaf = jest.fn()
+    const getLeaf = jest.fn()
+    const app = {
+      vault: { getFileByPath: jest.fn(() => file) },
+      workspace: {
+        getLeavesOfType: jest.fn(() => [existingLeaf]),
+        setActiveLeaf,
+        getLeaf,
+      },
+    } as unknown as App
+
+    openMarkdownFile(app, 'notes/example.md', 15)
+
+    expect(setActiveLeaf).toHaveBeenCalledWith(existingLeaf, { focus: true })
+    expect(setEphemeralState).toHaveBeenCalledWith({ line: 14 })
+    expect(getLeaf).not.toHaveBeenCalled()
+  })
+
+  it('opens in a new tab when no existing leaf is open and newLeaf is omitted', () => {
+    const file = createMockFile('notes/example.md')
+    const openFile = jest.fn()
+    const getLeaf = jest.fn(() => ({ openFile }))
+    const app = {
+      vault: { getFileByPath: jest.fn(() => file) },
+      workspace: {
+        getLeavesOfType: jest.fn(() => []),
+        setActiveLeaf: jest.fn(),
+        getLeaf,
+      },
+    } as unknown as App
+
+    openMarkdownFile(app, 'notes/example.md', 8)
+
+    expect(getLeaf).toHaveBeenCalledWith('tab')
+    expect(openFile).toHaveBeenCalledWith(file, { eState: { line: 7 } })
+  })
+
+  it.each([true, 'tab', 'split', 'window'] as const)(
+    'opens in workspace.getLeaf(%j) when newLeaf is truthy even if an existing leaf is open',
+    (newLeaf) => {
+      const file = createMockFile('notes/example.md')
+      const { view } = createMockMarkdownView(file)
+      const existingLeaf = { view }
+      const openFile = jest.fn()
+      const getLeaf = jest.fn(() => ({ openFile }))
+      const setActiveLeaf = jest.fn()
+      const app = {
+        vault: { getFileByPath: jest.fn(() => file) },
+        workspace: {
+          getLeavesOfType: jest.fn(() => [existingLeaf]),
+          setActiveLeaf,
+          getLeaf,
+        },
+      } as unknown as App
+
+      openMarkdownFile(app, 'notes/example.md', 12, newLeaf)
+
+      expect(getLeaf).toHaveBeenCalledWith(newLeaf)
+      expect(openFile).toHaveBeenCalledWith(file, { eState: { line: 11 } })
+      expect(setActiveLeaf).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does nothing when the file cannot be found', () => {
+    const getLeaf = jest.fn()
+    const app = {
+      vault: { getFileByPath: jest.fn(() => null) },
+      workspace: {
+        getLeavesOfType: jest.fn(),
+        setActiveLeaf: jest.fn(),
+        getLeaf,
+      },
+    } as unknown as App
+
+    openMarkdownFile(app, 'missing.md', 3, 'split')
+
+    expect(getLeaf).not.toHaveBeenCalled()
   })
 })

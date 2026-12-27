@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { ItemView, WorkspaceLeaf } from 'obsidian'
+import { HoverParent, HoverPopover, ItemView, WorkspaceLeaf } from 'obsidian'
 import React from 'react'
 import { Root, createRoot } from 'react-dom/client'
 
@@ -18,7 +18,8 @@ import {
   MentionableFolder,
 } from './types/mentionable'
 
-export class ChatView extends ItemView {
+export class ChatView extends ItemView implements HoverParent {
+  hoverPopover: HoverPopover | null = null
   private root: Root | null = null
   private initialChatProps?: ChatProps
   private chatRef: React.RefObject<ChatRef> = React.createRef()

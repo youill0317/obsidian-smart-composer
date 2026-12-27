@@ -1,4 +1,6 @@
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import path from 'path-browserify'
+import { useId, useState } from 'react'
 
 import { SelectEmbedding } from '../../database/schema'
 import { getParentFolderPath } from '../../utils/chat/mentionable-path'
@@ -12,32 +14,67 @@ export function SimiliartySearchItem({
     similarity: number
   }
 }) {
+  const [isExcerptOpen, setIsExcerptOpen] = useState(false)
+  const excerptId = useId()
   const parentFolderPath = getParentFolderPath(chunk.path)
+  const filename = path.basename(chunk.path)
+  const excerptContent =
+    typeof chunk.content === 'string' ? chunk.content.trim() : ''
+  const hasExcerpt = excerptContent.length > 0
 
   return (
-    <FileLinkButton
-      path={chunk.path}
-      startLine={chunk.metadata.startLine}
-      className="smtcmp-similarity-search-item"
-    >
-      <span className="smtcmp-similarity-search-item__similarity">
-        {/* Stored chat history is not schema-checked; never throw here. */}
-        {Number(chunk.similarity).toFixed(3)}
-      </span>
-      <span className="smtcmp-similarity-search-item__path">
-        <span className="smtcmp-similarity-search-item__filename">
-          {path.basename(chunk.path)}
-        </span>
-        {parentFolderPath && (
-          <span className="smtcmp-similarity-search-item__folder">
-            {parentFolderPath}
-          </span>
+    <div className="smtcmp-similarity-search-item-container">
+      <div className="smtcmp-similarity-search-item-row">
+        {hasExcerpt && (
+          <button
+            type="button"
+            className="smtcmp-similarity-search-item__toggle"
+            aria-expanded={isExcerptOpen}
+            aria-controls={excerptId}
+            aria-label={
+              isExcerptOpen
+                ? `Collapse excerpt for ${filename}`
+                : `Expand excerpt for ${filename}`
+            }
+            onClick={() => setIsExcerptOpen((prev) => !prev)}
+          >
+            {isExcerptOpen ? (
+              <ChevronDown size={14} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={14} aria-hidden="true" />
+            )}
+          </button>
         )}
-      </span>
-      <span className="smtcmp-similarity-search-item__line-numbers">
-        {`${chunk.metadata.startLine} - ${chunk.metadata.endLine}`}
-      </span>
-    </FileLinkButton>
+        <FileLinkButton
+          path={chunk.path}
+          startLine={chunk.metadata.startLine}
+          className="smtcmp-similarity-search-item"
+        >
+          <span className="smtcmp-similarity-search-item__similarity">
+            {/* Stored chat history is not schema-checked; never throw here. */}
+            {Number(chunk.similarity).toFixed(3)}
+          </span>
+          <span className="smtcmp-similarity-search-item__path">
+            <span className="smtcmp-similarity-search-item__filename">
+              {filename}
+            </span>
+            {parentFolderPath && (
+              <span className="smtcmp-similarity-search-item__folder">
+                {parentFolderPath}
+              </span>
+            )}
+          </span>
+          <span className="smtcmp-similarity-search-item__line-numbers">
+            {`${chunk.metadata.startLine} - ${chunk.metadata.endLine}`}
+          </span>
+        </FileLinkButton>
+      </div>
+      {hasExcerpt && isExcerptOpen && (
+        <div id={excerptId} className="smtcmp-similarity-search-item__excerpt">
+          {excerptContent}
+        </div>
+      )}
+    </div>
   )
 }
 

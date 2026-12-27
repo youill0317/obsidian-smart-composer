@@ -3,6 +3,7 @@ import {
   Editor,
   MarkdownFileInfo,
   MarkdownView,
+  PaneType,
   TFile,
   TFolder,
   Vault,
@@ -126,9 +127,18 @@ export function openMarkdownFile(
   app: App,
   filePath: string,
   startLine?: number,
+  newLeaf?: PaneType | boolean,
 ) {
   const file = app.vault.getFileByPath(filePath)
   if (!file) return
+
+  if (newLeaf) {
+    const leaf = app.workspace.getLeaf(newLeaf)
+    leaf.openFile(file, {
+      eState: startLine ? { line: startLine - 1 } : undefined, // -1 because line is 0-indexed
+    })
+    return
+  }
 
   const existingLeaf = app.workspace
     .getLeavesOfType('markdown')
