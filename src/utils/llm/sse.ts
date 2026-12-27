@@ -5,50 +5,40 @@ type SseBoundary = {
   length: number
 }
 
+const LF = 10 // '\n'
+const CR = 13 // '\r'
+
 export async function* parseJsonSseStream<T>(
   body: StreamSource,
 ): AsyncIterable<T> {
   const decoder = new TextDecoder()
-  let buffer = ''
+  const state = createSseBufferState<T>()
 
   if (isWebReadableStream(body)) {
     const reader = body.getReader()
     while (true) {
       const { value, done } = await reader.read()
       if (value) {
-        buffer += decoder.decode(value, { stream: true })
+        const chunkText = decoder.decode(value, { stream: true })
+        if (chunkText.length > 0) {
+          yield* state.push(chunkText)
+        }
       }
-      yield* flushSseBuffer(buffer, (next) => {
-        buffer = next
-      })
       if (done) {
         break
       }
     }
-    yield* flushSseBuffer(
-      buffer,
-      (next) => {
-        buffer = next
-      },
-      true,
-    )
+    yield* state.flush()
     return
   }
 
   for await (const chunk of body) {
     const chunkText = typeof chunk === 'string' ? chunk : decoder.decode(chunk)
-    buffer += chunkText
-    yield* flushSseBuffer(buffer, (next) => {
-      buffer = next
-    })
+    if (chunkText.length > 0) {
+      yield* state.push(chunkText)
+    }
   }
-  yield* flushSseBuffer(
-    buffer,
-    (next) => {
-      buffer = next
-    },
-    true,
-  )
+  yield* state.flush()
 }
 
 function isWebReadableStream(
@@ -57,45 +47,108 @@ function isWebReadableStream(
   return typeof (body as ReadableStream<Uint8Array>).getReader === 'function'
 }
 
-function findSseBoundary(buffer: string): SseBoundary | null {
-  const candidates: SseBoundary[] = []
-  const lfIndex = buffer.indexOf('\n\n')
-  if (lfIndex !== -1) {
-    candidates.push({ index: lfIndex, length: 2 })
+function findSseBoundary(
+  buffer: string,
+  startIndex: number,
+): SseBoundary | null {
+  const len = buffer.length
+  for (let i = startIndex; i < len - 1; i++) {
+    const code = buffer.charCodeAt(i)
+    if (code === LF) {
+      if (buffer.charCodeAt(i + 1) === LF) {
+        return { index: i, length: 2 }
+      }
+    } else if (code === CR) {
+      const next = buffer.charCodeAt(i + 1)
+      if (next === CR) {
+        return { index: i, length: 2 }
+      }
+      if (
+        next === LF &&
+        i + 3 < len &&
+        buffer.charCodeAt(i + 2) === CR &&
+        buffer.charCodeAt(i + 3) === LF
+      ) {
+        return { index: i, length: 4 }
+      }
+    }
   }
-  const crIndex = buffer.indexOf('\r\r')
-  if (crIndex !== -1) {
-    candidates.push({ index: crIndex, length: 2 })
-  }
-  const crlfIndex = buffer.indexOf('\r\n\r\n')
-  if (crlfIndex !== -1) {
-    candidates.push({ index: crlfIndex, length: 4 })
-  }
-  if (candidates.length === 0) {
-    return null
-  }
-  return candidates.reduce((earliest, candidate) =>
-    candidate.index < earliest.index ? candidate : earliest,
-  )
+  return null
 }
 
-function* flushSseBuffer<T>(
-  buffer: string,
-  updateBuffer: (next: string) => void,
-  flushPartial = false,
-): Iterable<T> {
-  let boundary = findSseBoundary(buffer)
-  while (boundary) {
-    const rawEvent = buffer.slice(0, boundary.index)
-    buffer = buffer.slice(boundary.index + boundary.length)
-    yield* parseSseEvent<T>(rawEvent)
-    boundary = findSseBoundary(buffer)
+function createSseBufferState<T>() {
+  let pendingChunks: string[] = []
+  let pendingLength = 0
+  let pendingTail = ''
+
+  function* drainBuffer(
+    buffer: string,
+    firstBoundary: SseBoundary,
+  ): Iterable<T> {
+    let offset = 0
+    let boundary: SseBoundary | null = firstBoundary
+    while (boundary) {
+      const rawEvent = buffer.slice(offset, boundary.index)
+      offset = boundary.index + boundary.length
+      yield* parseSseEvent<T>(rawEvent)
+      boundary = findSseBoundary(buffer, offset)
+    }
+    if (offset < buffer.length) {
+      const remainder = offset === 0 ? buffer : buffer.slice(offset)
+      pendingChunks = [remainder]
+      pendingLength = remainder.length
+      pendingTail = remainder.slice(-3)
+    }
   }
-  if (flushPartial && buffer.length > 0) {
-    yield* parseSseEvent<T>(buffer)
-    buffer = ''
+
+  return {
+    *push(chunkText: string): Iterable<T> {
+      if (pendingLength === 0) {
+        const boundary = findSseBoundary(chunkText, 0)
+        if (!boundary) {
+          pendingChunks = [chunkText]
+          pendingLength = chunkText.length
+          pendingTail = chunkText.slice(-3)
+          return
+        }
+        yield* drainBuffer(chunkText, boundary)
+        return
+      }
+
+      const overlap = pendingTail.length
+      const scanWindow = pendingTail + chunkText
+      const windowBoundary = findSseBoundary(scanWindow, 0)
+      if (!windowBoundary) {
+        pendingChunks.push(chunkText)
+        pendingLength += chunkText.length
+        pendingTail = scanWindow.slice(-3)
+        return
+      }
+
+      const prevLen = pendingLength
+      pendingChunks.push(chunkText)
+      const buffer = pendingChunks.join('')
+      pendingChunks = []
+      pendingLength = 0
+      pendingTail = ''
+
+      yield* drainBuffer(buffer, {
+        index: prevLen - overlap + windowBoundary.index,
+        length: windowBoundary.length,
+      })
+    },
+    *flush(): Iterable<T> {
+      if (pendingLength === 0) {
+        return
+      }
+      const remaining =
+        pendingChunks.length === 1 ? pendingChunks[0] : pendingChunks.join('')
+      pendingChunks = []
+      pendingLength = 0
+      pendingTail = ''
+      yield* parseSseEvent<T>(remaining)
+    },
   }
-  updateBuffer(buffer)
 }
 
 function* parseSseEvent<T>(rawEvent: string): Iterable<T> {
