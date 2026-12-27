@@ -1128,4 +1128,392 @@ describe('VectorManager bounded file-window streaming and periodic checkpoints',
     const reloaded = await new VectorStore(adapter).getIndex(model)
     expect(reloaded.paths()).toHaveLength(300)
   })
+
+  it('preserves previous vectors of untouched notes on disk after a mid-run checkpoint crash during incremental updates', async () => {
+    const fileContents: Record<string, string> = {}
+    const files: TFile[] = []
+    for (let i = 0; i < 650; i++) {
+      const path = `notes/doc-${String(i).padStart(4, '0')}.md`
+      const content = `Version 1 note content ${i}`
+      fileContents[path] = content
+      files.push({
+        path,
+        stat: { mtime: 1000 + i, size: content.length },
+      } as unknown as TFile)
+    }
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead: async (file: TFile) => fileContents[file.path] ?? '',
+      },
+    } as unknown as App
+
+    const baseAdapter = memoryAdapter()
+    let blockDiskWrites = false
+    const crashableAdapter: VectorStorageAdapter = {
+      ...baseAdapter,
+      writeBinary: async (path, data) => {
+        if (blockDiskWrites) {
+          throw new Error('Process terminated')
+        }
+        return baseAdapter.writeBinary(path, data)
+      },
+      remove: async (path) => {
+        if (blockDiskWrites) {
+          throw new Error('Process terminated')
+        }
+        return baseAdapter.remove(path)
+      },
+    }
+
+    const v1Model = createModel({
+      getEmbeddings: async (texts) => texts.map(() => [1, 0, 0]),
+    })
+    const initialStore = new VectorStore(crashableAdapter)
+    const initialManager = new VectorManager(app, initialStore)
+    await initialManager.updateVaultIndex(v1Model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      fileWindowSize: 50,
+    })
+
+    // Modify every note (mtime bumped)
+    for (let i = 0; i < 650; i++) {
+      const path = files[i].path
+      const content = `Version 2 note content ${i}`
+      fileContents[path] = content
+      files[i].stat.mtime = 5000 + i
+      files[i].stat.size = content.length
+    }
+
+    // Crash after checkpoint (300 files) and block finally writes to simulate hard kill
+    let batchCalls = 0
+    const crashingV2Model = createModel({
+      getEmbeddings: async (texts) => {
+        batchCalls += 1
+        if (batchCalls === 4) {
+          blockDiskWrites = true
+          throw new LLMAPIKeyInvalidException('Simulated hard crash')
+        }
+        return texts.map(() => [0, 1, 0])
+      },
+    })
+
+    await expect(
+      initialManager.updateVaultIndex(crashingV2Model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+        reindexAll: false,
+        fileWindowSize: 50,
+        checkpointFileInterval: 300,
+      }),
+    ).rejects.toThrow(LLMAPIKeyInvalidException)
+
+    // Reload from disk in a fresh store (simulating restart after hard kill)
+    blockDiskWrites = false
+    const reloadedStore = new VectorStore(crashableAdapter)
+    const reloadedIndex = await reloadedStore.getIndex(v1Model)
+
+    // All 650 notes must remain on disk: 300 replaced with v2, 350 preserving v1
+    expect(reloadedIndex.paths()).toHaveLength(650)
+    for (let i = 0; i < 300; i++) {
+      expect(reloadedIndex.getMtime(files[i].path)).toBe(5000 + i)
+    }
+    for (let i = 300; i < 650; i++) {
+      expect(reloadedIndex.getMtime(files[i].path)).toBe(1000 + i)
+    }
+    const v1Search = reloadedIndex.search([1, 0, 0], {
+      minSimilarity: 0.9,
+      limit: 5,
+      scope: { files: ['notes/doc-0649.md'], folders: [] },
+    })
+    expect(v1Search).toHaveLength(1)
+    expect(v1Search[0].content).toBe('Version 1 note content 649')
+
+    // Resuming incremental update must skip the 300 already-replaced notes and update only the remaining 350
+    const resumedEmbeddedTexts: string[] = []
+    const resumedV2Model = createModel({
+      getEmbeddings: async (texts) => {
+        resumedEmbeddedTexts.push(...texts)
+        return texts.map(() => [0, 1, 0])
+      },
+    })
+    const resumedManager = new VectorManager(app, reloadedStore)
+    const resumeResult = await resumedManager.updateVaultIndex(resumedV2Model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      reindexAll: false,
+      fileWindowSize: 50,
+      checkpointFileInterval: 300,
+    })
+
+    expect(resumeResult.indexedFiles).toBe(350)
+    expect(resumedEmbeddedTexts).toHaveLength(350)
+
+    const finalIndex = await new VectorStore(crashableAdapter).getIndex(
+      resumedV2Model,
+    )
+    expect(finalIndex.paths()).toHaveLength(650)
+    expect(finalIndex.getMtime('notes/doc-0649.md')).toBe(5649)
+  })
+
+  it('preserves previous vectors of untouched notes on disk after a mid-run checkpoint crash during reindexAll while removing stale notes', async () => {
+    const fileContents: Record<string, string> = {
+      'notes/deleted.md': 'Soon to be deleted',
+    }
+    const files: TFile[] = [
+      {
+        path: 'notes/deleted.md',
+        stat: { mtime: 900, size: 18 },
+      } as unknown as TFile,
+    ]
+    for (let i = 0; i < 650; i++) {
+      const path = `notes/doc-${String(i).padStart(4, '0')}.md`
+      const content = `Old reindex content ${i}`
+      fileContents[path] = content
+      files.push({
+        path,
+        stat: { mtime: 1000 + i, size: content.length },
+      } as unknown as TFile)
+    }
+    const activeFiles = [...files]
+    const fileMap = new Map(activeFiles.map((file) => [file.path, file]))
+    const app = {
+      vault: {
+        getMarkdownFiles: () => activeFiles,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead: async (file: TFile) => fileContents[file.path] ?? '',
+      },
+    } as unknown as App
+
+    const baseAdapter = memoryAdapter()
+    let blockDiskWrites = false
+    const crashableAdapter: VectorStorageAdapter = {
+      ...baseAdapter,
+      writeBinary: async (path, data) => {
+        if (blockDiskWrites) {
+          throw new Error('Process terminated')
+        }
+        return baseAdapter.writeBinary(path, data)
+      },
+      remove: async (path) => {
+        if (blockDiskWrites) {
+          throw new Error('Process terminated')
+        }
+        return baseAdapter.remove(path)
+      },
+    }
+
+    const v1Model = createModel({
+      getEmbeddings: async (texts) => texts.map(() => [1, 0, 0]),
+    })
+    const store = new VectorStore(crashableAdapter)
+    const manager = new VectorManager(app, store)
+    await manager.updateVaultIndex(v1Model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      fileWindowSize: 50,
+    })
+
+    // Remove notes/deleted.md from vault and update remaining notes' content
+    activeFiles.shift()
+    fileMap.delete('notes/deleted.md')
+    for (let i = 0; i < 650; i++) {
+      const path = activeFiles[i].path
+      const content = `New reindex content ${i}`
+      fileContents[path] = content
+      activeFiles[i].stat.size = content.length
+    }
+
+    let batchCalls = 0
+    const crashingV2Model = createModel({
+      getEmbeddings: async (texts) => {
+        batchCalls += 1
+        if (batchCalls === 4) {
+          blockDiskWrites = true
+          throw new LLMAPIKeyInvalidException('Simulated hard crash')
+        }
+        return texts.map(() => [0, 1, 0])
+      },
+    })
+
+    await expect(
+      manager.updateVaultIndex(crashingV2Model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+        reindexAll: true,
+        fileWindowSize: 50,
+        checkpointFileInterval: 300,
+      }),
+    ).rejects.toThrow(LLMAPIKeyInvalidException)
+
+    blockDiskWrites = false
+    const reloadedIndex = await new VectorStore(crashableAdapter).getIndex(
+      v1Model,
+    )
+
+    // Deleted note is removed; all 650 existing notes remain searchable on disk
+    expect(reloadedIndex.getMtime('notes/deleted.md')).toBeUndefined()
+    expect(reloadedIndex.paths()).toHaveLength(650)
+
+    const replacedHit = reloadedIndex.search([0, 1, 0], {
+      minSimilarity: 0.9,
+      limit: 5,
+      scope: { files: ['notes/doc-0000.md'], folders: [] },
+    })
+    expect(replacedHit).toHaveLength(1)
+    expect(replacedHit[0].content).toBe('New reindex content 0')
+
+    const untouchedHit = reloadedIndex.search([1, 0, 0], {
+      minSimilarity: 0.9,
+      limit: 5,
+      scope: { files: ['notes/doc-0649.md'], folders: [] },
+    })
+    expect(untouchedHit).toHaveLength(1)
+    expect(untouchedHit[0].content).toBe('Old reindex content 649')
+  })
+
+  it('keeps previous vectors for in-flight multi-chunk files across a checkpoint boundary and removes emptied files without dropping read failures', async () => {
+    const fileContents: Record<string, string> = {}
+    const files: TFile[] = []
+    for (let i = 0; i < 300; i++) {
+      const path = `notes/doc-${String(i).padStart(4, '0')}.md`
+      const content = `Initial content ${i}`
+      fileContents[path] = content
+      files.push({
+        path,
+        stat: { mtime: 1000, size: content.length },
+      } as unknown as TFile)
+    }
+    const fileMap = new Map(files.map((file) => [file.path, file]))
+    let failReadPath: string | null = null
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead: async (file: TFile) => {
+          if (file.path === failReadPath) {
+            throw new Error('EACCES: read failed')
+          }
+          return fileContents[file.path] ?? ''
+        },
+      },
+    } as unknown as App
+
+    const baseAdapter = memoryAdapter()
+    let blockDiskWrites = false
+    const crashableAdapter: VectorStorageAdapter = {
+      ...baseAdapter,
+      writeBinary: async (path, data) => {
+        if (blockDiskWrites) {
+          throw new Error('Process terminated')
+        }
+        return baseAdapter.writeBinary(path, data)
+      },
+      remove: async (path) => {
+        if (blockDiskWrites) {
+          throw new Error('Process terminated')
+        }
+        return baseAdapter.remove(path)
+      },
+    }
+
+    const v1Model = createModel({
+      getEmbeddings: async (texts) => texts.map(() => [1, 0, 0]),
+    })
+    const store = new VectorStore(crashableAdapter)
+    const manager = new VectorManager(app, store)
+    await manager.updateVaultIndex(v1Model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      fileWindowSize: 50,
+    })
+
+    // Update all 300 notes, making doc-0299 a 2-chunk file so chunk 0 lands in
+    // batch 3 (chunk #300) while chunk 1 remains buffered during the checkpoint.
+    for (let i = 0; i < 300; i++) {
+      const path = files[i].path
+      const content =
+        i === 299
+          ? `${'Alpha paragraph '.repeat(20)}\n\n${'Beta paragraph '.repeat(20)}`
+          : `Updated content ${i}`
+      fileContents[path] = content
+      files[i].stat.mtime = 2000
+      files[i].stat.size = content.length
+    }
+
+    let batchCalls = 0
+    const crashingV2Model = createModel({
+      getEmbeddings: async (texts) => {
+        batchCalls += 1
+        if (batchCalls === 4) {
+          blockDiskWrites = true
+          throw new LLMAPIKeyInvalidException('Crash after checkpoint')
+        }
+        return texts.map(() => [0, 1, 0])
+      },
+    })
+
+    await expect(
+      manager.updateVaultIndex(crashingV2Model, {
+        chunkSize: 300,
+        excludePatterns: [],
+        includePatterns: [],
+        reindexAll: false,
+        fileWindowSize: 50,
+        checkpointFileInterval: 299,
+      }),
+    ).rejects.toThrow(LLMAPIKeyInvalidException)
+
+    blockDiskWrites = false
+    const reloadedAfterCrash = await new VectorStore(crashableAdapter).getIndex(
+      v1Model,
+    )
+    expect(reloadedAfterCrash.paths()).toHaveLength(300)
+    // Files 0..298 completed and were checkpointed with v2
+    expect(reloadedAfterCrash.getMtime('notes/doc-0298.md')).toBe(2000)
+    // In-flight multi-chunk file doc-0299 kept its previous v1 vectors and mtime
+    expect(reloadedAfterCrash.getMtime('notes/doc-0299.md')).toBe(1000)
+
+    // Now test emptied file vs failed read on a clean incremental update
+    fileContents['notes/doc-0000.md'] = ''
+    files[0].stat.mtime = 3000
+    files[0].stat.size = 0
+    files[1].stat.mtime = 3000
+    failReadPath = 'notes/doc-0001.md'
+
+    const reloadedStore2 = new VectorStore(crashableAdapter)
+    const manager2 = new VectorManager(app, reloadedStore2)
+    const result = await manager2.updateVaultIndex(
+      createModel({
+        getEmbeddings: async (texts) => texts.map(() => [0, 1, 0]),
+      }),
+      {
+        chunkSize: 300,
+        excludePatterns: [],
+        includePatterns: [],
+        reindexAll: false,
+        fileWindowSize: 50,
+      },
+    )
+
+    expect(result.failedFiles).toEqual([
+      { path: 'notes/doc-0001.md', error: 'EACCES: read failed' },
+    ])
+    const finalIndex = await new VectorStore(crashableAdapter).getIndex(v1Model)
+    // Emptied file is removed once processed
+    expect(finalIndex.getMtime('notes/doc-0000.md')).toBeUndefined()
+    // Read-failed file keeps its previous vectors
+    expect(finalIndex.getMtime('notes/doc-0001.md')).toBe(2000)
+    // Previously in-flight doc-0299 is now fully updated
+    expect(finalIndex.getMtime('notes/doc-0299.md')).toBe(2000)
+  })
 })

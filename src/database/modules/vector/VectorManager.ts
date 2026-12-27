@@ -183,25 +183,17 @@ export class VectorManager {
         options.checkpointTimeIntervalMs ?? CHECKPOINT_TIME_INTERVAL_MS,
       ),
     )
-    let filesToIndex: TFile[]
-    if (options.reindexAll) {
-      filesToIndex = await this.getFilesToIndex({
-        index,
-        compiledPatterns,
-        reindexAll: true,
-        fileReadConcurrency,
-      })
-      index.clear()
-    } else {
-      this.deleteStaleVectors(index, compiledPatterns)
-      filesToIndex = await this.getFilesToIndex({
-        index,
-        compiledPatterns,
-        scope: options.scope,
-        fileReadConcurrency,
-      })
-      index.deleteFiles(filesToIndex.map((file) => file.path))
-    }
+    // Only remove vectors for deleted or pattern-excluded files upfront.
+    // Files queued for indexing keep their existing vectors until each file's
+    // replacement completes, so mid-run checkpoints never drop untouched notes.
+    this.deleteStaleVectors(index, compiledPatterns)
+    const filesToIndex = await this.getFilesToIndex({
+      index,
+      compiledPatterns,
+      reindexAll: options.reindexAll,
+      scope: options.reindexAll ? undefined : options.scope,
+      fileReadConcurrency,
+    })
 
     if (filesToIndex.length === 0) {
       // Validate provider readiness even when zero files need indexing so
@@ -232,9 +224,9 @@ export class VectorManager {
       totalFiles: filesToIndex.length,
     })
 
-    // A file is stored only once all of its chunks are embedded, so a file
-    // with a failed chunk stays unindexed and is retried by the next update.
-    // Only files in the active window / in-flight batches are tracked here.
+    // A file's index entry is replaced only once all of its chunks are embedded,
+    // so untouched, in-flight, or failed files keep their previous vectors and
+    // are retried by the next update. Only active files are tracked here.
     const pendingFiles = new Map<
       string,
       { mtime: number; chunks: EmbeddedChunk[]; remaining: number }
@@ -485,10 +477,16 @@ export class VectorManager {
           windowStart + fileWindowSize,
         )
 
-        const windowChunkLists = await mapWithConcurrency(
+        const windowResults = await mapWithConcurrency(
           windowFiles,
           fileReadConcurrency,
-          async (file): Promise<ContentChunk[]> => {
+          async (
+            file,
+          ): Promise<{
+            path: string
+            readSucceeded: boolean
+            chunks: ContentChunk[]
+          }> => {
             try {
               const fileContent = await this.app.vault.cachedRead(file)
               if (Date.now() - lastYieldTime >= YIELD_TIME_SLICE_MS) {
@@ -504,30 +502,43 @@ export class VectorManager {
                 await yieldToEventLoop()
                 lastYieldTime = Date.now()
               }
-              return fileChunks.map((chunk): ContentChunk => {
-                return {
-                  path: file.path,
-                  mtime: file.stat.mtime,
-                  content: chunk.content,
-                  metadata: {
-                    startLine: chunk.startLine,
-                    endLine: chunk.endLine,
-                  },
-                }
-              })
+              return {
+                path: file.path,
+                readSucceeded: true,
+                chunks: fileChunks.map((chunk): ContentChunk => {
+                  return {
+                    path: file.path,
+                    mtime: file.stat.mtime,
+                    content: chunk.content,
+                    metadata: {
+                      startLine: chunk.startLine,
+                      endLine: chunk.endLine,
+                    },
+                  }
+                }),
+              }
             } catch (error) {
               failedFiles.push({
                 path: file.path,
                 error: error instanceof Error ? error.message : 'Unknown error',
               })
-              return []
+              return { path: file.path, readSucceeded: false, chunks: [] }
             }
           },
         )
 
         let windowDiscoveredChunks = 0
-        for (const fileChunks of windowChunkLists) {
-          if (fileChunks.length === 0) continue
+        for (const {
+          path: filePath,
+          readSucceeded,
+          chunks: fileChunks,
+        } of windowResults) {
+          if (fileChunks.length === 0) {
+            if (readSucceeded) {
+              index.deleteFiles([filePath])
+            }
+            continue
+          }
           const firstChunk = fileChunks[0]
           const pending = {
             mtime: firstChunk.mtime,
