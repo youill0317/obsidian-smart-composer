@@ -1437,4 +1437,256 @@ describe('VectorManager event-driven dirty-path tracking', () => {
     expect(next).toEqual({ indexedFiles: 0, failedFiles: [] })
     expect(harness.spies.cachedRead).not.toHaveBeenCalled()
   })
+
+  it('waits for an in-flight incremental re-index to finish before resolving an overlapping search', async () => {
+    const harness = createEventedMockApp({
+      'notes/a.md': 'Alpha v1',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(harness.app, store)
+
+    let blockInFlight = false
+    let notifyBlocked = () => {}
+    const blockedPromise = new Promise<void>((resolve) => {
+      notifyBlocked = resolve
+    })
+    let releaseInFlight = () => {}
+    const releasePromise = new Promise<void>((resolve) => {
+      releaseInFlight = resolve
+    })
+
+    const getEmbedding = jest.fn(async (text: string) => {
+      if (blockInFlight && text.includes('v2')) {
+        notifyBlocked()
+        await releasePromise
+      }
+      if (text.includes('Alpha v2')) return [0, 1, 0]
+      if (text.includes('New note')) return [0, 0, 1]
+      return [1, 0, 0]
+    })
+    const model = createModel({ getEmbedding })
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    getEmbedding.mockClear()
+    harness.spies.getMarkdownFiles.mockClear()
+
+    harness.modifyFile('notes/a.md', 'Alpha v2')
+    harness.createFile('notes/new.md', 'New note')
+    blockInFlight = true
+
+    const firstUpdate = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    await blockedPromise
+
+    // Second overlapping search arrives after firstUpdate drained dirtyPaths
+    let secondResolved = false
+    const secondUpdate = manager
+      .updateVaultIndex(model, {
+        chunkSize: 1000,
+        excludePatterns: [],
+        includePatterns: [],
+      })
+      .then((res) => {
+        secondResolved = true
+        return res
+      })
+
+    // Flush microtasks to verify secondUpdate does not skip ahead
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(secondResolved).toBe(false)
+
+    releaseInFlight()
+    const [firstResult, secondResult] = await Promise.all([
+      firstUpdate,
+      secondUpdate,
+    ])
+    expect(firstResult).toEqual({ indexedFiles: 2, failedFiles: [] })
+    expect(secondResult).toEqual({ indexedFiles: 0, failedFiles: [] })
+    expect(getEmbedding).toHaveBeenCalledTimes(2)
+    expect(harness.spies.getMarkdownFiles).not.toHaveBeenCalled()
+
+    // After secondUpdate resolves, both modified and newly created notes are searchable
+    const modifiedResults = await manager.performSimilaritySearch(
+      [0, 1, 0],
+      model,
+      { minSimilarity: 0.9, limit: 5 },
+    )
+    expect(modifiedResults[0]).toMatchObject({
+      path: 'notes/a.md',
+      content: 'Alpha v2',
+    })
+    const createdResults = await manager.performSimilaritySearch(
+      [0, 0, 1],
+      model,
+      { minSimilarity: 0.9, limit: 5 },
+    )
+    expect(createdResults[0]).toMatchObject({
+      path: 'notes/new.md',
+      content: 'New note',
+    })
+  })
+
+  it('retries re-queued dirty paths in an overlapping search when the first in-flight update fails', async () => {
+    const harness = createEventedMockApp({
+      'notes/a.md': 'Alpha v1',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(harness.app, store)
+
+    let attempt = 0
+    let notifyBlocked = () => {}
+    const blockedPromise = new Promise<void>((resolve) => {
+      notifyBlocked = resolve
+    })
+    let rejectFirst = (_error: Error) => {}
+    const firstGate = new Promise<void>((_resolve, reject) => {
+      rejectFirst = reject
+    })
+
+    const model = createModel({
+      getEmbedding: async (text) => {
+        if (text.includes('Alpha v2')) {
+          attempt += 1
+          if (attempt === 1) {
+            notifyBlocked()
+            await firstGate
+          }
+          return [0, 1, 0]
+        }
+        return [1, 0, 0]
+      },
+    })
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    harness.spies.getMarkdownFiles.mockClear()
+
+    harness.modifyFile('notes/a.md', 'Alpha v2')
+
+    const firstUpdate = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    await blockedPromise
+
+    const secondUpdate = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    rejectFirst(new LLMAPIKeyInvalidException('Invalid API key'))
+
+    await expect(firstUpdate).rejects.toThrow(LLMAPIKeyInvalidException)
+    const secondResult = await secondUpdate
+    expect(secondResult).toEqual({ indexedFiles: 1, failedFiles: [] })
+    expect(harness.spies.getMarkdownFiles).not.toHaveBeenCalled()
+
+    const results = await manager.performSimilaritySearch([0, 1, 0], model, {
+      minSimilarity: 0.9,
+      limit: 5,
+    })
+    expect(results[0]).toMatchObject({
+      path: 'notes/a.md',
+      content: 'Alpha v2',
+    })
+  })
+
+  it('serializes overlapping scoped and global updates and applies edits made during in-flight indexing in order', async () => {
+    const harness = createEventedMockApp({
+      'folder-a/a.md': 'A v1',
+      'folder-b/b.md': 'B v1',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(harness.app, store)
+
+    let notifyBlocked = () => {}
+    const blockedPromise = new Promise<void>((resolve) => {
+      notifyBlocked = resolve
+    })
+    let releaseFirst = () => {}
+    const releaseGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+
+    const model = createModel({
+      getEmbedding: async (text) => {
+        if (text === 'A v2') {
+          notifyBlocked()
+          await releaseGate
+          return [0, 1, 0]
+        }
+        if (text === 'A v3') return [0, 0, 1]
+        if (text === 'B v2') return [0.7, 0.7, 0]
+        return [1, 0, 0]
+      },
+    })
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+    harness.spies.getMarkdownFiles.mockClear()
+
+    harness.modifyFile('folder-a/a.md', 'A v2')
+    harness.modifyFile('folder-b/b.md', 'B v2')
+
+    const scopedUpdate = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+      scope: { files: [], folders: ['folder-a'] },
+    })
+    await blockedPromise
+
+    // Edit folder-a/a.md again while scopedUpdate is still embedding A v2
+    harness.modifyFile('folder-a/a.md', 'A v3')
+
+    const globalUpdate = manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    releaseFirst()
+    const [scopedResult, globalResult] = await Promise.all([
+      scopedUpdate,
+      globalUpdate,
+    ])
+    expect(scopedResult).toEqual({ indexedFiles: 1, failedFiles: [] })
+    expect(globalResult).toEqual({ indexedFiles: 2, failedFiles: [] })
+    expect(harness.spies.getMarkdownFiles).not.toHaveBeenCalled()
+
+    // Final index must reflect A v3 (not clobbered by A v2) and B v2
+    const aResults = await manager.performSimilaritySearch([0, 0, 1], model, {
+      minSimilarity: 0.9,
+      limit: 5,
+    })
+    expect(aResults[0]).toMatchObject({
+      path: 'folder-a/a.md',
+      content: 'A v3',
+    })
+    const bResults = await manager.performSimilaritySearch(
+      [0.7, 0.7, 0],
+      model,
+      { minSimilarity: 0.9, limit: 5 },
+    )
+    expect(bResults[0]).toMatchObject({
+      path: 'folder-b/b.md',
+      content: 'B v2',
+    })
+  })
 })

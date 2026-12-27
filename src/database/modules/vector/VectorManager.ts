@@ -126,6 +126,7 @@ export class VectorManager {
   private vaultEventRefs: EventRef[] = []
   private trackingVaultEvents = false
   private modelSyncStates = new Map<string, ModelSyncState>()
+  private modelUpdateTails = new Map<string, Promise<void>>()
   private compiledGlobCache = new Map<string, Minimatch[]>()
 
   private async requestSave(
@@ -311,7 +312,49 @@ export class VectorManager {
     return index.search(queryVector, options)
   }
 
+  private async runSerializedModelUpdate<T>(
+    modelId: string,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const previous = this.modelUpdateTails.get(modelId)
+    let release = () => {}
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = previous ? previous.then(() => current) : current
+    this.modelUpdateTails.set(modelId, tail)
+
+    try {
+      if (previous) {
+        await previous
+      }
+      return await work()
+    } finally {
+      release()
+      if (this.modelUpdateTails.get(modelId) === tail) {
+        this.modelUpdateTails.delete(modelId)
+      }
+    }
+  }
+
   async updateVaultIndex(
+    embeddingModel: EmbeddingModelClient,
+    options: {
+      chunkSize: number
+      excludePatterns: string[]
+      includePatterns: string[]
+      reindexAll?: boolean
+      forceFullScan?: boolean
+      scope?: SearchScope
+    },
+    updateProgress?: (indexProgress: IndexProgress) => void,
+  ): Promise<UpdateVaultIndexResult> {
+    return await this.runSerializedModelUpdate(embeddingModel.id, async () =>
+      this.performUpdateVaultIndex(embeddingModel, options, updateProgress),
+    )
+  }
+
+  private async performUpdateVaultIndex(
     embeddingModel: EmbeddingModelClient,
     options: {
       chunkSize: number
@@ -358,7 +401,9 @@ export class VectorManager {
     const requeueDirtyPaths = (paths: Iterable<string>) => {
       if (!syncState) return
       for (const path of paths) {
-        syncState.dirtyPaths.add(path)
+        if (!syncState.deletedPaths.has(path)) {
+          syncState.dirtyPaths.add(path)
+        }
       }
     }
 
@@ -749,9 +794,11 @@ export class VectorManager {
             pending.chunks[position] = chunk
             pending.remaining -= 1
             if (pending.remaining === 0) {
-              index.setFile(path, pending.mtime, pending.chunks)
+              if (!syncState?.deletedPaths.has(path)) {
+                index.setFile(path, pending.mtime, pending.chunks)
+                indexedFilesCount += 1
+              }
               pendingFiles.delete(path)
-              indexedFilesCount += 1
             }
           }
         },
@@ -838,10 +885,12 @@ export class VectorManager {
   }
 
   async clearAllVectors(embeddingModel: EmbeddingModelClient) {
-    const index = await this.store.getIndex(embeddingModel)
-    index.clear()
-    this.invalidateModel(embeddingModel.id)
-    await this.requestSave(index, embeddingModel)
+    return await this.runSerializedModelUpdate(embeddingModel.id, async () => {
+      const index = await this.store.getIndex(embeddingModel)
+      index.clear()
+      this.invalidateModel(embeddingModel.id)
+      await this.requestSave(index, embeddingModel)
+    })
   }
 
   private async reconcileDirtyPaths({
