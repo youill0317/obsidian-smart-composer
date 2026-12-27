@@ -97,4 +97,109 @@ describe('check-zod-bundle.mjs', () => {
       'node_modules/@modelcontextprotocol/sdk/node_modules/zod',
     )
   })
+
+  it('passes when main.js bundles a single copy each of zod, ajv, and json-schema-traverse', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v3/index.js': { bytesInOutput: 40000 },
+            'node_modules/@modelcontextprotocol/sdk/node_modules/ajv/dist/ajv.js':
+              { bytesInOutput: 105979 },
+            'node_modules/@modelcontextprotocol/sdk/node_modules/json-schema-traverse/index.js':
+              { bytesInOutput: 1256 },
+            'node_modules/ajv-formats/dist/index.js': { bytesInOutput: 117459 },
+            'node_modules/@radix-ui/react-popover/node_modules/@radix-ui/react-context/dist/index.mjs':
+              { bytesInOutput: 976 },
+            'node_modules/@radix-ui/react-tooltip/node_modules/@radix-ui/react-context/dist/index.mjs':
+              { bytesInOutput: 976 },
+          },
+        },
+      },
+    })
+
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('Zod bundle check passed: node_modules/zod')
+    expect(result.stdout).toContain(
+      'Bundle check passed (ajv): node_modules/@modelcontextprotocol/sdk/node_modules/ajv',
+    )
+    expect(result.stdout).toContain(
+      'Bundle check passed (json-schema-traverse): node_modules/@modelcontextprotocol/sdk/node_modules/json-schema-traverse',
+    )
+  })
+
+  it('passes when ajv and json-schema-traverse are hoisted to root node_modules', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v3/index.js': { bytesInOutput: 40000 },
+            'node_modules/ajv/dist/ajv.js': { bytesInOutput: 105979 },
+            'node_modules/json-schema-traverse/index.js': {
+              bytesInOutput: 1256,
+            },
+          },
+        },
+      },
+    })
+
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain(
+      'Bundle check passed (ajv): node_modules/ajv',
+    )
+    expect(result.stdout).toContain(
+      'Bundle check passed (json-schema-traverse): node_modules/json-schema-traverse',
+    )
+  })
+
+  it('fails when duplicate ajv packages are bundled into meta.json', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v3/index.js': { bytesInOutput: 40000 },
+            'node_modules/@modelcontextprotocol/sdk/node_modules/ajv/dist/ajv.js':
+              { bytesInOutput: 105979 },
+            'node_modules/ajv-formats/node_modules/ajv/dist/ajv.js': {
+              bytesInOutput: 105979,
+            },
+          },
+        },
+      },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('Bundle check failed for "ajv"')
+    expect(result.stderr).toContain(
+      'node_modules/@modelcontextprotocol/sdk/node_modules/ajv',
+    )
+    expect(result.stderr).toContain('node_modules/ajv-formats/node_modules/ajv')
+  })
+
+  it('fails when duplicate json-schema-traverse packages are bundled into meta.json', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v3/index.js': { bytesInOutput: 40000 },
+            'node_modules/@modelcontextprotocol/sdk/node_modules/json-schema-traverse/index.js':
+              { bytesInOutput: 1256 },
+            'node_modules/ajv-formats/node_modules/json-schema-traverse/index.js':
+              { bytesInOutput: 1256 },
+          },
+        },
+      },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain(
+      'Bundle check failed for "json-schema-traverse"',
+    )
+    expect(result.stderr).toContain(
+      'node_modules/@modelcontextprotocol/sdk/node_modules/json-schema-traverse',
+    )
+    expect(result.stderr).toContain(
+      'node_modules/ajv-formats/node_modules/json-schema-traverse',
+    )
+  })
 })
