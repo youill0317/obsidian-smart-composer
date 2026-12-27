@@ -673,4 +673,208 @@ describe('LexicalContentEditable and ChatUserInput plugin stability', () => {
     })
     expect(capturedTemplatePluginEnableCompactCommand).toBe(true)
   })
+
+  it('respects sendShortcut="enter" and "shift-enter" modes while preserving Vault Chat shortcut', () => {
+    const serialized = makeEditorState('shortcut test')
+    const mock = createMockEditor(serialized)
+    activeMockEditor = mock.editor
+
+    const onSubmit = jest.fn()
+    const stableSetMentionables = jest.fn()
+
+    act(() => {
+      root.render(
+        <ChatUserInput
+          initialSerializedEditorState={null}
+          onChange={jest.fn()}
+          onSubmit={onSubmit}
+          mentionables={[]}
+          setMentionables={stableSetMentionables}
+          sendShortcut="enter"
+        />,
+      )
+    })
+
+    const enterListener = mock.commandListeners.get(KEY_ENTER_COMMAND)?.[0]
+    expect(enterListener).toBeDefined()
+
+    // 'enter' mode: Shift+Enter does not submit (inserts newline)
+    const shiftEnterPrevent = jest.fn()
+    const shiftEnterHandled = enterListener?.({
+      shiftKey: true,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      isComposing: false,
+      keyCode: 13,
+      preventDefault: shiftEnterPrevent,
+      stopPropagation: jest.fn(),
+    })
+    expect(shiftEnterHandled).toBe(false)
+    expect(shiftEnterPrevent).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    // 'enter' mode: plain Enter submits
+    const enterPrevent = jest.fn()
+    const enterHandled = enterListener?.({
+      shiftKey: false,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      isComposing: false,
+      keyCode: 13,
+      preventDefault: enterPrevent,
+      stopPropagation: jest.fn(),
+    })
+    expect(enterHandled).toBe(true)
+    expect(enterPrevent).toHaveBeenCalledTimes(1)
+    expect(onSubmit).toHaveBeenLastCalledWith(serialized, false)
+
+    // Switch to 'shift-enter' mode without re-registering KEY_ENTER_COMMAND
+    act(() => {
+      root.render(
+        <ChatUserInput
+          initialSerializedEditorState={null}
+          onChange={jest.fn()}
+          onSubmit={onSubmit}
+          mentionables={[]}
+          setMentionables={stableSetMentionables}
+          sendShortcut="shift-enter"
+        />,
+      )
+    })
+    expect(mock.registerCountByCommand.get(KEY_ENTER_COMMAND)).toBe(1)
+
+    // 'shift-enter' mode: plain Enter does not submit (inserts newline)
+    const plainEnterPrevent = jest.fn()
+    const plainEnterHandled = enterListener?.({
+      shiftKey: false,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      isComposing: false,
+      keyCode: 13,
+      preventDefault: plainEnterPrevent,
+      stopPropagation: jest.fn(),
+    })
+    expect(plainEnterHandled).toBe(false)
+    expect(plainEnterPrevent).not.toHaveBeenCalled()
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    // 'shift-enter' mode: Shift+Enter submits
+    const shiftSubmitPrevent = jest.fn()
+    const shiftSubmitHandled = enterListener?.({
+      shiftKey: true,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      isComposing: false,
+      keyCode: 13,
+      preventDefault: shiftSubmitPrevent,
+      stopPropagation: jest.fn(),
+    })
+    expect(shiftSubmitHandled).toBe(true)
+    expect(shiftSubmitPrevent).toHaveBeenCalledTimes(1)
+    expect(onSubmit).toHaveBeenLastCalledWith(serialized, false)
+
+    // 'shift-enter' mode: Cmd+Shift+Enter still triggers Vault Chat first
+    const vaultPrevent = jest.fn()
+    const vaultHandled = enterListener?.({
+      shiftKey: true,
+      metaKey: true,
+      ctrlKey: false,
+      altKey: false,
+      isComposing: false,
+      keyCode: 13,
+      preventDefault: vaultPrevent,
+      stopPropagation: jest.fn(),
+    })
+    expect(vaultHandled).toBe(true)
+    expect(vaultPrevent).toHaveBeenCalledTimes(1)
+    expect(onSubmit).toHaveBeenLastCalledWith(serialized, true)
+    expect(onSubmit).toHaveBeenCalledTimes(3)
+  })
+
+  it('ignores Enter during IME composition (isComposing or keyCode 229) in both send modes', () => {
+    const serialized = makeEditorState('日本語')
+    const mock = createMockEditor(serialized)
+    activeMockEditor = mock.editor
+
+    const onSubmit = jest.fn()
+    const stableSetMentionables = jest.fn()
+
+    act(() => {
+      root.render(
+        <ChatUserInput
+          initialSerializedEditorState={null}
+          onChange={jest.fn()}
+          onSubmit={onSubmit}
+          mentionables={[]}
+          setMentionables={stableSetMentionables}
+          sendShortcut="enter"
+        />,
+      )
+    })
+
+    const enterListener = mock.commandListeners.get(KEY_ENTER_COMMAND)?.[0]
+    expect(enterListener).toBeDefined()
+
+    const composingPrevent = jest.fn()
+    expect(
+      enterListener?.({
+        shiftKey: false,
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        isComposing: true,
+        keyCode: 13,
+        preventDefault: composingPrevent,
+        stopPropagation: jest.fn(),
+      }),
+    ).toBe(false)
+    expect(composingPrevent).not.toHaveBeenCalled()
+
+    const keyCode229Prevent = jest.fn()
+    expect(
+      enterListener?.({
+        shiftKey: false,
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        isComposing: false,
+        keyCode: 229,
+        preventDefault: keyCode229Prevent,
+        stopPropagation: jest.fn(),
+      }),
+    ).toBe(false)
+    expect(keyCode229Prevent).not.toHaveBeenCalled()
+
+    act(() => {
+      root.render(
+        <ChatUserInput
+          initialSerializedEditorState={null}
+          onChange={jest.fn()}
+          onSubmit={onSubmit}
+          mentionables={[]}
+          setMentionables={stableSetMentionables}
+          sendShortcut="shift-enter"
+        />,
+      )
+    })
+
+    expect(
+      enterListener?.({
+        shiftKey: true,
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        isComposing: true,
+        keyCode: 13,
+        preventDefault: jest.fn(),
+        stopPropagation: jest.fn(),
+      }),
+    ).toBe(false)
+
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
 })

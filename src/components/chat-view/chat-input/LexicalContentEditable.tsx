@@ -14,6 +14,7 @@ import { Platform } from 'obsidian'
 import { RefObject, useCallback, useEffect, useRef } from 'react'
 
 import { useApp } from '../../../contexts/app-context'
+import { SendShortcut } from '../../../settings/schema/setting.types'
 import { MentionableImage } from '../../../types/mentionable'
 import { fuzzySearch } from '../../../utils/fuzzy-search'
 
@@ -45,7 +46,8 @@ export type LexicalContentEditableProps = {
   enableCompactCommand?: boolean
   plugins?: {
     onEnter?: {
-      onVaultChat: () => void
+      onVaultChat?: () => void
+      sendShortcut?: SendShortcut
     }
     templatePopover?: {
       anchorElement: HTMLElement | null
@@ -153,6 +155,7 @@ export default function LexicalContentEditable({
         <OnEnterPlugin
           onEnter={onEnter}
           onVaultChat={plugins?.onEnter?.onVaultChat}
+          sendShortcut={plugins?.onEnter?.sendShortcut}
         />
       )}
       <OnMutationPlugin
