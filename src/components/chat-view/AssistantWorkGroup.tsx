@@ -1,9 +1,11 @@
 import { ReactNode, useState } from 'react'
 
-import { InvalidToolNameException } from '../../core/mcp/exception'
-import { parseToolName } from '../../core/mcp/tool-name-utils'
 import { ChatAssistantMessage, ChatToolMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
+import {
+  getToolCallDisplayName,
+  isToolCallFinished,
+} from '../../utils/chat/tool-calls'
 import { Disclosure } from '../common/Disclosure'
 
 import AssistantMessageReasoning from './AssistantMessageReasoning'
@@ -23,16 +25,6 @@ const GROUP_STATUS_ORDER: ToolCallResponseStatus[] = [
   ToolCallResponseStatus.Aborted,
   ToolCallResponseStatus.Success,
 ]
-
-const getToolDisplayName = (name: string): string => {
-  try {
-    const { serverName, toolName } = parseToolName(name)
-    return `${serverName}:${toolName}`
-  } catch (error) {
-    if (error instanceof InvalidToolNameException) return name
-    throw error
-  }
-}
 
 // Reasoning and tool calls between answer texts, folded into one toggle
 export default function AssistantWorkGroup({
@@ -69,7 +61,7 @@ export default function AssistantWorkGroup({
   if (status === ToolCallResponseStatus.PendingApproval) {
     label = 'Waiting for approval'
   } else if (runningCall) {
-    label = `Running ${getToolDisplayName(runningCall.request.name)}`
+    label = `Running ${getToolCallDisplayName(runningCall.request)}`
   } else if (stats && isActive) {
     label = 'Reasoning…'
   } else if (durationMs) {
@@ -77,15 +69,14 @@ export default function AssistantWorkGroup({
     label = `Worked for ${duration} · ${toolCallCount}`
   }
 
-  // While collapsed, tool calls waiting for approval are still shown and
-  // fold back once the user approves or rejects them. Hidden entries stay
-  // mounted so an approved call still receives its result.
+  // While collapsed, unfinished tool calls (pending approval or running) are
+  // still shown and fold back once they complete. Hidden entries stay mounted
+  // so an approved call still receives its result.
   const isVisible = (entry: WorkEntry) =>
     isOpen ||
     (entry.type === 'tool' &&
       entry.message.toolCalls.some(
-        (toolCall) =>
-          toolCall.response.status === ToolCallResponseStatus.PendingApproval,
+        (toolCall) => !isToolCallFinished(toolCall.response),
       ))
 
   return (

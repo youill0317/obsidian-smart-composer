@@ -1,6 +1,70 @@
+import { CLI_TOOL_NAME } from '../../types/cli.types'
 import { RequestMessage } from '../../types/llm/request'
 
-import { filterValidToolPairs } from './tool-calls'
+import {
+  CLI_TOOL_FALLBACK_LABEL,
+  filterValidToolPairs,
+  getToolCallDisplayName,
+} from './tool-calls'
+
+describe('getToolCallDisplayName', () => {
+  it('returns trimmed CLI description when present', () => {
+    expect(
+      getToolCallDisplayName({
+        name: CLI_TOOL_NAME,
+        arguments: JSON.stringify({
+          cliId: 'obsidian',
+          args: ['search', 'query=notes'],
+          description: '  Search vault notes  ',
+        }),
+      }),
+    ).toBe('Search vault notes')
+  })
+
+  it.each([
+    ['missing arguments', undefined],
+    ['empty string arguments', ''],
+    ['malformed JSON', '{not valid json'],
+    ['null JSON', 'null'],
+    ['non-object JSON', '"just a string"'],
+    [
+      'missing description field',
+      JSON.stringify({ cliId: 'obsidian', args: [] }),
+    ],
+    [
+      'blank description',
+      JSON.stringify({ cliId: 'obsidian', args: [], description: '   ' }),
+    ],
+    [
+      'non-string description',
+      JSON.stringify({ cliId: 'obsidian', args: [], description: 42 }),
+    ],
+  ])('falls back to CLI command for %s', (_label, args) => {
+    expect(
+      getToolCallDisplayName({
+        name: CLI_TOOL_NAME,
+        arguments: args,
+      }),
+    ).toBe(CLI_TOOL_FALLBACK_LABEL)
+  })
+
+  it('formats MCP tool names as serverName:toolName', () => {
+    expect(
+      getToolCallDisplayName({
+        name: 'filesystem__read_file',
+        arguments: '{"path":"note.md"}',
+      }),
+    ).toBe('filesystem:read_file')
+  })
+
+  it('returns raw name for non-MCP non-CLI tools', () => {
+    expect(
+      getToolCallDisplayName({
+        name: 'custom_tool',
+      }),
+    ).toBe('custom_tool')
+  })
+})
 
 describe('filterValidToolPairs', () => {
   it('keeps matched assistant tool_calls and tool results in order', () => {
