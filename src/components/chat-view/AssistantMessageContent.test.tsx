@@ -19,6 +19,7 @@ jest.mock('../../contexts/app-context', () => ({
 
 jest.mock('../../contexts/chat-view-context', () => ({
   useChatView: () => ({}),
+  useOptionalChatView: () => ({}),
 }))
 
 jest.mock('./SyntaxHighlighterWrapper', () => ({

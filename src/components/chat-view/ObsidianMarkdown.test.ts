@@ -1,4 +1,6 @@
-import { App, Component, MarkdownRenderer } from 'obsidian'
+import { App, Component, Keymap, MarkdownRenderer } from 'obsidian'
+
+import { CHAT_VIEW_TYPE } from '../../constants'
 
 import { ObsidianCodeBlock, renderMarkdownContent } from './ObsidianMarkdown'
 
@@ -167,7 +169,7 @@ describe('renderMarkdownContent', () => {
       replaceChildren: jest.fn((...nodes: unknown[]) => {
         children.splice(0, children.length, ...nodes)
       }),
-      querySelectorAll: jest.fn(() => []),
+      querySelectorAll: jest.fn((): unknown[] => []),
     }
     return container
   }
@@ -232,5 +234,78 @@ describe('renderMarkdownContent', () => {
     expect(container.childNodes).toEqual(['fresh-node'])
     expect(container.replaceChildren).toHaveBeenCalledTimes(1)
     expect(container.querySelectorAll).toHaveBeenCalledTimes(1)
+  })
+
+  it('enables hover-link previews by default using CHAT_VIEW_TYPE and chatView as hoverParent', async () => {
+    const trigger = jest.fn()
+    const openLinkText = jest.fn()
+    const app = {
+      workspace: {
+        getActiveFile: () => ({ path: 'notes/active.md' }),
+        trigger,
+        openLinkText,
+      },
+    } as unknown as App
+    const chatView = { hoverPopover: null } as unknown as Component
+
+    const listeners: Record<string, ((event: MouseEvent) => void)[]> = {}
+    const linkEl = {
+      getAttribute: (name: string) =>
+        name === 'href' ? 'notes/target.md' : null,
+      addEventListener: jest.fn(
+        (type: string, listener: (event: MouseEvent) => void) => {
+          ;(listeners[type] ||= []).push(listener)
+        },
+      ),
+    }
+
+    const container = createFakeContainer()
+    container.querySelectorAll.mockReturnValue([linkEl])
+    renderSpy.mockResolvedValueOnce(undefined)
+
+    await renderMarkdownContent({
+      app,
+      chatView,
+      content: '[[notes/target.md]]',
+      containerEl: container as unknown as HTMLElement,
+      isCancelled: () => false,
+    })
+
+    expect(listeners.mouseover).toHaveLength(1)
+    const preventDefault = jest.fn()
+    const hoverEvent = {
+      preventDefault,
+      currentTarget: linkEl,
+    } as unknown as MouseEvent
+
+    listeners.mouseover[0](hoverEvent)
+
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+    expect(trigger).toHaveBeenCalledWith('hover-link', {
+      event: hoverEvent,
+      source: CHAT_VIEW_TYPE,
+      hoverParent: chatView,
+      targetEl: linkEl,
+      linktext: 'notes/target.md',
+      sourcePath: 'notes/active.md',
+    })
+
+    const isModEventSpy = jest
+      .spyOn(Keymap, 'isModEvent')
+      .mockReturnValueOnce('split')
+    const clickPreventDefault = jest.fn()
+    const clickEvent = {
+      preventDefault: clickPreventDefault,
+    } as unknown as MouseEvent
+
+    listeners.click[0](clickEvent)
+
+    expect(clickPreventDefault).toHaveBeenCalledTimes(1)
+    expect(openLinkText).toHaveBeenCalledWith(
+      'notes/target.md',
+      'notes/active.md',
+      'split',
+    )
+    isModEventSpy.mockRestore()
   })
 })

@@ -1,14 +1,14 @@
-import React from 'react'
+import { ReactNode, createContext, useContext } from 'react'
 
 import { ChatView } from '../ChatView'
 
-const ChatViewContext = React.createContext<ChatView | undefined>(undefined)
+const ChatViewContext = createContext<ChatView | undefined>(undefined)
 
 export const ChatViewProvider = ({
   children,
   chatView,
 }: {
-  children: React.ReactNode
+  children: ReactNode
   chatView: ChatView
 }) => {
   return (
@@ -18,8 +18,12 @@ export const ChatViewProvider = ({
   )
 }
 
+export const useOptionalChatView = () => {
+  return useContext(ChatViewContext)
+}
+
 export const useChatView = () => {
-  const chatView = React.useContext(ChatViewContext)
+  const chatView = useContext(ChatViewContext)
   if (!chatView) {
     throw new Error('useChatView must be used within a ChatViewProvider')
   }

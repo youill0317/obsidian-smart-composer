@@ -1,6 +1,7 @@
-import { App, Component, Keymap, MarkdownRenderer } from 'obsidian'
+import { App, Component, HoverParent, Keymap, MarkdownRenderer } from 'obsidian'
 import { memo, useEffect, useRef } from 'react'
 
+import { CHAT_VIEW_TYPE } from '../../constants'
 import { useApp } from '../../contexts/app-context'
 import { useChatView } from '../../contexts/chat-view-context'
 import {
@@ -58,7 +59,7 @@ async function renderMarkdownContent({
     }
   }
 
-  setupMarkdownLinks(app, containerEl, sourcePath)
+  setupMarkdownLinks(app, containerEl, sourcePath, chatView)
 }
 
 /**
@@ -118,7 +119,8 @@ function setupMarkdownLinks(
   app: App,
   containerEl: HTMLElement,
   sourcePath: string,
-  showLinkHover?: boolean,
+  hoverParent: Component | HoverParent = { hoverPopover: null },
+  showLinkHover = true,
 ) {
   containerEl.querySelectorAll('a.internal-link').forEach((el) => {
     el.addEventListener('click', (evt: MouseEvent) => {
@@ -136,8 +138,8 @@ function setupMarkdownLinks(
         if (linktext) {
           app.workspace.trigger('hover-link', {
             event,
-            source: 'preview',
-            hoverParent: { hoverPopover: null },
+            source: CHAT_VIEW_TYPE,
+            hoverParent,
             targetEl: event.currentTarget,
             linktext: linktext,
             sourcePath: sourcePath,

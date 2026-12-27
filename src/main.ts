@@ -92,6 +92,10 @@ export default class SmartComposerPlugin extends Plugin {
     })
 
     this.registerView(CHAT_VIEW_TYPE, (leaf) => new ChatView(leaf, this))
+    this.registerHoverLinkSource(CHAT_VIEW_TYPE, {
+      display: 'Smart Composer',
+      defaultMod: true,
+    })
     this.registerView(APPLY_VIEW_TYPE, (leaf) => new ApplyView(leaf))
 
     // This creates an icon in the left ribbon.
