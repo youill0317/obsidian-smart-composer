@@ -11,6 +11,7 @@ type RAGErrorCode =
   | 'rate-limit'
   | 'save-failed'
   | 'indexing-failed'
+  | 'query-required'
   | 'unknown'
 
 export type RAGFailedFile = {

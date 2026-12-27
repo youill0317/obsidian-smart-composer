@@ -26,7 +26,7 @@ describe('submit-readiness', () => {
     expect(hasNonEmptyText(textContent)).toBe(true)
   })
 
-  it('recognizes explicit attachment types and excludes current-file and vault', () => {
+  it('recognizes explicit bounded attachment types and excludes current-file, folder, and vault', () => {
     const explicitAttachments: Mentionable[] = [
       {
         type: 'image',
@@ -35,7 +35,6 @@ describe('submit-readiness', () => {
         data: 'data:image/png;base64,AAAA',
       },
       { type: 'file', file: mockFile },
-      { type: 'folder', folder: mockFolder },
       {
         type: 'block',
         file: mockFile,
@@ -55,6 +54,7 @@ describe('submit-readiness', () => {
     const nonExplicitMentionables: Mentionable[] = [
       { type: 'current-file', file: mockFile },
       { type: 'current-file', file: null },
+      { type: 'folder', folder: mockFolder },
       { type: 'vault' },
     ]
 
@@ -66,6 +66,11 @@ describe('submit-readiness', () => {
     expect(
       canSubmitChatMessage(whitespaceContent, nonExplicitMentionables),
     ).toBe(false)
+    expect(
+      canSubmitChatMessage(textContent, [
+        { type: 'folder', folder: mockFolder },
+      ]),
+    ).toBe(true)
   })
 
   it('allows standard chat submission with non-empty text even without explicit attachments', () => {

@@ -4,6 +4,7 @@ import { editorStateToPlainText } from '../../components/chat-view/chat-input/ut
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
 import { getClientHistoryLimit } from '../../core/llm/modelCompatibility'
 import { RAGEngine } from '../../core/rag/ragEngine'
+import { RAGException } from '../../core/rag/ragErrors'
 import { SelectEmbedding } from '../../database/schema'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
 import {
@@ -633,8 +634,20 @@ ${message.annotations
         }
         return false
       }
-      const shouldUseRAG =
-        hasQueryText && (useVaultSearch || (await exceedsTokenThreshold()))
+      const exceedsThreshold = useVaultSearch
+        ? false
+        : await exceedsTokenThreshold()
+      if (!hasQueryText && exceedsThreshold) {
+        const thresholdTokens = this.settings.ragOptions.thresholdTokens
+        throw new RAGException({
+          code: 'query-required',
+          title: 'Question required for large attachments',
+          message: `Attached files exceed the ${thresholdTokens.toLocaleString()}-token threshold for direct inclusion. Add a question to search them with RAG, attach fewer files, or increase the threshold in RAG settings.`,
+          canOpenSettings: true,
+          canRetry: false,
+        })
+      }
+      const shouldUseRAG = hasQueryText && (useVaultSearch || exceedsThreshold)
 
       let filePrompt: string
       if (shouldUseRAG) {

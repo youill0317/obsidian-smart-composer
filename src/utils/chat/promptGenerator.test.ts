@@ -1,9 +1,10 @@
-import { App, Platform, TFile, requestUrl } from 'obsidian'
+import { App, Platform, TFile, TFolder, requestUrl } from 'obsidian'
 
 import { plainTextToEditorState } from '../../components/chat-view/chat-input/utils/plain-text-to-editor-state'
 import { AnthropicProvider } from '../../core/llm/anthropic'
 import { GeminiProvider } from '../../core/llm/gemini'
 import { OpenAIMessageAdapter } from '../../core/llm/openaiMessageAdapter'
+import { RAGException } from '../../core/rag/ragErrors'
 import { smartComposerSettingsSchema } from '../../settings/schema/setting.types'
 import { ChatMessage, ChatUserMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
@@ -855,7 +856,44 @@ describe('PromptGenerator attachment-only compilation', () => {
     })
   })
 
-  it('uses direct file inclusion and skips RAG when file-only message exceeds thresholdTokens', async () => {
+  it('includes small file-only attachments directly when within thresholdTokens', async () => {
+    const processQuery = jest.fn()
+    const getRagEngine = jest.fn().mockResolvedValue({ processQuery })
+    const smallNoteContent = 'Short note content.'
+    const app = {
+      vault: { cachedRead: async () => smallNoteContent },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const settings = smartComposerSettingsSchema.parse({
+      ragOptions: {
+        thresholdTokens: 1000,
+      },
+    })
+    const generator = new PromptGenerator(getRagEngine, app, settings)
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'small-file-only',
+      content: plainTextToEditorState('   '),
+      promptContent: null,
+      mentionables: [
+        {
+          type: 'file',
+          file: { path: 'notes/small.md', name: 'small.md' } as TFile,
+        },
+      ],
+    }
+
+    const compiled = await generator.compileUserMessagePrompt({ message })
+    expect(compiled.shouldUseRAG).toBe(false)
+    expect(getRagEngine).not.toHaveBeenCalled()
+    expect(processQuery).not.toHaveBeenCalled()
+    expect(Array.isArray(compiled.promptContent)).toBe(true)
+    expect(JSON.stringify(compiled.promptContent)).toContain('notes/small.md')
+    expect(JSON.stringify(compiled.promptContent)).toContain(smallNoteContent)
+  })
+
+  it('rejects empty-query file attachments that exceed thresholdTokens instead of bypassing RAG limits', async () => {
     const processQuery = jest.fn()
     const getRagEngine = jest.fn().mockResolvedValue({ processQuery })
     const largeNoteContent = 'Long note paragraph content. '.repeat(200)
@@ -883,14 +921,72 @@ describe('PromptGenerator attachment-only compilation', () => {
       ],
     }
 
-    const compiled = await generator.compileUserMessagePrompt({ message })
-    expect(compiled.shouldUseRAG).toBe(false)
+    let caught: unknown
+    try {
+      await generator.compileUserMessagePrompt({ message })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(RAGException)
+    expect((caught as RAGException).summary.code).toBe('query-required')
+    expect((caught as RAGException).summary.canRetry).toBe(false)
+    expect((caught as RAGException).summary.canOpenSettings).toBe(true)
     expect(getRagEngine).not.toHaveBeenCalled()
     expect(processQuery).not.toHaveBeenCalled()
-    expect(Array.isArray(compiled.promptContent)).toBe(true)
-    expect(JSON.stringify(compiled.promptContent)).toContain('notes/large.md')
-    expect(JSON.stringify(compiled.promptContent)).toContain(
-      'Long note paragraph content.',
-    )
+  })
+
+  it('rejects empty-query image + large folder attachments that exceed thresholdTokens', async () => {
+    const processQuery = jest.fn()
+    const getRagEngine = jest.fn().mockResolvedValue({ processQuery })
+    const largeNoteContent = 'Folder note content. '.repeat(200)
+    const childFileA = Object.assign(Object.create(TFile.prototype) as TFile, {
+      path: 'projects/a.md',
+      name: 'a.md',
+    })
+    const childFileB = Object.assign(Object.create(TFile.prototype) as TFile, {
+      path: 'projects/b.md',
+      name: 'b.md',
+    })
+    const folder = Object.assign(Object.create(TFolder.prototype) as TFolder, {
+      path: 'projects',
+      name: 'projects',
+      children: [childFileA, childFileB],
+    })
+    const app = {
+      vault: { cachedRead: async () => largeNoteContent },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const settings = smartComposerSettingsSchema.parse({
+      ragOptions: {
+        thresholdTokens: 10,
+      },
+    })
+    const generator = new PromptGenerator(getRagEngine, app, settings)
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'image-plus-large-folder',
+      content: plainTextToEditorState(''),
+      promptContent: null,
+      mentionables: [
+        {
+          type: 'image',
+          name: 'diagram.png',
+          mimeType: 'image/png',
+          data: 'data:image/png;base64,iVBORw0KGgo=',
+        },
+        {
+          type: 'folder',
+          folder,
+        },
+      ],
+    }
+
+    await expect(
+      generator.compileUserMessagePrompt({ message }),
+    ).rejects.toThrow(RAGException)
+    expect(getRagEngine).not.toHaveBeenCalled()
+    expect(processQuery).not.toHaveBeenCalled()
   })
 })

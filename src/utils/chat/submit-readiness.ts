@@ -6,7 +6,6 @@ import { Mentionable } from '../../types/mentionable'
 const EXPLICIT_ATTACHMENT_TYPES: ReadonlySet<Mentionable['type']> = new Set([
   'image',
   'file',
-  'folder',
   'block',
   'url',
 ])
