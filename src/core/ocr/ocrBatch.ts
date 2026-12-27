@@ -40,6 +40,7 @@ type ActiveOcrBatch = {
   currentIndex: number
   currentStatus: string
   cancelled: boolean
+  savingCurrentFile: boolean
   abortController: AbortController
   notice: Notice
   render: () => void
@@ -84,16 +85,21 @@ function isCancellationError(error: unknown): boolean {
 async function raceWithAbort<T>(
   promise: Promise<T>,
   signal: AbortSignal,
+  canAbort?: () => boolean,
 ): Promise<T> {
   // Suppress late rejections if cancellation settles first.
   void promise.catch(() => undefined)
-  if (signal.aborted) {
+  if (signal.aborted && (canAbort?.() ?? true)) {
     throw new OcrCancelledError()
   }
 
   let onAbort: (() => void) | undefined
   const abortPromise = new Promise<never>((_, reject) => {
-    onAbort = () => reject(new OcrCancelledError())
+    onAbort = () => {
+      if (canAbort?.() ?? true) {
+        reject(new OcrCancelledError())
+      }
+    }
     signal.addEventListener('abort', onAbort, { once: true })
   })
 
@@ -143,6 +149,9 @@ export class OcrBatchController {
     if (batch.cancelled) return
     batch.cancelled = true
     batch.abortController.abort()
+    if (batch.savingCurrentFile) {
+      batch.render()
+    }
   }
 
   private findConflictingMarkdownPaths(pdfs: TFile[]): string[] {
@@ -201,6 +210,7 @@ export class OcrBatchController {
       currentIndex: 1,
       currentStatus: `Preparing ${pdfs[0].name}...`,
       cancelled: false,
+      savingCurrentFile: false,
       abortController: new AbortController(),
       notice: new Notice('', 0),
       render: () => this.renderProgressNotice(batch),
@@ -223,6 +233,7 @@ export class OcrBatchController {
         const pdf = pdfs[i]
         batch.currentIndex = i + 1
         batch.currentStatus = `Preparing ${pdf.name}...`
+        batch.savingCurrentFile = false
         batch.render()
 
         try {
@@ -233,6 +244,9 @@ export class OcrBatchController {
                 batch.currentStatus = message
                 batch.render()
               },
+              onSaveStart: () => {
+                batch.savingCurrentFile = true
+              },
               suppressCompletionNotice: !isSinglePdf,
               suppressConfigurationErrorModal: true,
               suppressErrorNotice: true,
@@ -240,18 +254,22 @@ export class OcrBatchController {
               signal: batch.abortController.signal,
             }),
             batch.abortController.signal,
+            () => !batch.savingCurrentFile,
           )
-          if (batch.cancelled) {
-            cancelled.push(...pdfs.slice(i))
-            break
-          }
+          batch.savingCurrentFile = false
           if (md) {
             converted.push(md)
           } else {
             skippedExisting.push(pdf)
           }
+          if (batch.cancelled) {
+            cancelled.push(...pdfs.slice(i + 1))
+            break
+          }
         } catch (error) {
-          if (isCancellationError(error) || batch.cancelled) {
+          const wasSaving = batch.savingCurrentFile
+          batch.savingCurrentFile = false
+          if (isCancellationError(error) || (!wasSaving && batch.cancelled)) {
             cancelled.push(...pdfs.slice(i))
             break
           }
@@ -265,6 +283,10 @@ export class OcrBatchController {
             path: pdf.path,
             reason: formatConciseErrorReason(error),
           })
+          if (batch.cancelled) {
+            cancelled.push(...pdfs.slice(i + 1))
+            break
+          }
         }
       }
     } finally {
@@ -290,7 +312,7 @@ export class OcrBatchController {
     }
 
     if (isSinglePdf) {
-      if (converted.length === 1 && !batch.cancelled) {
+      if (converted.length === 1) {
         try {
           await this.app.workspace.getLeaf('tab').openFile(converted[0])
         } catch (error) {
@@ -326,7 +348,9 @@ export class OcrBatchController {
     const doc = getNoticeDocument(batch.notice)
     if (!doc) {
       batch.notice.setMessage(
-        batch.cancelled ? `${progressText} (cancelling...)` : progressText,
+        batch.cancelled
+          ? `${progressText} (${batch.savingCurrentFile ? 'finishing current file save before cancelling...' : 'cancelling...'})`
+          : progressText,
       )
       return
     }
@@ -346,7 +370,9 @@ export class OcrBatchController {
     if (batch.cancelled) {
       const noteEl = doc.createElement('div')
       noteEl.className = 'smtcmp-ocr-notice__subtext'
-      noteEl.textContent = 'Cancelling...'
+      noteEl.textContent = batch.savingCurrentFile
+        ? 'Finishing current file save before cancelling...'
+        : 'Cancelling...'
       container.appendChild(noteEl)
     } else {
       const actionsEl = doc.createElement('div')

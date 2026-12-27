@@ -739,4 +739,109 @@ describe('OcrBatchController', () => {
       'OCR cancelled: 1 of 2 PDFs converted (1 cancelled).',
     )
   })
+
+  it('completes current file when Cancel is clicked during save stage and cancels only remaining PDFs', async () => {
+    const pdfs = [createFile('a.pdf'), createFile('b.pdf'), createFile('c.pdf')]
+    let resolveFirstSave!: (file: TFile | null) => void
+    let saveStarted!: () => void
+    const firstSaving = new Promise<void>((resolve) => {
+      saveStarted = resolve
+    })
+
+    const convertFile = jest.fn(
+      (pdf: TFile, options?: OcrConvertFileOptions) => {
+        if (pdf.path === 'a.pdf') {
+          options?.onStatus?.('Saving OCR result for a.pdf...')
+          options?.onSaveStart?.()
+          saveStarted()
+          return new Promise<TFile | null>((resolve) => {
+            resolveFirstSave = resolve
+          })
+        }
+        return Promise.resolve(createFile(pdf.path.replace('.pdf', '.md')))
+      },
+    )
+
+    const controller = new OcrBatchController(mockApp, { convertFile })
+    const batchPromise = controller.convertPdfs(pdfs)
+
+    await firstSaving
+    const progressNotice = noticeInstances[0]
+    const latestFragment = progressNotice.messages[
+      progressNotice.messages.length - 1
+    ] as MockNode
+    const cancelButtons = findNodes(
+      latestFragment,
+      (n) => n.tagName === 'BUTTON' && n.textContent === 'Cancel',
+    )
+    expect(cancelButtons).toHaveLength(1)
+
+    cancelButtons[0].click()
+
+    // Progress notice reflects that current file save is finishing before cancellation
+    const cancellingFragment = progressNotice.messages[
+      progressNotice.messages.length - 1
+    ] as MockNode
+    expect(collectText(cancellingFragment)).toContain(
+      'Finishing current file save before cancelling...',
+    )
+
+    resolveFirstSave(createFile('a.md'))
+    await batchPromise
+
+    expect(convertFile).toHaveBeenCalledTimes(1)
+    expect(progressNotice.hide).toHaveBeenCalledTimes(1)
+    expect(noticeInstances).toHaveLength(2)
+
+    const summaryFragment = noticeInstances[1].messages[
+      noticeInstances[1].messages.length - 1
+    ] as MockNode
+    expect(collectText(summaryFragment)).toContain(
+      'OCR cancelled: 1 of 3 PDFs converted (2 cancelled).',
+    )
+    const links = findNodes(summaryFragment, (n) => n.tagName === 'A')
+    expect(links.map((l) => l.textContent)).toEqual(['a.md'])
+  })
+
+  it('completes single-PDF run and opens note when Cancel is clicked after saving has started', async () => {
+    const pdf = createFile('docs/one.pdf')
+    const md = createFile('docs/one.md')
+    let resolveSave!: (file: TFile | null) => void
+    let saveStarted!: () => void
+    const saving = new Promise<void>((resolve) => {
+      saveStarted = resolve
+    })
+
+    const convertFile = jest.fn(
+      (_file: TFile, options?: OcrConvertFileOptions) => {
+        options?.onStatus?.('Saving OCR result for one.pdf...')
+        options?.onSaveStart?.()
+        saveStarted()
+        return new Promise<TFile | null>((resolve) => {
+          resolveSave = resolve
+        })
+      },
+    )
+
+    const controller = new OcrBatchController(mockApp, { convertFile })
+    const runPromise = controller.convertPdfs([pdf])
+
+    await saving
+    const progressNotice = noticeInstances[0]
+    const latestFragment = progressNotice.messages[
+      progressNotice.messages.length - 1
+    ] as MockNode
+    const cancelButtons = findNodes(
+      latestFragment,
+      (n) => n.tagName === 'BUTTON' && n.textContent === 'Cancel',
+    )
+    expect(cancelButtons).toHaveLength(1)
+
+    cancelButtons[0].click()
+    resolveSave(md)
+    await runPromise
+
+    expect(progressNotice.hide).toHaveBeenCalledTimes(1)
+    expect(openFileMock).toHaveBeenCalledWith(md)
+  })
 })

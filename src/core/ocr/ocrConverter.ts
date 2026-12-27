@@ -53,6 +53,8 @@ export type OcrConvertFileOptions = {
   overwritePolicy?: OcrOverwritePolicy
   /** Cooperative cancellation signal for in-flight conversion. */
   signal?: AbortSignal
+  /** Called immediately before vault writes begin for this file (point of no return for cancellation). */
+  onSaveStart?: () => void
 }
 
 /**
@@ -121,6 +123,7 @@ export class OcrConverter {
     options?: OcrConvertFileOptions,
   ): Promise<TFile | null> {
     const signal = options?.signal
+    let saveStarted = false
     const throwIfCancelled = () => {
       if (signal?.aborted) {
         throw new OcrCancelledError(`OCR cancelled for ${pdf.name}.`)
@@ -203,11 +206,16 @@ export class OcrConverter {
       const result = combineOcrPages(response.pages, pdf.basename)
 
       throwIfCancelled()
+      // Once vault writes begin for this file, finish saving markdown, images,
+      // and optional PDF move as a complete unit so cancellation never leaves
+      // a written/overwritten note with missing images.
+      saveStarted = true
+      options?.onSaveStart?.()
+
       await this.ensureFolder(paths.outputDir)
       if (result.images.length > 0 || ocr.moveOriginalPdf) {
         await this.ensureFolder(paths.assetDir)
       }
-      throwIfCancelled()
       // A leading rule would otherwise be parsed as a frontmatter fence.
       const md = await this.writeText(
         paths.markdownPath,
@@ -218,7 +226,6 @@ export class OcrConverter {
 
       let failedImages = 0
       for (const image of result.images) {
-        throwIfCancelled()
         try {
           await this.writeBinary(
             joinVaultPath(paths.assetDir, image.fileName),
@@ -231,7 +238,6 @@ export class OcrConverter {
       }
 
       if (ocr.moveOriginalPdf) {
-        throwIfCancelled()
         await this.moveOriginal(pdf, paths.movedPdfPath)
       }
 
@@ -251,7 +257,7 @@ export class OcrConverter {
       if (
         error instanceof OcrCancelledError ||
         error instanceof RequestCancelledError ||
-        signal?.aborted
+        (!saveStarted && signal?.aborted)
       ) {
         throw error instanceof OcrCancelledError
           ? error

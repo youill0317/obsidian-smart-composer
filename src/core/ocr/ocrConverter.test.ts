@@ -573,6 +573,89 @@ describe('OcrConverter', () => {
     expect(Notice).not.toHaveBeenCalled()
   })
 
+  it('completes markdown, all image writes, and original PDF move when signal aborts after saving begins', async () => {
+    const { app, createMock, createBinaryMock, renameFileMock } =
+      createMockApp()
+    const pdf = createPdf('docs/report.pdf')
+    const abortController = new AbortController()
+    const onSaveStart = jest.fn()
+
+    mockProcess.mockResolvedValueOnce({
+      pages: [
+        {
+          index: 0,
+          markdown: '![img0](img-0.png)\n![img1](img-1.png)',
+          images: [
+            { id: 'img-0.png', image_base64: 'AAAA' },
+            { id: 'img-1.png', image_base64: 'BBBB' },
+          ],
+        },
+      ],
+    })
+
+    // Simulate user cancelling right as markdown is written, before images and moveOriginal run.
+    createMock.mockImplementationOnce((filePath: string) => {
+      abortController.abort()
+      return Promise.resolve(createPdf(filePath))
+    })
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: true },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    const result = await converter.convertFile(pdf, {
+      onStatus: jest.fn(),
+      onSaveStart,
+      suppressCompletionNotice: true,
+      signal: abortController.signal,
+    })
+
+    expect(onSaveStart).toHaveBeenCalledTimes(1)
+    expect(result?.path).toBe('docs/report.md')
+    expect(createBinaryMock).toHaveBeenCalledTimes(2)
+    expect(createBinaryMock).toHaveBeenNthCalledWith(
+      1,
+      'docs/assets/report_img-0.png',
+      expect.any(ArrayBuffer),
+    )
+    expect(createBinaryMock).toHaveBeenNthCalledWith(
+      2,
+      'docs/assets/report_img-1.png',
+      expect.any(ArrayBuffer),
+    )
+    expect(renameFileMock).toHaveBeenCalledWith(pdf, 'docs/assets/report.pdf')
+  })
+
+  it('propagates save errors instead of misclassifying them as cancelled when signal aborts during save', async () => {
+    const { app, createMock } = createMockApp()
+    const pdf = createPdf('docs/disk-full.pdf')
+    const abortController = new AbortController()
+
+    mockProcess.mockResolvedValueOnce({
+      pages: [{ index: 0, markdown: 'Hello', images: [] }],
+    })
+    createMock.mockImplementationOnce(() => {
+      abortController.abort()
+      return Promise.reject(new Error('Disk full'))
+    })
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    await expect(
+      converter.convertFile(pdf, {
+        onStatus: jest.fn(),
+        suppressErrorNotice: true,
+        signal: abortController.signal,
+      }),
+    ).rejects.toThrow('Disk full')
+  })
+
   it('recreates standalone progress Notice if it becomes detached between status updates', async () => {
     const { app } = createMockApp()
     const pdf = createPdf('docs/detach.pdf')
