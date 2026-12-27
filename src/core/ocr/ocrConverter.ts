@@ -7,9 +7,13 @@ import {
   base64ToArrayBuffer,
 } from 'obsidian'
 
-import { confirmAsync } from '../../components/modals/ConfirmModal'
+import { ApplyViewState } from '../../ApplyView'
 import { ErrorModal } from '../../components/modals/ErrorModal'
+import { APPLY_VIEW_TYPE } from '../../constants'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
+import { isAbortError } from '../../utils/chat/apply'
+import { readTFileContent } from '../../utils/obsidian'
+import { createAbortError } from '../../utils/request-url'
 
 import { MistralOcrClient, OcrProgressStage } from './mistralOcrClient'
 import { OcrConfigurationError } from './ocrErrors'
@@ -29,6 +33,12 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) {
+    throw createAbortError('OCR was cancelled.')
+  }
+}
+
 export type OcrConvertFileOptions = {
   /** Called with stage status messages instead of creating a standalone progress Notice. */
   onStatus?: (message: string) => void
@@ -36,6 +46,8 @@ export type OcrConvertFileOptions = {
   suppressCompletionNotice?: boolean
   /** Suppresses opening ErrorModal for OcrConfigurationError (handled by batch caller). */
   suppressConfigurationErrorModal?: boolean
+  /** Optional signal to cancel an in-flight OCR conversion before any file write or move. */
+  signal?: AbortSignal
 }
 
 /**
@@ -77,11 +89,10 @@ export class OcrConverter {
   }
 
   /**
-   * Converts a PDF and returns the markdown file. Asks before overwriting an
-   * existing file and returns null when the user declines or the PDF is
-   * already being converted. Moves the original PDF into the assets folder
-   * when ocr.moveOriginalPdf is enabled.
-   * Errors are shown as a Notice and rethrown.
+   * Converts a PDF and opens native ApplyView for review before writing any
+   * Markdown, extracted images, or moving the original PDF. Returns null when
+   * staged for review or when the PDF is already being converted.
+   * Non-abort errors are shown as a Notice or ErrorModal and rethrown.
    */
   convertFile(
     pdf: TFile,
@@ -119,26 +130,21 @@ export class OcrConverter {
     }
 
     try {
+      throwIfAborted(options?.signal)
       const { ocr } = this.getSettings()
       const provider = this.validateConfiguration()
 
       const paths = getOcrOutputPaths(pdf.path)
       this.checkOutputPaths(paths, ocr.moveOriginalPdf)
-      const target = this.app.vault.getAbstractFileByPath(paths.markdownPath)
-      if (target && !(target instanceof TFile)) {
+      const preTarget = this.app.vault.getAbstractFileByPath(paths.markdownPath)
+      if (preTarget && !(preTarget instanceof TFile)) {
         throw new Error(`${paths.markdownPath} already exists as a folder.`)
-      }
-      if (target) {
-        const overwrite = await confirmAsync(this.app, {
-          title: 'Overwrite existing file?',
-          message: `${target.path} already exists. Replace it with the OCR result of ${pdf.name}?`,
-          ctaText: 'Overwrite',
-        })
-        if (!overwrite) return null
       }
 
       reportStatus(`Reading ${pdf.name}...`)
       const data = await this.app.vault.readBinary(pdf)
+      throwIfAborted(options?.signal)
+
       const client = new MistralOcrClient({
         apiKey: provider.apiKey,
         baseUrl: provider.baseUrl,
@@ -153,53 +159,93 @@ export class OcrConverter {
               : `Running OCR on ${pdf.name}...`,
           )
         },
+        options?.signal,
       )
+      throwIfAborted(options?.signal)
 
-      reportStatus(`Saving OCR result for ${pdf.name}...`)
+      reportStatus(`Preparing OCR review for ${pdf.name}...`)
       const result = combineOcrPages(response.pages, pdf.basename)
-
-      await this.ensureFolder(paths.outputDir)
-      if (result.images.length > 0 || ocr.moveOriginalPdf) {
-        await this.ensureFolder(paths.assetDir)
-      }
       // A leading rule would otherwise be parsed as a frontmatter fence.
-      const md = await this.writeText(
-        paths.markdownPath,
-        result.markdown.startsWith('---')
-          ? `\n${result.markdown}`
-          : result.markdown,
-      )
+      const proposedMarkdown = result.markdown.startsWith('---')
+        ? `\n${result.markdown}`
+        : result.markdown
+      const needsAssetDir = result.images.length > 0 || ocr.moveOriginalPdf
 
-      let failedImages = 0
-      for (const image of result.images) {
-        try {
-          await this.writeBinary(
-            joinVaultPath(paths.assetDir, image.fileName),
-            base64ToArrayBuffer(image.base64),
+      // Re-check destination path validity and disk state after OCR finishes.
+      this.checkOutputPaths(paths, needsAssetDir)
+      const currentTarget = this.app.vault.getAbstractFileByPath(
+        paths.markdownPath,
+      )
+      if (currentTarget && !(currentTarget instanceof TFile)) {
+        throw new Error(`${paths.markdownPath} already exists as a folder.`)
+      }
+
+      const originalContent = currentTarget
+        ? await readTFileContent(currentTarget, this.app)
+        : ''
+      throwIfAborted(options?.signal)
+
+      const onCommit = async (savedFile: TFile) => {
+        if (needsAssetDir) {
+          await this.ensureFolder(paths.assetDir)
+        }
+
+        let failedImages = 0
+        for (const image of result.images) {
+          try {
+            await this.writeBinary(
+              joinVaultPath(paths.assetDir, image.fileName),
+              base64ToArrayBuffer(image.base64),
+            )
+          } catch (error) {
+            failedImages++
+            console.error(`Failed to save OCR image ${image.fileName}`, error)
+          }
+        }
+
+        if (ocr.moveOriginalPdf) {
+          await this.moveOriginal(pdf, paths.movedPdfPath)
+        }
+
+        if (!options?.suppressCompletionNotice) {
+          new Notice(
+            `Converted ${pdf.name} to ${savedFile.path} (${result.pageCount} page${result.pageCount === 1 ? '' : 's'}${
+              failedImages > 0
+                ? `, ${failedImages} image(s) could not be saved`
+                : ''
+            })${!result.hasContent ? '. No text was recognized.' : ''}`,
+            !result.hasContent ? 10000 : 5000,
           )
-        } catch (error) {
-          failedImages++
-          console.error(`Failed to save OCR image ${image.fileName}`, error)
         }
       }
 
-      if (ocr.moveOriginalPdf) {
-        await this.moveOriginal(pdf, paths.movedPdfPath)
-      }
+      const applyState: ApplyViewState = currentTarget
+        ? {
+            file: currentTarget,
+            originalContent,
+            originalMtime: currentTarget.stat?.mtime,
+            newContent: proposedMarkdown,
+            onCommit,
+          }
+        : {
+            targetPath: paths.markdownPath,
+            originalContent: '',
+            newContent: proposedMarkdown,
+            onCommit,
+          }
+
+      await this.app.workspace.getLeaf(true).setViewState({
+        type: APPLY_VIEW_TYPE,
+        active: true,
+        state: applyState,
+      })
 
       hideProgress()
-      if (!options?.suppressCompletionNotice) {
-        new Notice(
-          `Converted ${pdf.name} to ${md.path} (${result.pageCount} page${result.pageCount === 1 ? '' : 's'}${
-            failedImages > 0
-              ? `, ${failedImages} image(s) could not be saved`
-              : ''
-          })${!result.hasContent ? '. No text was recognized.' : ''}`,
-          !result.hasContent ? 10000 : 5000,
-        )
-      }
-      return md
+      return null
     } catch (error) {
+      if (isAbortError(error)) {
+        throw error
+      }
       if (error instanceof OcrConfigurationError) {
         if (!options?.suppressConfigurationErrorModal) {
           new ErrorModal(
@@ -295,15 +341,6 @@ export class OcrConverter {
         }
       }
     }
-  }
-
-  private async writeText(path: string, content: string): Promise<TFile> {
-    const existing = this.app.vault.getFileByPath(path)
-    if (existing) {
-      await this.app.vault.modify(existing, content)
-      return existing
-    }
-    return this.app.vault.create(path, content)
   }
 
   private async writeBinary(path: string, data: ArrayBuffer) {

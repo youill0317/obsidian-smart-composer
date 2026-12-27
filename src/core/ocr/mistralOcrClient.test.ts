@@ -117,4 +117,50 @@ describe('MistralOcrClient', () => {
     expect((caught as RequestUrlError).status).toBe(422)
     expect((caught as RequestUrlError).message).toContain('HTTP 422')
   })
+
+  it('aborts inline OCR immediately without calling requestUrl when signal is already aborted', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const client = new MistralOcrClient({ apiKey: 'good-key' })
+
+    await expect(
+      client.process(
+        new ArrayBuffer(16),
+        'doc.pdf',
+        undefined,
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(mockRequestUrl).not.toHaveBeenCalled()
+  })
+
+  it('cleans up uploaded remote file without aborted signal when cancelled after uploadFile succeeds', async () => {
+    const controller = new AbortController()
+    mockRequestUrl
+      .mockResolvedValueOnce(
+        makeResponse(200, JSON.stringify({ id: 'uploaded-file-42' })),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<RequestUrlResponse>(() => {
+            // Hang signed URL request until aborted
+            controller.abort()
+          }) as unknown as ReturnType<typeof requestUrl>,
+      )
+      .mockResolvedValueOnce(makeResponse(200, '{}')) // DELETE cleanup
+
+    const client = new MistralOcrClient({ apiKey: 'good-key' })
+    const largePdf = new ArrayBuffer(MAX_INLINE_PDF_BYTES + 1)
+
+    await expect(
+      client.process(largePdf, 'large.pdf', undefined, controller.signal),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(mockRequestUrl).toHaveBeenCalledTimes(3)
+    expect(mockRequestUrl.mock.calls[2][0]).toMatchObject({
+      url: 'https://api.mistral.ai/v1/files/uploaded-file-42',
+      method: 'DELETE',
+    })
+  })
 })

@@ -31,6 +31,8 @@ import {
   assembleDiffContent,
   checkExternalFileStatus,
   executeGuardedApplyWrite,
+  getApplyTargetPath,
+  getFileNameFromPath,
 } from './apply-guards'
 
 export type ApplyViewActions = {
@@ -75,10 +77,15 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
 
     const app = useApp()
 
-    const [trackedFile, setTrackedFile] = useState<TFile>(state.file)
-    const [trackedPath, setTrackedPath] = useState<string>(state.file.path)
-    const trackedFileRef = useRef<TFile>(state.file)
-    const trackedPathRef = useRef<string>(state.file.path)
+    const initialTargetPath = getApplyTargetPath(state)
+    const [trackedFile, setTrackedFile] = useState<TFile | null>(
+      state.file ?? null,
+    )
+    const [trackedPath, setTrackedPath] = useState<string>(initialTargetPath)
+    const trackedFileRef = useRef<TFile | null>(state.file ?? null)
+    const trackedPathRef = useRef<string>(initialTargetPath)
+    const trackedFileName =
+      trackedFile?.name ?? getFileNameFromPath(trackedPath)
 
     const baseOriginalContentRef = useRef<string>(state.originalContent)
 
@@ -127,7 +134,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
       scrollToDiffBlock(currentDiffIndexRef.current + 1)
     }, [scrollToDiffBlock])
 
-    // Check if the target note changed or was deleted while the LLM call ran.
+    // Check if the target note changed, appeared, or was deleted while the operation ran.
     useEffect(() => {
       let cancelled = false
       const checkInitialStatus = async () => {
@@ -135,6 +142,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
           const status = await checkExternalFileStatus({
             app,
             file: trackedFileRef.current,
+            targetPath: trackedPathRef.current,
             originalContent: baseOriginalContentRef.current,
           })
           if (!cancelled) {
@@ -150,8 +158,17 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
       }
     }, [app])
 
-    // Track external vault edits, deletions, and renames while ApplyView is open.
+    // Track external vault creations, edits, deletions, and renames while ApplyView is open.
     useEffect(() => {
+      const handleCreate = (file: TAbstractFile) => {
+        if (isSavingRef.current) return
+        if (trackedFileRef.current) return
+        if (file.path !== trackedPathRef.current) return
+        if (file instanceof TFile) {
+          setExternalStatus('modified')
+        }
+      }
+
       const handleModify = (file: TAbstractFile) => {
         if (isSavingRef.current) return
         if (!(file instanceof TFile)) return
@@ -176,6 +193,12 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
       }
 
       const handleDelete = (file: TAbstractFile) => {
+        if (!trackedFileRef.current) {
+          if (file.path === trackedPathRef.current) {
+            setExternalStatus('clean')
+          }
+          return
+        }
         if (
           file === trackedFileRef.current ||
           file.path === trackedPathRef.current
@@ -186,6 +209,12 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
 
       const handleRename = (file: TAbstractFile, oldPath: string) => {
         if (!(file instanceof TFile)) return
+        if (!trackedFileRef.current) {
+          if (file.path === trackedPathRef.current) {
+            setExternalStatus('modified')
+          }
+          return
+        }
         if (
           file === trackedFileRef.current ||
           oldPath === trackedPathRef.current
@@ -198,11 +227,13 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
         }
       }
 
+      const createRef = app.vault.on('create', handleCreate)
       const modifyRef = app.vault.on('modify', handleModify)
       const deleteRef = app.vault.on('delete', handleDelete)
       const renameRef = app.vault.on('rename', handleRename)
 
       return () => {
+        app.vault.offref(createRef)
         app.vault.offref(modifyRef)
         app.vault.offref(deleteRef)
         app.vault.offref(renameRef)
@@ -213,23 +244,45 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
       async (forceOverwrite: boolean) => {
         const newContent = assembleDiffContent(diffRef.current)
         setIsSaving(true)
+        let savedFile: TFile | null = null
         const result = await executeGuardedApplyWrite({
           app,
           file: trackedFileRef.current,
+          targetPath: trackedPathRef.current,
           originalContent: baseOriginalContentRef.current,
           newContent,
           forceOverwrite,
           lockRef: isSavingRef,
+          onFileSaved: (file) => {
+            savedFile = file
+          },
         })
-        setIsSaving(false)
 
         if (result.status === 'locked') {
+          setIsSaving(false)
           return
         }
         if (result.status === 'saved') {
+          if (savedFile && state.onCommit) {
+            isSavingRef.current = true
+            try {
+              await state.onCommit(savedFile)
+            } catch (error) {
+              console.error('Failed to run post-save apply hook', error)
+              const message =
+                error instanceof Error ? error.message : 'Unknown error'
+              new Notice(
+                `Saved "${trackedPathRef.current}", but post-save actions failed: ${message}`,
+              )
+            } finally {
+              isSavingRef.current = false
+            }
+          }
+          setIsSaving(false)
           close()
           return
         }
+        setIsSaving(false)
         if (result.status === 'deleted') {
           externalStatusRef.current = 'deleted'
           setExternalStatus('deleted')
@@ -253,7 +306,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
           `Failed to save changes to "${trackedPathRef.current}": ${message}`,
         )
       },
-      [app, close],
+      [app, close, state],
     )
 
     const handleAccept = useCallback(async () => {
@@ -666,9 +719,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
       <div id="smtcmp-apply-view">
         <div className="view-header">
           <div className="view-header-title-container mod-at-start">
-            <div className="view-header-title">
-              Applying: {trackedFile?.name ?? ''}
-            </div>
+            <div className="view-header-title">Applying: {trackedFileName}</div>
             <div className="view-actions">
               <div className="smtcmp-diff-navigation">
                 <button
@@ -806,8 +857,8 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
               <div className="cm-scroller" ref={scrollerRef}>
                 <div className="cm-sizer">
                   <div className="smtcmp-inline-title">
-                    {trackedFile?.name
-                      ? trackedFile.name.replace(/\.[^/.]+$/, '')
+                    {trackedFileName
+                      ? trackedFileName.replace(/\.[^/.]+$/, '')
                       : ''}
                   </div>
 

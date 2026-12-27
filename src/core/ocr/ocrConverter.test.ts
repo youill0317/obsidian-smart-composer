@@ -1,5 +1,7 @@
 import { App, Notice, TFile, TFolder } from 'obsidian'
 
+import { ApplyViewState } from '../../ApplyView'
+import { APPLY_VIEW_TYPE } from '../../constants'
 import {
   SmartComposerSettings,
   smartComposerSettingsSchema,
@@ -17,6 +19,7 @@ jest.mock('obsidian', () => {
     name: string
     basename: string
     extension: string
+    stat = { mtime: 1000, ctime: 1000, size: 10 }
     constructor(path: string) {
       this.path = path
       this.name = path.slice(path.lastIndexOf('/') + 1)
@@ -44,10 +47,6 @@ jest.mock('obsidian', () => {
   }
 })
 
-jest.mock('../../components/modals/ConfirmModal', () => ({
-  confirmAsync: jest.fn().mockResolvedValue(true),
-}))
-
 const mockErrorModalOpen = jest.fn()
 const mockErrorModalCtor = jest.fn()
 
@@ -62,7 +61,12 @@ jest.mock('../../components/modals/ErrorModal', () => ({
 
 const mockProcess = jest.fn<
   Promise<MistralOcrResponse>,
-  [ArrayBuffer, string, ((stage: 'uploading' | 'processing') => void)?]
+  [
+    ArrayBuffer,
+    string,
+    ((stage: 'uploading' | 'processing') => void)?,
+    AbortSignal?,
+  ]
 >()
 const mockClientCtor = jest.fn()
 
@@ -87,15 +91,17 @@ function createFolder(path: string): TFolder {
 
 function createMockApp() {
   const files = new Map<string, TFile | TFolder>()
+  const fileContents = new Map<string, string>()
   const root = createFolder('')
   const createFolderMock = jest.fn((folderPath: string) => {
     const folder = createFolder(folderPath)
     files.set(folderPath, folder)
     return Promise.resolve(folder)
   })
-  const createMock = jest.fn((filePath: string) => {
+  const createMock = jest.fn((filePath: string, content?: string) => {
     const file = createPdf(filePath)
     files.set(filePath, file)
+    fileContents.set(filePath, content ?? '')
     return Promise.resolve(file)
   })
   const createBinaryMock = jest.fn((filePath: string) => {
@@ -104,8 +110,16 @@ function createMockApp() {
     return Promise.resolve(file)
   })
   const renameFileMock = jest.fn().mockResolvedValue(undefined)
+  const setViewStateMock = jest.fn().mockResolvedValue(undefined)
+  const getLeafMock = jest.fn(() => ({
+    setViewState: setViewStateMock,
+  }))
 
   const app = {
+    workspace: {
+      getLeaf: getLeafMock,
+      getLeavesOfType: jest.fn(() => []),
+    },
     vault: {
       getAbstractFileByPath: jest.fn((p: string) => files.get(p) ?? null),
       getFileByPath: jest.fn((p: string) => {
@@ -113,6 +127,9 @@ function createMockApp() {
         return item instanceof TFile ? item : null
       }),
       getRoot: jest.fn(() => root),
+      cachedRead: jest.fn((file: TFile) =>
+        Promise.resolve(fileContents.get(file.path) ?? ''),
+      ),
       readBinary: jest.fn().mockResolvedValue(new ArrayBuffer(8)),
       createFolder: createFolderMock,
       create: createMock,
@@ -128,11 +145,26 @@ function createMockApp() {
   return {
     app,
     files,
+    fileContents,
     createFolderMock,
     createMock,
     createBinaryMock,
     renameFileMock,
+    setViewStateMock,
+    getLeafMock,
   }
+}
+
+function getStagedApplyState(setViewStateMock: jest.Mock): ApplyViewState {
+  expect(setViewStateMock).toHaveBeenCalledTimes(1)
+  const callArg = setViewStateMock.mock.calls[0][0] as {
+    type: string
+    active: boolean
+    state: ApplyViewState
+  }
+  expect(callArg.type).toBe(APPLY_VIEW_TYPE)
+  expect(callArg.active).toBe(true)
+  return callArg.state
 }
 
 function createSettings(
@@ -151,8 +183,14 @@ describe('OcrConverter', () => {
     jest.clearAllMocks()
   })
 
-  it('keeps the source PDF in place and avoids creating assets/ when moveOriginalPdf is false and no images exist', async () => {
-    const { app, createFolderMock, renameFileMock } = createMockApp()
+  it('stages ApplyView without writing files, and onCommit keeps source PDF in place and avoids creating assets/ when moveOriginalPdf is false and no images exist', async () => {
+    const {
+      app,
+      createFolderMock,
+      createMock,
+      renameFileMock,
+      setViewStateMock,
+    } = createMockApp()
     const pdf = createPdf('docs/report.pdf')
     mockProcess.mockResolvedValue({
       pages: [{ index: 0, markdown: 'Hello world', images: [] }],
@@ -166,15 +204,30 @@ describe('OcrConverter', () => {
 
     const result = await converter.convertFile(pdf)
 
-    expect(result?.path).toBe('docs/report.md')
-    expect(createFolderMock).toHaveBeenCalledWith('docs')
+    expect(result).toBeNull()
+    expect(createMock).not.toHaveBeenCalled()
+    expect(createFolderMock).not.toHaveBeenCalled()
+    expect(renameFileMock).not.toHaveBeenCalled()
+
+    const applyState = getStagedApplyState(setViewStateMock)
+    expect(applyState.file).toBeUndefined()
+    expect(applyState.targetPath).toBe('docs/report.md')
+    expect(applyState.originalContent).toBe('')
+    expect(applyState.newContent).toBe('Hello world\n')
+
+    await applyState.onCommit?.(createPdf('docs/report.md'))
     expect(createFolderMock).not.toHaveBeenCalledWith('docs/assets')
     expect(renameFileMock).not.toHaveBeenCalled()
   })
 
-  it('creates assets/ for extracted images while keeping the source PDF in place when moveOriginalPdf is false', async () => {
-    const { app, createFolderMock, createBinaryMock, renameFileMock } =
-      createMockApp()
+  it('defers creating assets/ and writing extracted images until onCommit while keeping source PDF in place when moveOriginalPdf is false', async () => {
+    const {
+      app,
+      createFolderMock,
+      createBinaryMock,
+      renameFileMock,
+      setViewStateMock,
+    } = createMockApp()
     const pdf = createPdf('docs/report.pdf')
     mockProcess.mockResolvedValue({
       pages: [
@@ -194,6 +247,14 @@ describe('OcrConverter', () => {
 
     await converter.convertFile(pdf)
 
+    // Zero writes before ApplyView Accept
+    expect(createFolderMock).not.toHaveBeenCalled()
+    expect(createBinaryMock).not.toHaveBeenCalled()
+    expect(renameFileMock).not.toHaveBeenCalled()
+
+    const applyState = getStagedApplyState(setViewStateMock)
+    await applyState.onCommit?.(createPdf('docs/report.md'))
+
     expect(createFolderMock).toHaveBeenCalledWith('docs/assets')
     expect(createBinaryMock).toHaveBeenCalledWith(
       'docs/assets/report_img-0.png',
@@ -202,8 +263,9 @@ describe('OcrConverter', () => {
     expect(renameFileMock).not.toHaveBeenCalled()
   })
 
-  it('moves the original PDF into assets/ when moveOriginalPdf is true', async () => {
-    const { app, createFolderMock, renameFileMock } = createMockApp()
+  it('defers moving the original PDF into assets/ until onCommit when moveOriginalPdf is true', async () => {
+    const { app, createFolderMock, renameFileMock, setViewStateMock } =
+      createMockApp()
     const pdf = createPdf('docs/report.pdf')
     mockProcess.mockResolvedValue({
       pages: [{ index: 0, markdown: 'Hello world', images: [] }],
@@ -217,8 +279,111 @@ describe('OcrConverter', () => {
 
     await converter.convertFile(pdf)
 
+    // Zero moves before ApplyView Accept
+    expect(createFolderMock).not.toHaveBeenCalled()
+    expect(renameFileMock).not.toHaveBeenCalled()
+
+    const applyState = getStagedApplyState(setViewStateMock)
+    await applyState.onCommit?.(createPdf('docs/report.md'))
+
     expect(createFolderMock).toHaveBeenCalledWith('docs/assets')
     expect(renameFileMock).toHaveBeenCalledWith(pdf, 'docs/assets/report.pdf')
+  })
+
+  it('re-checks destination note after OCR finishes and opens ApplyView against latest disk content', async () => {
+    const { app, files, fileContents, setViewStateMock } = createMockApp()
+    const pdf = createPdf('Project/Scan.pdf')
+    mockProcess.mockImplementation(async () => {
+      // Simulate user creating/editing target note while OCR is in flight
+      const midFlightNote = createPdf('Project/Scan.md')
+      files.set('Project/Scan.md', midFlightNote)
+      fileContents.set('Project/Scan.md', '# User draft written mid-flight')
+      return {
+        pages: [{ index: 0, markdown: '# OCR extracted text', images: [] }],
+      }
+    })
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: true },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    await converter.convertFile(pdf)
+
+    const applyState = getStagedApplyState(setViewStateMock)
+    expect(applyState.file?.path).toBe('Project/Scan.md')
+    expect(applyState.originalContent).toBe('# User draft written mid-flight')
+    expect(applyState.newContent).toBe('# OCR extracted text\n')
+  })
+
+  it('escapes leading frontmatter fence in proposed Markdown staged in ApplyView', async () => {
+    const { app, setViewStateMock } = createMockApp()
+    const pdf = createPdf('docs/fenced.pdf')
+    mockProcess.mockResolvedValue({
+      pages: [{ index: 0, markdown: '---\nHorizontal rule', images: [] }],
+    })
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: false },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    await converter.convertFile(pdf)
+
+    const applyState = getStagedApplyState(setViewStateMock)
+    expect(applyState.newContent).toBe('\n---\nHorizontal rule\n')
+  })
+
+  it('aborts cleanly without opening ApplyView, writing files, moving PDFs, or showing error notices', async () => {
+    const {
+      app,
+      createFolderMock,
+      createMock,
+      createBinaryMock,
+      renameFileMock,
+      setViewStateMock,
+    } = createMockApp()
+    const pdf = createPdf('docs/report.pdf')
+    const abortController = new AbortController()
+
+    mockProcess.mockImplementation(
+      (_data, _name, _onProgress, signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            const err = new Error('OCR was cancelled.')
+            err.name = 'AbortError'
+            reject(err)
+          })
+        }),
+    )
+
+    const settings = createSettings(
+      { enabled: true, providerId: 'mistral', moveOriginalPdf: true },
+      [{ id: 'mistral', type: 'mistral', apiKey: 'test-key' }],
+    )
+    const converter = new OcrConverter(app, () => settings)
+
+    const pending = converter.convertFile(pdf, {
+      signal: abortController.signal,
+    })
+    abortController.abort()
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(setViewStateMock).not.toHaveBeenCalled()
+    expect(createFolderMock).not.toHaveBeenCalled()
+    expect(createMock).not.toHaveBeenCalled()
+    expect(createBinaryMock).not.toHaveBeenCalled()
+    expect(renameFileMock).not.toHaveBeenCalled()
+    expect(mockErrorModalCtor).not.toHaveBeenCalled()
+
+    const noticeMock = Notice as unknown as jest.Mock
+    const errorNoticeCalls = noticeMock.mock.calls.filter(
+      (call) => typeof call[0] === 'string' && call[0].startsWith('OCR failed'),
+    )
+    expect(errorNoticeCalls).toHaveLength(0)
   })
 
   it('routes OCR requests to the selected Mistral provider', async () => {
@@ -276,7 +441,7 @@ describe('OcrConverter', () => {
     expect(statuses).toEqual([
       'Reading report.pdf...',
       'Running OCR on report.pdf...',
-      'Saving OCR result for report.pdf...',
+      'Preparing OCR review for report.pdf...',
     ])
     expect(Notice).not.toHaveBeenCalled()
   })

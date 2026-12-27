@@ -163,9 +163,48 @@ describe('OcrBatchController', () => {
 
     await controller.convertPdfs([pdf])
 
-    expect(convertFile).toHaveBeenCalledWith(pdf)
+    expect(convertFile).toHaveBeenCalledWith(
+      pdf,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
     expect(openFileMock).toHaveBeenCalledWith(md)
     expect(Notice).not.toHaveBeenCalled()
+  })
+
+  it('tracks single-PDF runs in activeBatches and aborts them via cancelRemaining()', async () => {
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    const pdf = createFile('docs/single.pdf')
+    let capturedSignal: AbortSignal | undefined
+    const convertFile = jest.fn(
+      (_pdf: TFile, options?: OcrConvertFileOptions) => {
+        capturedSignal = options?.signal
+        return new Promise<TFile | null>((_resolve, reject) => {
+          options?.signal?.addEventListener('abort', () => {
+            const err = new Error('OCR was cancelled.')
+            err.name = 'AbortError'
+            reject(err)
+          })
+        })
+      },
+    )
+
+    const controller = new OcrBatchController(mockApp, { convertFile })
+    const runPromise = controller.convertPdfs([pdf])
+
+    expect(controller.hasActiveBatchToCancel()).toBe(true)
+    expect(capturedSignal?.aborted).toBe(false)
+
+    expect(controller.cancelRemaining()).toBe(true)
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(controller.hasActiveBatchToCancel()).toBe(false)
+
+    await runPromise
+
+    expect(openFileMock).not.toHaveBeenCalled()
+    expect(consoleErrorSpy).not.toHaveBeenCalled()
+    consoleErrorSpy.mockRestore()
   })
 
   it('shows i of N progress and cancels remaining queued files when Cancel remaining button is clicked', async () => {
@@ -410,6 +449,39 @@ describe('OcrBatchController', () => {
     )
     const links = findNodes(summaryFragment, (n) => n.tagName === 'A')
     expect(links.map((l) => l.textContent)).toEqual(['1.md', '3.md'])
+    consoleErrorSpy.mockRestore()
+  })
+
+  it('aborts an in-flight multi-PDF run immediately via cancelRemaining() and skips all remaining files', async () => {
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    const pdfs = [createFile('1.pdf'), createFile('2.pdf')]
+    const convertFile = jest.fn(
+      (_pdf: TFile, options?: OcrConvertFileOptions) =>
+        new Promise<TFile | null>((_resolve, reject) => {
+          options?.signal?.addEventListener('abort', () => {
+            const err = new Error('OCR was cancelled.')
+            err.name = 'AbortError'
+            reject(err)
+          })
+        }),
+    )
+
+    const controller = new OcrBatchController(mockApp, { convertFile })
+    const batchPromise = controller.convertPdfs(pdfs)
+
+    expect(controller.hasActiveBatchToCancel()).toBe(true)
+    expect(controller.cancelRemaining()).toBe(true)
+    expect(controller.hasActiveBatchToCancel()).toBe(false)
+
+    await batchPromise
+
+    expect(convertFile).toHaveBeenCalledTimes(1)
+    expect(consoleErrorSpy).not.toHaveBeenCalled()
+    expect(noticeInstances[1].initialMessage).toBe(
+      'OCR cancelled: 0 of 2 PDFs converted (2 skipped).',
+    )
     consoleErrorSpy.mockRestore()
   })
 })

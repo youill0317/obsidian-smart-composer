@@ -1,6 +1,7 @@
 import { App, Notice, TFile } from 'obsidian'
 
 import { ErrorModal } from '../../components/modals/ErrorModal'
+import { isAbortError } from '../../utils/chat/apply'
 import { openMarkdownFile } from '../../utils/obsidian'
 
 import { OcrConvertFileOptions } from './ocrConverter'
@@ -21,7 +22,8 @@ type ActiveOcrBatch = {
   currentIndex: number
   currentStatus: string
   cancelled: boolean
-  notice: Notice
+  abortController: AbortController
+  notice?: Notice
   render: () => void
 }
 
@@ -34,8 +36,8 @@ function getNoticeDocument(notice?: Notice | null): Document | null {
 
 /**
  * Coordinates single and multi-PDF OCR conversions with a non-blocking
- * interactive progress Notice, queued-file cancellation, and clickable result
- * links.
+ * interactive progress Notice, in-flight and queued-file cancellation, and
+ * clickable result links.
  */
 export class OcrBatchController {
   private activeBatches = new Set<ActiveOcrBatch>()
@@ -47,7 +49,7 @@ export class OcrBatchController {
 
   hasActiveBatchToCancel(): boolean {
     for (const batch of this.activeBatches) {
-      if (!batch.cancelled && batch.currentIndex < batch.total) {
+      if (!batch.cancelled) {
         return true
       }
     }
@@ -57,8 +59,9 @@ export class OcrBatchController {
   cancelRemaining(): boolean {
     let cancelledAny = false
     for (const batch of this.activeBatches) {
-      if (!batch.cancelled && batch.currentIndex < batch.total) {
+      if (!batch.cancelled) {
         batch.cancelled = true
+        batch.abortController.abort()
         batch.render()
         cancelledAny = true
       }
@@ -69,11 +72,23 @@ export class OcrBatchController {
   async convertPdfs(pdfs: TFile[]): Promise<void> {
     if (pdfs.length === 0) return
 
-    // Preserve lightweight single-PDF behavior and auto-open the converted note.
+    // Preserve lightweight single-PDF behavior while tracking abortable runs.
     if (pdfs.length === 1) {
       const pdf = pdfs[0]
+      const abortController = new AbortController()
+      const batch: ActiveOcrBatch = {
+        total: 1,
+        currentIndex: 1,
+        currentStatus: `Preparing ${pdf.name}...`,
+        cancelled: false,
+        abortController,
+        render: () => {},
+      }
+      this.activeBatches.add(batch)
       try {
-        const md = await this.converter.convertFile(pdf)
+        const md = await this.converter.convertFile(pdf, {
+          signal: abortController.signal,
+        })
         if (md) {
           try {
             await this.app.workspace.getLeaf('tab').openFile(md)
@@ -82,8 +97,12 @@ export class OcrBatchController {
           }
         }
       } catch (error) {
-        // The converter already showed a Notice.
-        console.error(`OCR conversion failed for ${pdf.path}`, error)
+        if (!isAbortError(error)) {
+          // The converter already showed a Notice.
+          console.error(`OCR conversion failed for ${pdf.path}`, error)
+        }
+      } finally {
+        this.activeBatches.delete(batch)
       }
       return
     }
@@ -100,11 +119,13 @@ export class OcrBatchController {
     }
 
     const notice = new Notice('', 0)
+    const abortController = new AbortController()
     const batch: ActiveOcrBatch = {
       total: pdfs.length,
       currentIndex: 1,
       currentStatus: `Preparing ${pdfs[0].name}...`,
       cancelled: false,
+      abortController,
       notice,
       render: () => this.renderProgressNotice(batch),
     }
@@ -131,11 +152,15 @@ export class OcrBatchController {
             },
             suppressCompletionNotice: true,
             suppressConfigurationErrorModal: true,
+            signal: abortController.signal,
           })
           if (md) {
             convertedFiles.push(md)
           }
         } catch (error) {
+          if (isAbortError(error)) {
+            break
+          }
           console.error(`OCR conversion failed for ${pdf.path}`, error)
           if (error instanceof OcrConfigurationError) {
             configurationError = error
@@ -165,6 +190,7 @@ export class OcrBatchController {
   }
 
   private renderProgressNotice(batch: ActiveOcrBatch): void {
+    if (!batch.notice) return
     const progressText = `OCR ${batch.currentIndex} of ${batch.total}: ${batch.currentStatus}`
     const doc = getNoticeDocument(batch.notice)
     if (!doc) {
@@ -191,7 +217,7 @@ export class OcrBatchController {
       noteEl.textContent =
         'Cancelling remaining files after current PDF finishes...'
       container.appendChild(noteEl)
-    } else if (batch.currentIndex < batch.total) {
+    } else {
       const actionsEl = doc.createElement('div')
       actionsEl.className = 'smtcmp-ocr-notice__actions'
 
@@ -204,6 +230,7 @@ export class OcrBatchController {
         event.stopPropagation()
         if (!batch.cancelled) {
           batch.cancelled = true
+          batch.abortController.abort()
           batch.render()
         }
       })

@@ -2,6 +2,7 @@ import { Scope, TFile, View, WorkspaceLeaf } from 'obsidian'
 import { createRef } from 'react'
 import { Root, createRoot } from 'react-dom/client'
 
+import { getFileNameFromPath } from './components/apply-view/apply-guards'
 import ApplyViewRoot, {
   ApplyViewActions,
 } from './components/apply-view/ApplyViewRoot'
@@ -9,12 +10,21 @@ import { APPLY_VIEW_TYPE } from './constants'
 import { AppProvider } from './contexts/app-context'
 import { ApplyTruncationWarning } from './utils/chat/apply'
 
-export type ApplyViewState = {
-  file: TFile
+export type ApplyViewState = (
+  | {
+      file: TFile
+      targetPath?: string
+    }
+  | {
+      file?: undefined
+      targetPath: string
+    }
+) & {
   originalContent: string
   originalMtime?: number
   newContent: string
   truncationWarning?: ApplyTruncationWarning
+  onCommit?: (savedFile: TFile) => Promise<void> | void
 }
 
 export class ApplyView extends View {
@@ -103,7 +113,10 @@ export class ApplyView extends View {
   }
 
   getDisplayText() {
-    return `Applying: ${this.state?.file?.name ?? ''}`
+    if (!this.state) return 'Applying: '
+    const name =
+      this.state.file?.name ?? getFileNameFromPath(this.state.targetPath ?? '')
+    return `Applying: ${name}`
   }
 
   async setState(state: ApplyViewState) {
@@ -126,6 +139,7 @@ export class ApplyView extends View {
     this.state = {
       ...this.state,
       file,
+      targetPath: file.path,
     }
     const leaf = this.leaf as WorkspaceLeaf & { updateHeader?: () => void }
     leaf.updateHeader?.()

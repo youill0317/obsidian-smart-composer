@@ -147,6 +147,94 @@ describe('request-url helpers', () => {
         jest.useRealTimers()
       }
     })
+
+    it('rejects immediately with AbortError when signal is already aborted', async () => {
+      const controller = new AbortController()
+      controller.abort()
+
+      await expect(
+        requestUrlWithTimeout(
+          'Mistral OCR request',
+          { url: 'https://api.mistral.ai/v1/ocr', method: 'POST' },
+          5000,
+          controller.signal,
+        ),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+
+      expect(mockRequestUrl).not.toHaveBeenCalled()
+    })
+
+    it('rejects immediately on mid-flight abort, detaches listener, clears timer, and suppresses late rejections', async () => {
+      jest.useFakeTimers()
+      const unhandledRejections: unknown[] = []
+      const onUnhandledRejection = (reason: unknown) => {
+        unhandledRejections.push(reason)
+      }
+      process.on('unhandledRejection', onUnhandledRejection)
+
+      try {
+        let rejectRequest: ((error: Error) => void) | undefined
+        mockRequestUrl.mockReturnValueOnce(
+          new Promise<RequestUrlResponse>((_, reject) => {
+            rejectRequest = reject
+          }),
+        )
+
+        const controller = new AbortController()
+        const removeListenerSpy = jest.spyOn(
+          controller.signal,
+          'removeEventListener',
+        )
+
+        const pending = requestUrlWithTimeout(
+          'Mistral OCR request',
+          { url: 'https://api.mistral.ai/v1/ocr', method: 'POST' },
+          10000,
+          controller.signal,
+        )
+
+        controller.abort()
+
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+        expect(jest.getTimerCount()).toBe(0)
+        expect(removeListenerSpy).toHaveBeenCalledWith(
+          'abort',
+          expect.any(Function),
+        )
+
+        rejectRequest?.(new Error('late network failure after abort'))
+        await Promise.resolve()
+        await Promise.resolve()
+
+        expect(unhandledRejections).toEqual([])
+      } finally {
+        process.off('unhandledRejection', onUnhandledRejection)
+        jest.useRealTimers()
+      }
+    })
+
+    it('detaches the abort listener after a successful response', async () => {
+      const expected = createMockResponse({ status: 200, text: 'ok' })
+      mockRequestUrl.mockResolvedValueOnce(expected)
+      const controller = new AbortController()
+      const removeListenerSpy = jest.spyOn(
+        controller.signal,
+        'removeEventListener',
+      )
+
+      const response = await requestUrlWithTimeout(
+        'Test request',
+        { url: 'https://example.com/api', method: 'GET' },
+        5000,
+        controller.signal,
+      )
+
+      expect(response).toBe(expected)
+      expect(removeListenerSpy).toHaveBeenCalledWith(
+        'abort',
+        expect.any(Function),
+      )
+    })
   })
 
   describe('requestJsonWithTimeout', () => {

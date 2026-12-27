@@ -1,4 +1,4 @@
-import { App, TFile } from 'obsidian'
+import { App, TFile, TFolder } from 'obsidian'
 
 import {
   assembleDiffContent,
@@ -16,12 +16,22 @@ function makeTFile(path: string, mtime = 1000): TFile {
   return file
 }
 
+function makeTFolder(path: string): TFolder {
+  const folder = Object.create(TFolder.prototype) as TFolder
+  Object.assign(folder, {
+    path,
+    name: path.split('/').pop() ?? path,
+    children: [],
+  })
+  return folder
+}
+
 function makeMockApp({
   vaultFiles,
   fileContents,
   modifyImpl,
 }: {
-  vaultFiles: Record<string, TFile>
+  vaultFiles: Record<string, TFile | TFolder>
   fileContents: Record<string, string>
   modifyImpl?: (file: TFile, content: string) => Promise<void>
 }) {
@@ -31,6 +41,17 @@ function makeMockApp({
         fileContents[file.path] = content
       }),
   )
+  const create = jest.fn(async (path: string, content: string) => {
+    const file = makeTFile(path)
+    vaultFiles[path] = file
+    fileContents[path] = content
+    return file
+  })
+  const createFolder = jest.fn(async (path: string) => {
+    const folder = makeTFolder(path)
+    vaultFiles[path] = folder
+    return folder
+  })
   const app = {
     workspace: {
       getLeavesOfType: jest.fn(() => []),
@@ -41,10 +62,12 @@ function makeMockApp({
       ),
       cachedRead: jest.fn(async (file: TFile) => fileContents[file.path] ?? ''),
       modify,
+      create,
+      createFolder,
     },
   } as unknown as App
 
-  return { app, modify }
+  return { app, modify, create, createFolder }
 }
 
 describe('assembleDiffContent', () => {
@@ -242,5 +265,78 @@ describe('executeGuardedApplyWrite', () => {
     await expect(first).resolves.toEqual({ status: 'saved' })
     expect(modify).toHaveBeenCalledTimes(1)
     expect(lockRef.current).toBe(false)
+  })
+
+  it('creates parent folders and new file when targetPath is staged without an existing TFile', async () => {
+    const { app, create, createFolder, modify } = makeMockApp({
+      vaultFiles: {},
+      fileContents: {},
+    })
+    const lockRef = { current: false }
+    const onFileSaved = jest.fn()
+
+    const result = await executeGuardedApplyWrite({
+      app,
+      targetPath: 'Project/Sub/Scan.md',
+      originalContent: '',
+      newContent: '# Extracted',
+      lockRef,
+      onFileSaved,
+    })
+
+    expect(result).toEqual({ status: 'saved' })
+    expect(createFolder).toHaveBeenCalledWith('Project')
+    expect(createFolder).toHaveBeenCalledWith('Project/Sub')
+    expect(create).toHaveBeenCalledWith('Project/Sub/Scan.md', '# Extracted')
+    expect(modify).not.toHaveBeenCalled()
+    expect(onFileSaved).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'Project/Sub/Scan.md' }),
+    )
+    expect(lockRef.current).toBe(false)
+  })
+
+  it('blocks silent overwrite with conflict when a file appears at targetPath in new-file mode', async () => {
+    const appeared = makeTFile('Project/Scan.md')
+    const { app, create, modify } = makeMockApp({
+      vaultFiles: { 'Project/Scan.md': appeared },
+      fileContents: { 'Project/Scan.md': 'user note' },
+    })
+    const lockRef = { current: false }
+    const onFileSaved = jest.fn()
+
+    const result = await executeGuardedApplyWrite({
+      app,
+      targetPath: 'Project/Scan.md',
+      originalContent: '',
+      newContent: '# OCR output',
+      lockRef,
+      onFileSaved,
+    })
+
+    expect(result).toEqual({ status: 'conflict' })
+    expect(create).not.toHaveBeenCalled()
+    expect(modify).not.toHaveBeenCalled()
+    expect(onFileSaved).not.toHaveBeenCalled()
+  })
+
+  it('returns error when a folder exists at targetPath in new-file mode', async () => {
+    const folder = makeTFolder('Project/Scan.md')
+    const { app, create, modify } = makeMockApp({
+      vaultFiles: { 'Project/Scan.md': folder },
+      fileContents: {},
+    })
+    const lockRef = { current: false }
+
+    const result = await executeGuardedApplyWrite({
+      app,
+      targetPath: 'Project/Scan.md',
+      originalContent: '',
+      newContent: '# OCR output',
+      lockRef,
+    })
+
+    expect(result.status).toBe('error')
+    expect(create).not.toHaveBeenCalled()
+    expect(modify).not.toHaveBeenCalled()
   })
 })

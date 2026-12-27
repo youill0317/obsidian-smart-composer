@@ -251,6 +251,13 @@ const mockApp = {
     modify: jest.fn(async (file: TFile, content: string) => {
       fileContents[file.path] = content
     }),
+    create: jest.fn(async (path: string, content: string) => {
+      const created = makeTFile(path)
+      vaultFiles[path] = created
+      fileContents[path] = content
+      return created
+    }),
+    createFolder: jest.fn(async (_path: string) => ({})),
     on: jest.fn((event: string, handler: VaultEventHandler) => {
       ;(vaultListeners[event] ||= []).push(handler)
       return { event, handler }
@@ -272,6 +279,7 @@ jest.mock('obsidian', () => ({
     hide: jest.fn(),
   })),
   TFile: jest.fn(),
+  TFolder: jest.fn(),
   getIcon: jest.fn(() => ({})),
 }))
 
@@ -1418,6 +1426,187 @@ describe('ApplyViewRoot undo history, active hunk focus, and imperative actions'
 
     act(() => {
       root2.unmount()
+    })
+  })
+
+  it('stages new-file creation, writes zero files on Cancel, and creates file + runs onCommit on Accept', async () => {
+    const doc = installDomShim()
+    vaultFiles = {}
+    fileContents = {}
+    mockApp.vault.create.mockClear()
+    mockApp.vault.createFolder.mockClear()
+    mockApp.vault.modify.mockClear()
+
+    const onCommit = jest.fn().mockResolvedValue(undefined)
+    const closeCancel = jest.fn()
+    const container1 = doc.createElement('div')
+    const root1 = createRoot(container1 as unknown as Element)
+    const actionsRef1 = createRef<ApplyViewActions>()
+
+    await act(async () => {
+      root1.render(
+        <ApplyViewRoot
+          ref={actionsRef1}
+          state={{
+            targetPath: 'Project/Scan.md',
+            originalContent: '',
+            newContent: '# Scanned Heading\nBody text',
+            onCommit,
+          }}
+          close={closeCancel}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const headerTitle = findNodes(container1, (n) =>
+      n.classList.contains('view-header-title'),
+    )[0]
+    expect(headerTitle?.textContent).toBe('Applying: Scan.md')
+
+    // Cancel writes zero files and skips onCommit
+    act(() => {
+      actionsRef1.current?.cancel()
+    })
+    expect(closeCancel).toHaveBeenCalledTimes(1)
+    expect(mockApp.vault.create).not.toHaveBeenCalled()
+    expect(mockApp.vault.modify).not.toHaveBeenCalled()
+    expect(onCommit).not.toHaveBeenCalled()
+
+    act(() => {
+      root1.unmount()
+    })
+
+    // Now render again and Accept
+    const closeAccept = jest.fn()
+    const container2 = doc.createElement('div')
+    const root2 = createRoot(container2 as unknown as Element)
+    const actionsRef2 = createRef<ApplyViewActions>()
+
+    await act(async () => {
+      root2.render(
+        <ApplyViewRoot
+          ref={actionsRef2}
+          state={{
+            targetPath: 'Project/Scan.md',
+            originalContent: '',
+            newContent: '# Scanned Heading\nBody text',
+            onCommit,
+          }}
+          close={closeAccept}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    await act(async () => {
+      actionsRef2.current?.acceptAll()
+      await flushMicrotasks()
+    })
+
+    expect(mockApp.vault.createFolder).toHaveBeenCalledWith('Project')
+    expect(mockApp.vault.create).toHaveBeenCalledWith(
+      'Project/Scan.md',
+      '# Scanned Heading\nBody text',
+    )
+    expect(onCommit).toHaveBeenCalledTimes(1)
+    expect(onCommit).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'Project/Scan.md' }),
+    )
+    expect(closeAccept).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root2.unmount()
+    })
+  })
+
+  it('blocks silent overwrite and supports Reload diff when a file appears at targetPath while ApplyView is open', async () => {
+    const doc = installDomShim()
+    vaultFiles = {}
+    fileContents = {}
+    mockApp.vault.create.mockClear()
+    mockApp.vault.modify.mockClear()
+
+    const onCommit = jest.fn().mockResolvedValue(undefined)
+    const closeMock = jest.fn()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const actionsRef = createRef<ApplyViewActions>()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          ref={actionsRef}
+          state={{
+            targetPath: 'Project/Scan.md',
+            originalContent: '',
+            newContent: '# OCR content',
+            onCommit,
+          }}
+          close={closeMock}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    // A file appears at the destination while ApplyView is open
+    const appearedFile = makeTFile('Project/Scan.md')
+    vaultFiles['Project/Scan.md'] = appearedFile
+    fileContents['Project/Scan.md'] = '# User note created concurrently'
+
+    // Clicking Accept must block silent overwrite and show conflict banner
+    await act(async () => {
+      actionsRef.current?.acceptAll()
+      await flushMicrotasks()
+    })
+
+    expect(mockApp.vault.create).not.toHaveBeenCalled()
+    expect(mockApp.vault.modify).not.toHaveBeenCalled()
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(closeMock).not.toHaveBeenCalled()
+
+    const reloadBtn = findNodes(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Reload diff',
+    )[0]
+    expect(reloadBtn).toBeDefined()
+
+    // Click Reload diff to rebase against the newly appeared file
+    await act(async () => {
+      const clickHandlers = reloadBtn._listeners.click ?? []
+      if (clickHandlers.length > 0) {
+        clickHandlers[0]()
+      } else {
+        const reactPropsKey = Object.keys(reloadBtn).find((k) =>
+          k.startsWith('__reactProps$'),
+        )
+        const reactProps = reactPropsKey
+          ? (reloadBtn as unknown as Record<string, { onClick?: () => void }>)[
+              reactPropsKey
+            ]
+          : undefined
+        reactProps?.onClick?.()
+      }
+      await flushMicrotasks()
+    })
+
+    // Now Accept modifies the existing file and runs onCommit
+    await act(async () => {
+      actionsRef.current?.acceptAll()
+      await flushMicrotasks()
+    })
+
+    expect(mockApp.vault.modify).toHaveBeenCalledWith(
+      appearedFile,
+      '# OCR content',
+    )
+    expect(onCommit).toHaveBeenCalledWith(appearedFile)
+    expect(closeMock).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.unmount()
     })
   })
 })

@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from 'uuid'
 import {
   RequestUrlError,
   buildMultipartBody,
+  createAbortError,
   createRequestError,
   isOkResponse,
   requestJsonWithTimeout,
@@ -28,13 +29,20 @@ function leftoverUploadMessage(fileId: string) {
   return `Failed to delete the uploaded PDF (${fileId}) from Mistral.`
 }
 
+function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) {
+    throw createAbortError('OCR was cancelled.')
+  }
+}
+
 async function requestMistralJson<T>(
   action: string,
   params: Omit<RequestUrlParam, 'throw'>,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<T> {
   try {
-    return await requestJsonWithTimeout<T>(action, params, timeoutMs)
+    return await requestJsonWithTimeout<T>(action, params, timeoutMs, signal)
   } catch (error) {
     if (
       error instanceof RequestUrlError &&
@@ -70,21 +78,29 @@ export class MistralOcrClient {
     pdf: ArrayBuffer,
     fileName: string,
     onProgress?: (stage: OcrProgressStage) => void,
+    signal?: AbortSignal,
   ): Promise<MistralOcrResponse> {
+    throwIfAborted(signal)
     if (pdf.byteLength <= MAX_INLINE_PDF_BYTES) {
       onProgress?.('processing')
-      return this.runOcr(
+      const response = await this.runOcr(
         `data:application/pdf;base64,${arrayBufferToBase64(pdf)}`,
+        signal,
       )
+      throwIfAborted(signal)
+      return response
     }
 
     onProgress?.('uploading')
-    const fileId = await this.uploadFile(pdf, fileName)
+    const fileId = await this.uploadFile(pdf, fileName, signal)
     let result: MistralOcrResponse
     try {
-      const url = await this.getSignedUrl(fileId)
+      throwIfAborted(signal)
+      const url = await this.getSignedUrl(fileId, signal)
+      throwIfAborted(signal)
       onProgress?.('processing')
-      result = await this.runOcr(url)
+      result = await this.runOcr(url, signal)
+      throwIfAborted(signal)
     } catch (error) {
       if (!(await this.deleteFile(fileId)) && error instanceof Error) {
         // One message for both failures instead of two stacked Notices.
@@ -95,6 +111,7 @@ export class MistralOcrClient {
     if (!(await this.deleteFile(fileId))) {
       new Notice(leftoverUploadMessage(fileId))
     }
+    throwIfAborted(signal)
     return result
   }
 
@@ -106,7 +123,11 @@ export class MistralOcrClient {
     }
   }
 
-  private async runOcr(documentUrl: string): Promise<MistralOcrResponse> {
+  private async runOcr(
+    documentUrl: string,
+    signal?: AbortSignal,
+  ): Promise<MistralOcrResponse> {
+    throwIfAborted(signal)
     const result = await requestMistralJson<MistralOcrResponse | null>(
       'Mistral OCR request',
       {
@@ -117,6 +138,7 @@ export class MistralOcrClient {
         body: JSON.stringify(buildOcrRequestBody(documentUrl)),
       },
       LONG_REQUEST_TIMEOUT_MS,
+      signal,
     )
     if (!result || !Array.isArray(result.pages) || result.pages.length === 0) {
       throw new Error('Mistral OCR response did not contain any pages')
@@ -124,7 +146,12 @@ export class MistralOcrClient {
     return result
   }
 
-  private async uploadFile(pdf: ArrayBuffer, fileName: string) {
+  private async uploadFile(
+    pdf: ArrayBuffer,
+    fileName: string,
+    signal?: AbortSignal,
+  ) {
+    throwIfAborted(signal)
     const boundary = `----smtcmp-ocr-${uuidv4().replace(/-/g, '')}`
     const result = await requestMistralJson<{ id?: unknown } | null>(
       'Mistral file upload',
@@ -145,6 +172,7 @@ export class MistralOcrClient {
         ),
       },
       LONG_REQUEST_TIMEOUT_MS,
+      signal,
     )
     const id = result?.id
     if (typeof id !== 'string' || !id) {
@@ -153,7 +181,8 @@ export class MistralOcrClient {
     return id
   }
 
-  private async getSignedUrl(fileId: string) {
+  private async getSignedUrl(fileId: string, signal?: AbortSignal) {
+    throwIfAborted(signal)
     const result = await requestMistralJson<{ url?: unknown } | null>(
       'Mistral signed URL request',
       {
@@ -162,6 +191,7 @@ export class MistralOcrClient {
         headers: this.headers(),
       },
       SHORT_REQUEST_TIMEOUT_MS,
+      signal,
     )
     const url = result?.url
     if (typeof url !== 'string' || !url) {
