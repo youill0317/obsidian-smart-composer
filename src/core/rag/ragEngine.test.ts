@@ -7,6 +7,7 @@ import {
 import { EmbeddingModelClient } from '../../types/embedding'
 import { LLMAPIKeyInvalidException } from '../llm/exception'
 
+import * as embeddingModule from './embedding'
 import { RAGEngine } from './ragEngine'
 import { RAGSetupException } from './ragErrors'
 
@@ -255,6 +256,91 @@ describe('RAGEngine preflight validation and error propagation', () => {
       expect(performSimilaritySearch).not.toHaveBeenCalled()
     } finally {
       warnSpy.mockRestore()
+    }
+  })
+
+  it('updates RAGEngine.settings without calling getEmbeddingModelClient for unrelated settings changes', () => {
+    const initialSettings = createOpenAISettings('sk-test-key')
+    const vectorManager = {
+      updateVaultIndex: jest.fn(),
+      performSimilaritySearch: jest.fn(),
+    } as unknown as VectorManager
+
+    const getClientSpy = jest.spyOn(embeddingModule, 'getEmbeddingModelClient')
+    try {
+      const engine = new RAGEngine(initialSettings, vectorManager)
+      expect(getClientSpy).toHaveBeenCalledTimes(1)
+      getClientSpy.mockClear()
+
+      // Simulate schema-parsed clones with updated systemPrompt, exportFolder, and unrelated provider
+      const updatedSettings = createOpenAISettings('sk-test-key')
+      updatedSettings.systemPrompt = 'New system prompt'
+      updatedSettings.chatOptions = {
+        ...updatedSettings.chatOptions,
+        exportFolder: 'Chats/Exports',
+      }
+      updatedSettings.ragOptions = {
+        ...updatedSettings.ragOptions,
+        chunkSize: 1500,
+        limit: 15,
+      }
+      updatedSettings.providers = updatedSettings.providers.map((provider) =>
+        provider.id === 'anthropic'
+          ? { ...provider, apiKey: 'sk-ant-updated' }
+          : provider,
+      )
+
+      engine.setSettings(updatedSettings)
+
+      expect(getClientSpy).not.toHaveBeenCalled()
+      expect(
+        (engine as unknown as { settings: SmartComposerSettings }).settings
+          .systemPrompt,
+      ).toBe('New system prompt')
+      expect(
+        (engine as unknown as { settings: SmartComposerSettings }).settings
+          .ragOptions.chunkSize,
+      ).toBe(1500)
+    } finally {
+      getClientSpy.mockRestore()
+    }
+  })
+
+  it('recreates EmbeddingModelClient when embeddingModelId, selected embeddingModel, or backing provider changes', () => {
+    const initialSettings = createOpenAISettings('sk-key-1')
+    const vectorManager = {
+      updateVaultIndex: jest.fn(),
+      performSimilaritySearch: jest.fn(),
+    } as unknown as VectorManager
+
+    const getClientSpy = jest.spyOn(embeddingModule, 'getEmbeddingModelClient')
+    try {
+      const engine = new RAGEngine(initialSettings, vectorManager)
+      getClientSpy.mockClear()
+
+      // 1. Backing provider apiKey changes
+      const updatedKeySettings = createOpenAISettings('sk-key-2')
+      engine.setSettings(updatedKeySettings)
+      expect(getClientSpy).toHaveBeenCalledTimes(1)
+
+      // 2. Selected embeddingModel entry changes (outputDimension)
+      const updatedModelSettings = createOpenAISettings('sk-key-2')
+      updatedModelSettings.embeddingModels =
+        updatedModelSettings.embeddingModels.map((model) =>
+          model.id === updatedModelSettings.embeddingModelId
+            ? { ...model, outputDimension: 512 }
+            : model,
+        )
+      engine.setSettings(updatedModelSettings)
+      expect(getClientSpy).toHaveBeenCalledTimes(2)
+
+      // 3. embeddingModelId changes
+      const switchedModelSettings = createOpenAISettings('sk-key-2')
+      switchedModelSettings.embeddingModelId = 'openai/text-embedding-3-large'
+      engine.setSettings(switchedModelSettings)
+      expect(getClientSpy).toHaveBeenCalledTimes(3)
+    } finally {
+      getClientSpy.mockRestore()
     }
   })
 })

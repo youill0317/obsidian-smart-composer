@@ -1,6 +1,6 @@
 import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react'
 import { App } from 'obsidian'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { RECOMMENDED_MODELS_FOR_EMBEDDING } from '../../../constants'
 import { useSettings } from '../../../contexts/settings-context'
@@ -15,11 +15,23 @@ import { IndexProgress } from '../../chat-view/QueryProgress'
 import { ObsidianButton } from '../../common/ObsidianButton'
 import { ObsidianDropdown } from '../../common/ObsidianDropdown'
 import { ObsidianSetting } from '../../common/ObsidianSetting'
-import { ObsidianTextArea } from '../../common/ObsidianTextArea'
+import {
+  ObsidianTextArea,
+  ObsidianTextAreaHandle,
+} from '../../common/ObsidianTextArea'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { EmbeddingDbManageModal } from '../modals/EmbeddingDbManageModal'
 import { ExcludedFilesModal } from '../modals/ExcludedFilesModal'
 import { IncludedFilesModal } from '../modals/IncludedFilesModal'
+
+const INPUT_DEBOUNCE_MS = 300
+
+function parsePatterns(value: string): string[] {
+  return value
+    .split('\n')
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0)
+}
 
 type RAGSectionProps = {
   app: App
@@ -28,6 +40,8 @@ type RAGSectionProps = {
 
 export function RAGSection({ app, plugin }: RAGSectionProps) {
   const { settings, setSettings } = useSettings()
+  const includePatternsRef = useRef<ObsidianTextAreaHandle>(null)
+  const excludePatternsRef = useRef<ObsidianTextAreaHandle>(null)
   const [indexedChunkCount, setIndexedChunkCount] = useState<number | null>(
     null,
   )
@@ -276,7 +290,12 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
         <ObsidianButton
           text="Test patterns"
           onClick={async () => {
-            const patterns = settings.ragOptions.includePatterns
+            includePatternsRef.current?.flush()
+            const currentValue = includePatternsRef.current?.getValue()
+            const patterns =
+              currentValue !== undefined
+                ? parsePatterns(currentValue)
+                : settings.ragOptions.includePatterns
             const includedFiles = await findFilesMatchingPatterns(
               patterns,
               plugin.app.vault,
@@ -288,12 +307,11 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
 
       <ObsidianSetting className="smtcmp-settings-textarea">
         <ObsidianTextArea
+          ref={includePatternsRef}
           value={settings.ragOptions.includePatterns.join('\n')}
+          debounceMs={INPUT_DEBOUNCE_MS}
           onChange={async (value: string) => {
-            const patterns = value
-              .split('\n')
-              .map((p: string) => p.trim())
-              .filter((p: string) => p.length > 0)
+            const patterns = parsePatterns(value)
             await setSettings((current) => ({
               ...current,
               ragOptions: {
@@ -312,7 +330,12 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
         <ObsidianButton
           text="Test patterns"
           onClick={async () => {
-            const patterns = settings.ragOptions.excludePatterns
+            excludePatternsRef.current?.flush()
+            const currentValue = excludePatternsRef.current?.getValue()
+            const patterns =
+              currentValue !== undefined
+                ? parsePatterns(currentValue)
+                : settings.ragOptions.excludePatterns
             const excludedFiles = await findFilesMatchingPatterns(
               patterns,
               plugin.app.vault,
@@ -324,12 +347,11 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
 
       <ObsidianSetting className="smtcmp-settings-textarea">
         <ObsidianTextArea
+          ref={excludePatternsRef}
           value={settings.ragOptions.excludePatterns.join('\n')}
+          debounceMs={INPUT_DEBOUNCE_MS}
           onChange={async (value) => {
-            const patterns = value
-              .split('\n')
-              .map((p) => p.trim())
-              .filter((p) => p.length > 0)
+            const patterns = parsePatterns(value)
             await setSettings((current) => ({
               ...current,
               ragOptions: {
@@ -348,6 +370,7 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
         <ObsidianTextInput
           value={String(settings.ragOptions.chunkSize)}
           placeholder="1000"
+          debounceMs={INPUT_DEBOUNCE_MS}
           onChange={async (value) => {
             const chunkSize = parseInt(value, 10)
             if (!isNaN(chunkSize)) {
@@ -370,6 +393,7 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
         <ObsidianTextInput
           value={String(settings.ragOptions.thresholdTokens)}
           placeholder="8192"
+          debounceMs={INPUT_DEBOUNCE_MS}
           onChange={async (value) => {
             const thresholdTokens = parseInt(value, 10)
             if (!isNaN(thresholdTokens)) {
@@ -392,6 +416,7 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
         <ObsidianTextInput
           value={String(settings.ragOptions.minSimilarity)}
           placeholder="0.0"
+          debounceMs={INPUT_DEBOUNCE_MS}
           onChange={async (value) => {
             // Allow decimal point and numbers only
             if (!/^[0-9.]*$/.test(value)) return
@@ -420,6 +445,7 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
         <ObsidianTextInput
           value={String(settings.ragOptions.limit)}
           placeholder="10"
+          debounceMs={INPUT_DEBOUNCE_MS}
           onChange={async (value) => {
             const limit = parseInt(value, 10)
             if (!isNaN(limit)) {

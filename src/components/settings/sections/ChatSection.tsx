@@ -9,6 +9,8 @@ import { ObsidianTextArea } from '../../common/ObsidianTextArea'
 import { ObsidianTextInput } from '../../common/ObsidianTextInput'
 import { ObsidianToggle } from '../../common/ObsidianToggle'
 
+const INPUT_DEBOUNCE_MS = 300
+
 export function ChatSection() {
   const { settings, setSettings } = useSettings()
 
@@ -71,6 +73,7 @@ export function ChatSection() {
       <ObsidianSetting className="smtcmp-settings-textarea">
         <ObsidianTextArea
           value={settings.systemPrompt}
+          debounceMs={INPUT_DEBOUNCE_MS}
           onChange={async (value: string) => {
             await setSettings((current) => ({
               ...current,
@@ -122,6 +125,7 @@ export function ChatSection() {
       >
         <ObsidianTextInput
           value={settings.chatOptions.maxAutoIterations.toString()}
+          debounceMs={INPUT_DEBOUNCE_MS}
           onChange={async (value) => {
             const parsedValue = parseInt(value)
             if (isNaN(parsedValue) || parsedValue < 1) {
@@ -145,6 +149,7 @@ export function ChatSection() {
         <ObsidianTextInput
           value={settings.chatOptions.exportFolder}
           placeholder="e.g. Chats"
+          debounceMs={INPUT_DEBOUNCE_MS}
           onChange={async (value) => {
             await setSettings((current) => ({
               ...current,

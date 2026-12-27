@@ -10,6 +10,72 @@ import {
 import { getEmbeddingModelClient } from './embedding'
 import { validateEmbeddingProviderSetup } from './embeddingProvider'
 
+function areValuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (
+    typeof a !== 'object' ||
+    a === null ||
+    typeof b !== 'object' ||
+    b === null
+  ) {
+    return false
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (!areValuesEqual(a[i], b[i])) return false
+    }
+    return true
+  }
+  const recordA = a as Record<string, unknown>
+  const recordB = b as Record<string, unknown>
+  const keysA = Object.keys(recordA).filter((k) => recordA[k] !== undefined)
+  const keysB = Object.keys(recordB).filter((k) => recordB[k] !== undefined)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (
+      !Object.prototype.hasOwnProperty.call(recordB, key) ||
+      !areValuesEqual(recordA[key], recordB[key])
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function hasEmbeddingConfigChanged(
+  prevSettings: SmartComposerSettings,
+  nextSettings: SmartComposerSettings,
+): boolean {
+  if (prevSettings.embeddingModelId !== nextSettings.embeddingModelId) {
+    return true
+  }
+
+  const prevModel = prevSettings.embeddingModels.find(
+    (model) => model.id === prevSettings.embeddingModelId,
+  )
+  const nextModel = nextSettings.embeddingModels.find(
+    (model) => model.id === nextSettings.embeddingModelId,
+  )
+  if (!areValuesEqual(prevModel, nextModel)) {
+    return true
+  }
+
+  const prevProvider = prevModel
+    ? prevSettings.providers.find(
+        (provider) => provider.id === prevModel.providerId,
+      )
+    : undefined
+  const nextProvider = nextModel
+    ? nextSettings.providers.find(
+        (provider) => provider.id === nextModel.providerId,
+      )
+    : undefined
+  return !areValuesEqual(prevProvider, nextProvider)
+}
+
 // TODO: do we really need this class? It seems like unnecessary abstraction.
 export class RAGEngine {
   private settings: SmartComposerSettings
@@ -29,8 +95,14 @@ export class RAGEngine {
 
   // TODO: use addSettingsChangeListener
   setSettings(settings: SmartComposerSettings) {
+    const shouldRecreateClient = hasEmbeddingConfigChanged(
+      this.settings,
+      settings,
+    )
     this.settings = settings
-    this.embeddingModel = this.createEmbeddingModelClient(settings)
+    if (shouldRecreateClient) {
+      this.embeddingModel = this.createEmbeddingModelClient(settings)
+    }
   }
 
   private createEmbeddingModelClient(
