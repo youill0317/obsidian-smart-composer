@@ -1,10 +1,12 @@
 import { Extension } from '@codemirror/state'
 import debounce from 'lodash.debounce'
-import { App, MarkdownView, Notice, TFile } from 'obsidian'
+import { App, MarkdownView, Notice, TFile, WorkspaceLeaf } from 'obsidian'
 import { v4 as uuidv4 } from 'uuid'
 
+import { ApplyViewAppliedResult, ApplyViewState } from '../../ApplyView'
 import { confirmAsync } from '../../components/modals/ConfirmModal'
 import { ErrorModal } from '../../components/modals/ErrorModal'
+import { APPLY_VIEW_TYPE } from '../../constants'
 import {
   clampConcurrency,
   mapWithConcurrency,
@@ -12,6 +14,7 @@ import {
 import { neutralizeExecutableCodeBlocks } from '../../utils/markdown/neutralize-executable-blocks'
 import {
   insertTextIntoFileContent,
+  readTFileContent,
   resolveTextInsertion,
 } from '../../utils/obsidian'
 import {
@@ -90,7 +93,7 @@ export class VoiceRecordingController {
   private readonly refreshEditors: () => void
   private readonly store: VoiceNoteStore
   private readonly transcriptionConcurrency: number
-  private readonly insertions = new WeakMap<TFile, Promise<void>>()
+  private readonly reviewLeaves = new WeakMap<VoiceNoteRun, WorkspaceLeaf>()
   // At most one recording. It joins the runs when it is stopped.
   private recording: { run: VoiceNoteRun; recorder: AudioRecorder } | null =
     null
@@ -156,6 +159,11 @@ export class VoiceRecordingController {
     this.renderNotice()
   }
 
+  /** The ready run to review: the one in the active note, else the latest. */
+  getRunToReview(): VoiceNoteRun | undefined {
+    return this.pickRun(this.runs.filter((run) => run.phase === 'ready'))
+  }
+
   /** The failed run to retry: the one in the active note, else the latest. */
   getRunToRetry(): VoiceNoteRun | undefined {
     return this.pickRun(this.runs.filter((run) => run.phase === 'failed'))
@@ -187,21 +195,38 @@ export class VoiceRecordingController {
     )
   }
 
-  /** Brings back the voice notes of earlier sessions, as failed. */
+  /** Brings back the voice notes of earlier sessions. */
   async restore(): Promise<void> {
     for (const stored of await this.store.list()) {
       if (this.getRuns().some((run) => run.id === stored.id)) continue
-      this.runs.push({
-        ...stored,
-        file: this.deps.app.vault.getFileByPath(stored.path),
-        phase: 'failed',
-        label: `${getFailedStep(stored)} failed`,
-        error: 'Obsidian closed or reloaded before processing finished.',
-        segments: null,
-        abortController: new AbortController(),
-        writes: Promise.resolve(),
-        deleted: false,
-      })
+      const file = this.deps.app.vault.getFileByPath(stored.path)
+      if (stored.note !== null && file !== null) {
+        this.runs.push({
+          ...stored,
+          file,
+          phase: 'ready',
+          label: 'Ready to review',
+          segments: null,
+          abortController: new AbortController(),
+          writes: Promise.resolve(),
+          deleted: false,
+        })
+      } else {
+        this.runs.push({
+          ...stored,
+          file,
+          phase: 'failed',
+          label: `${getFailedStep(stored)} failed`,
+          error:
+            stored.note !== null
+              ? `"${stored.path}" no longer exists.`
+              : 'Obsidian closed or reloaded before processing finished.',
+          segments: null,
+          abortController: new AbortController(),
+          writes: Promise.resolve(),
+          deleted: false,
+        })
+      }
     }
     this.runs.sort((a, b) => a.startedAt - b.startedAt)
     this.render()
@@ -294,15 +319,15 @@ export class VoiceRecordingController {
     if (this.confirmingCancel.has(run)) return
     this.confirmingCancel.add(run)
     try {
-      const isFailed = run.phase === 'failed'
+      const isDiscard = run.phase === 'failed' || run.phase === 'ready'
       const confirmed = await confirmAsync(this.deps.app, {
-        title: isFailed ? 'Discard voice note?' : 'Cancel voice note?',
-        message: isFailed
+        title: isDiscard ? 'Discard voice note?' : 'Cancel voice note?',
+        message: isDiscard
           ? `Discard the voice note for "${getNoteName(run)}"? The saved recording${
               run.transcript !== null ? ' and transcript' : ''
             } will be permanently deleted.`
           : `Cancel the voice note for "${getNoteName(run)}"? The recording will be permanently deleted.`,
-        ctaText: isFailed ? 'Discard' : 'Cancel voice note',
+        ctaText: isDiscard ? 'Discard' : 'Cancel voice note',
       })
       if (!confirmed) return
       this.performCancel(run)
@@ -313,6 +338,8 @@ export class VoiceRecordingController {
 
   private performCancel(run: VoiceNoteRun): void {
     if (run.phase === 'inserting' || !this.isActive(run)) return
+    const reviewLeaf = this.getOpenReviewLeaf(run)
+    this.reviewLeaves.delete(run)
     if (this.recording?.run === run) {
       this.recording.recorder.cancel()
       this.recording = null
@@ -322,15 +349,34 @@ export class VoiceRecordingController {
     run.abortController.abort()
     this.delete(run)
     this.render()
+    reviewLeaf?.detach()
+  }
+
+  async review(run: VoiceNoteRun): Promise<void> {
+    if (run.phase !== 'ready' || run.note === null || !this.isActive(run)) {
+      return
+    }
+    try {
+      await this.openReviewForRun(run)
+    } catch (error) {
+      if (!this.isRunValid(run)) return
+      const step = getFailedStep(run)
+      console.error(`${step} of the voice note failed:`, error)
+      run.error = getMessage(error)
+      this.setState(run, 'failed', `${step} failed`)
+      this.showError(error, run.error)
+    }
   }
 
   async retry(run: VoiceNoteRun): Promise<void> {
     if (run.phase !== 'failed' || !this.isActive(run)) return
-    const target = this.getActiveTarget()
-    if (!this.isInVault(run.file) && target) {
-      // At the cursor of the open note.
-      Object.assign(run, target)
-      this.save(run)
+    if (!this.isInVault(run.file)) {
+      const target = this.getActiveTarget()
+      if (target) {
+        // At the cursor of the open note.
+        Object.assign(run, target, { path: target.file.path })
+        this.save(run)
+      }
     }
     run.error = undefined
     this.setState(run, 'processing', 'Retrying...')
@@ -362,15 +408,20 @@ export class VoiceRecordingController {
     ) {
       return
     }
+    if (!this.isInVault(run.file)) {
+      const target = this.getActiveTarget()
+      if (target) {
+        Object.assign(run, target, { path: target.file.path })
+      }
+    }
     run.error = undefined
     run.note = run.transcript
     this.save(run)
-    this.setState(run, 'processing', 'Inserting...')
+    this.setState(run, 'processing', 'Preparing review...')
     void this.process(run)
   }
 
   private async process(run: VoiceNoteRun): Promise<void> {
-    let file: TFile
     try {
       if (run.transcript === null) {
         const transcript = await this.transcribe(run)
@@ -390,7 +441,7 @@ export class VoiceRecordingController {
         this.save(run)
       }
 
-      file = await this.insert(run, run.note)
+      await this.openReviewForRun(run)
     } catch (error) {
       if (!this.isRunValid(run)) return
       const step = getFailedStep(run)
@@ -398,17 +449,6 @@ export class VoiceRecordingController {
       run.error = getMessage(error)
       this.setState(run, 'failed', `${step} failed`)
       this.showError(error, run.error)
-      return
-    }
-
-    // Also when the plugin was unloaded meanwhile, so the note is not inserted
-    // again after a reload.
-    this.delete(run)
-    if (!this.isActive(run)) return
-    this.runs = this.runs.filter((other) => other !== run)
-    this.render()
-    if (this.deps.app.workspace.getActiveFile() !== file) {
-      new Notice(`Inserted voice note into "${file.basename}".`)
     }
   }
 
@@ -488,73 +528,127 @@ export class VoiceRecordingController {
     return transcript
   }
 
-  private async insert(run: VoiceNoteRun, note: string): Promise<TFile> {
-    const { file } = run
-    if (!file) throw new Error(`"${run.path}" no longer exists.`)
-
-    // Include the offset updates in the queue. The next insertion must read
-    // its position only after the previous write to this file has succeeded.
-    const previous = this.insertions.get(file) ?? Promise.resolve()
-    const result = previous.then(() => this.insertIntoFile(file, run, note))
-    this.insertions.set(
-      file,
-      result.catch(() => {}),
-    )
-    await result
-    return file
+  private getOpenReviewLeaf(run: VoiceNoteRun): WorkspaceLeaf | null {
+    const leaf = this.reviewLeaves.get(run)
+    if (!leaf) return null
+    const openLeaves = this.deps.app.workspace.getLeavesOfType(APPLY_VIEW_TYPE)
+    if (openLeaves.includes(leaf)) {
+      return leaf
+    }
+    this.reviewLeaves.delete(run)
+    return null
   }
 
-  private async insertIntoFile(
-    file: TFile,
-    run: VoiceNoteRun,
-    note: string,
-  ): Promise<void> {
+  private async openReviewForRun(run: VoiceNoteRun): Promise<void> {
     const { app } = this.deps
-    if (!this.isActive(run)) throw new Error('The recording was canceled.')
-    if (!this.isInVault(file)) {
-      throw new Error(`"${file.path}" no longer exists.`)
+    const { file, note } = run
+    if (!this.isRunValid(run)) return
+    if (!file || !this.isInVault(file)) {
+      throw new Error(`"${run.path}" no longer exists.`)
     }
+    if (note === null) {
+      throw new Error('Voice note content is not ready.')
+    }
+
+    const existingLeaf = this.getOpenReviewLeaf(run)
+    if (existingLeaf) {
+      app.workspace.setActiveLeaf(existingLeaf, { focus: true })
+      this.setState(run, 'ready', 'Ready to review')
+      return
+    }
+
+    const originalContent = await readTFileContent(file, app)
+    if (!this.isRunValid(run)) return
+
     const insertion = {
       offset: run.offset,
       text: neutralizeExecutableCodeBlocks(note),
     }
+    const inserted = resolveTextInsertion(
+      originalContent.replace(/\r\n/g, '\n'),
+      insertion,
+    )
+    const newContent = insertTextIntoFileContent(originalContent, insertion)
+    const originalMtime = file.stat?.mtime
 
-    const openView = app.workspace
-      .getLeavesOfType('markdown')
-      .map((leaf) => leaf.view)
-      .find(
-        (view): view is MarkdownView =>
-          view instanceof MarkdownView &&
-          view.file === file &&
-          view.getMode() === 'source',
-      )
-    if (openView) {
-      const { editor } = openView
-      const { offset, text } = resolveTextInsertion(
-        editor.getValue(),
-        insertion,
-      )
-      editor.replaceRange(text, editor.offsetToPos(offset))
-      return
+    this.setState(run, 'ready', 'Ready to review')
+
+    const leaf = app.workspace.getLeaf(true)
+    this.reviewLeaves.set(run, leaf)
+    try {
+      await leaf.setViewState({
+        type: APPLY_VIEW_TYPE,
+        active: true,
+        state: {
+          file,
+          originalContent,
+          originalMtime,
+          newContent,
+          onApplied: (result) => {
+            this.handleReviewApplied(
+              run,
+              leaf,
+              inserted.offset,
+              inserted.text.length,
+              result,
+            )
+          },
+          onCancel: () => {
+            this.handleReviewCanceled(run, leaf)
+          },
+        } satisfies ApplyViewState,
+      })
+    } catch (error) {
+      if (this.reviewLeaves.get(run) === leaf) {
+        this.reviewLeaves.delete(run)
+      }
+      throw error
+    }
+  }
+
+  private handleReviewApplied(
+    run: VoiceNoteRun,
+    leaf: WorkspaceLeaf,
+    insertedOffset: number,
+    insertedLength: number,
+    result?: ApplyViewAppliedResult,
+  ): void {
+    if (this.reviewLeaves.get(run) === leaf) {
+      this.reviewLeaves.delete(run)
+    }
+    // Also when the plugin was unloaded meanwhile, so the note is not restored
+    // again after a reload.
+    this.delete(run)
+    if (!this.isActive(run)) return
+    this.runs = this.runs.filter((other) => other !== run)
+
+    const targetFile = result?.file ?? run.file
+    if (targetFile) {
+      const delta = result
+        ? result.appliedContent.replace(/\r\n/g, '\n').length -
+          result.originalContent.replace(/\r\n/g, '\n').length
+        : insertedLength
+      if (delta !== 0) {
+        this.getRuns().forEach((other) => {
+          if (other !== run && other.file === targetFile) {
+            if (other.offset >= insertedOffset) {
+              other.offset = Math.max(0, other.offset + delta)
+            }
+          }
+        })
+        this.saveRuns()
+      }
     }
 
-    let inserted = insertion
-    await app.vault.process(file, (content) => {
-      // Canceled while the file was read.
-      if (!this.isActive(run)) throw new Error('The recording was canceled.')
-      this.setState(run, 'inserting', 'Inserting...')
-      inserted = resolveTextInsertion(content.replace(/\r\n/g, '\n'), insertion)
-      return insertTextIntoFileContent(content, insertion)
-    })
-    // No editor maps the positions of the other voice notes in the note.
-    this.getRuns().forEach((other) => {
-      if (other !== run && other.file === file) {
-        if (other.offset >= inserted.offset) {
-          other.offset += inserted.text.length
-        }
-      }
-    })
-    this.saveRuns()
+    this.render()
+  }
+
+  private handleReviewCanceled(run: VoiceNoteRun, leaf: WorkspaceLeaf): void {
+    if (this.reviewLeaves.get(run) === leaf) {
+      this.reviewLeaves.delete(run)
+    }
+    if (!this.isActive(run)) return
+    this.setState(run, 'ready', 'Ready to review')
   }
 
   private savePart(
@@ -606,6 +700,7 @@ export class VoiceRecordingController {
       onStop: () => void this.stopAndInsert(),
       onCancel: () => void this.cancel(run),
       onRetry: () => void this.retry(run),
+      onReview: run.phase === 'ready' ? () => void this.review(run) : undefined,
       onInsertTranscript:
         run.phase === 'failed' && run.transcript !== null && run.note === null
           ? () => this.insertTranscript(run)

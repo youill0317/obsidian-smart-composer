@@ -81,6 +81,9 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     const trackedPathRef = useRef<string>(state.file.path)
 
     const baseOriginalContentRef = useRef<string>(state.originalContent)
+    const stateRef = useRef<ApplyViewState>(state)
+    stateRef.current = state
+    const hasCompletedRef = useRef(false)
 
     const [externalStatus, setExternalStatus] =
       useState<ExternalFileStatus>('clean')
@@ -227,6 +230,14 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
           return
         }
         if (result.status === 'saved') {
+          if (!hasCompletedRef.current) {
+            hasCompletedRef.current = true
+            stateRef.current.onApplied?.({
+              file: trackedFileRef.current,
+              originalContent: baseOriginalContentRef.current,
+              appliedContent: newContent,
+            })
+          }
           close()
           return
         }
@@ -321,8 +332,21 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     }
 
     const handleReject = useCallback(() => {
+      if (!hasCompletedRef.current) {
+        hasCompletedRef.current = true
+        stateRef.current.onCancel?.()
+      }
       close()
     }, [close])
+
+    useEffect(() => {
+      return () => {
+        if (!hasCompletedRef.current) {
+          hasCompletedRef.current = true
+          stateRef.current.onCancel?.()
+        }
+      }
+    }, [])
 
     const registerBlockRef = useCallback(
       (index: number, el: HTMLDivElement | null) => {

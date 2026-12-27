@@ -1,6 +1,8 @@
-import { App, MarkdownView, Notice, TFile } from 'obsidian'
+import { App, MarkdownView, Notice, TFile, WorkspaceLeaf } from 'obsidian'
 
+import { ApplyViewState } from '../../ApplyView'
 import { confirmAsync } from '../../components/modals/ConfirmModal'
+import { APPLY_VIEW_TYPE } from '../../constants'
 
 import { AudioRecorder } from './audioUtils'
 import { TranscriptionService } from './transcriptionService'
@@ -72,6 +74,7 @@ describe('VoiceRecordingController neutralization at insertion sink', () => {
       ? Object.assign(Object.create(MarkdownView.prototype) as MarkdownView, {
           file,
           getMode: () => 'source',
+          getViewData: () => fileContent,
           editor: {
             getValue: () => fileContent,
             offsetToPos: (offset: number) => ({ line: 0, ch: offset }),
@@ -79,6 +82,23 @@ describe('VoiceRecordingController neutralization at insertion sink', () => {
           },
         })
       : null
+
+    const openedApplyViews: {
+      leaf: WorkspaceLeaf
+      type: string
+      active: boolean
+      state: ApplyViewState
+    }[] = []
+    const openApplyLeaves: WorkspaceLeaf[] = []
+    const vaultModify = jest.fn(async (_file: TFile, content: string) => {
+      fileContent = content
+    })
+    const vaultProcess = jest.fn(
+      async (_file: TFile, fn: (content: string) => string) => {
+        fileContent = fn(fileContent)
+        return fileContent
+      },
+    )
 
     const app = {
       loadLocalStorage: jest.fn(() => '11111111-1111-4111-8111-111111111111'),
@@ -98,17 +118,42 @@ describe('VoiceRecordingController neutralization at insertion sink', () => {
         getAbstractFileByPath: jest.fn((path: string) =>
           path === file.path ? file : null,
         ),
-        process: jest.fn(
-          async (_file: TFile, fn: (content: string) => string) => {
-            fileContent = fn(fileContent)
-            return fileContent
-          },
-        ),
+        cachedRead: jest.fn(async () => fileContent),
+        modify: vaultModify,
+        process: vaultProcess,
       },
       workspace: {
-        getLeavesOfType: jest.fn(() => (openView ? [{ view: openView }] : [])),
+        getLeavesOfType: jest.fn((type: string) => {
+          if (type === APPLY_VIEW_TYPE) return [...openApplyLeaves]
+          return openView ? [{ view: openView }] : []
+        }),
         getActiveFile: jest.fn(() => file),
         getActiveViewOfType: jest.fn(() => openView),
+        setActiveLeaf: jest.fn(),
+        getLeaf: jest.fn(() => {
+          const leaf = {
+            setViewState: jest.fn(
+              async (viewState: {
+                type: string
+                active: boolean
+                state: ApplyViewState
+              }) => {
+                openedApplyViews.push({
+                  leaf: leaf as unknown as WorkspaceLeaf,
+                  ...viewState,
+                })
+                openApplyLeaves.push(leaf as unknown as WorkspaceLeaf)
+              },
+            ),
+            detach: jest.fn(() => {
+              const idx = openApplyLeaves.indexOf(
+                leaf as unknown as WorkspaceLeaf,
+              )
+              if (idx !== -1) openApplyLeaves.splice(idx, 1)
+            }),
+          }
+          return leaf as unknown as WorkspaceLeaf
+        }),
       },
     } as unknown as App
 
@@ -133,7 +178,11 @@ describe('VoiceRecordingController neutralization at insertion sink', () => {
 
     return {
       controller,
+      app,
+      vaultModify,
+      vaultProcess,
       replaceRange,
+      openedApplyViews,
       getFileContent: () => fileContent,
       restoreMocks: () => {
         listSpy.mockRestore()
@@ -143,7 +192,7 @@ describe('VoiceRecordingController neutralization at insertion sink', () => {
     }
   }
 
-  it('neutralizes restored StoredVoiceNote payloads before inserting via vault.process', async () => {
+  it('neutralizes restored StoredVoiceNote payloads before opening ApplyView without calling vault.process', async () => {
     const harness = createHarness({
       storedNotes: [
         {
@@ -163,24 +212,28 @@ describe('VoiceRecordingController neutralization at insertion sink', () => {
 
     try {
       await harness.controller.restore()
-      const run = harness.controller.getRunToRetry()
-      if (!run) throw new Error('Expected a run to retry')
-      await harness.controller.retry(run)
+      const run = harness.controller.getRunToReview()
+      if (!run) throw new Error('Expected a ready run to review')
+      await harness.controller.review(run)
 
-      const finalNote = harness.getFileContent()
-      expect(/^```dataviewjs\s*$/m.test(finalNote)).toBe(false)
-      expect(/^```js-engine\s*$/m.test(finalNote)).toBe(false)
-      expect(finalNote.includes('`$=dv.span("inert-inline-marker")`')).toBe(
+      expect(harness.vaultProcess).not.toHaveBeenCalled()
+      expect(harness.vaultModify).not.toHaveBeenCalled()
+      expect(harness.openedApplyViews).toHaveLength(1)
+      expect(harness.openedApplyViews[0].type).toBe(APPLY_VIEW_TYPE)
+      const proposedNote = harness.openedApplyViews[0].state.newContent
+      expect(/^```dataviewjs\s*$/m.test(proposedNote)).toBe(false)
+      expect(/^```js-engine\s*$/m.test(proposedNote)).toBe(false)
+      expect(proposedNote.includes('`$=dv.span("inert-inline-marker")`')).toBe(
         false,
       )
-      expect(finalNote).toContain('```js\ndv.paragraph("inert-dv-marker")')
-      expect(finalNote).toContain('`\\$=dv.span("inert-inline-marker")`')
+      expect(proposedNote).toContain('```js\ndv.paragraph("inert-dv-marker")')
+      expect(proposedNote).toContain('`\\$=dv.span("inert-inline-marker")`')
     } finally {
       harness.restoreMocks()
     }
   })
 
-  it('neutralizes raw transcripts inserted via insertTranscript into an open editor', async () => {
+  it('neutralizes raw transcripts routed via insertTranscript through ApplyView for an open editor', async () => {
     const harness = createHarness({
       storedNotes: [
         {
@@ -214,18 +267,20 @@ describe('VoiceRecordingController neutralization at insertion sink', () => {
       }
       actions.onInsertTranscript()
 
-      // Allow async insertIntoFile promise chain to settle
+      // Allow async review opening promise chain to settle
       await new Promise((resolve) => setTimeout(resolve, 0))
 
-      expect(harness.replaceRange).toHaveBeenCalledTimes(1)
-      const insertedText = harness.replaceRange.mock.calls[0][0]
-      expect(/^```dataviewjs\s*$/m.test(insertedText)).toBe(false)
-      expect(/^```js-engine\s*$/m.test(insertedText)).toBe(false)
-      expect(insertedText.includes('`$=dv.span("inert-inline-marker")`')).toBe(
+      expect(harness.replaceRange).not.toHaveBeenCalled()
+      expect(harness.openedApplyViews).toHaveLength(1)
+      expect(harness.openedApplyViews[0].type).toBe(APPLY_VIEW_TYPE)
+      const proposedText = harness.openedApplyViews[0].state.newContent
+      expect(/^```dataviewjs\s*$/m.test(proposedText)).toBe(false)
+      expect(/^```js-engine\s*$/m.test(proposedText)).toBe(false)
+      expect(proposedText.includes('`$=dv.span("inert-inline-marker")`')).toBe(
         false,
       )
-      expect(insertedText).toContain('```js\ndv.paragraph("inert-dv-marker")')
-      expect(insertedText).toContain('`\\$=dv.span("inert-inline-marker")`')
+      expect(proposedText).toContain('```js\ndv.paragraph("inert-dv-marker")')
+      expect(proposedText).toContain('`\\$=dv.span("inert-inline-marker")`')
     } finally {
       harness.restoreMocks()
     }
@@ -281,6 +336,7 @@ describe('VoiceRecordingController discard confirmation, restore errors, insertT
       ? Object.assign(Object.create(MarkdownView.prototype) as MarkdownView, {
           file,
           getMode: () => 'source',
+          getViewData: () => fileContent,
           editor: {
             getValue: () => fileContent,
             getCursor: () => ({ line: 0, ch: 0 }),
@@ -290,6 +346,14 @@ describe('VoiceRecordingController discard confirmation, restore errors, insertT
           },
         })
       : null
+
+    const openedApplyViews: {
+      leaf: WorkspaceLeaf
+      type: string
+      active: boolean
+      state: ApplyViewState
+    }[] = []
+    const openApplyLeaves: WorkspaceLeaf[] = []
 
     const noticeInstances: {
       message: unknown
@@ -356,6 +420,10 @@ describe('VoiceRecordingController discard confirmation, restore errors, insertT
           if (path === otherFile.path) return otherFile
           return null
         }),
+        cachedRead: jest.fn(async () => fileContent),
+        modify: jest.fn(async (_file: TFile, content: string) => {
+          fileContent = content
+        }),
         process: jest.fn(
           async (_file: TFile, fn: (content: string) => string) => {
             fileContent = fn(fileContent)
@@ -364,9 +432,37 @@ describe('VoiceRecordingController discard confirmation, restore errors, insertT
         ),
       },
       workspace: {
-        getLeavesOfType: jest.fn(() => (openView ? [{ view: openView }] : [])),
+        getLeavesOfType: jest.fn((type: string) => {
+          if (type === APPLY_VIEW_TYPE) return [...openApplyLeaves]
+          return openView ? [{ view: openView }] : []
+        }),
         getActiveFile: jest.fn(() => file),
         getActiveViewOfType: jest.fn(() => openView),
+        setActiveLeaf: jest.fn(),
+        getLeaf: jest.fn(() => {
+          const leaf = {
+            setViewState: jest.fn(
+              async (viewState: {
+                type: string
+                active: boolean
+                state: ApplyViewState
+              }) => {
+                openedApplyViews.push({
+                  leaf: leaf as unknown as WorkspaceLeaf,
+                  ...viewState,
+                })
+                openApplyLeaves.push(leaf as unknown as WorkspaceLeaf)
+              },
+            ),
+            detach: jest.fn(() => {
+              const idx = openApplyLeaves.indexOf(
+                leaf as unknown as WorkspaceLeaf,
+              )
+              if (idx !== -1) openApplyLeaves.splice(idx, 1)
+            }),
+          }
+          return leaf as unknown as WorkspaceLeaf
+        }),
       },
     } as unknown as App
 
@@ -401,6 +497,7 @@ describe('VoiceRecordingController discard confirmation, restore errors, insertT
       file,
       otherFile,
       replaceRange,
+      openedApplyViews,
       deleteSpy,
       noticeInstances,
       fakeDoc,
@@ -631,8 +728,11 @@ describe('VoiceRecordingController discard confirmation, restore errors, insertT
 
       harness.controller.insertTranscript(run)
       await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(harness.replaceRange).toHaveBeenCalledTimes(1)
-      expect(harness.replaceRange.mock.calls[0][0]).toContain('raw transcript')
+      expect(harness.replaceRange).not.toHaveBeenCalled()
+      expect(harness.openedApplyViews).toHaveLength(1)
+      expect(harness.openedApplyViews[0].state.newContent).toContain(
+        'raw transcript',
+      )
     } finally {
       harness.restoreMocks()
     }
@@ -840,16 +940,29 @@ describe('VoiceRecordingController discard confirmation, restore errors, insertT
       // Still on the same connected notice while formatting
       expect(getPersistentNotices()).toHaveLength(3)
 
-      // Detach notice right before formatting completes and the last run finishes:
+      // Formatting completes -> run transitions to ready and opens ApplyView;
+      // detach notice right before ApplyView is accepted:
       // once no runs remain, notice is hidden and NOT recreated
-      if (!retryNotice.messageEl) throw new Error('Expected messageEl')
-      retryNotice.messageEl.isConnected = false
       resolveGenerate('formatted note')
       await retryPromise
 
+      expect(harness.controller.hasActiveRuns()).toBe(true)
+      expect(harness.openedApplyViews).toHaveLength(1)
+      const latestNotice =
+        getPersistentNotices()[getPersistentNotices().length - 1]
+      if (!latestNotice.messageEl) throw new Error('Expected messageEl')
+      latestNotice.messageEl.isConnected = false
+      const noticeCountBeforeApply = getPersistentNotices().length
+
+      harness.openedApplyViews[0].state.onApplied?.({
+        file: harness.file,
+        originalContent: harness.openedApplyViews[0].state.originalContent,
+        appliedContent: harness.openedApplyViews[0].state.newContent,
+      })
+
       expect(harness.controller.hasActiveRuns()).toBe(false)
-      expect(getPersistentNotices()).toHaveLength(3)
-      expect(retryNotice.hide).toHaveBeenCalled()
+      expect(getPersistentNotices()).toHaveLength(noticeCountBeforeApply)
+      expect(latestNotice.hide).toHaveBeenCalled()
     } finally {
       harness.controller.cleanup()
       readSegmentsSpy.mockRestore()
@@ -1095,6 +1208,10 @@ describe('VoiceRecordingController bounded concurrent transcription', () => {
         getAbstractFileByPath: jest.fn((path: string) =>
           path === file.path ? file : null,
         ),
+        cachedRead: jest.fn(async () => fileContent),
+        modify: jest.fn(async (_file: TFile, content: string) => {
+          fileContent = content
+        }),
         process: jest.fn(
           async (_file: TFile, fn: (content: string) => string) => {
             fileContent = fn(fileContent)
@@ -1106,6 +1223,11 @@ describe('VoiceRecordingController bounded concurrent transcription', () => {
         getLeavesOfType: jest.fn(() => []),
         getActiveFile: jest.fn(() => file),
         getActiveViewOfType: jest.fn(() => null),
+        setActiveLeaf: jest.fn(),
+        getLeaf: jest.fn(() => ({
+          setViewState: jest.fn().mockResolvedValue(undefined),
+          detach: jest.fn(),
+        })),
       },
     } as unknown as App
 
@@ -1384,6 +1506,568 @@ describe('VoiceRecordingController bounded concurrent transcription', () => {
       )
     } finally {
       errorSpy.mockRestore()
+      harness.restoreMocks()
+    }
+  })
+})
+
+describe('VoiceRecordingController ApplyView review flow (E7 open/closed, cancel, reload, offsets, CRLF)', () => {
+  const mockedConfirmAsync = confirmAsync as jest.MockedFunction<
+    typeof confirmAsync
+  >
+  const mockedCreateVoiceNoteElement =
+    createVoiceNoteElement as jest.MockedFunction<typeof createVoiceNoteElement>
+  const mockedNotice = Notice as unknown as jest.Mock
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockedConfirmAsync.mockResolvedValue(true)
+    mockedCreateVoiceNoteElement.mockImplementation((_doc, className) => {
+      return { className } as unknown as HTMLElement
+    })
+  })
+
+  function createReviewHarness(options?: {
+    initialContent?: string
+    openInEditor?: boolean
+    cursorOffset?: number
+    generatedNote?: string
+    storedNotes?: {
+      id: string
+      path: string
+      offset: number
+      startedAt: number
+      mimeType: string
+      durationMs: number
+      transcripts: string[]
+      transcript: string | null
+      note: string | null
+    }[]
+    withDocumentNotice?: boolean
+  }) {
+    let fileContent =
+      options?.initialContent ?? '# Project A\n\nExisting line.\n'
+    let isEditorOpen = options?.openInEditor ?? true
+    const cursorOffset = options?.cursorOffset ?? fileContent.length
+
+    const file = new TFile()
+    Object.assign(file, {
+      path: 'Project/A.md',
+      basename: 'A',
+      name: 'A.md',
+      stat: { mtime: 123456, ctime: 123400, size: fileContent.length },
+    })
+
+    const replaceRange = jest.fn()
+    const openView = Object.assign(
+      Object.create(MarkdownView.prototype) as MarkdownView,
+      {
+        file,
+        getMode: () => 'source',
+        getViewData: () => fileContent,
+        editor: {
+          getValue: () => fileContent,
+          getCursor: () => ({ line: 0, ch: cursorOffset }),
+          posToOffset: () => cursorOffset,
+          offsetToPos: (offset: number) => ({ line: 0, ch: offset }),
+          replaceRange,
+        },
+      },
+    )
+
+    const openedApplyViews: {
+      leaf: WorkspaceLeaf
+      detach: jest.Mock
+      type: string
+      active: boolean
+      state: ApplyViewState
+    }[] = []
+    const openApplyLeaves: WorkspaceLeaf[] = []
+
+    const fakeDoc = {
+      createDocumentFragment: jest.fn(() => ({
+        children: [] as unknown[],
+        appendChild(node: unknown) {
+          this.children.push(node)
+          return node
+        },
+      })),
+    } as unknown as Document
+
+    mockedNotice.mockImplementation((message?: unknown, duration?: number) => ({
+      message,
+      duration,
+      setMessage: jest.fn(),
+      hide: jest.fn(),
+      ...(options?.withDocumentNotice
+        ? {
+            containerEl: { isConnected: true },
+            messageEl: { ownerDocument: fakeDoc, isConnected: true },
+          }
+        : {}),
+    }))
+
+    const storedById = new Map(
+      (options?.storedNotes ?? []).map((note) => [note.id, { ...note }]),
+    )
+
+    const cachedRead = jest.fn(async () => fileContent)
+    const modify = jest.fn(async (_file: TFile, next: string) => {
+      fileContent = next
+    })
+    const process = jest.fn(
+      async (_file: TFile, fn: (content: string) => string) => {
+        fileContent = fn(fileContent)
+        return fileContent
+      },
+    )
+    const setActiveLeaf = jest.fn()
+
+    const app = {
+      loadLocalStorage: jest.fn(() => '11111111-1111-4111-8111-111111111111'),
+      saveLocalStorage: jest.fn(),
+      vault: {
+        adapter: {
+          exists: jest.fn().mockResolvedValue(false),
+          list: jest.fn().mockResolvedValue({ folders: [], files: [] }),
+          read: jest.fn(),
+          write: jest.fn().mockResolvedValue(undefined),
+          mkdir: jest.fn().mockResolvedValue(undefined),
+          rmdir: jest.fn().mockResolvedValue(undefined),
+        },
+        getFileByPath: jest.fn((path: string) =>
+          path === file.path ? file : null,
+        ),
+        getAbstractFileByPath: jest.fn((path: string) =>
+          path === file.path ? file : null,
+        ),
+        cachedRead,
+        modify,
+        process,
+      },
+      workspace: {
+        getLeavesOfType: jest.fn((type: string) => {
+          if (type === APPLY_VIEW_TYPE) return [...openApplyLeaves]
+          return isEditorOpen ? [{ view: openView }] : []
+        }),
+        getActiveFile: jest.fn(() => (isEditorOpen ? file : null)),
+        getActiveViewOfType: jest.fn(() => (isEditorOpen ? openView : null)),
+        setActiveLeaf,
+        getLeaf: jest.fn(() => {
+          const detach = jest.fn(() => {
+            const idx = openApplyLeaves.indexOf(
+              leaf as unknown as WorkspaceLeaf,
+            )
+            if (idx !== -1) openApplyLeaves.splice(idx, 1)
+          })
+          const leaf = {
+            setViewState: jest.fn(
+              async (viewState: {
+                type: string
+                active: boolean
+                state: ApplyViewState
+              }) => {
+                openedApplyViews.push({
+                  leaf: leaf as unknown as WorkspaceLeaf,
+                  detach,
+                  ...viewState,
+                })
+                openApplyLeaves.push(leaf as unknown as WorkspaceLeaf)
+              },
+            ),
+            detach,
+          }
+          return leaf as unknown as WorkspaceLeaf
+        }),
+      },
+    } as unknown as App
+
+    const listSpy = jest
+      .spyOn(VoiceNoteStore.prototype, 'list')
+      .mockImplementation(async () =>
+        Array.from(storedById.values()).map((entry) => ({ ...entry })),
+      )
+    const saveSpy = jest
+      .spyOn(VoiceNoteStore.prototype, 'save')
+      .mockImplementation(async (entry) => {
+        storedById.set(entry.id, { ...entry })
+      })
+    const deleteSpy = jest
+      .spyOn(VoiceNoteStore.prototype, 'delete')
+      .mockImplementation(async (id) => {
+        storedById.delete(id)
+      })
+
+    const createController = () =>
+      new VoiceRecordingController({
+        app,
+        statusBarEl: null,
+        transcriptionService: {
+          getTarget: jest.fn(() => ({
+            providerId: 'openai',
+            model: 'whisper-1',
+          })),
+          transcribe: jest.fn().mockResolvedValue('Spoken update'),
+        } as unknown as TranscriptionService,
+        voiceNoteGenerator: {
+          generate: jest
+            .fn()
+            .mockResolvedValue(
+              options?.generatedNote ?? '## Summary\n- Spoken update',
+            ),
+        } as unknown as VoiceNoteGenerator,
+      })
+
+    const controller = createController()
+
+    return {
+      controller,
+      createController,
+      file,
+      app,
+      replaceRange,
+      cachedRead,
+      modify,
+      process,
+      setActiveLeaf,
+      openedApplyViews,
+      storedById,
+      saveSpy,
+      deleteSpy,
+      getFileContent: () => fileContent,
+      setFileContent: (next: string) => {
+        fileContent = next
+      },
+      setEditorOpen: (open: boolean) => {
+        isEditorOpen = open
+      },
+      restoreMocks: () => {
+        listSpy.mockRestore()
+        saveSpy.mockRestore()
+        deleteSpy.mockRestore()
+      },
+    }
+  }
+
+  it('opens ApplyView for an open-editor voice note with zero writes until accepted (E7 open-editor)', async () => {
+    const startSpy = jest
+      .spyOn(AudioRecorder.prototype, 'start')
+      .mockResolvedValue(undefined)
+    const stopSpy = jest
+      .spyOn(AudioRecorder.prototype, 'stop')
+      .mockResolvedValue([new Blob(['audio'], { type: 'audio/webm' })])
+
+    const harness = createReviewHarness({ openInEditor: true })
+    try {
+      await harness.controller.startRecording()
+      await harness.controller.stopAndInsert()
+
+      expect(harness.replaceRange).not.toHaveBeenCalled()
+      expect(harness.process).not.toHaveBeenCalled()
+      expect(harness.modify).not.toHaveBeenCalled()
+      expect(harness.openedApplyViews).toHaveLength(1)
+
+      const view = harness.openedApplyViews[0]
+      expect(view.type).toBe(APPLY_VIEW_TYPE)
+      expect(view.state.file).toBe(harness.file)
+      expect(view.state.originalContent).toBe('# Project A\n\nExisting line.\n')
+      expect(view.state.originalMtime).toBe(123456)
+      expect(view.state.newContent).toBe(
+        '# Project A\n\nExisting line.\n## Summary\n- Spoken update',
+      )
+
+      // Persisted in VoiceNoteStore until onApplied fires
+      const readyRun = harness.controller.getRunToReview()
+      expect(readyRun).toBeDefined()
+      expect(readyRun?.phase).toBe('ready')
+      expect(harness.storedById.size).toBe(1)
+      expect(harness.deleteSpy).not.toHaveBeenCalled()
+
+      // Accepting deletes from VoiceNoteStore and clears the active run
+      view.state.onApplied?.({
+        file: harness.file,
+        originalContent: view.state.originalContent,
+        appliedContent: view.state.newContent,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(harness.deleteSpy).toHaveBeenCalledTimes(1)
+      expect(harness.storedById.size).toBe(0)
+      expect(harness.controller.hasActiveRuns()).toBe(false)
+    } finally {
+      startSpy.mockRestore()
+      stopSpy.mockRestore()
+      harness.restoreMocks()
+    }
+  })
+
+  it('opens ApplyView from disk content for a closed-editor voice note with zero vault writes (E7 closed-editor)', async () => {
+    const startSpy = jest
+      .spyOn(AudioRecorder.prototype, 'start')
+      .mockResolvedValue(undefined)
+    const stopSpy = jest
+      .spyOn(AudioRecorder.prototype, 'stop')
+      .mockResolvedValue([new Blob(['audio'], { type: 'audio/webm' })])
+
+    const harness = createReviewHarness({ openInEditor: true })
+    try {
+      await harness.controller.startRecording()
+      // User closes Project/A.md before stopping/finishing processing
+      harness.setEditorOpen(false)
+      await harness.controller.stopAndInsert()
+
+      expect(harness.cachedRead).toHaveBeenCalledWith(harness.file)
+      expect(harness.process).not.toHaveBeenCalled()
+      expect(harness.modify).not.toHaveBeenCalled()
+      expect(harness.replaceRange).not.toHaveBeenCalled()
+      expect(harness.openedApplyViews).toHaveLength(1)
+      expect(harness.openedApplyViews[0].type).toBe(APPLY_VIEW_TYPE)
+      expect(harness.openedApplyViews[0].state.originalContent).toBe(
+        '# Project A\n\nExisting line.\n',
+      )
+      expect(harness.openedApplyViews[0].state.newContent).toContain(
+        '## Summary\n- Spoken update',
+      )
+      expect(harness.storedById.size).toBe(1)
+    } finally {
+      startSpy.mockRestore()
+      stopSpy.mockRestore()
+      harness.restoreMocks()
+    }
+  })
+
+  it('keeps zero bytes written on ApplyView cancel and allows reopening review or discarding', async () => {
+    const startSpy = jest
+      .spyOn(AudioRecorder.prototype, 'start')
+      .mockResolvedValue(undefined)
+    const stopSpy = jest
+      .spyOn(AudioRecorder.prototype, 'stop')
+      .mockResolvedValue([new Blob(['audio'], { type: 'audio/webm' })])
+
+    const harness = createReviewHarness({ openInEditor: true })
+    try {
+      await harness.controller.startRecording()
+      await harness.controller.stopAndInsert()
+      expect(harness.openedApplyViews).toHaveLength(1)
+
+      // Cancel ApplyView
+      harness.openedApplyViews[0].leaf.detach()
+      harness.openedApplyViews[0].state.onCancel?.()
+
+      expect(harness.getFileContent()).toBe('# Project A\n\nExisting line.\n')
+      expect(harness.modify).not.toHaveBeenCalled()
+      expect(harness.process).not.toHaveBeenCalled()
+      expect(harness.deleteSpy).not.toHaveBeenCalled()
+      expect(harness.storedById.size).toBe(1)
+
+      const readyRun = harness.controller.getRunToReview()
+      if (!readyRun) throw new Error('Expected ready run after cancel')
+      expect(readyRun.phase).toBe('ready')
+
+      // Reopen ApplyView via review()
+      await harness.controller.review(readyRun)
+      expect(harness.openedApplyViews).toHaveLength(2)
+
+      // Explicit discard requires confirmation and deletes stored run + detaches leaf
+      mockedConfirmAsync.mockResolvedValueOnce(true)
+      await harness.controller.cancel(readyRun)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(mockedConfirmAsync).toHaveBeenCalledTimes(1)
+      expect(harness.deleteSpy).toHaveBeenCalledWith(readyRun.id)
+      expect(harness.storedById.size).toBe(0)
+      expect(harness.controller.hasActiveRuns()).toBe(false)
+      expect(harness.openedApplyViews[1].detach).toHaveBeenCalled()
+    } finally {
+      startSpy.mockRestore()
+      stopSpy.mockRestore()
+      harness.restoreMocks()
+    }
+  })
+
+  it('shifts tracked offsets of other queued runs targeting the same file when onApplied fires', async () => {
+    const harness = createReviewHarness({
+      initialContent: 'Alpha\nBeta\n',
+      openInEditor: false,
+      storedNotes: [
+        {
+          id: 'run-first',
+          path: 'Project/A.md',
+          offset: 6,
+          startedAt: 1000,
+          mimeType: 'audio/webm',
+          durationMs: 1000,
+          transcripts: ['first'],
+          transcript: 'first',
+          note: 'First note',
+        },
+        {
+          id: 'run-second',
+          path: 'Project/A.md',
+          offset: 11,
+          startedAt: 2000,
+          mimeType: 'audio/webm',
+          durationMs: 1000,
+          transcripts: ['second'],
+          transcript: 'second',
+          note: 'Second note',
+        },
+      ],
+    })
+
+    try {
+      await harness.controller.restore()
+      const firstRun = harness.controller.getRunToReview()
+      expect(firstRun?.id).toBe('run-second')
+
+      // Review the first run explicitly by restoring order
+      const runs = (
+        harness.controller as unknown as {
+          runs: { id: string; offset: number; phase: string }[]
+        }
+      ).runs
+      const runFirst = runs.find((r) => r.id === 'run-first')
+      const runSecond = runs.find((r) => r.id === 'run-second')
+      if (!runFirst || !runSecond) throw new Error('Expected both runs')
+
+      await harness.controller.review(
+        runFirst as unknown as Parameters<typeof harness.controller.review>[0],
+      )
+      expect(harness.openedApplyViews).toHaveLength(1)
+      const viewState = harness.openedApplyViews[0].state
+      const expectedDelta =
+        viewState.newContent.length - viewState.originalContent.length
+      expect(expectedDelta).toBe('First note\n'.length)
+
+      viewState.onApplied?.({
+        file: harness.file,
+        originalContent: viewState.originalContent,
+        appliedContent: viewState.newContent,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(runSecond.offset).toBe(11 + expectedDelta)
+      expect(harness.deleteSpy).toHaveBeenCalledWith('run-first')
+    } finally {
+      harness.restoreMocks()
+    }
+  })
+
+  it('persists pending ready voice notes across Obsidian reload until accepted or discarded', async () => {
+    const startSpy = jest
+      .spyOn(AudioRecorder.prototype, 'start')
+      .mockResolvedValue(undefined)
+    const stopSpy = jest
+      .spyOn(AudioRecorder.prototype, 'stop')
+      .mockResolvedValue([new Blob(['audio'], { type: 'audio/webm' })])
+
+    const harness = createReviewHarness({ openInEditor: true })
+    try {
+      await harness.controller.startRecording()
+      await harness.controller.stopAndInsert()
+      expect(harness.storedById.size).toBe(1)
+
+      // Simulate Obsidian reload
+      harness.controller.cleanup()
+      const reloadedController = harness.createController()
+      await reloadedController.restore()
+
+      const restoredRun = reloadedController.getRunToReview()
+      if (!restoredRun) throw new Error('Expected restored ready run')
+      expect(restoredRun.phase).toBe('ready')
+      expect(restoredRun.label).toBe('Ready to review')
+
+      await reloadedController.review(restoredRun)
+      expect(harness.openedApplyViews).toHaveLength(2)
+      expect(harness.openedApplyViews[1].state.newContent).toContain(
+        '## Summary\n- Spoken update',
+      )
+    } finally {
+      startSpy.mockRestore()
+      stopSpy.mockRestore()
+      harness.restoreMocks()
+    }
+  })
+
+  it('routes closed-note insertTranscript fallback through ApplyView and preserves CRLF line endings', async () => {
+    const harness = createReviewHarness({
+      initialContent: '# Project A\r\n\r\nBody\r\n',
+      openInEditor: false,
+      storedNotes: [
+        {
+          id: 'closed-fallback',
+          path: 'Project/A.md',
+          offset: 13,
+          startedAt: 1000,
+          mimeType: 'audio/webm',
+          durationMs: 1000,
+          transcripts: ['Raw fallback line'],
+          transcript: 'Raw fallback line',
+          note: null,
+        },
+      ],
+    })
+
+    try {
+      await harness.controller.restore()
+      const run = harness.controller.getRunToInsertTranscript()
+      if (!run) throw new Error('Expected run to insert transcript')
+
+      harness.controller.insertTranscript(run)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(harness.process).not.toHaveBeenCalled()
+      expect(harness.modify).not.toHaveBeenCalled()
+      expect(harness.openedApplyViews).toHaveLength(1)
+      expect(harness.openedApplyViews[0].type).toBe(APPLY_VIEW_TYPE)
+      expect(harness.openedApplyViews[0].state.originalContent).toBe(
+        '# Project A\r\n\r\nBody\r\n',
+      )
+      expect(harness.openedApplyViews[0].state.newContent).toBe(
+        '# Project A\r\n\r\nRaw fallback line\r\nBody\r\n',
+      )
+    } finally {
+      harness.restoreMocks()
+    }
+  })
+
+  it('exposes Review action in mobile notice controls to reopen ApplyView after cancel', async () => {
+    const startSpy = jest
+      .spyOn(AudioRecorder.prototype, 'start')
+      .mockResolvedValue(undefined)
+    const stopSpy = jest
+      .spyOn(AudioRecorder.prototype, 'stop')
+      .mockResolvedValue([new Blob(['audio'], { type: 'audio/webm' })])
+
+    const harness = createReviewHarness({
+      openInEditor: true,
+      withDocumentNotice: true,
+    })
+    try {
+      await harness.controller.startRecording()
+      await harness.controller.stopAndInsert()
+      expect(harness.openedApplyViews).toHaveLength(1)
+
+      // Cancel ApplyView
+      harness.openedApplyViews[0].leaf.detach()
+      harness.openedApplyViews[0].state.onCancel?.()
+
+      // Resurface mobile notice and invoke onReview from rendered mobile notice actions
+      harness.controller.showNotice()
+      const lastCall =
+        mockedCreateVoiceNoteElement.mock.calls[
+          mockedCreateVoiceNoteElement.mock.calls.length - 1
+        ]
+      expect(lastCall[1]).toBe('smtcmp-voice-note--notice')
+      expect(lastCall[2].phase).toBe('ready')
+      expect(lastCall[3].onReview).toBeDefined()
+
+      lastCall[3].onReview?.()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(harness.openedApplyViews).toHaveLength(2)
+    } finally {
+      startSpy.mockRestore()
+      stopSpy.mockRestore()
       harness.restoreMocks()
     }
   })

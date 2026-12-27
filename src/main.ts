@@ -642,6 +642,17 @@ export default class SmartComposerPlugin extends Plugin {
     })
 
     this.addCommand({
+      id: 'review-voice-note',
+      name: 'Review voice note',
+      checkCallback: (checking) => {
+        const run = this.voiceRecordingController.getRunToReview()
+        if (!run) return false
+        if (!checking) void this.voiceRecordingController.review(run)
+        return true
+      },
+    })
+
+    this.addCommand({
       id: 'retry-voice-note',
       name: 'Retry voice note',
       checkCallback: (checking) => {

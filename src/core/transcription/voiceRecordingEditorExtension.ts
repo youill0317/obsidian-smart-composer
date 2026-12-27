@@ -12,7 +12,13 @@ import { TFile, editorInfoField } from 'obsidian'
 import { formatDurationMs } from './audioUtils'
 
 export type VoiceNoteState = {
-  phase: 'starting' | 'recording' | 'processing' | 'inserting' | 'failed'
+  phase:
+    | 'starting'
+    | 'recording'
+    | 'processing'
+    | 'ready'
+    | 'inserting'
+    | 'failed'
   label: string
   startedAt: number
   error?: string
@@ -30,6 +36,7 @@ export type VoiceNoteActions = {
   onStop: () => void
   onCancel: () => void
   onRetry: () => void
+  onReview?: () => void
   // Only for a failed voice note with a transcript but no formatted note
   onInsertTranscript?: () => void
 }
@@ -49,7 +56,7 @@ export function createVoiceNoteElement(
   doc: Document,
   className: string,
   { phase, label, startedAt, error }: VoiceNoteState,
-  { onStop, onCancel, onRetry, onInsertTranscript }: VoiceNoteActions,
+  { onStop, onCancel, onRetry, onReview, onInsertTranscript }: VoiceNoteActions,
   options?: VoiceNoteElementOptions,
 ): HTMLElement {
   const container = doc.createElement('span')
@@ -98,6 +105,16 @@ export function createVoiceNoteElement(
     return container
   }
 
+  if (phase === 'ready') {
+    addSpan('label', label)
+    const actions = addSpan('actions')
+    if (onReview) {
+      addButton(actions, 'Review', onReview)
+    }
+    addButton(actions, 'Discard', onCancel, 'discard')
+    return container
+  }
+
   if (phase === 'recording') {
     container.createSpan({ cls: 'smtcmp-live-dot smtcmp-live-dot--listening' })
   } else {
@@ -141,6 +158,7 @@ class VoiceNoteWidget extends WidgetType {
       this.state.label === other.state.label &&
       this.state.startedAt === other.state.startedAt &&
       this.state.error === other.state.error &&
+      Boolean(this.actions.onReview) === Boolean(other.actions.onReview) &&
       Boolean(this.actions.onInsertTranscript) ===
         Boolean(other.actions.onInsertTranscript)
     )

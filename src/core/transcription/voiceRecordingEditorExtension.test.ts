@@ -266,4 +266,55 @@ describe('createVoiceNoteElement', () => {
     ) as unknown as FakeElement
     expect(statusBarEl.dispatch('click').propagationStopped).toBe(false)
   })
+
+  it('renders Review and Discard actions in ready phase and stops click propagation on mobile notices', () => {
+    const actions: VoiceNoteActions = {
+      ...baseActions(),
+      onReview: jest.fn(),
+    }
+
+    const inlineEl = createVoiceNoteElement(
+      createFakeDocument(),
+      'smtcmp-voice-note--inline',
+      {
+        phase: 'ready',
+        label: 'Ready to review',
+        startedAt: 1000,
+      },
+      actions,
+    ) as unknown as FakeElement
+
+    expect(
+      findAll(inlineEl, (node) =>
+        node.classList.contains('smtcmp-voice-note__spinner'),
+      ),
+    ).toHaveLength(0)
+
+    const buttons = findAll(inlineEl, (node) => node.tagName === 'button')
+    expect(buttons.map((b) => b.textContent)).toEqual(['Review', 'Discard'])
+    expect(
+      buttons[1].classList.contains('smtcmp-voice-note__btn--discard'),
+    ).toBe(true)
+
+    const reviewClick = buttons[0].dispatch('click')
+    expect(reviewClick.propagationStopped).toBe(true)
+    expect(actions.onReview).toHaveBeenCalledTimes(1)
+
+    const discardClick = buttons[1].dispatch('click')
+    expect(discardClick.propagationStopped).toBe(true)
+    expect(actions.onCancel).toHaveBeenCalledTimes(1)
+
+    const noticeEl = createVoiceNoteElement(
+      createFakeDocument(),
+      'smtcmp-voice-note--notice',
+      {
+        phase: 'ready',
+        label: 'Ready to review (Note)',
+        startedAt: 1000,
+      },
+      actions,
+      { showError: true },
+    ) as unknown as FakeElement
+    expect(noticeEl.dispatch('click').propagationStopped).toBe(true)
+  })
 })

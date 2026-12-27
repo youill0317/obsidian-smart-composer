@@ -9,12 +9,20 @@ import { APPLY_VIEW_TYPE } from './constants'
 import { AppProvider } from './contexts/app-context'
 import { ApplyTruncationWarning } from './utils/chat/apply'
 
+export type ApplyViewAppliedResult = {
+  file: TFile
+  originalContent: string
+  appliedContent: string
+}
+
 export type ApplyViewState = {
   file: TFile
   originalContent: string
   originalMtime?: number
   newContent: string
   truncationWarning?: ApplyTruncationWarning
+  onApplied?: (result: ApplyViewAppliedResult) => void
+  onCancel?: () => void
 }
 
 export class ApplyView extends View {

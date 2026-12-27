@@ -1420,4 +1420,205 @@ describe('ApplyViewRoot undo history, active hunk focus, and imperative actions'
       root2.unmount()
     })
   })
+
+  it('invokes onApplied once on Accept and does not invoke onCancel on subsequent unmount', async () => {
+    const doc = installDomShim()
+    const file = makeTFile('Project/A.md')
+    const originalContent = '# Project A'
+    const newContent = '# Project A\n\n## Voice Note\nSummary'
+    vaultFiles = { 'Project/A.md': file }
+    fileContents = { 'Project/A.md': originalContent }
+
+    const onApplied = jest.fn()
+    const onCancel = jest.fn()
+    const closeMock = jest.fn()
+
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{
+            file,
+            originalContent,
+            newContent,
+            onApplied,
+            onCancel,
+          }}
+          close={closeMock}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const acceptBtn = findNodes(
+      container,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Accept changes',
+    )[0]
+    expect(acceptBtn).toBeDefined()
+
+    await act(async () => {
+      await clickNode(acceptBtn)
+      await flushMicrotasks()
+    })
+
+    expect(mockApp.vault.modify).toHaveBeenCalledTimes(1)
+    expect(mockApp.vault.modify).toHaveBeenCalledWith(file, newContent)
+    expect(onApplied).toHaveBeenCalledTimes(1)
+    expect(onApplied).toHaveBeenCalledWith({
+      file,
+      originalContent,
+      appliedContent: newContent,
+    })
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(closeMock).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.unmount()
+    })
+    expect(onCancel).not.toHaveBeenCalled()
+  })
+
+  it('invokes onCancel once on Cancel, Escape/imperative cancel, or direct unmount with zero writes', async () => {
+    const doc = installDomShim()
+    const file = makeTFile('Project/A.md')
+    const originalContent = '# Project A\n'
+    const newContent = '# Project A\n\n## Voice Note\n'
+    vaultFiles = { 'Project/A.md': file }
+    fileContents = { 'Project/A.md': originalContent }
+
+    // 1. Explicit Cancel button
+    const onApplied1 = jest.fn()
+    const onCancel1 = jest.fn()
+    const close1 = jest.fn()
+    const container1 = doc.createElement('div')
+    const root1 = createRoot(container1 as unknown as Element)
+
+    await act(async () => {
+      root1.render(
+        <ApplyViewRoot
+          state={{
+            file,
+            originalContent,
+            newContent,
+            onApplied: onApplied1,
+            onCancel: onCancel1,
+          }}
+          close={close1}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const cancelBtn = findNodes(
+      container1,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Cancel apply',
+    )[0]
+    expect(cancelBtn).toBeDefined()
+
+    act(() => {
+      void clickNode(cancelBtn)
+    })
+    expect(onCancel1).toHaveBeenCalledTimes(1)
+    expect(onApplied1).not.toHaveBeenCalled()
+    expect(close1).toHaveBeenCalledTimes(1)
+    expect(mockApp.vault.modify).not.toHaveBeenCalled()
+
+    act(() => {
+      root1.unmount()
+    })
+    expect(onCancel1).toHaveBeenCalledTimes(1)
+
+    // 2. Direct unmount (tab closed without clicking Accept or Cancel)
+    const onApplied2 = jest.fn()
+    const onCancel2 = jest.fn()
+    const container2 = doc.createElement('div')
+    const root2 = createRoot(container2 as unknown as Element)
+
+    await act(async () => {
+      root2.render(
+        <ApplyViewRoot
+          state={{
+            file,
+            originalContent,
+            newContent,
+            onApplied: onApplied2,
+            onCancel: onCancel2,
+          }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    act(() => {
+      root2.unmount()
+    })
+    expect(onCancel2).toHaveBeenCalledTimes(1)
+    expect(onApplied2).not.toHaveBeenCalled()
+    expect(mockApp.vault.modify).not.toHaveBeenCalled()
+  })
+
+  it('does not invoke onApplied when external conflict blocks Accept', async () => {
+    const doc = installDomShim()
+    const file = makeTFile('Project/A.md')
+    const originalContent = '# Project A\n'
+    const newContent = '# Project A\n\n## Voice Note\n'
+    vaultFiles = { 'Project/A.md': file }
+    fileContents = { 'Project/A.md': originalContent }
+
+    const onApplied = jest.fn()
+    const onCancel = jest.fn()
+    const closeMock = jest.fn()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{
+            file,
+            originalContent,
+            newContent,
+            onApplied,
+            onCancel,
+          }}
+          close={closeMock}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    // External modification happens before user clicks Accept
+    fileContents['Project/A.md'] = '# Project A\nManual edit\n'
+
+    const acceptBtn = findNodes(
+      container,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Accept changes',
+    )[0]
+    await act(async () => {
+      await clickNode(acceptBtn)
+      await flushMicrotasks()
+    })
+
+    expect(mockApp.vault.modify).not.toHaveBeenCalled()
+    expect(onApplied).not.toHaveBeenCalled()
+    expect(closeMock).not.toHaveBeenCalled()
+    const banners = findNodes(container, (n) =>
+      n.classList.contains('smtcmp-apply-banner'),
+    )
+    expect(banners.length).toBeGreaterThan(0)
+
+    act(() => {
+      root.unmount()
+    })
+    expect(onCancel).toHaveBeenCalledTimes(1)
+  })
 })
