@@ -1,5 +1,4 @@
 import debounce from 'lodash.debounce'
-import isEqual from 'lodash.isequal'
 import { App, TFile } from 'obsidian'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -30,6 +29,7 @@ import {
   deserializeMentionable,
   serializeMentionable,
 } from '../utils/chat/mentionable'
+import { deepEqual } from '../utils/common/deep-equal'
 
 import { useChatManager } from './useJsonManagers'
 
@@ -102,7 +102,7 @@ export function useChatHistory(): UseChatHistory {
       const previous =
         pending?.serialized ??
         (snapshot?.id === id ? snapshot.serialized : undefined)
-      if (isEqual(previous, serialized)) {
+      if (deepEqual(previous, serialized)) {
         await pending?.write
         return
       }
