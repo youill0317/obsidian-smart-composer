@@ -4,11 +4,13 @@ import { Root, createRoot } from 'react-dom/client'
 
 import SmartComposerPlugin from '../../../main'
 import { smartComposerSettingsSchema } from '../../../settings/schema/setting.types'
+import type { ConfirmModalOptions } from '../../modals/ConfirmModal'
 
 import {
   EtcSection,
   RESET_SETTINGS_CONFIRM_MESSAGE,
   buildResetSettingsConfirmOptions,
+  formatResetSettingsNotice,
 } from './EtcSection'
 
 type MockButtonRecord = {
@@ -16,6 +18,7 @@ type MockButtonRecord = {
 }
 
 const mockButtons = new Map<string, MockButtonRecord>()
+const openedConfirmModals: ConfirmModalOptions[] = []
 
 jest.mock('../../../contexts/settings-context', () => ({
   useSettings: jest.fn(() => ({
@@ -52,7 +55,13 @@ jest.mock('../../common/ObsidianButton', () => ({
 
 jest.mock('../../modals/ConfirmModal', () => ({
   ConfirmModal: class ConfirmModal {
-    open = jest.fn()
+    private readonly options: ConfirmModalOptions
+    constructor(_app: App, options: ConfirmModalOptions) {
+      this.options = options
+    }
+    open = jest.fn(() => {
+      openedConfirmModals.push(this.options)
+    })
   },
 }))
 
@@ -163,6 +172,7 @@ describe('EtcSection', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockButtons.clear()
+    openedConfirmModals.length = 0
 
     previousDocument = globals.document
     previousWindow = globals.window
@@ -207,7 +217,7 @@ describe('EtcSection', () => {
     expect(options.title).toBe('Reset settings')
     expect(options.ctaText).toBe('Reset')
     expect(options.busyText).toBe('Resetting...')
-    expect(options.successNotice).toBe('Settings have been reset to defaults')
+    expect(options.successNotice).toBeUndefined()
     expect(options.errorMessage).toBe('Failed to reset settings')
     expect(options.message).toBe(RESET_SETTINGS_CONFIRM_MESSAGE)
     expect(options.message).toContain('Keychain API keys')
@@ -220,6 +230,114 @@ describe('EtcSection', () => {
     const result = options.onConfirm()
     expect(onConfirm).toHaveBeenCalledTimes(1)
     await expect(result).resolves.toBeUndefined()
+  })
+
+  it('distinguishes settings reset success from Keychain credential removal in completion notices', () => {
+    expect(
+      formatResetSettingsNotice({
+        attemptedCount: 0,
+        clearedCount: 0,
+        failedCount: 0,
+      }),
+    ).toBe('Settings were reset to defaults.')
+
+    expect(
+      formatResetSettingsNotice({
+        attemptedCount: 2,
+        clearedCount: 2,
+        failedCount: 0,
+      }),
+    ).toBe(
+      'Settings were reset to defaults, and Keychain credentials were removed.',
+    )
+
+    expect(
+      formatResetSettingsNotice({
+        attemptedCount: 1,
+        clearedCount: 0,
+        failedCount: 1,
+      }),
+    ).toBe(
+      'Settings were reset to defaults, but a Keychain credential entry could not be removed. Please remove it from Obsidian Keychain manually.',
+    )
+
+    expect(
+      formatResetSettingsNotice({
+        attemptedCount: 2,
+        clearedCount: 0,
+        failedCount: 2,
+      }),
+    ).toBe(
+      'Settings were reset to defaults, but 2 Keychain credential entries could not be removed. Please remove them from Obsidian Keychain manually.',
+    )
+
+    expect(
+      formatResetSettingsNotice({
+        attemptedCount: 2,
+        clearedCount: 1,
+        failedCount: 1,
+      }),
+    ).toBe(
+      'Settings were reset to defaults, but 1 of 2 Keychain credential entries could not be removed. Please remove the remaining entries from Obsidian Keychain manually.',
+    )
+  })
+
+  it('shows distinct reset notices for Keychain removal success and failure via ConfirmModal', async () => {
+    const doc = globals.document as DocumentShim
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    root = createRoot(container as unknown as HTMLElement)
+
+    const resetSettings = jest
+      .fn()
+      .mockResolvedValueOnce({
+        attemptedCount: 2,
+        clearedCount: 2,
+        failedCount: 0,
+      })
+      .mockResolvedValueOnce({
+        attemptedCount: 2,
+        clearedCount: 1,
+        failedCount: 1,
+      })
+
+    const plugin = {
+      manifest: { version: '1.4.0' },
+      resetSettings,
+    } as unknown as SmartComposerPlugin
+
+    await act(async () => {
+      root?.render(<EtcSection app={{} as App} plugin={plugin} />)
+    })
+
+    const resetButton = mockButtons.get('Reset')
+    expect(resetButton).toBeDefined()
+
+    // First reset: settings reset + all Keychain credentials removed
+    await act(async () => {
+      await resetButton?.onClick()
+    })
+    expect(openedConfirmModals).toHaveLength(1)
+    await act(async () => {
+      await openedConfirmModals[0].onConfirm()
+    })
+    expect(resetSettings).toHaveBeenCalledTimes(1)
+    expect(mockNotice).toHaveBeenLastCalledWith(
+      'Settings were reset to defaults, and Keychain credentials were removed.',
+    )
+
+    // Second reset: settings reset succeeded, but Keychain cleanup partially failed
+    await act(async () => {
+      await resetButton?.onClick()
+    })
+    expect(openedConfirmModals).toHaveLength(2)
+    await act(async () => {
+      await openedConfirmModals[1].onConfirm()
+    })
+    expect(resetSettings).toHaveBeenCalledTimes(2)
+    expect(mockNotice).toHaveBeenLastCalledWith(
+      'Settings were reset to defaults, but 1 of 2 Keychain credential entries could not be removed. Please remove the remaining entries from Obsidian Keychain manually.',
+    )
   })
 
   it('catches clipboard errors in handleCopyDiagnostics and shows an actionable Notice', async () => {

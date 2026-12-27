@@ -323,3 +323,105 @@ it('clears removed keychain secrets and resolves even when onSaved throws', asyn
     consoleErrorSpy.mockRestore()
   }
 })
+
+it('reports cleared keychain credential counts when updateWithCleanupResult succeeds', async () => {
+  const { createStore, secrets } = fixture()
+  const store = createStore()
+  await store.load({
+    version: SETTINGS_SCHEMA_VERSION,
+    providers: [api, plan],
+  })
+
+  const result = await store.updateWithCleanupResult((s) => ({
+    ...s,
+    providers: [],
+  }))
+
+  expect(result).toEqual({
+    attemptedCount: 2,
+    clearedCount: 2,
+    failedCount: 0,
+  })
+  expect([...secrets.values()].every((value) => value === '')).toBe(true)
+})
+
+it('reports partial keychain cleanup failures and respects suppressCleanupWarning', async () => {
+  const { createStore, storage, notify, secrets } = fixture()
+  const store = createStore()
+  await store.load({
+    version: SETTINGS_SCHEMA_VERSION,
+    providers: [api, plan],
+  })
+  notify.mockClear()
+
+  const originalSetSecret = storage.setSecret.getMockImplementation()
+  storage.setSecret.mockImplementation((id: string, value: string) => {
+    if (id === 'smart-composer-openai-plan' && value === '') {
+      throw new Error('keychain locked')
+    }
+    originalSetSecret?.(id, value)
+  })
+
+  const result = await store.updateWithCleanupResult(
+    (s) => ({ ...s, providers: [] }),
+    { suppressCleanupWarning: true },
+  )
+
+  expect(result).toEqual({
+    attemptedCount: 2,
+    clearedCount: 1,
+    failedCount: 1,
+  })
+  expect(secrets.get('smart-composer-openai')).toBe('')
+  expect(secrets.get('smart-composer-openai-plan')).toBeTruthy()
+  expect(notify).not.toHaveBeenCalled()
+})
+
+it('reports keychain cleanup failure when Keychain storage is unavailable', async () => {
+  const save = jest.fn(async () => {})
+  const notify = jest.fn()
+  const store = new CredentialSettingsStore(undefined, save, notify)
+  await store.load({
+    version: SETTINGS_SCHEMA_VERSION,
+    providers: [
+      {
+        id: api.id,
+        type: api.type,
+        credentialsSecretId: 'smart-composer-openai',
+      },
+    ],
+  })
+  notify.mockClear()
+
+  const result = await store.updateWithCleanupResult(
+    (s) => ({ ...s, providers: [] }),
+    { suppressCleanupWarning: true },
+  )
+
+  expect(result).toEqual({
+    attemptedCount: 1,
+    clearedCount: 0,
+    failedCount: 1,
+  })
+  expect(notify).not.toHaveBeenCalled()
+})
+
+it('reports zero attempted cleanups when no keychain credentials were stored', async () => {
+  const { createStore } = fixture()
+  const store = createStore()
+  await store.load({
+    version: SETTINGS_SCHEMA_VERSION,
+    providers: [],
+  })
+
+  const result = await store.updateWithCleanupResult((s) => ({
+    ...s,
+    systemPrompt: 'updated',
+  }))
+
+  expect(result).toEqual({
+    attemptedCount: 0,
+    clearedCount: 0,
+    failedCount: 0,
+  })
+})

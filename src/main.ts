@@ -33,10 +33,14 @@ import { migrateToJsonDatabase } from './database/json/migrateToJsonDatabase'
 import { migrateVectorsFromPglite } from './database/modules/vector/migrateFromPglite'
 import { VectorManager } from './database/modules/vector/VectorManager'
 import { VectorStore } from './database/modules/vector/VectorStore'
-import { CredentialSettingsStore } from './settings/credentialSettingsStore'
+import {
+  CredentialCleanupResult,
+  CredentialSettingsStore,
+} from './settings/credentialSettingsStore'
 import {
   SettingsUpdate,
   SmartComposerSettings,
+  smartComposerSettingsSchema,
 } from './settings/schema/setting.types'
 import { SmartComposerSettingTab } from './settings/SettingTab'
 import { UpdateVaultIndexResult } from './types/embedding'
@@ -311,6 +315,13 @@ export default class SmartComposerPlugin extends Plugin {
       new Notice('Smart Composer settings could not be saved. Please retry.')
       throw new Error('Smart Composer settings could not be saved.')
     }
+  }
+
+  async resetSettings(): Promise<CredentialCleanupResult> {
+    const defaultSettings = smartComposerSettingsSchema.parse({})
+    return await this.credentialStore.updateWithCleanupResult(defaultSettings, {
+      suppressCleanupWarning: true,
+    })
   }
 
   addSettingsChangeListener(

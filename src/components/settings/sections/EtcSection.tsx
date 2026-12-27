@@ -2,7 +2,7 @@ import { App, Notice, apiVersion } from 'obsidian'
 
 import { useSettings } from '../../../contexts/settings-context'
 import SmartComposerPlugin from '../../../main'
-import { smartComposerSettingsSchema } from '../../../settings/schema/setting.types'
+import { CredentialCleanupResult } from '../../../settings/credentialSettingsStore'
 import {
   buildDiagnosticsReport,
   diagnosticsBuffer,
@@ -20,6 +20,33 @@ export const RESET_SETTINGS_CONFIRM_MESSAGE =
   '- MCP servers and CLI connections\n\n' +
   'This cannot be undone.'
 
+export function formatResetSettingsNotice(
+  result: CredentialCleanupResult,
+): string {
+  if (result.failedCount > 0) {
+    if (result.clearedCount > 0) {
+      return (
+        `Settings were reset to defaults, but ${result.failedCount} of ` +
+        `${result.attemptedCount} Keychain credential entries could not be removed. ` +
+        'Please remove the remaining entries from Obsidian Keychain manually.'
+      )
+    }
+    const target =
+      result.failedCount === 1
+        ? 'a Keychain credential entry'
+        : `${result.failedCount} Keychain credential entries`
+    const pronoun = result.failedCount === 1 ? 'it' : 'them'
+    return (
+      `Settings were reset to defaults, but ${target} could not be removed. ` +
+      `Please remove ${pronoun} from Obsidian Keychain manually.`
+    )
+  }
+  if (result.clearedCount > 0) {
+    return 'Settings were reset to defaults, and Keychain credentials were removed.'
+  }
+  return 'Settings were reset to defaults.'
+}
+
 export function buildResetSettingsConfirmOptions(
   onConfirm: () => void | Promise<void>,
 ): ConfirmModalOptions {
@@ -28,7 +55,6 @@ export function buildResetSettingsConfirmOptions(
     message: RESET_SETTINGS_CONFIRM_MESSAGE,
     ctaText: 'Reset',
     busyText: 'Resetting...',
-    successNotice: 'Settings have been reset to defaults',
     errorMessage: 'Failed to reset settings',
     onConfirm,
   }
@@ -40,7 +66,7 @@ type EtcSectionProps = {
 }
 
 export function EtcSection({ app, plugin }: EtcSectionProps) {
-  const { settings, setSettings } = useSettings()
+  const { settings } = useSettings()
 
   const buildReport = () =>
     buildDiagnosticsReport({
@@ -73,8 +99,8 @@ export function EtcSection({ app, plugin }: EtcSectionProps) {
     new ConfirmModal(
       app,
       buildResetSettingsConfirmOptions(async () => {
-        const defaultSettings = smartComposerSettingsSchema.parse({})
-        await setSettings(defaultSettings)
+        const result = await plugin.resetSettings()
+        new Notice(formatResetSettingsNotice(result))
       }),
     ).open()
   }

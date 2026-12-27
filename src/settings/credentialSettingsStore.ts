@@ -88,6 +88,17 @@ function legacyReferences(data: unknown): string[] {
     .filter((id): id is string => typeof id === 'string' && ownsSecret(id))
 }
 
+export type CredentialCleanupResult = {
+  attemptedCount: number
+  clearedCount: number
+  failedCount: number
+}
+
+type PersistOptions = {
+  migrating?: boolean
+  suppressCleanupWarning?: boolean
+}
+
 /**
  * Runtime settings contain resolved credentials; only persist() may serialize
  * them. The public SecretStorage API cannot acknowledge durable disk writes.
@@ -149,13 +160,27 @@ export class CredentialSettingsStore {
       }),
     }
     try {
-      await this.persist(this.settings, true)
+      await this.persist(this.settings, { migrating: true })
     } catch {
       this.notify('Smart Composer settings could not be saved.')
     }
   }
 
   update(update: SettingsUpdate): Promise<void> {
+    return this.enqueueUpdate(update).then(() => undefined)
+  }
+
+  updateWithCleanupResult(
+    update: SettingsUpdate,
+    options?: Pick<PersistOptions, 'suppressCleanupWarning'>,
+  ): Promise<CredentialCleanupResult> {
+    return this.enqueueUpdate(update, options)
+  }
+
+  private enqueueUpdate(
+    update: SettingsUpdate,
+    options?: Pick<PersistOptions, 'suppressCleanupWarning'>,
+  ): Promise<CredentialCleanupResult> {
     // Serialize the settings file and credential writes together. Evaluate
     // functional updates only when their turn starts, against the latest state.
     const operation = this.queue.then(async () => {
@@ -167,9 +192,12 @@ export class CredentialSettingsStore {
           'Invalid Smart Composer settings. Changes were not saved.',
         )
       }
-      await this.persist(result.data)
+      return await this.persist(result.data, options)
     })
-    this.queue = operation.catch(() => {})
+    this.queue = operation.then(
+      () => {},
+      () => {},
+    )
     return operation
   }
 
@@ -187,7 +215,11 @@ export class CredentialSettingsStore {
     this.notify(message)
   }
 
-  private async persist(next: SmartComposerSettings, migrating = false) {
+  private async persist(
+    next: SmartComposerSettings,
+    options?: PersistOptions,
+  ): Promise<CredentialCleanupResult> {
+    const migrating = options?.migrating ?? false
     let migrated = false
     const rejected = new Set<number>()
     // Keep unresolved references so another provider never takes their entry.
@@ -293,17 +325,23 @@ export class CredentialSettingsStore {
             },
       ),
     }
+    let clearedCount = 0
+    let failedCount = 0
     for (const id of removed) {
       try {
         if (!this.storage) throw new Error()
         // Clear only our own referenced values.
         if (this.storage.getSecret(id)) this.storage.setSecret(id, '')
         if (this.storage.getSecret(id)) throw new Error()
+        clearedCount += 1
       } catch {
-        this.warnOnce(
-          'cleanup-' + id,
-          'Smart Composer disconnected the credentials, but could not clear an old Keychain entry.',
-        )
+        failedCount += 1
+        if (!options?.suppressCleanupWarning) {
+          this.warnOnce(
+            'cleanup-' + id,
+            'Smart Composer disconnected the credentials, but could not clear an old Keychain entry.',
+          )
+        }
       } finally {
         this.syncedSecrets.delete(id)
       }
@@ -315,6 +353,11 @@ export class CredentialSettingsStore {
     }
     if (migrated) {
       this.notify('Smart Composer moved credentials to Keychain.')
+    }
+    return {
+      attemptedCount: removed.length,
+      clearedCount,
+      failedCount,
     }
   }
 }
