@@ -541,6 +541,55 @@ describe('ObsidianTextInput', () => {
     expect(onChange).toHaveBeenCalledTimes(3)
     expect(onChange).toHaveBeenNthCalledWith(3, '42')
   })
+
+  it('guards against overwriting newer keystrokes while focused and syncs skipped prop on blur', () => {
+    const onChange = jest.fn()
+    const { rerender, unmount } = mount(
+      <ObsidianTextInput
+        value="initial"
+        onChange={onChange}
+        debounceMs={300}
+      />,
+    )
+
+    const input = createdTextInputs[0]
+    input.setValueSpy.mockClear()
+
+    input.inputEl.focus()
+    input.simulateInput('user typing')
+
+    // Delayed save callback arrives with an older value while focused.
+    rerender(
+      <ObsidianTextInput value="older" onChange={onChange} debounceMs={300} />,
+    )
+    expect(input.setValueSpy).not.toHaveBeenCalled()
+    expect(input.getValue()).toBe('user typing')
+
+    // Blurring flushes the pending edit without overwriting with stale 'older'.
+    act(() => {
+      input.inputEl.blur()
+    })
+    expect(onChange).toHaveBeenCalledWith('user typing')
+    expect(input.setValueSpy).not.toHaveBeenCalled()
+
+    // If focused again and an external prop change arrives with no pending edit,
+    // blur applies the skipped value.
+    input.inputEl.focus()
+    rerender(
+      <ObsidianTextInput
+        value="external"
+        onChange={onChange}
+        debounceMs={300}
+      />,
+    )
+    expect(input.setValueSpy).not.toHaveBeenCalled()
+
+    act(() => {
+      input.inputEl.blur()
+    })
+    expect(input.setValueSpy).toHaveBeenCalledWith('external')
+    unmount()
+  })
 })
 
 describe('ObsidianDropdown', () => {
