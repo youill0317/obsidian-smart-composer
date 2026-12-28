@@ -25,6 +25,7 @@ import {
   ToolCallResponseStatus,
 } from '../../types/tool-call.types'
 import { isHttpUrl } from '../fetch-utils'
+import { FrameBatchScheduler } from '../frameBatchScheduler'
 
 import {
   DEFAULT_MAX_COMPACTION_INPUT_CHARS,
@@ -73,12 +74,10 @@ export class ResponseGenerator {
   private updatedReceivedMessages: ChatMessage[] = []
   private responseMessages: ChatMessage[] = [] // Response messages that are generated after the initial messages
   private subscribers: ((messages: ChatMessage[]) => void)[] = []
-  private hasPendingNotification = false
-  private isFrameScheduled = false
-  private pendingNotificationHandle:
-    | { kind: 'raf'; id: number }
-    | { kind: 'timeout'; id: ReturnType<typeof setTimeout> }
-    | null = null
+  private readonly scheduler = new FrameBatchScheduler(
+    () => this.notifySubscribers(),
+    () => this.subscribers.length > 0,
+  )
 
   constructor(params: ResponseGeneratorParams) {
     this.providerClient = params.providerClient
@@ -101,8 +100,7 @@ export class ResponseGenerator {
     return () => {
       this.subscribers = this.subscribers.filter((cb) => cb !== callback)
       if (this.subscribers.length === 0) {
-        this.cancelScheduledNotification()
-        this.hasPendingNotification = false
+        this.scheduler.cancel()
       }
     }
   }
@@ -582,60 +580,15 @@ export class ResponseGenerator {
   ) {
     this.responseMessages = updaterFunction(this.responseMessages)
     if (options?.batched) {
-      this.hasPendingNotification = true
-      if (this.subscribers.length > 0) {
-        this.scheduleNotification()
-      }
+      this.scheduler.schedule()
       return
     }
-    this.cancelScheduledNotification()
-    this.hasPendingNotification = false
+    this.scheduler.cancel()
     this.notifySubscribers()
-  }
-
-  private scheduleNotification() {
-    if (this.isFrameScheduled) return
-    this.isFrameScheduled = true
-    const flush = () => {
-      this.isFrameScheduled = false
-      this.pendingNotificationHandle = null
-      if (!this.hasPendingNotification) return
-      this.hasPendingNotification = false
-      this.notifySubscribers()
-    }
-
-    if (typeof globalThis.requestAnimationFrame === 'function') {
-      const id = globalThis.requestAnimationFrame(flush)
-      if (this.isFrameScheduled) {
-        this.pendingNotificationHandle = { kind: 'raf', id }
-      }
-    } else {
-      const id = setTimeout(flush, 16)
-      if (this.isFrameScheduled) {
-        this.pendingNotificationHandle = { kind: 'timeout', id }
-      }
-    }
-  }
-
-  private cancelScheduledNotification() {
-    const handle = this.pendingNotificationHandle
-    this.pendingNotificationHandle = null
-    this.isFrameScheduled = false
-    if (!handle) return
-    if (handle.kind === 'raf') {
-      if (typeof globalThis.cancelAnimationFrame === 'function') {
-        globalThis.cancelAnimationFrame(handle.id)
-      }
-    } else {
-      clearTimeout(handle.id)
-    }
   }
 
   private flushPendingNotification() {
-    this.cancelScheduledNotification()
-    if (!this.hasPendingNotification) return
-    this.hasPendingNotification = false
-    this.notifySubscribers()
+    this.scheduler.flush()
   }
 
   private notifySubscribers() {
