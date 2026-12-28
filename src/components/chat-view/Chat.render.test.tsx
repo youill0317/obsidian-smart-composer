@@ -9,6 +9,8 @@ import {
   createRef,
   forwardRef,
   memo,
+  useContext,
+  useSyncExternalStore,
 } from 'react'
 import { createRoot } from 'react-dom/client'
 
@@ -27,6 +29,7 @@ import {
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
 import { readTFileContent } from '../../utils/obsidian'
 
+import { ApplyProgressContext } from './applyProgressStore'
 import Chat, { ChatRef } from './Chat'
 import { plainTextToEditorState } from './chat-input/utils/plain-text-to-editor-state'
 import { ToolCallUpdateHandler } from './ToolMessage'
@@ -190,13 +193,20 @@ function installDomShim() {
 const renderCounts = {
   chatListDropdown: 0,
   chatUserInput: 0,
+  queryProgress: 0,
   userMessageItems: 0,
   historicalUserMessageItems: 0,
   assistantGroups: 0,
   historicalAssistantGroups: 0,
   assistantTextRenderers: 0,
   historicalAssistantTextRenderers: 0,
+  markdownCodeComponents: 0,
+  nonApplyingMarkdownCodeComponents: 0,
+  applyProgressLeafRenders: 0,
 }
+
+let lastApplyProgressChars = 0
+let activeCancelApplyHandler: (() => void) | null = null
 
 let activeAssistantId = ''
 let streamSetChatMessages:
@@ -443,6 +453,7 @@ jest.mock('./ChatListDropdown', () => {
 jest.mock('./QueryProgress', () => ({
   __esModule: true,
   default: (props: CapturedQueryProgressProps) => {
+    renderCounts.queryProgress++
     lastQueryProgressProps = props
     return null
   },
@@ -536,22 +547,47 @@ jest.mock('./ObsidianMarkdown', () => ({
   },
 }))
 
+const noopStoreSubscribe = () => () => {}
+const getZeroStoreSnapshot = () => 0
+
+function MockApplyProgressLeaf() {
+  const store = useContext(ApplyProgressContext)
+  const chars = useSyncExternalStore(
+    store ? store.subscribe : noopStoreSubscribe,
+    store ? store.getSnapshot : getZeroStoreSnapshot,
+    getZeroStoreSnapshot,
+  )
+  renderCounts.applyProgressLeafRenders++
+  lastApplyProgressChars = chars
+  return null
+}
+
 jest.mock('./MarkdownCodeComponent', () => ({
   __esModule: true,
-  default: ({
+  default: memo(function MockMarkdownCodeComponent({
     blockId,
     children,
+    isApplying,
     onApply,
+    onCancelApply,
   }: {
     blockId?: string
     children: string
+    isApplying?: boolean
     onApply: (blockId: string, blockToApply: string, filename?: string) => void
-  }) => {
+    onCancelApply?: () => void
+  }) {
+    renderCounts.markdownCodeComponents++
+    if (!isApplying) {
+      renderCounts.nonApplyingMarkdownCodeComponents++
+    } else {
+      activeCancelApplyHandler = onCancelApply ?? null
+    }
     applyHandlersByCode.set(children.trim(), (blockToApply, filename) =>
       onApply(blockId ?? '', blockToApply, filename),
     )
-    return null
-  },
+    return isApplying ? <MockApplyProgressLeaf /> : null
+  }),
 }))
 
 jest.mock('./ToolMessage', () => ({
@@ -616,12 +652,16 @@ function buildConversation(turns: number): ChatMessage[] {
 function resetRenderCounts() {
   renderCounts.chatListDropdown = 0
   renderCounts.chatUserInput = 0
+  renderCounts.queryProgress = 0
   renderCounts.userMessageItems = 0
   renderCounts.historicalUserMessageItems = 0
   renderCounts.assistantGroups = 0
   renderCounts.historicalAssistantGroups = 0
   renderCounts.assistantTextRenderers = 0
   renderCounts.historicalAssistantTextRenderers = 0
+  renderCounts.markdownCodeComponents = 0
+  renderCounts.nonApplyingMarkdownCodeComponents = 0
+  renderCounts.applyProgressLeafRenders = 0
 }
 
 function makeEditorState(text: string): SerializedEditorState {
@@ -2352,5 +2392,158 @@ describe('Vault Search persistence on submit, edit, regenerate, and fallback ret
     act(() => {
       root.unmount()
     })
+  })
+
+  it('triggers zero Chat, group, text renderer, or sibling code block re-renders across 1,000 apply onProgress callbacks and cleans up on cancel/unmount', async () => {
+    const doc = installDomShim()
+    const originalRaf = globalThis.requestAnimationFrame
+    const originalCancelRaf = globalThis.cancelAnimationFrame
+    const rafCallbacks = new Map<number, FrameRequestCallback>()
+    let nextRafId = 1
+    globalThis.requestAnimationFrame = jest.fn((cb: FrameRequestCallback) => {
+      const id = nextRafId++
+      rafCallbacks.set(id, cb)
+      return id
+    })
+    globalThis.cancelAnimationFrame = jest.fn((id: number) => {
+      rafCallbacks.delete(id)
+    })
+
+    const flushRaf = () => {
+      for (const [id, cb] of Array.from(rafCallbacks.entries())) {
+        rafCallbacks.delete(id)
+        cb(16)
+      }
+    }
+
+    let capturedOnProgress: ((charsReceived: number) => void) | undefined
+    let capturedSignal: AbortSignal | undefined
+    let resolveApply: ((result: { content: string } | null) => void) | undefined
+    ;(applyChangesToFile as jest.Mock).mockImplementationOnce(
+      ({
+        onProgress,
+        signal,
+      }: {
+        onProgress?: (charsReceived: number) => void
+        signal?: AbortSignal
+      }) => {
+        capturedOnProgress = onProgress
+        capturedSignal = signal
+        return new Promise((resolve) => {
+          resolveApply = resolve
+        })
+      },
+    )
+
+    try {
+      const container = doc.createElement('div')
+      const root = createRoot(container as unknown as Element)
+
+      const messages: ChatMessage[] = [
+        ...buildConversation(10),
+        {
+          role: 'user',
+          id: 'u-apply',
+          content: null,
+          promptContent: 'Apply these blocks',
+          mentionables: [],
+        },
+        {
+          role: 'assistant',
+          id: 'a-apply',
+          content: [
+            'Intro text',
+            '<smtcmp_block filename="note.md">block-one</smtcmp_block>',
+            '<smtcmp_block filename="note.md">block-two</smtcmp_block>',
+            '<smtcmp_block filename="note.md">block-three</smtcmp_block>',
+          ].join('\n'),
+        },
+      ]
+
+      isStreamPending = false
+      activeCancelApplyHandler = null
+      lastApplyProgressChars = 0
+
+      act(() => {
+        root.render(<Chat />)
+      })
+      act(() => {
+        streamSetChatMessages?.(() => messages)
+      })
+
+      const applyBlockOne = applyHandlersByCode.get('block-one')
+      expect(applyBlockOne).toBeDefined()
+
+      // Start applying block-one and wait until applyChangesToFile is invoked.
+      await act(async () => {
+        applyBlockOne?.('block-one', 'note.md')
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(capturedOnProgress).toBeDefined()
+      expect(activeCancelApplyHandler).not.toBeNull()
+
+      // Reset all render counts once apply is active.
+      resetRenderCounts()
+
+      // Fire 1,000 progress updates within a single animation frame.
+      act(() => {
+        for (let i = 1; i <= 1000; i++) {
+          capturedOnProgress?.(i * 10)
+        }
+      })
+
+      expect(globalThis.requestAnimationFrame).toHaveBeenCalledTimes(1)
+      expect(renderCounts.applyProgressLeafRenders).toBe(0)
+
+      // Flush the animation frame: only the active progress leaf should render once.
+      act(() => {
+        flushRaf()
+      })
+
+      expect(renderCounts.queryProgress).toBe(0)
+      expect(renderCounts.chatListDropdown).toBe(0)
+      expect(renderCounts.chatUserInput).toBe(0)
+      expect(renderCounts.assistantGroups).toBe(0)
+      expect(renderCounts.assistantTextRenderers).toBe(0)
+      expect(renderCounts.markdownCodeComponents).toBe(0)
+      expect(renderCounts.nonApplyingMarkdownCodeComponents).toBe(0)
+      expect(renderCounts.applyProgressLeafRenders).toBe(1)
+      expect(lastApplyProgressChars).toBe(10000)
+
+      // Queue another progress update, then cancel before the frame fires.
+      resetRenderCounts()
+      act(() => {
+        capturedOnProgress?.(12000)
+        activeCancelApplyHandler?.()
+      })
+
+      expect(capturedSignal?.aborted).toBe(true)
+      expect(globalThis.cancelAnimationFrame).toHaveBeenCalled()
+      expect(rafCallbacks.size).toBe(0)
+
+      // Late progress callback after cancellation must be ignored.
+      resetRenderCounts()
+      act(() => {
+        capturedOnProgress?.(15000)
+        flushRaf()
+      })
+
+      expect(renderCounts.applyProgressLeafRenders).toBe(0)
+      expect(renderCounts.queryProgress).toBe(0)
+
+      resolveApply?.(null)
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      act(() => {
+        root.unmount()
+      })
+    } finally {
+      globalThis.requestAnimationFrame = originalRaf
+      globalThis.cancelAnimationFrame = originalCancelRaf
+    }
   })
 })

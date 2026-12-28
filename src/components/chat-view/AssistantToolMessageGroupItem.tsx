@@ -20,7 +20,6 @@ type AssistantToolMessageGroupItemProps = {
   messages: AssistantToolMessageGroup
   conversationId: string
   applyingBlockId: string | null
-  applyCharsReceived?: number
   onApply: (request: ApplyBlockRequest) => void
   onCancelApply: () => void
   onToolCallUpdate: ToolCallUpdateHandler
@@ -42,7 +41,6 @@ function areAssistantToolMessageGroupItemPropsEqual(
     areMessageGroupsEqual(prev.messages, next.messages) &&
     prev.conversationId === next.conversationId &&
     prev.applyingBlockId === next.applyingBlockId &&
-    prev.applyCharsReceived === next.applyCharsReceived &&
     prev.onApply === next.onApply &&
     prev.onCancelApply === next.onCancelApply &&
     prev.onToolCallUpdate === next.onToolCallUpdate &&
@@ -57,7 +55,6 @@ const AssistantToolMessageGroupItem = memo(
     messages,
     conversationId,
     applyingBlockId,
-    applyCharsReceived,
     onApply,
     onCancelApply,
     onToolCallUpdate,
@@ -134,11 +131,6 @@ const AssistantToolMessageGroupItem = memo(
                   handleApply={onApply}
                   onCancelApply={onCancelApply}
                   applyingBlockId={applyingBlockId}
-                  applyCharsReceived={
-                    applyingBlockId?.startsWith(`${message.id}:`)
-                      ? applyCharsReceived
-                      : undefined
-                  }
                   isStreaming={
                     streamStartedAt !== undefined && index === items.length - 1
                   }

@@ -1,11 +1,45 @@
 import { Check, CopyIcon, Eye, Loader2, Play, X } from 'lucide-react'
 import { Notice } from 'obsidian'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  memo,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 
 import { FileLinkButton } from '../common/FileLinkButton'
 
+import { ApplyProgressContext } from './applyProgressStore'
 import { ObsidianMarkdown } from './ObsidianMarkdown'
 import { MemoizedSyntaxHighlighterWrapper } from './SyntaxHighlighterWrapper'
+
+const noopSubscribe = () => () => {}
+const getZeroSnapshot = () => 0
+
+function ApplyProgressLabel({
+  fallbackCharsReceived,
+}: {
+  fallbackCharsReceived?: number
+}) {
+  const store = useContext(ApplyProgressContext)
+  const storeCharsReceived = useSyncExternalStore(
+    store ? store.subscribe : noopSubscribe,
+    store ? store.getSnapshot : getZeroSnapshot,
+    getZeroSnapshot,
+  )
+  const charsReceived = store ? storeCharsReceived : fallbackCharsReceived
+
+  return (
+    <span className="smtcmp-code-block-header-button-label">
+      {charsReceived && charsReceived > 0
+        ? `Applying... (${charsReceived.toLocaleString()} chars)`
+        : 'Applying...'}
+    </span>
+  )
+}
 
 function isMarkdownLanguage(language?: string): boolean {
   const normalized = language?.trim().toLowerCase()
@@ -105,11 +139,7 @@ const MarkdownCodeComponent = memo(function MarkdownCodeComponent({
           aria-label="Applying"
         >
           <Loader2 className="spinner" size={14} aria-hidden="true" />
-          <span className="smtcmp-code-block-header-button-label">
-            {applyCharsReceived && applyCharsReceived > 0
-              ? `Applying... (${applyCharsReceived.toLocaleString()} chars)`
-              : 'Applying...'}
-          </span>
+          <ApplyProgressLabel fallbackCharsReceived={applyCharsReceived} />
         </button>
         <button
           className="clickable-icon smtcmp-code-block-header-button"
