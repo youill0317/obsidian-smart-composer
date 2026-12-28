@@ -1,4 +1,3 @@
-import { backOff } from 'exponential-backoff'
 import { Minimatch } from 'minimatch'
 import { App, TFile } from 'obsidian'
 
@@ -26,6 +25,7 @@ import {
 } from '../../../types/embedding'
 import { mapWithConcurrency } from '../../../utils/common/bounded-concurrency'
 import { chunkArray } from '../../../utils/common/chunk-array'
+import { retryWithBackoff } from '../../../utils/common/retry-with-backoff'
 import { diagnosticsBuffer } from '../../../utils/diagnostics/diagnostics'
 import { classifyError } from '../../../utils/diagnostics/error-classifier'
 import { compileGlobPatterns, matchesAnyGlob } from '../../../utils/glob-utils'
@@ -338,7 +338,7 @@ export class VectorManager {
       batchFailures: FailedChunkRecord[],
     ): Promise<EmbeddedPositionedChunk | null> => {
       try {
-        return await backOff(async () => {
+        return await retryWithBackoff(async () => {
           const embedding = await embeddingModel.getEmbedding(chunk.content, {
             purpose: 'document',
           })
@@ -391,7 +391,7 @@ export class VectorManager {
       const batchFailures: FailedChunkRecord[] = []
       if (getEmbeddings) {
         try {
-          const embeddings = await backOff(async () => {
+          const embeddings = await retryWithBackoff(async () => {
             const result = await getEmbeddings(
               batchChunk.map((chunk) => chunk.content),
               { purpose: 'document' },

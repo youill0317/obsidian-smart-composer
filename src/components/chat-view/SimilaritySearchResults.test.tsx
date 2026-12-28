@@ -6,12 +6,6 @@ import { useApp } from '../../contexts/app-context'
 
 import { SimiliartySearchItem } from './SimilaritySearchResults'
 
-jest.mock('path-browserify', () => ({
-  __esModule: true,
-  default:
-    jest.requireActual<typeof import('path-browserify')>('path-browserify'),
-}))
-
 jest.mock('../../contexts/app-context', () => ({
   useApp: jest.fn(),
 }))

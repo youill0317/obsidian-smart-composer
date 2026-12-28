@@ -4,12 +4,6 @@ import { SerializedChatMessage } from '../../../types/chat'
 
 import { ChatManager } from './ChatManager'
 
-// Match the bundler's default import for this CommonJS module.
-jest.mock('path-browserify', () => ({
-  __esModule: true,
-  default: jest.requireActual('path-browserify'),
-}))
-
 // Vault adapter over a map of file paths to contents. Every call yields, so
 // calls that are not queued interleave.
 const createMemoryApp = () => {

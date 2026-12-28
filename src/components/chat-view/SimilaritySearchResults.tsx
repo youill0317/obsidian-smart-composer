@@ -1,9 +1,9 @@
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import path from 'path-browserify'
 import { useId, useState } from 'react'
 
 import { SelectEmbedding } from '../../database/schema'
 import { getParentFolderPath } from '../../utils/chat/mentionable-path'
+import { getVaultBasename } from '../../utils/common/vault-path'
 import { Disclosure } from '../common/Disclosure'
 import { FileLinkButton } from '../common/FileLinkButton'
 
@@ -17,7 +17,7 @@ export function SimiliartySearchItem({
   const [isExcerptOpen, setIsExcerptOpen] = useState(false)
   const excerptId = useId()
   const parentFolderPath = getParentFolderPath(chunk.path)
-  const filename = path.basename(chunk.path)
+  const filename = getVaultBasename(chunk.path)
   const excerptContent =
     typeof chunk.content === 'string' ? chunk.content.trim() : ''
   const hasExcerpt = excerptContent.length > 0
