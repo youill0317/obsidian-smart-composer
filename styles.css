@@ -2446,6 +2446,14 @@ button.smtcmp-chat-input-model-select {
   color: var(--text-muted);
 }
 
+.smtcmp-mention-popover-item-meta {
+  margin-left: auto;
+  padding-left: var(--size-4-2);
+  flex: 0 0 auto;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
 .smtcmp-settings-description-preserve-whitespace {
   .setting-item-description {
     white-space: pre-wrap;

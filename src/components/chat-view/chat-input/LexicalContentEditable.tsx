@@ -15,7 +15,7 @@ import { RefObject, useCallback, useEffect, useRef } from 'react'
 
 import { useApp } from '../../../contexts/app-context'
 import { SendShortcut } from '../../../settings/schema/setting.types'
-import { MentionableImage } from '../../../types/mentionable'
+import { MentionableFile, MentionableImage } from '../../../types/mentionable'
 import { fuzzySearch } from '../../../utils/fuzzy-search'
 
 import DragDropPaste from './plugins/image/DragDropPastePlugin'
@@ -39,6 +39,8 @@ export type LexicalContentEditableProps = {
   onFocus?: () => void
   onMentionNodeMutation?: (mutations: NodeMutations<MentionNode>) => void
   onCreateImageMentionables?: (mentionables: MentionableImage[]) => void
+  onAddBatchMentionables?: (mentionables: MentionableFile[]) => void
+  excludePatterns?: readonly string[]
   initialEditorState?: InitialEditorStateType
   autoFocus?: boolean
   contentEditableClassName?: string
@@ -63,6 +65,8 @@ export default function LexicalContentEditable({
   onFocus,
   onMentionNodeMutation,
   onCreateImageMentionables,
+  onAddBatchMentionables,
+  excludePatterns,
   initialEditorState,
   autoFocus = false,
   contentEditableClassName = 'obsidian-default-textarea',
@@ -144,7 +148,12 @@ export default function LexicalContentEditable({
         ErrorBoundary={LexicalErrorBoundary}
       />
       <HistoryPlugin />
-      <MentionPlugin searchResultByQuery={searchResultByQuery} />
+      <MentionPlugin
+        app={app}
+        searchResultByQuery={searchResultByQuery}
+        onAddBatchMentionables={onAddBatchMentionables}
+        excludePatterns={excludePatterns}
+      />
       {onChange && (
         <OnChangePlugin
           ignoreSelectionChange={true}

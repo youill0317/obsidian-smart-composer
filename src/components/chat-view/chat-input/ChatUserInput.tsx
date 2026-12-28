@@ -56,6 +56,7 @@ type ChatUserInputProps = {
   onToggleLiveVoice?: () => void
   isLiveVoiceActive?: boolean
   sendShortcut?: SendShortcut
+  excludePatterns?: readonly string[]
 }
 
 const ChatUserInput = memo(
@@ -73,6 +74,7 @@ const ChatUserInput = memo(
         onToggleLiveVoice,
         isLiveVoiceActive = false,
         sendShortcut = 'enter',
+        excludePatterns,
       },
       ref,
     ) => {
@@ -238,6 +240,8 @@ const ChatUserInput = memo(
             onFocus={onFocus}
             onMentionNodeMutation={handleMentionNodeMutation}
             onCreateImageMentionables={handleCreateImageMentionables}
+            onAddBatchMentionables={addMentionables}
+            excludePatterns={excludePatterns}
             autoFocus={autoFocus}
             ariaLabel="Chat message"
             enableCompactCommand

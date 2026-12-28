@@ -9,9 +9,16 @@
 
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import { $createTextNode, COMMAND_PRIORITY_NORMAL, TextNode } from 'lexical'
+import { ArrowDownLeftIcon, ArrowUpRightIcon, FilesIcon } from 'lucide-react'
+import { App, Notice } from 'obsidian'
 import React, { useCallback, useMemo, useState } from 'react'
 
-import { Mentionable } from '../../../../../types/mentionable'
+import { Mentionable, MentionableFile } from '../../../../../types/mentionable'
+import {
+  BatchContextSource,
+  getBatchContextNoticeMessage,
+  resolveBatchContext,
+} from '../../../../../utils/chat/batch-context'
 import {
   getMentionableName,
   serializeMentionable,
@@ -128,9 +135,135 @@ export class MentionTypeaheadOption extends MenuOption {
   }
 }
 
+type BatchQuickActionSpec = {
+  source: BatchContextSource
+  name: string
+  description: string
+}
+
+const BATCH_QUICK_ACTIONS: readonly BatchQuickActionSpec[] = [
+  {
+    source: 'open-tabs',
+    name: 'Open tabs',
+    description: 'Add all open Markdown tabs to chat',
+  },
+  {
+    source: 'linked-notes',
+    name: 'Linked notes',
+    description: 'Add outgoing wikilinks from the active note to chat',
+  },
+  {
+    source: 'backlinks',
+    name: 'Backlinks',
+    description: 'Add incoming backlinks to the active note to chat',
+  },
+]
+
+export class BatchContextTypeaheadOption extends MenuOption {
+  source: BatchContextSource
+  name: string
+  description: string
+  count: number
+  totalEligibleCount: number
+
+  constructor({
+    source,
+    name,
+    description,
+    count,
+    totalEligibleCount,
+  }: {
+    source: BatchContextSource
+    name: string
+    description: string
+    count: number
+    totalEligibleCount: number
+  }) {
+    super(`batch-context:${source}`)
+    this.source = source
+    this.name = name
+    this.description = description
+    this.count = count
+    this.totalEligibleCount = totalEligibleCount
+  }
+}
+
+export type MentionPopoverOption =
+  | MentionTypeaheadOption
+  | BatchContextTypeaheadOption
+
+function getBatchActionIcon(source: BatchContextSource) {
+  switch (source) {
+    case 'open-tabs':
+      return FilesIcon
+    case 'linked-notes':
+      return ArrowUpRightIcon
+    case 'backlinks':
+      return ArrowDownLeftIcon
+  }
+}
+
+function matchesBatchActionQuery(query: string, label: string): boolean {
+  const normalizedQuery = query.toLowerCase()
+  const normalizedLabel = label.toLowerCase()
+  if (normalizedLabel.includes(normalizedQuery)) {
+    return true
+  }
+  let queryIndex = 0
+  for (
+    let i = 0;
+    i < normalizedLabel.length && queryIndex < normalizedQuery.length;
+    i += 1
+  ) {
+    if (normalizedLabel[i] === normalizedQuery[queryIndex]) {
+      queryIndex += 1
+    }
+  }
+  return queryIndex === normalizedQuery.length
+}
+
+export function getBatchContextQuickActions(
+  app: App | undefined,
+  query: string,
+  excludePatterns: readonly string[] = [],
+): BatchContextTypeaheadOption[] {
+  if (!app) return []
+
+  const trimmedQuery = query.trim()
+  const options: BatchContextTypeaheadOption[] = []
+
+  for (const spec of BATCH_QUICK_ACTIONS) {
+    const resolved = resolveBatchContext(app, spec.source, {
+      excludePatterns,
+    })
+
+    if (trimmedQuery.length === 0) {
+      if (resolved.files.length === 0) continue
+    } else if (!matchesBatchActionQuery(trimmedQuery, spec.name)) {
+      continue
+    }
+
+    options.push(
+      new BatchContextTypeaheadOption({
+        source: spec.source,
+        name: spec.name,
+        description: spec.description,
+        count: resolved.files.length,
+        totalEligibleCount: resolved.totalEligibleCount,
+      }),
+    )
+  }
+
+  return options
+}
+
 export function getMentionOptionTitle(
-  option: MentionTypeaheadOption,
+  option: MentionPopoverOption,
 ): string | undefined {
+  if (option instanceof BatchContextTypeaheadOption) {
+    return option.description
+  }
+
   switch (option.mentionable.type) {
     case 'file':
       return option.mentionable.file.path
@@ -141,7 +274,27 @@ export function getMentionOptionTitle(
   }
 }
 
-export function renderMentionOptionContent(option: MentionTypeaheadOption) {
+export function renderMentionOptionContent(option: MentionPopoverOption) {
+  if (option instanceof BatchContextTypeaheadOption) {
+    const Icon = getBatchActionIcon(option.source)
+    const countLabel =
+      option.totalEligibleCount > option.count
+        ? `${option.count} of ${option.totalEligibleCount} notes`
+        : `${option.count} ${option.count === 1 ? 'note' : 'notes'}`
+
+    return (
+      <>
+        <Icon size={14} className="smtcmp-popover-item-icon" />
+        <span className="text smtcmp-mention-popover-item-name">
+          {option.name}
+        </span>
+        <span className="text smtcmp-mention-popover-item-meta">
+          {countLabel}
+        </span>
+      </>
+    )
+  }
+
   const Icon = getMentionableIcon(option.mentionable)
   const secondaryPath =
     option.mentionable.type === 'folder'
@@ -166,9 +319,15 @@ export function renderMentionOptionContent(option: MentionTypeaheadOption) {
 }
 
 export default function NewMentionsPlugin({
+  app,
   searchResultByQuery,
+  onAddBatchMentionables,
+  excludePatterns = [],
 }: {
+  app?: App
   searchResultByQuery: (query: string) => SearchableMentionable[]
+  onAddBatchMentionables?: (mentionables: MentionableFile[]) => void
+  excludePatterns?: readonly string[]
 }): React.JSX.Element | null {
   const [editor] = useLexicalComposerContext()
 
@@ -179,24 +338,52 @@ export default function NewMentionsPlugin({
     return searchResultByQuery(queryString)
   }, [queryString, searchResultByQuery])
 
+  const batchOptions = useMemo(() => {
+    if (queryString == null || !onAddBatchMentionables) return []
+    return getBatchContextQuickActions(app, queryString, excludePatterns)
+  }, [app, excludePatterns, onAddBatchMentionables, queryString])
+
   const checkForSlashTriggerMatch = useBasicTypeaheadTriggerMatch('/', {
     minLength: 0,
   })
 
-  const options = useMemo(
+  const options = useMemo<MentionPopoverOption[]>(
     () =>
-      results
-        .map((result) => new MentionTypeaheadOption(result))
-        .slice(0, SUGGESTION_LIST_LENGTH_LIMIT),
-    [results],
+      [
+        ...batchOptions,
+        ...results.map((result) => new MentionTypeaheadOption(result)),
+      ].slice(0, SUGGESTION_LIST_LENGTH_LIMIT),
+    [batchOptions, results],
   )
 
   const onSelectOption = useCallback(
     (
-      selectedOption: MentionTypeaheadOption,
+      selectedOption: MentionPopoverOption,
       nodeToReplace: TextNode | null,
       closeMenu: () => void,
     ) => {
+      if (selectedOption instanceof BatchContextTypeaheadOption) {
+        editor.update(() => {
+          if (nodeToReplace) {
+            nodeToReplace.remove()
+          }
+          closeMenu()
+        })
+
+        if (!app) return
+        const resolved = resolveBatchContext(app, selectedOption.source, {
+          excludePatterns,
+        })
+        const noticeMessage = getBatchContextNoticeMessage(resolved)
+        if (resolved.mentionables.length > 0) {
+          onAddBatchMentionables?.(resolved.mentionables)
+        }
+        if (noticeMessage) {
+          new Notice(noticeMessage)
+        }
+        return
+      }
+
       editor.update(() => {
         const mentionNode = $createMentionNode(
           getMentionableName(selectedOption.mentionable),
@@ -213,7 +400,7 @@ export default function NewMentionsPlugin({
         closeMenu()
       })
     },
-    [editor],
+    [app, editor, excludePatterns, onAddBatchMentionables],
   )
 
   const checkForMentionMatch = useCallback(
@@ -229,7 +416,7 @@ export default function NewMentionsPlugin({
   )
 
   return (
-    <LexicalTypeaheadMenuPlugin<MentionTypeaheadOption>
+    <LexicalTypeaheadMenuPlugin<MentionPopoverOption>
       onQueryChange={setQueryString}
       onSelectOption={onSelectOption}
       triggerFn={checkForMentionMatch}

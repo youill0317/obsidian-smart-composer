@@ -1753,6 +1753,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         onToggleLiveVoice={handleToggleLiveVoice}
         isLiveVoiceActive={liveVoice.isActive}
         sendShortcut={settings.chatOptions.sendShortcut}
+        excludePatterns={settings.ragOptions.excludePatterns}
       />
     </div>
   )

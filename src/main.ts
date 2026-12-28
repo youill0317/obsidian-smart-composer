@@ -41,6 +41,13 @@ import {
 import { SmartComposerSettingTab } from './settings/SettingTab'
 import { UpdateVaultIndexResult } from './types/embedding'
 import { MentionableFile, MentionableFolder } from './types/mentionable'
+import {
+  BatchContextSource,
+  getActiveMarkdownFile,
+  getBatchContextNoticeMessage,
+  isMarkdownTFile,
+  resolveBatchContext,
+} from './utils/chat/batch-context'
 import { filterContextMenuMentionables } from './utils/chat/mentionable'
 import { getMentionableBlockData, openPluginSettings } from './utils/obsidian'
 
@@ -150,6 +157,40 @@ export default class SmartComposerPlugin extends Plugin {
         view: MarkdownView | MarkdownFileInfo,
       ) => {
         void this.addSelectionToChat(editor, view)
+      },
+    })
+
+    this.addCommand({
+      id: 'add-open-tabs-to-chat',
+      name: 'Add open tabs to chat',
+      callback: () => {
+        void this.addBatchContextToChat('open-tabs')
+      },
+    })
+
+    this.addCommand({
+      id: 'add-linked-notes-to-chat',
+      name: 'Add linked notes to chat',
+      checkCallback: (checking: boolean) => {
+        const activeFile = getActiveMarkdownFile(this.app)
+        if (!activeFile) return false
+        if (!checking) {
+          void this.addBatchContextToChat('linked-notes', activeFile)
+        }
+        return true
+      },
+    })
+
+    this.addCommand({
+      id: 'add-backlinks-to-chat',
+      name: 'Add backlinks to chat',
+      checkCallback: (checking: boolean) => {
+        const activeFile = getActiveMarkdownFile(this.app)
+        if (!activeFile) return false
+        if (!checking) {
+          void this.addBatchContextToChat('backlinks', activeFile)
+        }
+        return true
       },
     })
 
@@ -537,21 +578,81 @@ export default class SmartComposerPlugin extends Plugin {
     chatView.focusMessage()
   }
 
+  async addBatchContextToChat(source: BatchContextSource, sourceFile?: TFile) {
+    const result = resolveBatchContext(this.app, source, {
+      sourceFile: sourceFile ?? getActiveMarkdownFile(this.app),
+      excludePatterns: this.settings.ragOptions.excludePatterns,
+    })
+
+    const noticeMessage = getBatchContextNoticeMessage(result)
+    if (result.mentionables.length === 0) {
+      if (noticeMessage) {
+        new Notice(noticeMessage)
+      }
+      return
+    }
+
+    await this.addMentionablesToChat(result.mentionables)
+    if (noticeMessage) {
+      new Notice(noticeMessage)
+    }
+  }
+
+  private addBatchLinkContextMenuItems(menu: Menu, file: TFile) {
+    const excludePatterns = this.settings.ragOptions.excludePatterns
+    const linkedNotes = resolveBatchContext(this.app, 'linked-notes', {
+      sourceFile: file,
+      excludePatterns,
+    })
+    if (linkedNotes.files.length > 0) {
+      menu.addItem((item) =>
+        item
+          .setTitle('Add linked notes to chat')
+          .setIcon('wand-sparkles')
+          .setSection('action')
+          .onClick(() => {
+            void this.addBatchContextToChat('linked-notes', file)
+          }),
+      )
+    }
+
+    const backlinks = resolveBatchContext(this.app, 'backlinks', {
+      sourceFile: file,
+      excludePatterns,
+    })
+    if (backlinks.files.length > 0) {
+      menu.addItem((item) =>
+        item
+          .setTitle('Add backlinks to chat')
+          .setIcon('wand-sparkles')
+          .setSection('action')
+          .onClick(() => {
+            void this.addBatchContextToChat('backlinks', file)
+          }),
+      )
+    }
+  }
+
   private registerChatContextMenus() {
     this.registerEvent(
       this.app.workspace.on(
         'editor-menu',
         (menu: Menu, editor: Editor, info: MarkdownView | MarkdownFileInfo) => {
-          if (!info.file || editor.getSelection().trim().length === 0) return
-          menu.addItem((item) =>
-            item
-              .setTitle('Add selection to chat')
-              .setIcon('wand-sparkles')
-              .setSection('selection')
-              .onClick(() => {
-                void this.addSelectionToChat(editor, info)
-              }),
-          )
+          if (!info.file) return
+          if (editor.getSelection().trim().length > 0) {
+            menu.addItem((item) =>
+              item
+                .setTitle('Add selection to chat')
+                .setIcon('wand-sparkles')
+                .setSection('selection')
+                .onClick(() => {
+                  void this.addSelectionToChat(editor, info)
+                }),
+            )
+          }
+          if (isMarkdownTFile(info.file)) {
+            this.addBatchLinkContextMenuItems(menu, info.file)
+          }
         },
       ),
     )
@@ -570,6 +671,9 @@ export default class SmartComposerPlugin extends Plugin {
               void this.addMentionablesToChat(mentionables)
             }),
         )
+        if (isMarkdownTFile(file)) {
+          this.addBatchLinkContextMenuItems(menu, file)
+        }
       }),
     )
 
