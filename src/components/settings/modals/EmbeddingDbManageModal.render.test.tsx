@@ -1,4 +1,3 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { Root, createRoot } from 'react-dom/client'
 
@@ -239,7 +238,6 @@ describe('EmbeddingDbManageModalComponent error and timestamp states', () => {
   let doc: DocumentShim
   let container: NodeShim
   let root: Root
-  let queryClient: QueryClient
 
   beforeEach(() => {
     doc = new DocumentShim()
@@ -253,14 +251,6 @@ describe('EmbeddingDbManageModalComponent error and timestamp states', () => {
     g.IS_REACT_ACT_ENVIRONMENT = true
 
     mockGetEmbeddingStats.mockReset()
-    queryClient = new QueryClient({
-      defaultOptions: {
-        queries: {
-          gcTime: 0,
-          retry: false,
-        },
-      },
-    })
 
     container = doc.createElement('div')
     root = createRoot(container as unknown as HTMLElement)
@@ -270,7 +260,6 @@ describe('EmbeddingDbManageModalComponent error and timestamp states', () => {
     act(() => {
       root.unmount()
     })
-    queryClient.clear()
   })
 
   it('shows inline error with Retry button, hides empty table, and omits 1970-01-01 when initial load fails', async () => {
@@ -279,11 +268,7 @@ describe('EmbeddingDbManageModalComponent error and timestamp states', () => {
     )
 
     act(() => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <EmbeddingDbManageModalComponent />
-        </QueryClientProvider>,
-      )
+      root.render(<EmbeddingDbManageModalComponent />)
     })
     await flushPromises()
 
@@ -335,11 +320,7 @@ describe('EmbeddingDbManageModalComponent error and timestamp states', () => {
     ])
 
     act(() => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <EmbeddingDbManageModalComponent />
-        </QueryClientProvider>,
-      )
+      root.render(<EmbeddingDbManageModalComponent />)
     })
     await flushPromises()
 

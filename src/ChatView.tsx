@@ -1,4 +1,3 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { HoverParent, HoverPopover, ItemView, WorkspaceLeaf } from 'obsidian'
 import React from 'react'
 import { Root, createRoot } from 'react-dom/client'
@@ -60,17 +59,6 @@ export class ChatView extends ItemView implements HoverParent {
       this.root = createRoot(this.containerEl.children[1])
     }
 
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: {
-          gcTime: 0, // Immediately garbage collect queries. It prevents memory leak on ChatView close.
-        },
-        mutations: {
-          gcTime: 0, // Immediately garbage collect mutations. It prevents memory leak on ChatView close.
-        },
-      },
-    })
-
     this.root.render(
       <ChatViewProvider chatView={this}>
         <PluginProvider plugin={this.plugin}>
@@ -88,11 +76,9 @@ export class ChatView extends ItemView implements HoverParent {
                 getVectorManager={() => this.plugin.getVectorManager()}
               >
                 <RAGProvider getRAGEngine={() => this.plugin.getRAGEngine()}>
-                  <QueryClientProvider client={queryClient}>
-                    <React.StrictMode>
-                      <Chat ref={this.chatRef} {...this.initialChatProps} />
-                    </React.StrictMode>
-                  </QueryClientProvider>
+                  <React.StrictMode>
+                    <Chat ref={this.chatRef} {...this.initialChatProps} />
+                  </React.StrictMode>
                 </RAGProvider>
               </DatabaseProvider>
             </SettingsProvider>

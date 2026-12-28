@@ -1,8 +1,3 @@
-import {
-  QueryClient,
-  QueryClientProvider,
-  useQuery,
-} from '@tanstack/react-query'
 import { clsx } from 'clsx'
 import {
   AlertCircle,
@@ -12,7 +7,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { App, Notice } from 'obsidian'
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { AppProvider, useApp } from '../../../contexts/app-context'
 import {
@@ -104,20 +99,6 @@ function EmbeddingDbManagerModalComponentWrapper({
   app,
   plugin,
 }: EmbeddingDbManagerModalComponentWrapperProps) {
-  const [queryClient] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            gcTime: 0, // Immediately garbage collect queries. It prevents memory leak on ChatView close.
-          },
-          mutations: {
-            gcTime: 0, // Immediately garbage collect mutations. It prevents memory leak on ChatView close.
-          },
-        },
-      }),
-  )
-
   return (
     <AppProvider app={app}>
       <SettingsProvider
@@ -128,9 +109,7 @@ function EmbeddingDbManagerModalComponentWrapper({
         }
       >
         <DatabaseProvider getVectorManager={() => plugin.getVectorManager()}>
-          <QueryClientProvider client={queryClient}>
-            <EmbeddingDbManageModalComponent />
-          </QueryClientProvider>
+          <EmbeddingDbManageModalComponent />
         </DatabaseProvider>
       </SettingsProvider>
     </AppProvider>
@@ -145,29 +124,80 @@ export function EmbeddingDbManageModalComponent() {
     Map<string, IndexProgress>
   >(new Map())
 
-  const {
-    data: stats,
-    isLoading,
-    isFetching,
-    isError,
-    error,
-    refetch,
-    dataUpdatedAt,
-  } = useQuery<EmbeddingDbStats[]>({
-    queryKey: ['embedding-db-stats'],
-    retry: false,
-    queryFn: async () => {
-      const dbStats = await (await getVectorManager()).getEmbeddingStats()
+  const [status, setStatus] = useState<'pending' | 'success' | 'error'>(
+    'pending',
+  )
+  const [isFetching, setIsFetching] = useState(true)
+  const [stats, setStats] = useState<EmbeddingDbStats[] | undefined>(undefined)
+  const [error, setError] = useState<unknown>(null)
+  const [dataUpdatedAt, setDataUpdatedAt] = useState(0)
+
+  const requestIdRef = useRef(0)
+  const isMountedRef = useRef(true)
+  const latestDepsRef = useRef({
+    getVectorManager,
+    embeddingModels: settings.embeddingModels,
+  })
+  latestDepsRef.current = {
+    getVectorManager,
+    embeddingModels: settings.embeddingModels,
+  }
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
+
+  const refetch = useCallback(async (): Promise<void> => {
+    const requestId = ++requestIdRef.current
+    if (isMountedRef.current) {
+      setIsFetching(true)
+    }
+
+    try {
+      const { getVectorManager: getCurrentVectorManager, embeddingModels } =
+        latestDepsRef.current
+      const dbStats = await (
+        await getCurrentVectorManager()
+      ).getEmbeddingStats()
 
       const statsMap = new Map(dbStats.map((stat) => [stat.model, stat]))
-
-      return settings.embeddingModels.map((embeddingModel) => ({
+      const nextStats = embeddingModels.map((embeddingModel) => ({
         model: embeddingModel.id,
         rowCount: statsMap.get(embeddingModel.id)?.rowCount ?? 0,
         totalDataBytes: statsMap.get(embeddingModel.id)?.totalDataBytes ?? 0,
       }))
-    },
-  })
+
+      if (!isMountedRef.current || requestIdRef.current !== requestId) {
+        return
+      }
+
+      setStats(nextStats)
+      setError(null)
+      setStatus('success')
+      setDataUpdatedAt(Date.now())
+    } catch (err) {
+      if (!isMountedRef.current || requestIdRef.current !== requestId) {
+        return
+      }
+
+      setError(err)
+      setStatus('error')
+    } finally {
+      if (isMountedRef.current && requestIdRef.current === requestId) {
+        setIsFetching(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    void refetch()
+  }, [refetch])
+
+  const isLoading = status === 'pending'
+  const isError = status === 'error'
 
   const handleRebuildIndex = async (modelId: string) => {
     try {

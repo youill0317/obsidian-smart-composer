@@ -1,4 +1,3 @@
-import { UseMutationResult, useMutation } from '@tanstack/react-query'
 import { Notice } from 'obsidian'
 import {
   MutableRefObject,
@@ -6,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
 } from 'react'
 
 import { useApp } from '../../contexts/app-context'
@@ -55,6 +55,13 @@ type AbortOptions = {
   withdrawApprovals?: boolean
 }
 
+export type SubmitChatMutation = {
+  mutate: (variables: SubmitChatVariables) => void
+  mutateAsync: (variables: SubmitChatVariables) => Promise<ChatMessage[]>
+  isPending: boolean
+  submittedAt: number
+}
+
 export type UseChatStreamManager = {
   /** Returns the generation of the request that takes over. */
   abortActiveStreams: (options?: AbortOptions) => number
@@ -62,11 +69,7 @@ export type UseChatStreamManager = {
   isRequestCurrent: (requestGeneration: number) => boolean
   /** Whether the current request is still answered. */
   isResponding: () => boolean
-  submitChatMutation: UseMutationResult<
-    ChatMessage[],
-    Error,
-    SubmitChatVariables
-  >
+  submitChatMutation: SubmitChatMutation
 }
 
 export function useChatStreamManager({
@@ -200,125 +203,182 @@ export function useChatStreamManager({
     }
   }, [settings, setSettings])
 
-  const submitChatMutation = useMutation({
-    mutationFn: async ({
-      chatMessages,
-      conversationId,
-    }: SubmitChatVariables): Promise<ChatMessage[]> => {
-      if (chatMessages.length === 0) return []
+  const [isPending, setIsPending] = useState(false)
+  const [submittedAt, setSubmittedAt] = useState(0)
+  const submissionIdRef = useRef(0)
+  const isMountedRef = useRef(true)
 
-      abortStreams()
-      const requestGeneration = ++requestGenerationRef.current
-      respondingGenerationRef.current = requestGeneration
-      const abortController = new AbortController()
-      activeStreamAbortControllersRef.current.push(abortController)
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
+
+  const mutateAsync = useCallback(
+    async (variables: SubmitChatVariables): Promise<ChatMessage[]> => {
+      const { chatMessages, conversationId } = variables
+      const submissionId = ++submissionIdRef.current
+      if (isMountedRef.current) {
+        setIsPending(true)
+        setSubmittedAt(Date.now())
+      }
 
       try {
-        let messages = chatMessages
-        for (;;) {
-          const lastMessage = messages[messages.length - 1]
-          const responseGenerator = new ResponseGenerator({
-            providerClient,
-            model,
-            messages,
-            conversationId,
-            enableTools: settings.chatOptions.enableTools,
-            enableAutoCompaction: settings.chatOptions.enableAutoCompaction,
-            maxAutoIterations: settings.chatOptions.maxAutoIterations,
-            promptGenerator,
-            toolManager,
-            abortSignal: abortController.signal,
-            onCompactionStateChange: (state) => {
-              if (isRequestCurrent(requestGeneration)) {
-                onAutoCompactionStateChange?.(state)
-              }
-            },
-            onCompactionFallback: (error) => {
-              if (isRequestCurrent(requestGeneration)) {
-                onAutoCompactionFallback?.(error)
-              }
-            },
-          })
+        if (chatMessages.length === 0) return []
 
-          let response: ChatMessage[] = []
-          const unsubscribeResponseGenerator = responseGenerator.subscribe(
-            (responseMessages) => {
-              response = responseMessages
-              if (!isRequestCurrent(requestGeneration)) return
-              setChatMessages((prevChatMessages) => {
-                const nextChatMessages = mergeResponseMessages(
-                  prevChatMessages,
-                  lastMessage.id,
-                  responseMessages,
-                )
-                if (!nextChatMessages) {
-                  // The last message no longer exists in the chat history.
-                  // This likely means a new message was submitted while this stream was running.
-                  // Abort this stream and keep the current chat history.
-                  abortController.abort()
-                  return prevChatMessages
+        abortStreams()
+        const requestGeneration = ++requestGenerationRef.current
+        respondingGenerationRef.current = requestGeneration
+        const abortController = new AbortController()
+        activeStreamAbortControllersRef.current.push(abortController)
+
+        try {
+          let messages = chatMessages
+          for (;;) {
+            const lastMessage = messages[messages.length - 1]
+            const responseGenerator = new ResponseGenerator({
+              providerClient,
+              model,
+              messages,
+              conversationId,
+              enableTools: settings.chatOptions.enableTools,
+              enableAutoCompaction: settings.chatOptions.enableAutoCompaction,
+              maxAutoIterations: settings.chatOptions.maxAutoIterations,
+              promptGenerator,
+              toolManager,
+              abortSignal: abortController.signal,
+              onCompactionStateChange: (state) => {
+                if (isRequestCurrent(requestGeneration)) {
+                  onAutoCompactionStateChange?.(state)
                 }
-                return nextChatMessages
-              })
-              autoScrollToBottom()
-            },
-          )
-          try {
-            await responseGenerator.run()
-          } finally {
-            unsubscribeResponseGenerator()
-          }
-          if (abortController.signal.aborted) return []
+              },
+              onCompactionFallback: (error) => {
+                if (isRequestCurrent(requestGeneration)) {
+                  onAutoCompactionFallback?.(error)
+                }
+              },
+            })
 
-          // The user can answer the approvals of the last tool calls before
-          // the other calls end. The response goes on from them then.
-          const toolMessage = response[response.length - 1]
-          const continuation =
-            toolMessage?.role === 'tool' &&
-            getToolMessageState(toolMessage) !== 'complete'
-              ? getContinuation(latestChatMessagesRef.current, toolMessage.id)
-              : null
-          if (!continuation) return response
-          messages = continuation
+            let response: ChatMessage[] = []
+            const unsubscribeResponseGenerator = responseGenerator.subscribe(
+              (responseMessages) => {
+                response = responseMessages
+                if (!isRequestCurrent(requestGeneration)) return
+                setChatMessages((prevChatMessages) => {
+                  const nextChatMessages = mergeResponseMessages(
+                    prevChatMessages,
+                    lastMessage.id,
+                    responseMessages,
+                  )
+                  if (!nextChatMessages) {
+                    // The last message no longer exists in the chat history.
+                    // This likely means a new message was submitted while this stream was running.
+                    // Abort this stream and keep the current chat history.
+                    abortController.abort()
+                    return prevChatMessages
+                  }
+                  return nextChatMessages
+                })
+                autoScrollToBottom()
+              },
+            )
+            try {
+              await responseGenerator.run()
+            } finally {
+              unsubscribeResponseGenerator()
+            }
+            if (abortController.signal.aborted) return []
+
+            // The user can answer the approvals of the last tool calls before
+            // the other calls end. The response goes on from them then.
+            const toolMessage = response[response.length - 1]
+            const continuation =
+              toolMessage?.role === 'tool' &&
+              getToolMessageState(toolMessage) !== 'complete'
+                ? getContinuation(latestChatMessagesRef.current, toolMessage.id)
+                : null
+            if (!continuation) return response
+            messages = continuation
+          }
+        } catch (error) {
+          // Ignore AbortError
+          if (error instanceof Error && error.name === 'AbortError') {
+            return []
+          }
+          throw error
+        } finally {
+          if (isRequestCurrent(requestGeneration)) {
+            onAutoCompactionStateChange?.(null)
+          }
+          if (respondingGenerationRef.current === requestGeneration) {
+            respondingGenerationRef.current = null
+          }
+          activeStreamAbortControllersRef.current =
+            activeStreamAbortControllersRef.current.filter(
+              (controller) => controller !== abortController,
+            )
         }
       } catch (error) {
-        // Ignore AbortError
-        if (error instanceof Error && error.name === 'AbortError') {
-          return []
-        }
+        reportChatError({
+          app,
+          settings,
+          error,
+          source: 'chat',
+          modelId: model.id,
+          providerType: model.providerType,
+          logMessage: 'Failed to generate response',
+          onNonAuthError: (classified) => {
+            if (onStreamError) {
+              onStreamError(classified, variables)
+            } else {
+              new Notice(error instanceof Error ? error.message : String(error))
+            }
+          },
+        })
         throw error
       } finally {
-        if (isRequestCurrent(requestGeneration)) {
-          onAutoCompactionStateChange?.(null)
+        if (isMountedRef.current && submissionIdRef.current === submissionId) {
+          setIsPending(false)
         }
-        if (respondingGenerationRef.current === requestGeneration) {
-          respondingGenerationRef.current = null
-        }
-        activeStreamAbortControllersRef.current =
-          activeStreamAbortControllersRef.current.filter(
-            (controller) => controller !== abortController,
-          )
       }
     },
-    onError: (error, variables) => {
-      reportChatError({
-        app,
-        settings,
-        error,
-        source: 'chat',
-        modelId: model.id,
-        providerType: model.providerType,
-        logMessage: 'Failed to generate response',
-        onNonAuthError: (classified) => {
-          if (onStreamError) {
-            onStreamError(classified, variables)
-          } else {
-            new Notice(error.message)
-          }
-        },
+    [
+      abortStreams,
+      app,
+      autoScrollToBottom,
+      isRequestCurrent,
+      latestChatMessagesRef,
+      model,
+      onAutoCompactionFallback,
+      onAutoCompactionStateChange,
+      onStreamError,
+      promptGenerator,
+      providerClient,
+      setChatMessages,
+      settings,
+      toolManager,
+    ],
+  )
+
+  const mutate = useCallback(
+    (variables: SubmitChatVariables) => {
+      void mutateAsync(variables).catch(() => {
+        // Errors are already reported via reportChatError in mutateAsync.
       })
     },
-  })
+    [mutateAsync],
+  )
+
+  const submitChatMutation = useMemo<SubmitChatMutation>(
+    () => ({
+      mutate,
+      mutateAsync,
+      isPending,
+      submittedAt,
+    }),
+    [mutate, mutateAsync, isPending, submittedAt],
+  )
 
   return {
     abortActiveStreams,

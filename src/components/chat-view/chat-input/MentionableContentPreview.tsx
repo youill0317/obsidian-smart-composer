@@ -1,6 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
 import { Platform } from 'obsidian'
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { useApp } from '../../../contexts/app-context'
 import {
@@ -41,43 +40,85 @@ export function MentionableContentPreview({
     )
   }, [displayedMentionableKey, mentionables])
 
-  const { data: displayFileContent } = useQuery({
-    enabled:
-      !!displayedMentionable &&
-      ['file', 'current-file', 'block'].includes(displayedMentionable.type),
-    queryKey: [
-      'file',
-      displayedMentionableKey,
-      mentionables.map((m) => getMentionableKey(serializeMentionable(m))), // should be updated when mentionables change (especially on delete)
-    ],
-    queryFn: async () => {
-      if (!displayedMentionable) return null
-      if (
-        displayedMentionable.type === 'file' ||
-        displayedMentionable.type === 'current-file'
-      ) {
-        if (!displayedMentionable.file) return null
-        const content = await readTFileContent(displayedMentionable.file, app)
-        return content.slice(0, MAX_PREVIEW_LENGTH)
-      } else if (displayedMentionable.type === 'block') {
-        const fileContent = await readTFileContent(
-          displayedMentionable.file,
-          app,
-        )
+  const isFilePreviewEnabled =
+    !!displayedMentionable &&
+    (displayedMentionable.type === 'file' ||
+      displayedMentionable.type === 'current-file' ||
+      displayedMentionable.type === 'block')
 
-        return fileContent
-          .split('\n')
-          .slice(
-            displayedMentionable.startLine - 1,
-            displayedMentionable.endLine,
+  const mentionablesSignature = useMemo(
+    () =>
+      mentionables
+        .map((m) => getMentionableKey(serializeMentionable(m)))
+        .join('\0'),
+    [mentionables],
+  )
+
+  const [displayFileContent, setDisplayFileContent] = useState<string | null>(
+    null,
+  )
+
+  useEffect(() => {
+    setDisplayFileContent(null)
+
+    if (!isFilePreviewEnabled || !displayedMentionable) {
+      return
+    }
+
+    let cancelled = false
+
+    const loadPreviewContent = async () => {
+      try {
+        let nextContent: string | null = null
+        if (
+          displayedMentionable.type === 'file' ||
+          displayedMentionable.type === 'current-file'
+        ) {
+          if (displayedMentionable.file) {
+            const content = await readTFileContent(
+              displayedMentionable.file,
+              app,
+            )
+            nextContent = content.slice(0, MAX_PREVIEW_LENGTH)
+          }
+        } else if (displayedMentionable.type === 'block') {
+          const fileContent = await readTFileContent(
+            displayedMentionable.file,
+            app,
           )
-          .join('\n')
-          .slice(0, MAX_PREVIEW_LENGTH)
-      }
+          nextContent = fileContent
+            .split('\n')
+            .slice(
+              displayedMentionable.startLine - 1,
+              displayedMentionable.endLine,
+            )
+            .join('\n')
+            .slice(0, MAX_PREVIEW_LENGTH)
+        }
 
-      return null
-    },
-  })
+        if (!cancelled) {
+          setDisplayFileContent(nextContent)
+        }
+      } catch (error) {
+        if (!cancelled) {
+          console.error('Failed to read mentionable preview content:', error)
+          setDisplayFileContent(null)
+        }
+      }
+    }
+
+    void loadPreviewContent()
+
+    return () => {
+      cancelled = true
+    }
+  }, [
+    app,
+    displayedMentionable,
+    displayedMentionableKey,
+    isFilePreviewEnabled,
+    mentionablesSignature,
+  ])
 
   const displayImage: MentionableImage | null = useMemo(() => {
     return displayedMentionable?.type === 'image' ? displayedMentionable : null
