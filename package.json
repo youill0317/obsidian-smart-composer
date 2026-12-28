@@ -73,7 +73,6 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-textarea-autosize": "^8.5.9",
-    "shell-env": "^4.0.1",
     "uuid": "^10.0.0",
     "vscode-diff": "^2.1.1",
     "which": "2.0.2",

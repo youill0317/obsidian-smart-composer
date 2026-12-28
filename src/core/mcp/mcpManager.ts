@@ -15,6 +15,7 @@ import {
 import { deepEqual } from '../../utils/common/deep-equal'
 
 import { InvalidToolNameException, McpNotAvailableException } from './exception'
+import { getShellEnv } from './shellEnv'
 import {
   getToolName,
   parseToolName,
@@ -28,7 +29,8 @@ export class McpManager {
 
   private settings: SmartComposerSettings
   private unsubscribeFromSettings: (() => void) | null
-  private defaultEnv: Record<string, string>
+  private defaultEnv: Record<string, string> = {}
+  private initAbortController: AbortController | null = null
 
   private servers: McpServerState[] = [] // IMPORTANT: Always use this.updateServers() to update this array
   private activeToolCalls: Map<string, AbortController> = new Map()
@@ -85,12 +87,18 @@ export class McpManager {
       return
     }
 
-    // Get default environment variables
-    const { shellEnvSync } = await import('shell-env')
-    if (this.isDisposed) {
-      return
+    // Get default environment variables asynchronously
+    const initAbortController = new AbortController()
+    this.initAbortController = initAbortController
+    try {
+      this.defaultEnv = await getShellEnv({
+        signal: initAbortController.signal,
+      })
+    } finally {
+      if (this.initAbortController === initAbortController) {
+        this.initAbortController = null
+      }
     }
-    this.defaultEnv = shellEnvSync()
     if (this.isDisposed) {
       return
     }
@@ -158,6 +166,11 @@ export class McpManager {
 
   public cleanup() {
     this.isDisposed = true
+
+    if (this.initAbortController) {
+      this.initAbortController.abort()
+      this.initAbortController = null
+    }
 
     // Advance generation tokens for all tracked and active servers
     const allServerIds = new Set<string>(this.serverGenerations.keys())

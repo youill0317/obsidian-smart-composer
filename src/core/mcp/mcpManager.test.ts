@@ -50,10 +50,12 @@ type MockClientInstance = {
 
 let createdClients: MockClientInstance[] = []
 let onClientCreated: ((client: MockClientInstance) => void) | null = null
-let mockShellEnvSync: jest.Mock<Record<string, string>, []> = jest.fn(() => ({
+let mockGetShellEnv: jest.Mock<
+  Promise<Record<string, string>>,
+  [{ timeoutMs?: number; signal?: AbortSignal }?]
+> = jest.fn(async () => ({
   PATH: '/usr/bin',
 }))
-let onShellEnvImport: (() => void) | null = null
 
 jest.mock('./tool-name-utils', () => ({
   validateServerName: (name: string) => {
@@ -69,11 +71,9 @@ jest.mock('./tool-name-utils', () => ({
   },
 }))
 
-jest.mock('shell-env', () => ({
-  get shellEnvSync() {
-    onShellEnvImport?.()
-    return mockShellEnvSync
-  },
+jest.mock('./shellEnv', () => ({
+  getShellEnv: (options?: { timeoutMs?: number; signal?: AbortSignal }) =>
+    mockGetShellEnv(options),
 }))
 
 jest.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
@@ -150,8 +150,7 @@ describe('McpManager process leak and lifecycle guards', () => {
   beforeEach(() => {
     createdClients = []
     onClientCreated = null
-    onShellEnvImport = null
-    mockShellEnvSync = jest.fn(() => ({ PATH: '/usr/bin' }))
+    mockGetShellEnv = jest.fn(async () => ({ PATH: '/usr/bin' }))
   })
 
   it('closes late clients and leaves getServers() empty when cleanup() runs during initialize()', async () => {
@@ -202,21 +201,33 @@ describe('McpManager process leak and lifecycle guards', () => {
     expect(createdClients[1].close).toHaveBeenCalledTimes(1)
   })
 
-  it('stops initialize() after shellEnvSync() if cleanup() ran during shell-env loading', async () => {
+  it('aborts getShellEnv() and stops initialize() if cleanup() runs during async env loading', async () => {
     const manager = new McpManager({
       settings: makeSettings([makeServerConfig('serverA')]),
       registerSettingsListener: () => jest.fn(),
     })
 
-    mockShellEnvSync.mockImplementation(() => {
-      manager.cleanup()
-      return { PATH: '/usr/bin' }
+    const envDeferred = createDeferred<Record<string, string>>()
+    let capturedSignal: AbortSignal | undefined
+    mockGetShellEnv.mockImplementation((options) => {
+      capturedSignal = options?.signal
+      return envDeferred.promise
     })
 
     const subscriber = jest.fn()
     manager.subscribeServersChange(subscriber)
 
-    await manager.initialize()
+    const initPromise = manager.initialize()
+    await flushMicrotasks()
+
+    expect(mockGetShellEnv).toHaveBeenCalledTimes(1)
+    expect(capturedSignal?.aborted).toBe(false)
+
+    manager.cleanup()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    envDeferred.resolve({ PATH: '/usr/bin' })
+    await initPromise
 
     expect(createdClients).toHaveLength(0)
     expect(manager.getServers()).toEqual([])
