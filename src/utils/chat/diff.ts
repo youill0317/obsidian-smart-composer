@@ -138,26 +138,42 @@ function buildInlineSegments(
   return segments
 }
 
-export function createDiffBlocks(
+export const DEFAULT_MAX_DIFF_COMPUTATION_TIME_MS = 500
+
+export type CreateDiffBlocksOptions = {
+  maxComputationTimeMs?: number
+}
+
+export type DiffBlocksResult = {
+  blocks: DiffBlock[]
+  hitTimeout: boolean
+}
+
+export function createDiffBlocksWithMeta(
   currentMarkdown: string,
   incomingMarkdown: string,
-): DiffBlock[] {
+  options?: CreateDiffBlocksOptions,
+): DiffBlocksResult {
   const blocks: DiffBlock[] = []
+
+  const maxComputationTimeMs =
+    options?.maxComputationTimeMs ?? DEFAULT_MAX_DIFF_COMPUTATION_TIME_MS
 
   const advOptions: ILinesDiffComputerOptions = {
     ignoreTrimWhitespace: false,
     computeMoves: false,
-    maxComputationTimeMs: 0,
+    maxComputationTimeMs,
   }
   const advDiffComputer = new AdvancedLinesDiffComputer()
 
   const currentLines = currentMarkdown.split('\n')
   const incomingLines = incomingMarkdown.split('\n')
-  const advLineChanges = advDiffComputer.computeDiff(
+  const diffResult = advDiffComputer.computeDiff(
     currentLines,
     incomingLines,
     advOptions,
-  ).changes
+  )
+  const advLineChanges = diffResult.changes
 
   let lastOriginalEndLineNumberExclusive = 1 // 1-indexed
   advLineChanges.forEach((change: LineRangeMapping) => {
@@ -231,5 +247,17 @@ export function createDiffBlocks(
     }
   }
 
-  return blocks
+  return {
+    blocks,
+    hitTimeout: diffResult.hitTimeout,
+  }
+}
+
+export function createDiffBlocks(
+  currentMarkdown: string,
+  incomingMarkdown: string,
+  options?: CreateDiffBlocksOptions,
+): DiffBlock[] {
+  return createDiffBlocksWithMeta(currentMarkdown, incomingMarkdown, options)
+    .blocks
 }

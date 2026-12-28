@@ -5,7 +5,10 @@ import { createRoot } from 'react-dom/client'
 import { ApplyViewState } from '../../ApplyView'
 import * as diffModule from '../../utils/chat/diff'
 
-import ApplyViewRoot, { ApplyViewActions } from './ApplyViewRoot'
+import ApplyViewRoot, {
+  ApplyViewActions,
+  DEFERRED_DIFF_LINE_THRESHOLD,
+} from './ApplyViewRoot'
 
 // Minimal DOM shim so React 18 createRoot can run in Jest's node environment.
 class NodeShim {
@@ -1418,6 +1421,297 @@ describe('ApplyViewRoot undo history, active hunk focus, and imperative actions'
 
     act(() => {
       root2.unmount()
+    })
+  })
+})
+
+describe('ApplyViewRoot deferred large-diff scheduling and cancellation', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    vaultListeners = {}
+    vaultFiles = {}
+    fileContents = {}
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  const buildLargeFixture = (lineCount = DEFERRED_DIFF_LINE_THRESHOLD + 20) => {
+    const originalLines: string[] = []
+    const newLines: string[] = []
+    for (let i = 0; i < lineCount; i++) {
+      if (i % 50 === 10) {
+        originalLines.push(`Original paragraph line ${i} with details`)
+        newLines.push(`Incoming paragraph line ${i} with rewritten details`)
+      } else {
+        const line = `Shared context line ${i} for large markdown document`
+        originalLines.push(line)
+        newLines.push(line)
+      }
+    }
+    return {
+      originalContent: originalLines.join('\n'),
+      newContent: newLines.join('\n'),
+    }
+  }
+
+  const installManualRaf = () => {
+    const doc = installDomShim()
+    const g = globalThis as Record<string, unknown>
+    let nextFrameId = 1
+    const pendingFrames = new Map<number, () => void>()
+    const rafMock = jest.fn((cb: () => void) => {
+      const id = nextFrameId++
+      pendingFrames.set(id, cb)
+      return id
+    })
+    const cafMock = jest.fn((id: number) => {
+      pendingFrames.delete(id)
+    })
+    g.requestAnimationFrame = rafMock
+    g.cancelAnimationFrame = cafMock
+    const flushFrames = () => {
+      const callbacks = [...pendingFrames.values()]
+      pendingFrames.clear()
+      for (const cb of callbacks) {
+        cb()
+      }
+    }
+    return { doc, pendingFrames, rafMock, cafMock, flushFrames }
+  }
+
+  it('defers large initial diffs by one animation frame, guards controls and shortcuts while pending, and commits when frame fires', async () => {
+    const createDiffBlocksSpy = jest.spyOn(diffModule, 'createDiffBlocks')
+    const { originalContent, newContent } = buildLargeFixture()
+    const file = makeTFile('notes/large-deferred.md')
+    vaultFiles = { 'notes/large-deferred.md': file }
+    // Mark file externally modified so Reload diff banner renders while pending
+    fileContents = {
+      'notes/large-deferred.md': `${originalContent}\nExternal edit`,
+    }
+
+    const { doc, pendingFrames, rafMock, flushFrames } = installManualRaf()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const actionsRef = createRef<ApplyViewActions>()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          ref={actionsRef}
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    // Header rendered immediately, but createDiffBlocks has not run yet
+    expect(container.textContent).toContain('Applying: large-deferred.md')
+    expect(createDiffBlocksSpy).not.toHaveBeenCalled()
+    expect(rafMock).toHaveBeenCalledTimes(1)
+    expect(pendingFrames.size).toBe(1)
+
+    // Controls must be disabled while deferred diff is pending
+    const findButtonByLabel = (label: string) =>
+      findNodes(
+        container,
+        (n) =>
+          n.nodeName === 'BUTTON' && n.getAttribute('aria-label') === label,
+      )[0]
+
+    expect(getReactProps(findButtonByLabel('Accept changes')).disabled).toBe(
+      true,
+    )
+    expect(
+      getReactProps(findButtonByLabel('Undo last hunk decision')).disabled,
+    ).toBe(true)
+    expect(getReactProps(findButtonByLabel('Previous diff')).disabled).toBe(
+      true,
+    )
+    expect(getReactProps(findButtonByLabel('Next diff')).disabled).toBe(true)
+    expect(getReactProps(findButtonByLabel('Reload diff')).disabled).toBe(true)
+    expect(getReactProps(findButtonByLabel('Overwrite anyway')).disabled).toBe(
+      true,
+    )
+
+    // Imperative keyboard shortcut actions must be ignored while pending
+    await act(async () => {
+      actionsRef.current?.prevDiff()
+      actionsRef.current?.nextDiff()
+      actionsRef.current?.acceptIncoming()
+      actionsRef.current?.rejectIncoming()
+      actionsRef.current?.undo()
+      actionsRef.current?.acceptAll()
+      await flushMicrotasks()
+    })
+    expect(mockApp.vault.modify).not.toHaveBeenCalled()
+    expect(createDiffBlocksSpy).not.toHaveBeenCalled()
+
+    // Fire the scheduled animation frame
+    act(() => {
+      flushFrames()
+    })
+
+    expect(createDiffBlocksSpy).toHaveBeenCalledTimes(1)
+    expect(createDiffBlocksSpy).toHaveBeenCalledWith(
+      originalContent,
+      newContent,
+    )
+    expect(getReactProps(findButtonByLabel('Accept changes')).disabled).toBe(
+      false,
+    )
+    expect(getReactProps(findButtonByLabel('Reload diff')).disabled).toBe(false)
+    expect(getReactProps(findButtonByLabel('Next diff')).disabled).toBe(false)
+
+    const diffContainers = findNodes(container, (n) =>
+      n.classList.contains('smtcmp-diff-block-container'),
+    )
+    expect(diffContainers.length).toBeGreaterThan(0)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('cancels the scheduled animation frame and skips createDiffBlocks when unmounted before the frame runs', async () => {
+    const createDiffBlocksSpy = jest.spyOn(diffModule, 'createDiffBlocks')
+    const { originalContent, newContent } = buildLargeFixture()
+    const file = makeTFile('notes/unmount-cancel.md')
+    vaultFiles = { 'notes/unmount-cancel.md': file }
+    fileContents = { 'notes/unmount-cancel.md': originalContent }
+
+    const { doc, pendingFrames, cafMock } = installManualRaf()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const scheduledFrameId = [...pendingFrames.keys()][0]
+    expect(scheduledFrameId).toBeDefined()
+    expect(createDiffBlocksSpy).not.toHaveBeenCalled()
+
+    act(() => {
+      root.unmount()
+    })
+
+    expect(cafMock).toHaveBeenCalledWith(scheduledFrameId)
+    expect(pendingFrames.size).toBe(0)
+    expect(createDiffBlocksSpy).not.toHaveBeenCalled()
+  })
+
+  it('defers large Reload diff and discards stale reload results when superseded by a newer reload', async () => {
+    const createDiffBlocksSpy = jest.spyOn(diffModule, 'createDiffBlocks')
+    const { originalContent, newContent } = buildLargeFixture()
+    const file = makeTFile('notes/reload-deferred.md')
+    vaultFiles = { 'notes/reload-deferred.md': file }
+    fileContents = { 'notes/reload-deferred.md': originalContent }
+
+    const { doc, pendingFrames, flushFrames } = installManualRaf()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    // Commit initial deferred diff
+    act(() => {
+      flushFrames()
+    })
+    expect(createDiffBlocksSpy).toHaveBeenCalledTimes(1)
+
+    // Simulate external disk edit so Reload diff banner appears
+    const firstDiskContent = `${originalContent}\nFirst external disk edit`
+    const secondDiskContent = `${originalContent}\nSecond external disk edit`
+    fileContents['notes/reload-deferred.md'] = firstDiskContent
+
+    await act(async () => {
+      for (const handler of vaultListeners.modify ?? []) {
+        handler(file)
+      }
+      await flushMicrotasks()
+    })
+
+    const findReloadButton = () =>
+      findNodes(
+        container,
+        (n) =>
+          n.nodeName === 'BUTTON' &&
+          n.getAttribute('aria-label') === 'Reload diff',
+      )[0]
+
+    // Mock readTFileContent to control resolution order of two overlapping reloads
+    const obsidianUtils = jest.requireMock<{
+      readTFileContent: jest.Mock
+    }>('../../utils/obsidian')
+    let resolveFirstRead: ((val: string) => void) | null = null
+    let resolveSecondRead: ((val: string) => void) | null = null
+    obsidianUtils.readTFileContent
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveFirstRead = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveSecondRead = resolve
+          }),
+      )
+
+    // Start first reload, then supersede with a second reload before first resolves
+    act(() => {
+      void clickNode(findReloadButton())
+    })
+    act(() => {
+      void clickNode(findReloadButton())
+    })
+
+    // Resolve the stale first read first — must be discarded
+    await act(async () => {
+      resolveFirstRead?.(firstDiskContent)
+      await flushMicrotasks()
+    })
+    expect(pendingFrames.size).toBe(0)
+    expect(createDiffBlocksSpy).toHaveBeenCalledTimes(1)
+
+    // Resolve the newer second read — schedules one deferred animation frame
+    await act(async () => {
+      resolveSecondRead?.(secondDiskContent)
+      await flushMicrotasks()
+    })
+    expect(pendingFrames.size).toBe(1)
+    expect(createDiffBlocksSpy).toHaveBeenCalledTimes(1)
+
+    // Flush the frame — runs createDiffBlocks with secondDiskContent only
+    act(() => {
+      flushFrames()
+    })
+    expect(createDiffBlocksSpy).toHaveBeenCalledTimes(2)
+    expect(createDiffBlocksSpy).toHaveBeenLastCalledWith(
+      secondDiskContent,
+      newContent,
+    )
+
+    act(() => {
+      root.unmount()
     })
   })
 })

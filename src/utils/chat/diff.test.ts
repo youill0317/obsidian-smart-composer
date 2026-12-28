@@ -1,6 +1,13 @@
 import { AdvancedLinesDiffComputer } from 'vscode-diff'
 
-import { DiffBlock, createDiffBlocks } from './diff'
+import { assembleDiffContent } from '../../components/apply-view/apply-guards'
+
+import {
+  DEFAULT_MAX_DIFF_COMPUTATION_TIME_MS,
+  DiffBlock,
+  createDiffBlocks,
+  createDiffBlocksWithMeta,
+} from './diff'
 
 describe('createDiffBlocks', () => {
   it('computes inline word-level segments for single-line prose edits', () => {
@@ -179,7 +186,7 @@ describe('createDiffBlocks', () => {
       expect(computeDiffSpy.mock.calls[0][2]).toEqual({
         ignoreTrimWhitespace: false,
         computeMoves: false,
-        maxComputationTimeMs: 0,
+        maxComputationTimeMs: DEFAULT_MAX_DIFF_COMPUTATION_TIME_MS,
       })
 
       const withMovesChanges = new AdvancedLinesDiffComputer().computeDiff(
@@ -198,5 +205,69 @@ describe('createDiffBlocks', () => {
     } finally {
       computeDiffSpy.mockRestore()
     }
+  })
+
+  it('passes a positive finite default maxComputationTimeMs (regression guard against 0)', () => {
+    const computeDiffSpy = jest.spyOn(
+      AdvancedLinesDiffComputer.prototype,
+      'computeDiff',
+    )
+
+    try {
+      createDiffBlocks('Alpha line', 'Beta line')
+
+      expect(computeDiffSpy).toHaveBeenCalledTimes(1)
+      const options = computeDiffSpy.mock.calls[0][2]
+      expect(options.maxComputationTimeMs).toBe(
+        DEFAULT_MAX_DIFF_COMPUTATION_TIME_MS,
+      )
+      expect(options.maxComputationTimeMs).toBeGreaterThan(0)
+      expect(Number.isFinite(options.maxComputationTimeMs)).toBe(true)
+    } finally {
+      computeDiffSpy.mockRestore()
+    }
+  })
+
+  it('supports optional maxComputationTimeMs override and exposes hitTimeout metadata with exact round-trip fallback', () => {
+    const origLines: string[] = []
+    const modLines: string[] = []
+    for (let i = 0; i < 400; i++) {
+      origLines.push(
+        `## Section ${i} original heading alpha-${i} beta-${i * 7} gamma-${i * 13}`,
+      )
+      modLines.push(
+        `### Rewritten part ${400 - i} narrative delta-${i * 3} epsilon-${i * 11}`,
+      )
+    }
+    const original = origLines.join('\n')
+    const incoming = modLines.join('\n')
+
+    // Small budget triggers timeout fallback on heavily rewritten note
+    const timedOutResult = createDiffBlocksWithMeta(original, incoming, {
+      maxComputationTimeMs: 1,
+    })
+
+    expect(timedOutResult.hitTimeout).toBe(true)
+    expect(timedOutResult.blocks.length).toBeGreaterThan(0)
+    expect(assembleDiffContent(timedOutResult.blocks)).toBe(incoming)
+
+    // Preserves every line of currentMarkdown in the fallback blocks as well
+    const reconstructedOriginal = timedOutResult.blocks
+      .map((block) =>
+        block.type === 'modified' ? block.originalValue : block.value,
+      )
+      .filter((value): value is string => value !== undefined)
+      .join('\n')
+    expect(reconstructedOriginal).toBe(original)
+
+    // Normal small edits complete without hitting timeout
+    const normalResult = createDiffBlocksWithMeta(
+      'Line 1\nOld line 2\nLine 3',
+      'Line 1\nNew line 2\nLine 3',
+    )
+    expect(normalResult.hitTimeout).toBe(false)
+    expect(assembleDiffContent(normalResult.blocks)).toBe(
+      'Line 1\nNew line 2\nLine 3',
+    )
   })
 })

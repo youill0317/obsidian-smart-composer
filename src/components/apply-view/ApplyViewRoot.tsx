@@ -54,6 +54,36 @@ type ApplyViewRootProps = {
   onFileRenamed?: (file: TFile) => void
 }
 
+export const DEFERRED_DIFF_LINE_THRESHOLD = 250
+export const DEFERRED_DIFF_CHAR_THRESHOLD = 16_000
+
+function countLines(text: string): number {
+  if (text.length === 0) return 0
+  let lines = 1
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) {
+      lines += 1
+    }
+  }
+  return lines
+}
+
+export function shouldDeferDiff(
+  originalContent: string,
+  incomingContent: string,
+): boolean {
+  if (
+    originalContent.length + incomingContent.length >=
+    DEFERRED_DIFF_CHAR_THRESHOLD
+  ) {
+    return true
+  }
+  return (
+    countLines(originalContent) >= DEFERRED_DIFF_LINE_THRESHOLD ||
+    countLines(incomingContent) >= DEFERRED_DIFF_LINE_THRESHOLD
+  )
+}
+
 function getModifiedBlockIndices(blocks: DiffBlock[]): number[] {
   return blocks.reduce<number[]>((acc, block, index) => {
     if (block.type !== 'unchanged') {
@@ -88,8 +118,26 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     const [isSaving, setIsSaving] = useState(false)
     const isSavingRef = useRef(false)
 
+    const initialShouldDeferRef = useRef<boolean | null>(null)
+    if (initialShouldDeferRef.current === null) {
+      initialShouldDeferRef.current = shouldDeferDiff(
+        state.originalContent,
+        state.newContent,
+      )
+    }
+    const initialShouldDefer = initialShouldDeferRef.current
+
+    const [isComputingDiff, setIsComputingDiff] = useState(initialShouldDefer)
+    const isComputingDiffRef = useRef(initialShouldDefer)
+    const hasCommittedDiffRef = useRef(!initialShouldDefer)
+    const isMountedRef = useRef(true)
+    const diffRequestIdRef = useRef(0)
+    const pendingDiffFrameIdRef = useRef<number | null>(null)
+
     const [diff, setDiff] = useState<DiffBlock[]>(() =>
-      createDiffBlocks(state.originalContent, state.newContent),
+      initialShouldDefer
+        ? []
+        : createDiffBlocks(state.originalContent, state.newContent),
     )
     const diffRef = useRef<DiffBlock[]>(diff)
     const [undoStack, setUndoStack] = useState<DiffUndoSnapshot[]>([])
@@ -106,6 +154,92 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     modifiedBlockIndicesRef.current = modifiedBlockIndices
     undoStackRef.current = undoStack
     externalStatusRef.current = externalStatus
+    isComputingDiffRef.current = isComputingDiff
+
+    const cancelPendingDiffFrame = useCallback(() => {
+      if (pendingDiffFrameIdRef.current !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(pendingDiffFrameIdRef.current)
+        }
+        pendingDiffFrameIdRef.current = null
+      }
+    }, [])
+
+    const scheduleDeferredDiff = useCallback(
+      (
+        requestId: number,
+        originalContent: string,
+        incomingContent: string,
+        onCommit: (computedDiff: DiffBlock[]) => void,
+      ) => {
+        cancelPendingDiffFrame()
+        isComputingDiffRef.current = true
+        setIsComputingDiff(true)
+
+        const execute = () => {
+          pendingDiffFrameIdRef.current = null
+          if (!isMountedRef.current || diffRequestIdRef.current !== requestId) {
+            return
+          }
+          const computedDiff = createDiffBlocks(
+            originalContent,
+            incomingContent,
+          )
+          if (!isMountedRef.current || diffRequestIdRef.current !== requestId) {
+            return
+          }
+          onCommit(computedDiff)
+        }
+
+        if (typeof requestAnimationFrame === 'function') {
+          let executedSync = false
+          const frameId = requestAnimationFrame(() => {
+            executedSync = true
+            execute()
+          })
+          if (!executedSync) {
+            pendingDiffFrameIdRef.current = frameId
+          }
+        } else {
+          execute()
+        }
+      },
+      [cancelPendingDiffFrame],
+    )
+
+    useEffect(() => {
+      isMountedRef.current = true
+
+      if (initialShouldDefer) {
+        const requestId = ++diffRequestIdRef.current
+        scheduleDeferredDiff(
+          requestId,
+          state.originalContent,
+          state.newContent,
+          (computedDiff) => {
+            const nextModifiedIndices = getModifiedBlockIndices(computedDiff)
+            hasCommittedDiffRef.current = true
+            diffRef.current = computedDiff
+            modifiedBlockIndicesRef.current = nextModifiedIndices
+            currentDiffIndexRef.current = 0
+            isComputingDiffRef.current = false
+            if (nextModifiedIndices.length > 0) {
+              pendingScrollIndexRef.current = 0
+            }
+            setDiff(computedDiff)
+            setCurrentDiffIndex(0)
+            setIsComputingDiff(false)
+          },
+        )
+      }
+
+      return () => {
+        isMountedRef.current = false
+        diffRequestIdRef.current += 1
+        cancelPendingDiffFrame()
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [])
 
     const scrollToDiffBlock = useCallback((index: number) => {
       const indices = modifiedBlockIndicesRef.current
@@ -120,10 +254,12 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     }, [])
 
     const handlePrevDiff = useCallback(() => {
+      if (isComputingDiffRef.current) return
       scrollToDiffBlock(currentDiffIndexRef.current - 1)
     }, [scrollToDiffBlock])
 
     const handleNextDiff = useCallback(() => {
+      if (isComputingDiffRef.current) return
       scrollToDiffBlock(currentDiffIndexRef.current + 1)
     }, [scrollToDiffBlock])
 
@@ -257,13 +393,20 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     )
 
     const handleAccept = useCallback(async () => {
-      if (isSavingRef.current || externalStatusRef.current === 'deleted') {
+      if (
+        isComputingDiffRef.current ||
+        isSavingRef.current ||
+        externalStatusRef.current === 'deleted'
+      ) {
         return
       }
       await performWrite(false)
     }, [performWrite])
 
     const handleOverwriteAnyway = async () => {
+      if (isComputingDiffRef.current || isSavingRef.current) {
+        return
+      }
       const confirmed = await confirmAsync(app, {
         title: 'Overwrite external changes?',
         message: `"${trackedPathRef.current}" was modified externally. Overwriting will replace the current file content on disk.`,
@@ -274,6 +417,9 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     }
 
     const handleReloadDiff = async () => {
+      if (isSavingRef.current) {
+        return
+      }
       const existing = app.vault.getAbstractFileByPath(trackedPathRef.current)
       if (!(existing instanceof TFile)) {
         externalStatusRef.current = 'deleted'
@@ -283,26 +429,60 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
         )
         return
       }
+
+      const requestId = ++diffRequestIdRef.current
+      cancelPendingDiffFrame()
+
       try {
         const latestDiskContent = await readTFileContent(existing, app)
-        const proposedContent = assembleDiffContent(diffRef.current)
-        const reloadedDiff = createDiffBlocks(
-          latestDiskContent,
-          proposedContent,
-        )
-        trackedFileRef.current = existing
-        setTrackedFile(existing)
-        baseOriginalContentRef.current = latestDiskContent
-        diffRef.current = reloadedDiff
-        modifiedBlockIndicesRef.current = getModifiedBlockIndices(reloadedDiff)
-        undoStackRef.current = []
-        currentDiffIndexRef.current = 0
-        externalStatusRef.current = 'clean'
-        setDiff(reloadedDiff)
-        setUndoStack([])
-        setExternalStatus('clean')
-        setCurrentDiffIndex(0)
+        if (!isMountedRef.current || diffRequestIdRef.current !== requestId) {
+          return
+        }
+        const proposedContent = hasCommittedDiffRef.current
+          ? assembleDiffContent(diffRef.current)
+          : state.newContent
+
+        const commitReloadedDiff = (reloadedDiff: DiffBlock[]) => {
+          const nextModifiedIndices = getModifiedBlockIndices(reloadedDiff)
+          hasCommittedDiffRef.current = true
+          trackedFileRef.current = existing
+          setTrackedFile(existing)
+          baseOriginalContentRef.current = latestDiskContent
+          diffRef.current = reloadedDiff
+          modifiedBlockIndicesRef.current = nextModifiedIndices
+          undoStackRef.current = []
+          currentDiffIndexRef.current = 0
+          externalStatusRef.current = 'clean'
+          isComputingDiffRef.current = false
+          if (nextModifiedIndices.length > 0) {
+            pendingScrollIndexRef.current = 0
+          }
+          setDiff(reloadedDiff)
+          setUndoStack([])
+          setExternalStatus('clean')
+          setCurrentDiffIndex(0)
+          setIsComputingDiff(false)
+        }
+
+        if (shouldDeferDiff(latestDiskContent, proposedContent)) {
+          scheduleDeferredDiff(
+            requestId,
+            latestDiskContent,
+            proposedContent,
+            commitReloadedDiff,
+          )
+        } else {
+          const reloadedDiff = createDiffBlocks(
+            latestDiskContent,
+            proposedContent,
+          )
+          commitReloadedDiff(reloadedDiff)
+        }
       } catch (error) {
+        if (isMountedRef.current && diffRequestIdRef.current === requestId) {
+          isComputingDiffRef.current = false
+          setIsComputingDiff(false)
+        }
         console.error('Failed to reload diff', error)
         new Notice('Failed to reload the latest file content.')
       }
@@ -310,9 +490,10 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
 
     const handleCopyProposed = async () => {
       try {
-        await navigator.clipboard.writeText(
-          assembleDiffContent(diffRef.current),
-        )
+        const contentToCopy = hasCommittedDiffRef.current
+          ? assembleDiffContent(diffRef.current)
+          : state.newContent
+        await navigator.clipboard.writeText(contentToCopy)
         new Notice('Copied proposed content to clipboard.')
       } catch (error) {
         console.error('Failed to copy proposed content', error)
@@ -355,7 +536,11 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
         ) => DiffBlock | null,
         shouldScroll = false,
       ) => {
-        if (isSavingRef.current || externalStatusRef.current === 'deleted') {
+        if (
+          isComputingDiffRef.current ||
+          isSavingRef.current ||
+          externalStatusRef.current === 'deleted'
+        ) {
           return
         }
 
@@ -449,7 +634,11 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     )
 
     const handleUndo = useCallback(() => {
-      if (isSavingRef.current || externalStatusRef.current === 'deleted') {
+      if (
+        isComputingDiffRef.current ||
+        isSavingRef.current ||
+        externalStatusRef.current === 'deleted'
+      ) {
         return
       }
       const stack = undoStackRef.current
@@ -674,20 +863,23 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
                 <button
                   className="clickable-icon"
                   onClick={handlePrevDiff}
-                  disabled={currentDiffIndex <= 0}
+                  disabled={isComputingDiff || currentDiffIndex <= 0}
                   aria-label="Previous diff"
                 >
                   <ChevronUp size={14} />
                 </button>
                 <span>
-                  {modifiedBlockIndices.length > 0
+                  {!isComputingDiff && modifiedBlockIndices.length > 0
                     ? `${currentDiffIndex + 1} of ${modifiedBlockIndices.length}`
                     : '0 of 0'}
                 </span>
                 <button
                   className="clickable-icon"
                   onClick={handleNextDiff}
-                  disabled={currentDiffIndex >= modifiedBlockIndices.length - 1}
+                  disabled={
+                    isComputingDiff ||
+                    currentDiffIndex >= modifiedBlockIndices.length - 1
+                  }
                   aria-label="Next diff"
                 >
                   <ChevronDown size={14} />
@@ -698,6 +890,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
                 aria-label="Undo last hunk decision"
                 onClick={handleUndo}
                 disabled={
+                  isComputingDiff ||
                   undoStack.length === 0 ||
                   isSaving ||
                   externalStatus === 'deleted'
@@ -710,7 +903,9 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
                 className="clickable-icon view-action"
                 aria-label="Accept changes"
                 onClick={handleAccept}
-                disabled={isSaving || externalStatus === 'deleted'}
+                disabled={
+                  isComputingDiff || isSaving || externalStatus === 'deleted'
+                }
               >
                 {hasAcceptIcon && <CheckIcon size={14} />}
                 {isSaving ? 'Saving...' : 'Accept'}
@@ -750,7 +945,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
                 <div className="smtcmp-apply-banner-actions">
                   <button
                     onClick={handleReloadDiff}
-                    disabled={isSaving}
+                    disabled={isSaving || isComputingDiff}
                     aria-label="Reload diff"
                   >
                     <RefreshCw size={12} />
@@ -766,7 +961,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
                   <button
                     className="mod-warning"
                     onClick={handleOverwriteAnyway}
-                    disabled={isSaving}
+                    disabled={isSaving || isComputingDiff}
                     aria-label="Overwrite anyway"
                   >
                     Overwrite anyway
@@ -811,21 +1006,31 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
                       : ''}
                   </div>
 
-                  {diff.map((block, index) => (
-                    <DiffBlockView
-                      key={index}
-                      index={index}
-                      block={block}
-                      isActive={
-                        block.type === 'modified' &&
-                        index === activeModifiedBlockIndex
-                      }
-                      onAcceptIncoming={acceptIncomingBlock}
-                      onAcceptCurrent={acceptCurrentBlock}
-                      onAcceptBoth={acceptBothBlocks}
-                      onRegisterRef={registerBlockRef}
-                    />
-                  ))}
+                  {isComputingDiff ? (
+                    <div
+                      className="smtcmp-diff-block"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      Computing diff...
+                    </div>
+                  ) : (
+                    diff.map((block, index) => (
+                      <DiffBlockView
+                        key={index}
+                        index={index}
+                        block={block}
+                        isActive={
+                          block.type === 'modified' &&
+                          index === activeModifiedBlockIndex
+                        }
+                        onAcceptIncoming={acceptIncomingBlock}
+                        onAcceptCurrent={acceptCurrentBlock}
+                        onAcceptBoth={acceptBothBlocks}
+                        onRegisterRef={registerBlockRef}
+                      />
+                    ))
+                  )}
                 </div>
               </div>
             </div>
