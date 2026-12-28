@@ -12,28 +12,23 @@ import { EmbeddingModelClient } from '../../../types/embedding'
 import { VectorManager } from './VectorManager'
 import { VectorStorageAdapter, VectorStore } from './VectorStore'
 
-jest.mock('exponential-backoff', () => ({
-  backOff: async <T>(
-    request: () => Promise<T>,
-    options?: {
-      numOfAttempts?: number
-      retry?: (e: unknown, attemptNumber: number) => boolean
-    },
-  ): Promise<T> => {
-    const maxAttempts = options?.numOfAttempts ?? 1
-    let attempt = 1
-    for (;;) {
-      try {
-        return await request()
-      } catch (error) {
-        if (attempt >= maxAttempts || !options?.retry?.(error, attempt)) {
-          throw error
-        }
-        attempt += 1
-      }
-    }
-  },
-}))
+jest.mock('../../../utils/common/retry-with-backoff', () => {
+  const actual = jest.requireActual<
+    typeof import('../../../utils/common/retry-with-backoff')
+  >('../../../utils/common/retry-with-backoff')
+  return {
+    ...actual,
+    retryWithBackoff: <T>(
+      request: () => Promise<T>,
+      options?: Parameters<typeof actual.retryWithBackoff<T>>[1],
+    ): Promise<T> =>
+      actual.retryWithBackoff(request, {
+        ...options,
+        startingDelay: 0,
+        maxDelay: 0,
+      }),
+  }
+})
 
 function memoryAdapter(options?: {
   failWrite?: boolean

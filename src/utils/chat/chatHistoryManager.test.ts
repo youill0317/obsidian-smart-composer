@@ -14,12 +14,6 @@ import { ChatConversation } from '../../types/chat'
 
 import { ChatConversationManager } from './chatHistoryManager'
 
-jest.mock('path-browserify', () => ({
-  __esModule: true,
-  default:
-    jest.requireActual<typeof import('path-browserify')>('path-browserify'),
-}))
-
 type MockAdapter = {
   exists: jest.Mock<Promise<boolean>, [string]>
   mkdir: jest.Mock<Promise<void>, [string]>

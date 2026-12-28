@@ -1,5 +1,6 @@
 import { App, normalizePath } from 'obsidian'
-import path from 'path-browserify'
+
+import { getVaultBasename, joinVaultPath } from '../../utils/common/vault-path'
 
 // Last operation queued on each data directory. Repositories are created per
 // view, so the queue is shared by all instances.
@@ -51,7 +52,7 @@ export abstract class AbstractJsonRepository<T, M> {
     ) {
       throw new Error(`Invalid file name: ${fileName}`)
     }
-    return normalizePath(path.join(this.dataDir, fileName))
+    return normalizePath(joinVaultPath(this.dataDir, fileName))
   }
 
   public async create(row: T): Promise<void> {
@@ -87,7 +88,7 @@ export abstract class AbstractJsonRepository<T, M> {
   public async listMetadata(): Promise<(M & { fileName: string })[]> {
     const files = await this.app.vault.adapter.list(this.dataDir)
     return files.files
-      .map((filePath) => path.basename(filePath))
+      .map((filePath) => getVaultBasename(filePath))
       .filter((fileName) => fileName.endsWith('.json'))
       .map((fileName) => {
         const metadata = this.parseFileName(fileName)

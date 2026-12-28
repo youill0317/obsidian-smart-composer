@@ -7,12 +7,6 @@ import { DatabaseException } from '../exception'
 import { INITIAL_MIGRATION_MARKER, ROOT_DIR, TEMPLATE_DIR } from './constants'
 import { migrateToJsonDatabase } from './migrateToJsonDatabase'
 
-jest.mock('path-browserify', () => ({
-  __esModule: true,
-  default:
-    jest.requireActual<typeof import('path-browserify')>('path-browserify'),
-}))
-
 type MockVault = {
   app: App
   files: Map<string, string>
