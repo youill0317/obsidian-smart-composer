@@ -27,7 +27,6 @@ export default function AssistantMessageContent({
   handleApply,
   onCancelApply,
   applyingBlockId,
-  applyCharsReceived,
   isStreaming = false,
 }: {
   messageId: string
@@ -35,7 +34,6 @@ export default function AssistantMessageContent({
   handleApply: (request: ApplyBlockRequest) => void
   onCancelApply: () => void
   applyingBlockId: string | null
-  applyCharsReceived?: number
   isStreaming?: boolean
 }) {
   const onApply = useCallback(
@@ -56,7 +54,6 @@ export default function AssistantMessageContent({
       onApply={onApply}
       onCancelApply={onCancelApply}
       applyingBlockId={applyingBlockId}
-      applyCharsReceived={applyCharsReceived}
       isStreaming={isStreaming}
     >
       {content}
@@ -69,7 +66,6 @@ const AssistantTextRenderer = memo(function AssistantTextRenderer({
   onApply,
   onCancelApply,
   applyingBlockId,
-  applyCharsReceived,
   isStreaming = false,
   children,
 }: {
@@ -78,7 +74,6 @@ const AssistantTextRenderer = memo(function AssistantTextRenderer({
   onCancelApply: () => void
   children: string
   applyingBlockId: string | null
-  applyCharsReceived?: number
   isStreaming?: boolean
 }) {
   const blocks: ParsedTagContent[] = useMemo(
@@ -120,9 +115,6 @@ const AssistantTextRenderer = memo(function AssistantTextRenderer({
                 onApply={onApply}
                 onCancelApply={onCancelApply}
                 isApplying={applyingBlockId === blockId}
-                applyCharsReceived={
-                  applyingBlockId === blockId ? applyCharsReceived : undefined
-                }
                 language={block.language}
                 filename={block.filename}
                 isStreaming={isBlockStreaming}

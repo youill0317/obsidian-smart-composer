@@ -2,6 +2,7 @@ import { Notice } from 'obsidian'
 import { ComponentProps, act } from 'react'
 import { createRoot } from 'react-dom/client'
 
+import { ApplyProgressContext, ApplyProgressStore } from './applyProgressStore'
 import MarkdownCodeComponent from './MarkdownCodeComponent'
 
 jest.mock('../common/FileLinkButton', () => ({
@@ -715,6 +716,164 @@ describe('MarkdownCodeComponent', () => {
       expect(mockSyntaxHighlighterRender).toHaveBeenCalledTimes(1)
 
       await unmount()
+    })
+  })
+
+  describe('apply progress store and fallback', () => {
+    const originalRaf = globalThis.requestAnimationFrame
+    const originalCancelRaf = globalThis.cancelAnimationFrame
+
+    afterEach(() => {
+      globalThis.requestAnimationFrame = originalRaf
+      globalThis.cancelAnimationFrame = originalCancelRaf
+    })
+
+    it('renders fallback applyCharsReceived labels and accessibility attributes without a store context', async () => {
+      const { container, rerender, unmount } = await mountComponent({
+        language: 'typescript',
+        isApplying: true,
+        children: 'const x = 1',
+      })
+
+      const getApplyingButtons = () =>
+        findNodes(
+          container,
+          (n) =>
+            n.tagName === 'BUTTON' &&
+            n.getAttribute('aria-label') === 'Applying',
+        )
+
+      let buttons = getApplyingButtons()
+      expect(buttons).toHaveLength(2)
+      for (const button of buttons) {
+        expect(button.getAttribute('aria-disabled')).toBe('true')
+        expect(button.textContent).toBe('Applying...')
+      }
+
+      await rerender({
+        language: 'typescript',
+        isApplying: true,
+        applyCharsReceived: 1234,
+        children: 'const x = 1',
+      })
+
+      buttons = getApplyingButtons()
+      expect(buttons).toHaveLength(2)
+      for (const button of buttons) {
+        expect(button.getAttribute('aria-disabled')).toBe('true')
+        expect(button.textContent).toBe('Applying... (1,234 chars)')
+      }
+
+      await unmount()
+    })
+
+    it('updates only the active apply progress leaf per animation frame without re-rendering code content or siblings', async () => {
+      const callbacks = new Map<number, FrameRequestCallback>()
+      let nextId = 1
+      globalThis.requestAnimationFrame = jest.fn((cb: FrameRequestCallback) => {
+        const id = nextId++
+        callbacks.set(id, cb)
+        return id
+      })
+      globalThis.cancelAnimationFrame = jest.fn((id: number) => {
+        callbacks.delete(id)
+      })
+
+      const doc = installDomShim()
+      const container = doc.createElement('div')
+      doc.body.appendChild(container)
+      const root = createRoot(container as unknown as HTMLElement)
+      const store = new ApplyProgressStore()
+      const onApply = jest.fn()
+      const onCancelApply = jest.fn()
+
+      await act(async () => {
+        root.render(
+          <ApplyProgressContext.Provider value={store}>
+            <MarkdownCodeComponent
+              blockId="msg-1:0"
+              language="typescript"
+              isApplying={true}
+              onApply={onApply}
+              onCancelApply={onCancelApply}
+            >
+              const activeBlock = 1
+            </MarkdownCodeComponent>
+            <MarkdownCodeComponent
+              blockId="msg-1:1"
+              language="typescript"
+              isApplying={false}
+              onApply={onApply}
+              onCancelApply={onCancelApply}
+            >
+              const siblingBlock = 2
+            </MarkdownCodeComponent>
+          </ApplyProgressContext.Provider>,
+        )
+      })
+
+      expect(mockSyntaxHighlighterRender).toHaveBeenCalledTimes(2)
+      mockSyntaxHighlighterRender.mockClear()
+
+      const getApplyingButtons = () =>
+        findNodes(
+          container,
+          (n) =>
+            n.tagName === 'BUTTON' &&
+            n.getAttribute('aria-label') === 'Applying',
+        )
+
+      expect(getApplyingButtons().map((b) => b.textContent)).toEqual([
+        'Applying...',
+        'Applying...',
+      ])
+
+      // Burst 100 progress writes within a single frame.
+      await act(async () => {
+        for (let i = 1; i <= 100; i++) {
+          store.setCharsReceived(i * 12)
+        }
+      })
+
+      // Not flushed until animation frame fires.
+      expect(globalThis.requestAnimationFrame).toHaveBeenCalledTimes(1)
+      expect(getApplyingButtons().map((b) => b.textContent)).toEqual([
+        'Applying...',
+        'Applying...',
+      ])
+
+      // Flush the animation frame.
+      await act(async () => {
+        for (const [id, cb] of Array.from(callbacks.entries())) {
+          callbacks.delete(id)
+          cb(16)
+        }
+      })
+
+      expect(getApplyingButtons().map((b) => b.textContent)).toEqual([
+        'Applying... (1,200 chars)',
+        'Applying... (1,200 chars)',
+      ])
+      // Neither active nor sibling code block syntax highlighter re-rendered.
+      expect(mockSyntaxHighlighterRender).toHaveBeenCalledTimes(0)
+
+      // Queue another update, then reset before the frame fires.
+      await act(async () => {
+        store.setCharsReceived(2400)
+        store.reset()
+      })
+
+      expect(globalThis.cancelAnimationFrame).toHaveBeenCalled()
+      expect(callbacks.size).toBe(0)
+      expect(getApplyingButtons().map((b) => b.textContent)).toEqual([
+        'Applying...',
+        'Applying...',
+      ])
+      expect(mockSyntaxHighlighterRender).toHaveBeenCalledTimes(0)
+
+      await act(async () => {
+        root.unmount()
+      })
     })
   })
 })

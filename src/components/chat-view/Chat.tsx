@@ -89,6 +89,7 @@ import { openMarkdownFile, readTFileContent } from '../../utils/obsidian'
 import { confirmAsync } from '../modals/ConfirmModal'
 import { TemplateSectionModal } from '../modals/TemplateSectionModal'
 
+import { ApplyProgressContext, ApplyProgressStore } from './applyProgressStore'
 import { ApplyBlockRequest } from './AssistantMessageContent'
 import AssistantToolMessageGroupItem from './AssistantToolMessageGroupItem'
 import ChatUserInput, { ChatUserInputRef } from './chat-input/ChatUserInput'
@@ -472,7 +473,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   ])
 
   const [applyingBlockId, setApplyingBlockId] = useState<string | null>(null)
-  const [applyCharsReceived, setApplyCharsReceived] = useState(0)
+  const [applyProgressStore] = useState(() => new ApplyProgressStore())
   const activeApplyRef = useRef<{
     id: number
     blockId: string
@@ -486,17 +487,19 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       activeApplyRef.current = null
     }
     setApplyingBlockId(null)
-    setApplyCharsReceived(0)
-  }, [])
+    applyProgressStore.reset()
+  }, [applyProgressStore])
 
   useEffect(() => {
     return () => {
+      applyProgressStore.dispose()
       cancelActiveApply()
       cancelActiveManualCompaction()
       endLiveVoice()
       saveCurrentConversation().catch(notifySaveError)
     }
   }, [
+    applyProgressStore,
     cancelActiveApply,
     cancelActiveManualCompaction,
     endLiveVoice,
@@ -878,7 +881,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       const requestId = ++nextApplyRequestIdRef.current
       activeApplyRef.current = { id: requestId, blockId, controller }
       setApplyingBlockId(blockId)
-      setApplyCharsReceived(0)
+      applyProgressStore.reset()
 
       const isCurrent = () =>
         activeApplyRef.current?.id === requestId && !controller.signal.aborted
@@ -920,7 +923,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           signal: controller.signal,
           onProgress: (charsReceived) => {
             if (isCurrent()) {
-              setApplyCharsReceived(charsReceived)
+              applyProgressStore.setCharsReceived(charsReceived)
             }
           },
         })
@@ -973,12 +976,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         if (activeApplyRef.current?.id === requestId) {
           activeApplyRef.current = null
           setApplyingBlockId(null)
-          setApplyCharsReceived(0)
+          applyProgressStore.reset()
         }
       }
     },
     [
       app,
+      applyProgressStore,
       autoScrollToBottom,
       cancelActiveApply,
       sanitizeClassifiedError,
@@ -1445,316 +1449,315 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   }, [chatMessages])
 
   return (
-    <div
-      className="smtcmp-chat-container"
-      onKeyDown={handleChatContainerKeyDown}
-    >
-      <div className="smtcmp-chat-header">
-        <h1 className="smtcmp-chat-header-title">Chat</h1>
-        <div className="smtcmp-chat-header-buttons">
-          <button
-            onClick={() => handleNewChat()}
-            className="clickable-icon"
-            aria-label="New Chat"
-          >
-            <Plus size={18} />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              void handleExportConversation()
-            }}
-            disabled={chatMessages.length === 0}
-            className="clickable-icon"
-            aria-label="Export to Markdown"
-          >
-            <Download size={18} />
-          </button>
-          <ChatListDropdown
-            chatList={chatList}
-            currentConversationId={currentConversationId}
-            onSelect={handleSelectConversation}
-            onDelete={handleDeleteConversation}
-            onUpdateTitle={handleUpdateConversationTitle}
-            onTogglePin={handleTogglePinConversation}
-            onToggleArchive={handleToggleArchiveConversation}
-          >
-            {chatHistoryIcon}
-          </ChatListDropdown>
-          <button
-            onClick={() => {
-              new TemplateSectionModal(app).open()
-            }}
-            className="clickable-icon"
-            aria-label="Prompt Templates"
-          >
-            <Book size={18} />
-          </button>
+    <ApplyProgressContext.Provider value={applyProgressStore}>
+      <div
+        className="smtcmp-chat-container"
+        onKeyDown={handleChatContainerKeyDown}
+      >
+        <div className="smtcmp-chat-header">
+          <h1 className="smtcmp-chat-header-title">Chat</h1>
+          <div className="smtcmp-chat-header-buttons">
+            <button
+              onClick={() => handleNewChat()}
+              className="clickable-icon"
+              aria-label="New Chat"
+            >
+              <Plus size={18} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void handleExportConversation()
+              }}
+              disabled={chatMessages.length === 0}
+              className="clickable-icon"
+              aria-label="Export to Markdown"
+            >
+              <Download size={18} />
+            </button>
+            <ChatListDropdown
+              chatList={chatList}
+              currentConversationId={currentConversationId}
+              onSelect={handleSelectConversation}
+              onDelete={handleDeleteConversation}
+              onUpdateTitle={handleUpdateConversationTitle}
+              onTogglePin={handleTogglePinConversation}
+              onToggleArchive={handleToggleArchiveConversation}
+            >
+              {chatHistoryIcon}
+            </ChatListDropdown>
+            <button
+              onClick={() => {
+                new TemplateSectionModal(app).open()
+              }}
+              className="clickable-icon"
+              aria-label="Prompt Templates"
+            >
+              <Book size={18} />
+            </button>
+          </div>
         </div>
-      </div>
-      <div className="smtcmp-chat-messages-container">
-        <div className="smtcmp-chat-messages" ref={chatMessagesRef}>
-          {(() => {
-            let hasSeenUserMessage = false
-            return groupedChatMessages.map((messageOrGroup, index) => {
-              const isDimmed =
-                editingGroupIndex !== -1 && index > editingGroupIndex
-              const isUserMessage = !Array.isArray(messageOrGroup)
-              const hasPrecedingUserMessage = hasSeenUserMessage
-              if (isUserMessage) {
-                hasSeenUserMessage = true
-              }
+        <div className="smtcmp-chat-messages-container">
+          <div className="smtcmp-chat-messages" ref={chatMessagesRef}>
+            {(() => {
+              let hasSeenUserMessage = false
+              return groupedChatMessages.map((messageOrGroup, index) => {
+                const isDimmed =
+                  editingGroupIndex !== -1 && index > editingGroupIndex
+                const isUserMessage = !Array.isArray(messageOrGroup)
+                const hasPrecedingUserMessage = hasSeenUserMessage
+                if (isUserMessage) {
+                  hasSeenUserMessage = true
+                }
 
-              const isApplyingInGroup =
-                !isUserMessage &&
-                applyingBlockId !== null &&
-                messageOrGroup.some((message) =>
-                  applyingBlockId.startsWith(`${message.id}:`),
+                const isApplyingInGroup =
+                  !isUserMessage &&
+                  applyingBlockId !== null &&
+                  messageOrGroup.some((message) =>
+                    applyingBlockId.startsWith(`${message.id}:`),
+                  )
+
+                if (isUserMessage) {
+                  const preUserDividerLabel =
+                    autoCompactionProgress?.targetUserMessageId ===
+                    messageOrGroup.id
+                      ? 'Compacting earlier messages…'
+                      : trimmedStartUserMessageIds.has(messageOrGroup.id)
+                        ? 'Earlier messages trimmed from context'
+                        : null
+
+                  const userItem = (
+                    <UserMessageItem
+                      key={messageOrGroup.id}
+                      message={messageOrGroup}
+                      isEditing={editingMessageId === messageOrGroup.id}
+                      hasLaterMessages={index < groupedChatMessages.length - 1}
+                      onEditStart={handleUserMessageEditStart}
+                      onEditCancel={handleUserMessageEditCancel}
+                      onEditSave={handleUserMessageEditSave}
+                    />
+                  )
+
+                  const content = isDimmed ? (
+                    <div
+                      key={`dimmed-${messageOrGroup.id}`}
+                      className="smtcmp-chat-message-dimmed"
+                    >
+                      {userItem}
+                    </div>
+                  ) : (
+                    userItem
+                  )
+
+                  return preUserDividerLabel ? (
+                    <Fragment key={`user-boundary-${messageOrGroup.id}`}>
+                      <CompactionDivider label={preUserDividerLabel} />
+                      {content}
+                    </Fragment>
+                  ) : (
+                    content
+                  )
+                }
+
+                const groupCompaction = [...messageOrGroup]
+                  .reverse()
+                  .find(
+                    (message): message is ChatAssistantMessage =>
+                      message.role === 'assistant' &&
+                      Boolean(message.clientCompaction),
+                  )?.clientCompaction
+                const compactionDividerLabel = groupCompaction
+                  ? groupCompaction.mode === 'manual'
+                    ? 'Conversation compacted'
+                    : 'Earlier messages compacted'
+                  : null
+                const isCompactionOnlyGroup = messageOrGroup.every(
+                  isClientCompactionOnlyMessage,
                 )
 
-              if (isUserMessage) {
-                const preUserDividerLabel =
-                  autoCompactionProgress?.targetUserMessageId ===
-                  messageOrGroup.id
-                    ? 'Compacting earlier messages…'
-                    : trimmedStartUserMessageIds.has(messageOrGroup.id)
-                      ? 'Earlier messages trimmed from context'
-                      : null
+                if (isCompactionOnlyGroup && compactionDividerLabel) {
+                  const divider = (
+                    <CompactionDivider
+                      key={`compaction-${messageOrGroup[0]?.id ?? index}`}
+                      label={compactionDividerLabel}
+                      summary={groupCompaction?.summary}
+                      customInstructions={groupCompaction?.customInstructions}
+                    />
+                  )
+                  return isDimmed ? (
+                    <div
+                      key={`dimmed-${messageOrGroup[0]?.id ?? index}`}
+                      className="smtcmp-chat-message-dimmed"
+                    >
+                      {divider}
+                    </div>
+                  ) : (
+                    divider
+                  )
+                }
 
-                const userItem = (
-                  <UserMessageItem
-                    key={messageOrGroup.id}
-                    message={messageOrGroup}
-                    isEditing={editingMessageId === messageOrGroup.id}
-                    hasLaterMessages={index < groupedChatMessages.length - 1}
-                    onEditStart={handleUserMessageEditStart}
-                    onEditCancel={handleUserMessageEditCancel}
-                    onEditSave={handleUserMessageEditSave}
+                const item = (
+                  <AssistantToolMessageGroupItem
+                    key={messageOrGroup[0]?.id}
+                    messages={messageOrGroup}
+                    conversationId={currentConversationId}
+                    applyingBlockId={isApplyingInGroup ? applyingBlockId : null}
+                    onApply={handleApply}
+                    onCancelApply={cancelActiveApply}
+                    onToolCallUpdate={handleToolCallUpdate}
+                    onRegenerate={handleRegenerate}
+                    isRegenerateDisabled={
+                      submitChatMutation.isPending ||
+                      isManualCompacting ||
+                      !hasPrecedingUserMessage
+                    }
+                    streamStartedAt={
+                      submitChatMutation.isPending &&
+                      messageOrGroup.some(
+                        (message) => message === lastRequestMessage,
+                      )
+                        ? submitChatMutation.submittedAt
+                        : undefined
+                    }
                   />
                 )
 
-                const content = isDimmed ? (
-                  <div
-                    key={`dimmed-${messageOrGroup.id}`}
-                    className="smtcmp-chat-message-dimmed"
-                  >
-                    {userItem}
-                  </div>
-                ) : (
-                  userItem
-                )
-
-                return preUserDividerLabel ? (
-                  <Fragment key={`user-boundary-${messageOrGroup.id}`}>
-                    <CompactionDivider label={preUserDividerLabel} />
-                    {content}
-                  </Fragment>
-                ) : (
-                  content
-                )
-              }
-
-              const groupCompaction = [...messageOrGroup]
-                .reverse()
-                .find(
-                  (message): message is ChatAssistantMessage =>
-                    message.role === 'assistant' &&
-                    Boolean(message.clientCompaction),
-                )?.clientCompaction
-              const compactionDividerLabel = groupCompaction
-                ? groupCompaction.mode === 'manual'
-                  ? 'Conversation compacted'
-                  : 'Earlier messages compacted'
-                : null
-              const isCompactionOnlyGroup = messageOrGroup.every(
-                isClientCompactionOnlyMessage,
-              )
-
-              if (isCompactionOnlyGroup && compactionDividerLabel) {
-                const divider = (
-                  <CompactionDivider
-                    key={`compaction-${messageOrGroup[0]?.id ?? index}`}
-                    label={compactionDividerLabel}
-                    summary={groupCompaction?.summary}
-                    customInstructions={groupCompaction?.customInstructions}
-                  />
-                )
-                return isDimmed ? (
+                const groupContent = isDimmed ? (
                   <div
                     key={`dimmed-${messageOrGroup[0]?.id ?? index}`}
                     className="smtcmp-chat-message-dimmed"
                   >
-                    {divider}
+                    {item}
                   </div>
                 ) : (
-                  divider
+                  item
                 )
-              }
 
-              const item = (
-                <AssistantToolMessageGroupItem
-                  key={messageOrGroup[0]?.id}
-                  messages={messageOrGroup}
-                  conversationId={currentConversationId}
-                  applyingBlockId={isApplyingInGroup ? applyingBlockId : null}
-                  applyCharsReceived={
-                    isApplyingInGroup ? applyCharsReceived : undefined
-                  }
-                  onApply={handleApply}
-                  onCancelApply={cancelActiveApply}
-                  onToolCallUpdate={handleToolCallUpdate}
-                  onRegenerate={handleRegenerate}
-                  isRegenerateDisabled={
-                    submitChatMutation.isPending ||
-                    isManualCompacting ||
-                    !hasPrecedingUserMessage
-                  }
-                  streamStartedAt={
-                    submitChatMutation.isPending &&
-                    messageOrGroup.some(
-                      (message) => message === lastRequestMessage,
-                    )
-                      ? submitChatMutation.submittedAt
-                      : undefined
-                  }
-                />
-              )
-
-              const groupContent = isDimmed ? (
-                <div
-                  key={`dimmed-${messageOrGroup[0]?.id ?? index}`}
-                  className="smtcmp-chat-message-dimmed"
-                >
-                  {item}
-                </div>
-              ) : (
-                item
-              )
-
-              return compactionDividerLabel ? (
-                <Fragment
-                  key={`group-boundary-${messageOrGroup[0]?.id ?? index}`}
-                >
-                  {groupContent}
-                  <CompactionDivider
-                    label={compactionDividerLabel}
-                    summary={groupCompaction?.summary}
-                    customInstructions={groupCompaction?.customInstructions}
-                  />
-                </Fragment>
-              ) : (
-                groupContent
-              )
-            })
-          })()}
-          {isManualCompacting && (
-            <CompactionDivider label="Compacting conversation…" />
-          )}
-          <QueryProgress
-            state={queryProgress}
-            onOpenSettings={() => {
-              plugin.openSettings('rag')
-            }}
-            onRetry={
-              failedSubmission
-                ? () => {
-                    void handleUserMessageSubmit(
-                      failedSubmission.message,
-                      failedSubmission.useVaultSearch,
-                    )
-                  }
-                : undefined
-            }
-            onSendWithoutVaultSearch={
-              failedSubmission?.useVaultSearch
-                ? () => {
-                    void handleUserMessageSubmit(
-                      failedSubmission.message,
-                      false,
-                    )
-                  }
-                : undefined
-            }
-          />
-          {inlineError && (
-            <ChatErrorCard
-              kind={inlineError.kind}
-              classified={inlineError.classified}
+                return compactionDividerLabel ? (
+                  <Fragment
+                    key={`group-boundary-${messageOrGroup[0]?.id ?? index}`}
+                  >
+                    {groupContent}
+                    <CompactionDivider
+                      label={compactionDividerLabel}
+                      summary={groupCompaction?.summary}
+                      customInstructions={groupCompaction?.customInstructions}
+                    />
+                  </Fragment>
+                ) : (
+                  groupContent
+                )
+              })
+            })()}
+            {isManualCompacting && (
+              <CompactionDivider label="Compacting conversation…" />
+            )}
+            <QueryProgress
+              state={queryProgress}
+              onOpenSettings={() => {
+                plugin.openSettings('rag')
+              }}
               onRetry={
-                inlineError.kind === 'apply' ||
-                inlineError.retryPayload ||
-                inlineError.retryUserMessage ||
-                inlineError.retryCompaction
-                  ? handleRetryError
+                failedSubmission
+                  ? () => {
+                      void handleUserMessageSubmit(
+                        failedSubmission.message,
+                        failedSubmission.useVaultSearch,
+                      )
+                    }
                   : undefined
               }
-              isRetrying={
-                inlineError.kind === 'apply'
-                  ? applyingBlockId !== null
-                  : submitChatMutation.isPending || isManualCompacting
+              onSendWithoutVaultSearch={
+                failedSubmission?.useVaultSearch
+                  ? () => {
+                      void handleUserMessageSubmit(
+                        failedSubmission.message,
+                        false,
+                      )
+                    }
+                  : undefined
               }
-              onOpenSettings={handleOpenSettings}
-              onCopyDiagnostics={handleCopyDiagnostics}
-              onDismiss={() => setInlineError(null)}
             />
-          )}
-          {showContinueResponseButton && (
-            <div className="smtcmp-continue-response-button-container">
-              <button
-                className="smtcmp-continue-response-button"
-                onClick={handleContinueResponse}
-              >
-                <div>Continue Response</div>
-              </button>
+            {inlineError && (
+              <ChatErrorCard
+                kind={inlineError.kind}
+                classified={inlineError.classified}
+                onRetry={
+                  inlineError.kind === 'apply' ||
+                  inlineError.retryPayload ||
+                  inlineError.retryUserMessage ||
+                  inlineError.retryCompaction
+                    ? handleRetryError
+                    : undefined
+                }
+                isRetrying={
+                  inlineError.kind === 'apply'
+                    ? applyingBlockId !== null
+                    : submitChatMutation.isPending || isManualCompacting
+                }
+                onOpenSettings={handleOpenSettings}
+                onCopyDiagnostics={handleCopyDiagnostics}
+                onDismiss={() => setInlineError(null)}
+              />
+            )}
+            {showContinueResponseButton && (
+              <div className="smtcmp-continue-response-button-container">
+                <button
+                  className="smtcmp-continue-response-button"
+                  onClick={handleContinueResponse}
+                >
+                  <div>Continue Response</div>
+                </button>
+              </div>
+            )}
+          </div>
+          {(submitChatMutation.isPending ||
+            isManualCompacting ||
+            isScrolledAway) && (
+            <div className="smtcmp-chat-floating-controls">
+              {(submitChatMutation.isPending || isManualCompacting) && (
+                <button
+                  onClick={() => {
+                    stopGeneration()
+                  }}
+                  className="smtcmp-stop-gen-btn"
+                >
+                  <CircleStop size={16} />
+                  <div>
+                    {isManualCompacting ? 'Stop Compacting' : 'Stop Generation'}
+                  </div>
+                </button>
+              )}
+              {isScrolledAway && (
+                <button
+                  type="button"
+                  onClick={forceScrollToBottom}
+                  className="smtcmp-scroll-to-bottom-btn"
+                  aria-label="Scroll to bottom"
+                >
+                  <ArrowDown size={16} />
+                </button>
+              )}
             </div>
           )}
         </div>
-        {(submitChatMutation.isPending ||
-          isManualCompacting ||
-          isScrolledAway) && (
-          <div className="smtcmp-chat-floating-controls">
-            {(submitChatMutation.isPending || isManualCompacting) && (
-              <button
-                onClick={() => {
-                  stopGeneration()
-                }}
-                className="smtcmp-stop-gen-btn"
-              >
-                <CircleStop size={16} />
-                <div>
-                  {isManualCompacting ? 'Stop Compacting' : 'Stop Generation'}
-                </div>
-              </button>
-            )}
-            {isScrolledAway && (
-              <button
-                type="button"
-                onClick={forceScrollToBottom}
-                className="smtcmp-scroll-to-bottom-btn"
-                aria-label="Scroll to bottom"
-              >
-                <ArrowDown size={16} />
-              </button>
-            )}
-          </div>
-        )}
+        {liveVoice.isActive && <LiveVoicePanel {...liveVoice.panelProps} />}
+        <ChatUserInput
+          key={inputMessage.id} // this is needed to clear the editor when the user submits a new message
+          ref={bottomComposerRef}
+          initialSerializedEditorState={inputMessage.content}
+          onChange={handleInputContentChange}
+          onSubmit={handleComposerSubmit}
+          mentionables={inputMessage.mentionables}
+          setMentionables={handleSetMentionables}
+          autoFocus
+          addedBlockKey={addedBlockKey}
+          onToggleLiveVoice={handleToggleLiveVoice}
+          isLiveVoiceActive={liveVoice.isActive}
+          sendShortcut={settings.chatOptions.sendShortcut}
+        />
       </div>
-      {liveVoice.isActive && <LiveVoicePanel {...liveVoice.panelProps} />}
-      <ChatUserInput
-        key={inputMessage.id} // this is needed to clear the editor when the user submits a new message
-        ref={bottomComposerRef}
-        initialSerializedEditorState={inputMessage.content}
-        onChange={handleInputContentChange}
-        onSubmit={handleComposerSubmit}
-        mentionables={inputMessage.mentionables}
-        setMentionables={handleSetMentionables}
-        autoFocus
-        addedBlockKey={addedBlockKey}
-        onToggleLiveVoice={handleToggleLiveVoice}
-        isLiveVoiceActive={liveVoice.isActive}
-        sendShortcut={settings.chatOptions.sendShortcut}
-      />
-    </div>
+    </ApplyProgressContext.Provider>
   )
 })
 
