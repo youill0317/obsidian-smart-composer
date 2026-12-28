@@ -129,6 +129,8 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
 
     const [isComputingDiff, setIsComputingDiff] = useState(initialShouldDefer)
     const isComputingDiffRef = useRef(initialShouldDefer)
+    const [hasCommittedDiff, setHasCommittedDiff] =
+      useState(!initialShouldDefer)
     const hasCommittedDiffRef = useRef(!initialShouldDefer)
     const isMountedRef = useRef(true)
     const diffRequestIdRef = useRef(0)
@@ -171,6 +173,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
         originalContent: string,
         incomingContent: string,
         onCommit: (computedDiff: DiffBlock[]) => void,
+        onError?: (error: unknown) => void,
       ) => {
         cancelPendingDiffFrame()
         isComputingDiffRef.current = true
@@ -181,14 +184,29 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
           if (!isMountedRef.current || diffRequestIdRef.current !== requestId) {
             return
           }
-          const computedDiff = createDiffBlocks(
-            originalContent,
-            incomingContent,
-          )
-          if (!isMountedRef.current || diffRequestIdRef.current !== requestId) {
-            return
+          try {
+            const computedDiff = createDiffBlocks(
+              originalContent,
+              incomingContent,
+            )
+            if (
+              !isMountedRef.current ||
+              diffRequestIdRef.current !== requestId
+            ) {
+              return
+            }
+            onCommit(computedDiff)
+          } catch (error) {
+            if (
+              !isMountedRef.current ||
+              diffRequestIdRef.current !== requestId
+            ) {
+              return
+            }
+            isComputingDiffRef.current = false
+            setIsComputingDiff(false)
+            onError?.(error)
           }
-          onCommit(computedDiff)
         }
 
         if (typeof requestAnimationFrame === 'function') {
@@ -226,9 +244,14 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
             if (nextModifiedIndices.length > 0) {
               pendingScrollIndexRef.current = 0
             }
+            setHasCommittedDiff(true)
             setDiff(computedDiff)
             setCurrentDiffIndex(0)
             setIsComputingDiff(false)
+          },
+          (error) => {
+            console.error('Failed to compute diff', error)
+            new Notice('Failed to compute diff.')
           },
         )
       }
@@ -395,6 +418,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     const handleAccept = useCallback(async () => {
       if (
         isComputingDiffRef.current ||
+        !hasCommittedDiffRef.current ||
         isSavingRef.current ||
         externalStatusRef.current === 'deleted'
       ) {
@@ -404,7 +428,11 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     }, [performWrite])
 
     const handleOverwriteAnyway = async () => {
-      if (isComputingDiffRef.current || isSavingRef.current) {
+      if (
+        isComputingDiffRef.current ||
+        !hasCommittedDiffRef.current ||
+        isSavingRef.current
+      ) {
         return
       }
       const confirmed = await confirmAsync(app, {
@@ -433,6 +461,15 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
       const requestId = ++diffRequestIdRef.current
       cancelPendingDiffFrame()
 
+      const handleReloadError = (error: unknown) => {
+        if (isMountedRef.current && diffRequestIdRef.current === requestId) {
+          isComputingDiffRef.current = false
+          setIsComputingDiff(false)
+        }
+        console.error('Failed to reload diff', error)
+        new Notice('Failed to reload the latest file content.')
+      }
+
       try {
         const latestDiskContent = await readTFileContent(existing, app)
         if (!isMountedRef.current || diffRequestIdRef.current !== requestId) {
@@ -457,6 +494,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
           if (nextModifiedIndices.length > 0) {
             pendingScrollIndexRef.current = 0
           }
+          setHasCommittedDiff(true)
           setDiff(reloadedDiff)
           setUndoStack([])
           setExternalStatus('clean')
@@ -470,6 +508,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
             latestDiskContent,
             proposedContent,
             commitReloadedDiff,
+            handleReloadError,
           )
         } else {
           const reloadedDiff = createDiffBlocks(
@@ -479,12 +518,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
           commitReloadedDiff(reloadedDiff)
         }
       } catch (error) {
-        if (isMountedRef.current && diffRequestIdRef.current === requestId) {
-          isComputingDiffRef.current = false
-          setIsComputingDiff(false)
-        }
-        console.error('Failed to reload diff', error)
-        new Notice('Failed to reload the latest file content.')
+        handleReloadError(error)
       }
     }
 
@@ -904,7 +938,10 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
                 aria-label="Accept changes"
                 onClick={handleAccept}
                 disabled={
-                  isComputingDiff || isSaving || externalStatus === 'deleted'
+                  isComputingDiff ||
+                  !hasCommittedDiff ||
+                  isSaving ||
+                  externalStatus === 'deleted'
                 }
               >
                 {hasAcceptIcon && <CheckIcon size={14} />}
@@ -961,7 +998,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
                   <button
                     className="mod-warning"
                     onClick={handleOverwriteAnyway}
-                    disabled={isSaving || isComputingDiff}
+                    disabled={isSaving || isComputingDiff || !hasCommittedDiff}
                     aria-label="Overwrite anyway"
                   >
                     Overwrite anyway

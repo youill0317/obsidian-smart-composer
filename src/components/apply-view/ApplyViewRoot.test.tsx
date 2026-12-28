@@ -1,4 +1,4 @@
-import { TFile, getIcon } from 'obsidian'
+import { Notice, TFile, getIcon } from 'obsidian'
 import { act, createRef } from 'react'
 import { createRoot } from 'react-dom/client'
 
@@ -1708,6 +1708,216 @@ describe('ApplyViewRoot deferred large-diff scheduling and cancellation', () => 
     expect(createDiffBlocksSpy).toHaveBeenLastCalledWith(
       secondDiskContent,
       newContent,
+    )
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('recovers from deferred Reload diff errors by clearing computing state, showing a notice, and re-enabling Accept and Reload diff', async () => {
+    const { originalContent, newContent } = buildLargeFixture()
+    const file = makeTFile('notes/reload-error.md')
+    vaultFiles = { 'notes/reload-error.md': file }
+    fileContents = { 'notes/reload-error.md': originalContent }
+
+    const { doc, flushFrames } = installManualRaf()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    // Commit initial deferred diff
+    act(() => {
+      flushFrames()
+    })
+
+    const initialDiffCount = findNodes(container, (n) =>
+      n.classList.contains('smtcmp-diff-block-container'),
+    ).length
+    expect(initialDiffCount).toBeGreaterThan(0)
+
+    // Trigger external modification so Reload diff banner appears
+    const updatedDiskContent = `${originalContent}\nExternal edit line`
+    fileContents['notes/reload-error.md'] = updatedDiskContent
+    await act(async () => {
+      for (const handler of vaultListeners.modify ?? []) {
+        handler(file)
+      }
+      await flushMicrotasks()
+    })
+
+    const findButtonByLabel = (label: string) =>
+      findNodes(
+        container,
+        (n) =>
+          n.nodeName === 'BUTTON' && n.getAttribute('aria-label') === label,
+      )[0]
+
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    const createDiffBlocksSpy = jest
+      .spyOn(diffModule, 'createDiffBlocks')
+      .mockImplementationOnce(() => {
+        throw new Error('Deferred diff explosion')
+      })
+
+    // Click Reload diff -> enters computing state with buttons disabled
+    await act(async () => {
+      await clickNode(findButtonByLabel('Reload diff'))
+      await flushMicrotasks()
+    })
+
+    expect(container.textContent).toContain('Computing diff...')
+    expect(getReactProps(findButtonByLabel('Accept changes')).disabled).toBe(
+      true,
+    )
+    expect(getReactProps(findButtonByLabel('Reload diff')).disabled).toBe(true)
+    expect(getReactProps(findButtonByLabel('Overwrite anyway')).disabled).toBe(
+      true,
+    )
+
+    // Flush rAF callback where createDiffBlocks throws
+    expect(() => {
+      act(() => {
+        flushFrames()
+      })
+    }).not.toThrow()
+
+    expect(createDiffBlocksSpy).toHaveBeenCalledTimes(1)
+    expect(container.textContent).not.toContain('Computing diff...')
+    expect(getReactProps(findButtonByLabel('Accept changes')).disabled).toBe(
+      false,
+    )
+    expect(getReactProps(findButtonByLabel('Reload diff')).disabled).toBe(false)
+    expect(getReactProps(findButtonByLabel('Overwrite anyway')).disabled).toBe(
+      false,
+    )
+    // Previous committed diff remains rendered
+    expect(
+      findNodes(container, (n) =>
+        n.classList.contains('smtcmp-diff-block-container'),
+      ).length,
+    ).toBe(initialDiffCount)
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      'Failed to reload diff',
+      expect.any(Error),
+    )
+    expect(Notice).toHaveBeenCalledWith(
+      'Failed to reload the latest file content.',
+    )
+
+    // Retrying Reload diff now succeeds
+    await act(async () => {
+      await clickNode(findButtonByLabel('Reload diff'))
+      await flushMicrotasks()
+    })
+    act(() => {
+      flushFrames()
+    })
+
+    expect(createDiffBlocksSpy).toHaveBeenCalledTimes(2)
+    expect(container.textContent).not.toContain('Computing diff...')
+    expect(getReactProps(findButtonByLabel('Accept changes')).disabled).toBe(
+      false,
+    )
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('recovers from initial deferred diff errors by clearing computing state while keeping Accept disabled until a diff commits', async () => {
+    const { originalContent, newContent } = buildLargeFixture()
+    const file = makeTFile('notes/initial-error.md')
+    vaultFiles = { 'notes/initial-error.md': file }
+    // Externally modified so Reload diff button is visible for retry
+    fileContents = {
+      'notes/initial-error.md': `${originalContent}\nExternal edit line`,
+    }
+
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    const createDiffBlocksSpy = jest
+      .spyOn(diffModule, 'createDiffBlocks')
+      .mockImplementationOnce(() => {
+        throw new Error('Initial deferred diff failure')
+      })
+
+    const { doc, flushFrames } = installManualRaf()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const actionsRef = createRef<ApplyViewActions>()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          ref={actionsRef}
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const findButtonByLabel = (label: string) =>
+      findNodes(
+        container,
+        (n) =>
+          n.nodeName === 'BUTTON' && n.getAttribute('aria-label') === label,
+      )[0]
+
+    expect(container.textContent).toContain('Computing diff...')
+
+    expect(() => {
+      act(() => {
+        flushFrames()
+      })
+    }).not.toThrow()
+
+    expect(createDiffBlocksSpy).toHaveBeenCalledTimes(1)
+    expect(container.textContent).not.toContain('Computing diff...')
+    expect(getReactProps(findButtonByLabel('Reload diff')).disabled).toBe(false)
+    // Accept and Overwrite anyway stay disabled because no diff has committed yet
+    expect(getReactProps(findButtonByLabel('Accept changes')).disabled).toBe(
+      true,
+    )
+    expect(getReactProps(findButtonByLabel('Overwrite anyway')).disabled).toBe(
+      true,
+    )
+    await act(async () => {
+      actionsRef.current?.acceptAll()
+      await flushMicrotasks()
+    })
+    expect(mockApp.vault.modify).not.toHaveBeenCalled()
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      'Failed to compute diff',
+      expect.any(Error),
+    )
+    expect(Notice).toHaveBeenCalledWith('Failed to compute diff.')
+
+    // Retrying via Reload diff commits the diff and enables Accept
+    await act(async () => {
+      await clickNode(findButtonByLabel('Reload diff'))
+      await flushMicrotasks()
+    })
+    act(() => {
+      flushFrames()
+    })
+
+    expect(createDiffBlocksSpy).toHaveBeenCalledTimes(2)
+    expect(getReactProps(findButtonByLabel('Accept changes')).disabled).toBe(
+      false,
     )
 
     act(() => {
