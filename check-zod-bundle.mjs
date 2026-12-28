@@ -142,6 +142,90 @@ export function inspectBundleSingletons(metafile) {
   }
 }
 
+/**
+ * Inspects an esbuild metafile and verifies that every bundled `lexical` or
+ * `@lexical/*` `.mjs` input in `main.js` is a `.prod.mjs` entry point.
+ */
+export function inspectLexicalProdBundle(metafile) {
+  const mainOutput = metafile?.outputs?.['main.js']
+  if (!mainOutput || typeof mainOutput.inputs !== 'object') {
+    throw new Error('metafile is missing outputs["main.js"].inputs')
+  }
+
+  const lexicalMjsRegex =
+    /(?:^|\/)node_modules\/(?:lexical|@lexical\/[^/]+)\/.*\.mjs$/
+  let totalModules = 0
+  let totalBytes = 0
+  const nonProdModules = []
+
+  for (const [rawPath, info] of Object.entries(mainOutput.inputs)) {
+    const normalizedPath = rawPath.replace(/\\/g, '/').replace(/^\.\//, '')
+    if (!lexicalMjsRegex.test(normalizedPath)) continue
+
+    const bytes =
+      typeof info?.bytesInOutput === 'number' ? info.bytesInOutput : 0
+    totalModules += 1
+    totalBytes += bytes
+
+    if (!normalizedPath.endsWith('.prod.mjs')) {
+      nonProdModules.push({ path: normalizedPath, bytes })
+    }
+  }
+
+  nonProdModules.sort((a, b) => a.path.localeCompare(b.path))
+
+  return {
+    totalModules,
+    totalBytes,
+    nonProdModules,
+    ok: nonProdModules.length === 0,
+  }
+}
+
+/**
+ * Inspects an esbuild metafile and verifies that `main.js` does not fall back
+ * to CJS `tslib` entry points (`tslib.js` or `modules/index.js`).
+ */
+export function inspectTslibBundle(metafile) {
+  const mainOutput = metafile?.outputs?.['main.js']
+  if (!mainOutput || typeof mainOutput.inputs !== 'object') {
+    throw new Error('metafile is missing outputs["main.js"].inputs')
+  }
+
+  const tslibRegex = /(?:^|\/)node_modules\/tslib\/(.*)$/
+  let totalModules = 0
+  let totalBytes = 0
+  const modulePaths = []
+  const cjsFallbackModules = []
+
+  for (const [rawPath, info] of Object.entries(mainOutput.inputs)) {
+    const normalizedPath = rawPath.replace(/\\/g, '/').replace(/^\.\//, '')
+    const match = normalizedPath.match(tslibRegex)
+    if (!match) continue
+
+    const bytes =
+      typeof info?.bytesInOutput === 'number' ? info.bytesInOutput : 0
+    totalModules += 1
+    totalBytes += bytes
+    modulePaths.push(normalizedPath)
+
+    if (match[1] === 'tslib.js' || match[1] === 'modules/index.js') {
+      cjsFallbackModules.push({ path: normalizedPath, bytes })
+    }
+  }
+
+  modulePaths.sort()
+  cjsFallbackModules.sort((a, b) => a.path.localeCompare(b.path))
+
+  return {
+    totalModules,
+    totalBytes,
+    modulePaths,
+    cjsFallbackModules,
+    ok: cjsFallbackModules.length === 0,
+  }
+}
+
 function main() {
   const metafilePath = path.resolve(process.argv[2] ?? 'meta.json')
 
@@ -163,14 +247,18 @@ function main() {
   }
 
   let inspection
+  let lexicalInspection
+  let tslibInspection
   try {
     inspection = inspectBundleSingletons(metafile)
+    lexicalInspection = inspectLexicalProdBundle(metafile)
+    tslibInspection = inspectTslibBundle(metafile)
   } catch (error) {
     console.error(`Zod bundle check failed: ${error.message}`)
     process.exit(1)
   }
 
-  if (!inspection.ok) {
+  if (!inspection.ok || !lexicalInspection.ok || !tslibInspection.ok) {
     for (const { name, rootOnly } of SINGLETON_PACKAGES) {
       const result = inspection.results[name]
       if (result.ok) continue
@@ -213,6 +301,25 @@ function main() {
         }
       }
     }
+
+    if (!lexicalInspection.ok) {
+      console.error(
+        `Bundle check failed for "lexical": expected only ".prod.mjs" entries in main.js, found ${lexicalInspection.nonProdModules.length} non-production Lexical .mjs module(s):`,
+      )
+      for (const mod of lexicalInspection.nonProdModules) {
+        console.error(`  - ${mod.path} (${mod.bytes} bytes)`)
+      }
+    }
+
+    if (!tslibInspection.ok) {
+      console.error(
+        `Bundle check failed for "tslib": expected ESM "tslib.es6.js" in main.js, found ${tslibInspection.cjsFallbackModules.length} CJS fallback module(s):`,
+      )
+      for (const mod of tslibInspection.cjsFallbackModules) {
+        console.error(`  - ${mod.path} (${mod.bytes} bytes)`)
+      }
+    }
+
     process.exit(1)
   }
 
@@ -226,6 +333,13 @@ function main() {
       `${label}: ${result.packagePaths.join(', ') || 'none'} (${result.totalModules} modules, ${result.totalBytes} bytes)`,
     )
   }
+
+  console.log(
+    `Bundle check passed (lexical): ${lexicalInspection.totalModules > 0 ? '.prod.mjs only' : 'none'} (${lexicalInspection.totalModules} modules, ${lexicalInspection.totalBytes} bytes)`,
+  )
+  console.log(
+    `Bundle check passed (tslib): ${tslibInspection.modulePaths.join(', ') || 'none'} (${tslibInspection.totalModules} modules, ${tslibInspection.totalBytes} bytes)`,
+  )
 }
 
 if (

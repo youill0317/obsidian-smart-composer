@@ -108,6 +108,7 @@ const context = await esbuild.context({
     ...nodeBuiltins,
   ],
   format: 'cjs',
+  conditions: prod ? ['production', 'module'] : ['module'],
   inject: [path.resolve('import-meta-url-shim.js')],
   define: {
     'import.meta.url': 'import_meta_url',

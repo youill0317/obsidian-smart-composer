@@ -202,4 +202,112 @@ describe('check-zod-bundle.mjs', () => {
       'node_modules/ajv-formats/node_modules/json-schema-traverse',
     )
   })
+
+  it('passes when all lexical and @lexical/* .mjs inputs are .prod.mjs files', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/lexical/Lexical.prod.mjs': { bytesInOutput: 85000 },
+            'node_modules/@lexical/react/LexicalComposer.prod.mjs': {
+              bytesInOutput: 1029,
+            },
+            'node_modules/@lexical/utils/LexicalUtils.prod.mjs': {
+              bytesInOutput: 8089,
+            },
+          },
+        },
+      },
+    })
+
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain(
+      'Bundle check passed (lexical): .prod.mjs only (3 modules, 94118 bytes)',
+    )
+  })
+
+  it('fails when non-.prod.mjs lexical or @lexical/* wrappers are bundled', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/lexical/Lexical.mjs': { bytesInOutput: 3201 },
+            'node_modules/lexical/Lexical.prod.mjs': { bytesInOutput: 100298 },
+            'node_modules/@lexical/react/useLexicalEditable.mjs': {
+              bytesInOutput: 59,
+            },
+          },
+        },
+      },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('Bundle check failed for "lexical"')
+    expect(result.stderr).toContain(
+      'node_modules/lexical/Lexical.mjs (3201 bytes)',
+    )
+    expect(result.stderr).toContain(
+      'node_modules/@lexical/react/useLexicalEditable.mjs (59 bytes)',
+    )
+  })
+
+  it('passes when tslib resolves to tslib.es6.js and ignores unrelated internal tslib.mjs files', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/tslib/tslib.es6.js': { bytesInOutput: 752 },
+            'node_modules/@anthropic-ai/sdk/internal/tslib.mjs': {
+              bytesInOutput: 681,
+            },
+            'node_modules/openai/internal/tslib.mjs': { bytesInOutput: 665 },
+          },
+        },
+      },
+    })
+
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain(
+      'Bundle check passed (tslib): node_modules/tslib/tslib.es6.js (1 modules, 752 bytes)',
+    )
+  })
+
+  it('fails when main.js bundles node_modules/tslib/tslib.js', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/tslib/tslib.js': { bytesInOutput: 8000 },
+          },
+        },
+      },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('Bundle check failed for "tslib"')
+    expect(result.stderr).toContain('node_modules/tslib/tslib.js (8000 bytes)')
+  })
+
+  it('fails when main.js bundles node_modules/tslib/modules/index.js', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/tslib/modules/index.js': { bytesInOutput: 520 },
+          },
+        },
+      },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('Bundle check failed for "tslib"')
+    expect(result.stderr).toContain(
+      'node_modules/tslib/modules/index.js (520 bytes)',
+    )
+  })
 })
