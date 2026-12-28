@@ -26,9 +26,47 @@ export type MarkdownChunk = {
   endLine: number
 }
 
+function compileLookaheadSeparator(separator: string): RegExp {
+  const regexEscapedSeparator = separator.replace(
+    /[/\-\\^$*+?.()|[\]{}]/g,
+    '\\$&',
+  )
+  return new RegExp(`(?=${regexEscapedSeparator})`)
+}
+
+const KEEP_SEPARATOR_REGEXES = new Map<string, RegExp>(
+  MARKDOWN_SEPARATORS.filter((s) => s !== '').map((s) => [
+    s,
+    compileLookaheadSeparator(s),
+  ]),
+)
+
 function countNewLines(text: string, start?: number, end?: number): number {
-  const textSection = text.slice(start, end)
-  return (textSection.match(/\n/g) ?? []).length
+  const len = text.length
+  const from =
+    start === undefined
+      ? 0
+      : start < 0
+        ? Math.max(len + start, 0)
+        : Math.min(start, len)
+  const to =
+    end === undefined
+      ? len
+      : end < 0
+        ? Math.max(len + end, 0)
+        : Math.min(end, len)
+
+  if (from >= to) {
+    return 0
+  }
+
+  let count = 0
+  let pos = text.indexOf('\n', from)
+  while (pos !== -1 && pos < to) {
+    count += 1
+    pos = text.indexOf('\n', pos + 1)
+  }
+  return count
 }
 
 function splitOnSeparator(
@@ -39,11 +77,10 @@ function splitOnSeparator(
   let splits: string[]
   if (separator) {
     if (keepSeparator) {
-      const regexEscapedSeparator = separator.replace(
-        /[/\-\\^$*+?.()|[\]{}]/g,
-        '\\$&',
-      )
-      splits = text.split(new RegExp(`(?=${regexEscapedSeparator})`))
+      const regex =
+        KEEP_SEPARATOR_REGEXES.get(separator) ??
+        compileLookaheadSeparator(separator)
+      splits = text.split(regex)
     } else {
       splits = text.split(separator)
     }
@@ -126,26 +163,37 @@ export class MarkdownTextSplitter {
   private mergeSplits(splits: string[], separator: string): string[] {
     const docs: string[] = []
     const currentDoc: string[] = []
+    let headIdx = 0
     let total = 0
 
     for (const d of splits) {
       const len = d.length
-      if (total + len + currentDoc.length * separator.length > this.chunkSize) {
-        if (currentDoc.length > 0) {
-          const doc = joinDocs(currentDoc, separator)
+      const activeCount = currentDoc.length - headIdx
+      if (total + len + activeCount * separator.length > this.chunkSize) {
+        if (activeCount > 0) {
+          const doc = joinDocs(
+            headIdx === 0 ? currentDoc : currentDoc.slice(headIdx),
+            separator,
+          )
           if (doc !== null) {
             docs.push(doc)
           }
           while (
-            total > this.chunkOverlap ||
-            (total + len + currentDoc.length * separator.length >
-              this.chunkSize &&
-              total > 0)
+            headIdx < currentDoc.length &&
+            (total > this.chunkOverlap ||
+              (total + len + (currentDoc.length - headIdx) * separator.length >
+                this.chunkSize &&
+                total > 0))
           ) {
-            const removed = currentDoc.shift()
-            if (removed !== undefined) {
-              total -= removed.length
-            }
+            total -= currentDoc[headIdx].length
+            headIdx += 1
+          }
+          if (headIdx === currentDoc.length) {
+            currentDoc.length = 0
+            headIdx = 0
+          } else if (headIdx >= 1024 && headIdx * 2 >= currentDoc.length) {
+            currentDoc.splice(0, headIdx)
+            headIdx = 0
           }
         }
       }
@@ -153,9 +201,14 @@ export class MarkdownTextSplitter {
       total += len
     }
 
-    const doc = joinDocs(currentDoc, separator)
-    if (doc !== null) {
-      docs.push(doc)
+    if (headIdx < currentDoc.length) {
+      const doc = joinDocs(
+        headIdx === 0 ? currentDoc : currentDoc.slice(headIdx),
+        separator,
+      )
+      if (doc !== null) {
+        docs.push(doc)
+      }
     }
 
     return docs

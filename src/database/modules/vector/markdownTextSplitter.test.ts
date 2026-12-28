@@ -176,4 +176,123 @@ describe('MarkdownTextSplitter', () => {
       },
     ])
   })
+
+  it('splits CJK text via character fallback with overlap and preserves line numbers', () => {
+    const cjk = '甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥'
+    const splitter = new MarkdownTextSplitter({
+      chunkSize: 10,
+      chunkOverlap: 3,
+    })
+
+    const chunks = splitter.splitWithLines(cjk)
+    expect(chunks).toEqual([
+      { content: '甲乙丙丁戊己庚辛壬癸', startLine: 1, endLine: 1 },
+      { content: '辛壬癸子丑寅卯辰巳午', startLine: 1, endLine: 1 },
+      { content: '辰巳午未申酉戌亥', startLine: 1, endLine: 1 },
+    ])
+  })
+
+  it('handles large CJK character fallback with overlap across compaction boundary', () => {
+    const unit = '天地玄黄宇宙洪荒日月盈昃辰宿列张'
+    const longCjk = unit.repeat(200) // 3200 chars, exercises headIdx compaction
+    const splitter = new MarkdownTextSplitter({
+      chunkSize: 100,
+      chunkOverlap: 20,
+    })
+
+    const chunks = splitter.splitWithLines(longCjk)
+    expect(chunks.length).toBeGreaterThan(35)
+    expect(chunks[0]).toEqual({
+      content: longCjk.slice(0, 100),
+      startLine: 1,
+      endLine: 1,
+    })
+    expect(chunks[1]).toEqual({
+      content: longCjk.slice(80, 180),
+      startLine: 1,
+      endLine: 1,
+    })
+    expect(chunks[chunks.length - 1].content.endsWith(unit)).toBe(true)
+    for (const chunk of chunks) {
+      expect(chunk.startLine).toBe(1)
+      expect(chunk.endLine).toBe(1)
+    }
+  })
+
+  it('supports keepSeparator: false when splitting and rejoining', () => {
+    const markdown = [
+      'First paragraph line.',
+      '',
+      'Second paragraph line.',
+      '',
+      'Third paragraph line.',
+    ].join('\n')
+
+    const splitter = new MarkdownTextSplitter({
+      chunkSize: 30,
+      chunkOverlap: 0,
+      keepSeparator: false,
+    })
+
+    const chunks = splitter.splitWithLines(markdown)
+    expect(chunks).toEqual([
+      { content: 'First paragraph line.', startLine: 1, endLine: 1 },
+      { content: 'Second paragraph line.', startLine: 3, endLine: 3 },
+      { content: 'Third paragraph line.', startLine: 5, endLine: 5 },
+    ])
+  })
+
+  it('tracks distinct 1-based line numbers for repeated identical chunks', () => {
+    const markdown = [
+      'Repeated section content.',
+      '',
+      'Repeated section content.',
+      '',
+      'Repeated section content.',
+    ].join('\n')
+
+    const splitter = new MarkdownTextSplitter({
+      chunkSize: 30,
+      chunkOverlap: 0,
+    })
+
+    const chunks = splitter.splitWithLines(markdown)
+    expect(chunks).toEqual([
+      { content: 'Repeated section content.', startLine: 1, endLine: 1 },
+      { content: 'Repeated section content.', startLine: 3, endLine: 3 },
+      { content: 'Repeated section content.', startLine: 5, endLine: 5 },
+    ])
+  })
+
+  it('tracks multi-line overlap startLine and endLine accurately across paragraphs', () => {
+    const markdown = [
+      'Alpha 1',
+      'Alpha 2',
+      '',
+      'Beta 1',
+      'Beta 2',
+      '',
+      'Gamma 1',
+      'Gamma 2',
+    ].join('\n')
+
+    const splitter = new MarkdownTextSplitter({
+      chunkSize: 35,
+      chunkOverlap: 18,
+    })
+
+    const chunks = splitter.splitWithLines(markdown)
+    expect(chunks).toEqual([
+      {
+        content: 'Alpha 1\nAlpha 2\n\nBeta 1\nBeta 2',
+        startLine: 1,
+        endLine: 5,
+      },
+      {
+        content: 'Beta 1\nBeta 2\n\nGamma 1\nGamma 2',
+        startLine: 4,
+        endLine: 8,
+      },
+    ])
+  })
 })
