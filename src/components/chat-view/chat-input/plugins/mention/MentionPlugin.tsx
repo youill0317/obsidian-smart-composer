@@ -16,7 +16,9 @@ import React, { useCallback, useMemo, useState } from 'react'
 import { Mentionable, MentionableFile } from '../../../../../types/mentionable'
 import {
   BatchContextSource,
+  getActiveMarkdownFile,
   getBatchContextNoticeMessage,
+  isMarkdownTFile,
   resolveBatchContext,
 } from '../../../../../utils/chat/batch-context'
 import {
@@ -25,6 +27,7 @@ import {
 } from '../../../../../utils/chat/mentionable'
 import { getParentFolderPath } from '../../../../../utils/chat/mentionable-path'
 import { SearchableMentionable } from '../../../../../utils/fuzzy-search'
+import { getOpenFiles } from '../../../../../utils/obsidian'
 import { getMentionableIcon } from '../../utils/get-metionable-icon'
 import { MenuOption, MenuTextMatch } from '../shared/LexicalMenu'
 import { TypeaheadPopoverMenu } from '../shared/TypeaheadPopoverMenu'
@@ -139,6 +142,7 @@ type BatchQuickActionSpec = {
   source: BatchContextSource
   name: string
   description: string
+  meta: string
 }
 
 const BATCH_QUICK_ACTIONS: readonly BatchQuickActionSpec[] = [
@@ -146,16 +150,19 @@ const BATCH_QUICK_ACTIONS: readonly BatchQuickActionSpec[] = [
     source: 'open-tabs',
     name: 'Open tabs',
     description: 'Add all open Markdown tabs to chat',
+    meta: 'Markdown tabs',
   },
   {
     source: 'linked-notes',
     name: 'Linked notes',
     description: 'Add outgoing wikilinks from the active note to chat',
+    meta: 'Active note',
   },
   {
     source: 'backlinks',
     name: 'Backlinks',
     description: 'Add incoming backlinks to the active note to chat',
+    meta: 'Active note',
   },
 ]
 
@@ -163,28 +170,24 @@ export class BatchContextTypeaheadOption extends MenuOption {
   source: BatchContextSource
   name: string
   description: string
-  count: number
-  totalEligibleCount: number
+  meta: string
 
   constructor({
     source,
     name,
     description,
-    count,
-    totalEligibleCount,
+    meta,
   }: {
     source: BatchContextSource
     name: string
     description: string
-    count: number
-    totalEligibleCount: number
+    meta: string
   }) {
     super(`batch-context:${source}`)
     this.source = source
     this.name = name
     this.description = description
-    this.count = count
-    this.totalEligibleCount = totalEligibleCount
+    this.meta = meta
   }
 }
 
@@ -225,31 +228,40 @@ function matchesBatchActionQuery(query: string, label: string): boolean {
 export function getBatchContextQuickActions(
   app: App | undefined,
   query: string,
-  excludePatterns: readonly string[] = [],
 ): BatchContextTypeaheadOption[] {
   if (!app) return []
 
   const trimmedQuery = query.trim()
   const options: BatchContextTypeaheadOption[] = []
 
-  for (const spec of BATCH_QUICK_ACTIONS) {
-    const resolved = resolveBatchContext(app, spec.source, {
-      excludePatterns,
-    })
-
-    if (trimmedQuery.length === 0) {
-      if (resolved.files.length === 0) continue
-    } else if (!matchesBatchActionQuery(trimmedQuery, spec.name)) {
-      continue
+  if (trimmedQuery.length > 0) {
+    for (const spec of BATCH_QUICK_ACTIONS) {
+      if (!matchesBatchActionQuery(trimmedQuery, spec.name)) continue
+      options.push(
+        new BatchContextTypeaheadOption({
+          source: spec.source,
+          name: spec.name,
+          description: spec.description,
+          meta: spec.meta,
+        }),
+      )
     }
+    return options
+  }
+
+  const hasOpenMarkdownTab = getOpenFiles(app).some(isMarkdownTFile)
+  const hasActiveMarkdownFile = getActiveMarkdownFile(app) !== null
+
+  for (const spec of BATCH_QUICK_ACTIONS) {
+    if (spec.source === 'open-tabs' && !hasOpenMarkdownTab) continue
+    if (spec.source !== 'open-tabs' && !hasActiveMarkdownFile) continue
 
     options.push(
       new BatchContextTypeaheadOption({
         source: spec.source,
         name: spec.name,
         description: spec.description,
-        count: resolved.files.length,
-        totalEligibleCount: resolved.totalEligibleCount,
+        meta: spec.meta,
       }),
     )
   }
@@ -277,10 +289,6 @@ export function getMentionOptionTitle(
 export function renderMentionOptionContent(option: MentionPopoverOption) {
   if (option instanceof BatchContextTypeaheadOption) {
     const Icon = getBatchActionIcon(option.source)
-    const countLabel =
-      option.totalEligibleCount > option.count
-        ? `${option.count} of ${option.totalEligibleCount} notes`
-        : `${option.count} ${option.count === 1 ? 'note' : 'notes'}`
 
     return (
       <>
@@ -289,7 +297,7 @@ export function renderMentionOptionContent(option: MentionPopoverOption) {
           {option.name}
         </span>
         <span className="text smtcmp-mention-popover-item-meta">
-          {countLabel}
+          {option.meta}
         </span>
       </>
     )
@@ -340,8 +348,8 @@ export default function NewMentionsPlugin({
 
   const batchOptions = useMemo(() => {
     if (queryString == null || !onAddBatchMentionables) return []
-    return getBatchContextQuickActions(app, queryString, excludePatterns)
-  }, [app, excludePatterns, onAddBatchMentionables, queryString])
+    return getBatchContextQuickActions(app, queryString)
+  }, [app, onAddBatchMentionables, queryString])
 
   const checkForSlashTriggerMatch = useBasicTypeaheadTriggerMatch('/', {
     minLength: 0,

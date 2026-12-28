@@ -45,6 +45,7 @@ import {
   BatchContextSource,
   getActiveMarkdownFile,
   getBatchContextNoticeMessage,
+  hasEligibleBatchContext,
   isMarkdownTFile,
   resolveBatchContext,
 } from './utils/chat/batch-context'
@@ -600,11 +601,12 @@ export default class SmartComposerPlugin extends Plugin {
 
   private addBatchLinkContextMenuItems(menu: Menu, file: TFile) {
     const excludePatterns = this.settings.ragOptions.excludePatterns
-    const linkedNotes = resolveBatchContext(this.app, 'linked-notes', {
-      sourceFile: file,
-      excludePatterns,
-    })
-    if (linkedNotes.files.length > 0) {
+    if (
+      hasEligibleBatchContext(this.app, 'linked-notes', {
+        sourceFile: file,
+        excludePatterns,
+      })
+    ) {
       menu.addItem((item) =>
         item
           .setTitle('Add linked notes to chat')
@@ -616,11 +618,12 @@ export default class SmartComposerPlugin extends Plugin {
       )
     }
 
-    const backlinks = resolveBatchContext(this.app, 'backlinks', {
-      sourceFile: file,
-      excludePatterns,
-    })
-    if (backlinks.files.length > 0) {
+    if (
+      hasEligibleBatchContext(this.app, 'backlinks', {
+        sourceFile: file,
+        excludePatterns,
+      })
+    ) {
       menu.addItem((item) =>
         item
           .setTitle('Add backlinks to chat')

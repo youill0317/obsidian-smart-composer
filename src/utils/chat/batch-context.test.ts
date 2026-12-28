@@ -3,6 +3,7 @@ import { App, TFile } from 'obsidian'
 import {
   MAX_BATCH_CONTEXT_FILES,
   getBatchContextNoticeMessage,
+  hasEligibleBatchContext,
   resolveBatchContext,
 } from './batch-context'
 
@@ -267,6 +268,63 @@ describe('resolveBatchContext', () => {
       expect(getBatchContextNoticeMessage(emptyBacklinks)).toBe(
         'No eligible backlinks to add to chat.',
       )
+    })
+  })
+
+  describe('hasEligibleBatchContext', () => {
+    it('short-circuits on the first eligible backlink without resolving remaining links', () => {
+      const target = createMockFile('Projects/Spec.md')
+      const refA = createMockFile('Daily/2026-01-01.md')
+      const refB = createMockFile('Daily/2026-01-02.md')
+      const excluded = createMockFile('Private/Hidden.md')
+
+      const app = createMockApp({
+        activeFile: target,
+        filesByPath: {
+          [target.path]: target,
+          [excluded.path]: excluded,
+          [refA.path]: refA,
+          [refB.path]: refB,
+        },
+        resolvedLinks: {
+          [excluded.path]: { [target.path]: 1 },
+          [refA.path]: { [target.path]: 1 },
+          [refB.path]: { [target.path]: 1 },
+        },
+      })
+
+      const getFileByPathSpy = jest.spyOn(app.vault, 'getFileByPath')
+
+      expect(
+        hasEligibleBatchContext(app, 'backlinks', {
+          excludePatterns: ['Private/**'],
+        }),
+      ).toBe(true)
+      expect(getFileByPathSpy).toHaveBeenCalledTimes(1)
+      expect(getFileByPathSpy).toHaveBeenCalledWith(refA.path)
+    })
+
+    it('returns false when no eligible links exist after exclusions', () => {
+      const target = createMockFile('Projects/Spec.md')
+      const excluded = createMockFile('Private/Hidden.md')
+      const app = createMockApp({
+        activeFile: target,
+        filesByPath: {
+          [target.path]: target,
+          [excluded.path]: excluded,
+        },
+        resolvedLinks: {
+          [excluded.path]: { [target.path]: 1 },
+        },
+      })
+      const getFileByPathSpy = jest.spyOn(app.vault, 'getFileByPath')
+
+      expect(
+        hasEligibleBatchContext(app, 'backlinks', {
+          excludePatterns: ['Private/**'],
+        }),
+      ).toBe(false)
+      expect(getFileByPathSpy).not.toHaveBeenCalled()
     })
   })
 })

@@ -35,56 +35,144 @@ export function getActiveMarkdownFile(app: App): TFile | null {
   return isMarkdownTFile(activeFile) ? activeFile : null
 }
 
-function collectCandidateFiles(
+function insertIntoTopFiles(
+  topFiles: TFile[],
+  file: TFile,
+  maxFiles: number,
+): void {
+  if (maxFiles <= 0) return
+
+  if (
+    topFiles.length === maxFiles &&
+    file.path.localeCompare(topFiles[maxFiles - 1].path) >= 0
+  ) {
+    return
+  }
+
+  let low = 0
+  let high = topFiles.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (file.path.localeCompare(topFiles[mid].path) < 0) {
+      high = mid
+    } else {
+      low = mid + 1
+    }
+  }
+
+  topFiles.splice(low, 0, file)
+  if (topFiles.length > maxFiles) {
+    topFiles.pop()
+  }
+}
+
+function visitEligibleFiles(
   app: App,
   source: BatchContextSource,
   sourceFile: TFile | null,
-): TFile[] {
+  excludeMatchers: ReturnType<typeof compileGlobPatterns>,
+  onEligibleFile: (file: TFile) => boolean,
+): void {
   switch (source) {
-    case 'open-tabs':
-      return getOpenFiles(app)
+    case 'open-tabs': {
+      const seenPaths = new Set<string>()
+      for (const file of getOpenFiles(app)) {
+        if (!isMarkdownTFile(file)) continue
+        if (seenPaths.has(file.path)) continue
+        if (
+          excludeMatchers.length > 0 &&
+          matchesAnyGlob(file.path, excludeMatchers)
+        ) {
+          continue
+        }
+        seenPaths.add(file.path)
+        if (onEligibleFile(file) === false) return
+      }
+      return
+    }
 
     case 'linked-notes': {
-      if (!sourceFile) return []
+      if (!sourceFile) return
       const resolvedLinks = app.metadataCache?.resolvedLinks
-      if (!resolvedLinks) return []
+      if (!resolvedLinks) return
 
       const outgoing = resolvedLinks[sourceFile.path]
-      if (!outgoing) return []
+      if (!outgoing) return
 
-      const files: TFile[] = []
-      for (const [targetPath, count] of Object.entries(outgoing)) {
-        if (count <= 0 || targetPath === sourceFile.path) continue
-        const targetFile = app.vault.getFileByPath(targetPath)
-        if (targetFile) {
-          files.push(targetFile)
+      for (const targetPath in outgoing) {
+        if (!Object.prototype.hasOwnProperty.call(outgoing, targetPath)) {
+          continue
         }
+        if (outgoing[targetPath] <= 0 || targetPath === sourceFile.path) {
+          continue
+        }
+        if (
+          excludeMatchers.length > 0 &&
+          matchesAnyGlob(targetPath, excludeMatchers)
+        ) {
+          continue
+        }
+        const targetFile = app.vault.getFileByPath(targetPath)
+        if (!isMarkdownTFile(targetFile)) continue
+        if (onEligibleFile(targetFile) === false) return
       }
-      return files
+      return
     }
 
     case 'backlinks': {
-      if (!sourceFile) return []
+      if (!sourceFile) return
       const resolvedLinks = app.metadataCache?.resolvedLinks
-      if (!resolvedLinks) return []
+      if (!resolvedLinks) return
 
-      const files: TFile[] = []
-      for (const [referencingPath, targets] of Object.entries(resolvedLinks)) {
-        if (referencingPath === sourceFile.path || !targets) continue
+      for (const referencingPath in resolvedLinks) {
         if (
+          !Object.prototype.hasOwnProperty.call(resolvedLinks, referencingPath)
+        ) {
+          continue
+        }
+        if (referencingPath === sourceFile.path) continue
+        const targets = resolvedLinks[referencingPath]
+        if (
+          !targets ||
           !Object.prototype.hasOwnProperty.call(targets, sourceFile.path) ||
           targets[sourceFile.path] <= 0
         ) {
           continue
         }
-        const referencingFile = app.vault.getFileByPath(referencingPath)
-        if (referencingFile) {
-          files.push(referencingFile)
+        if (
+          excludeMatchers.length > 0 &&
+          matchesAnyGlob(referencingPath, excludeMatchers)
+        ) {
+          continue
         }
+        const referencingFile = app.vault.getFileByPath(referencingPath)
+        if (!isMarkdownTFile(referencingFile)) continue
+        if (onEligibleFile(referencingFile) === false) return
       }
-      return files
+      return
     }
   }
+}
+
+export function hasEligibleBatchContext(
+  app: App,
+  source: BatchContextSource,
+  options: Omit<ResolveBatchContextOptions, 'maxFiles'> = {},
+): boolean {
+  const sourceFile =
+    options.sourceFile !== undefined
+      ? options.sourceFile
+      : getActiveMarkdownFile(app)
+  const excludePatterns = options.excludePatterns ?? []
+  const excludeMatchers =
+    excludePatterns.length > 0 ? compileGlobPatterns([...excludePatterns]) : []
+
+  let found = false
+  visitEligibleFiles(app, source, sourceFile, excludeMatchers, () => {
+    found = true
+    return false
+  })
+  return found
 }
 
 export function resolveBatchContext(
@@ -98,34 +186,18 @@ export function resolveBatchContext(
       : getActiveMarkdownFile(app)
   const excludePatterns = options.excludePatterns ?? []
   const maxFiles = options.maxFiles ?? MAX_BATCH_CONTEXT_FILES
-
-  const candidates = collectCandidateFiles(app, source, sourceFile)
   const excludeMatchers =
     excludePatterns.length > 0 ? compileGlobPatterns([...excludePatterns]) : []
 
-  const seenPaths = new Set<string>()
-  const eligibleFiles: TFile[] = []
+  const files: TFile[] = []
+  let totalEligibleCount = 0
 
-  for (const file of candidates) {
-    if (!isMarkdownTFile(file)) continue
-    if (source !== 'open-tabs' && sourceFile && file.path === sourceFile.path) {
-      continue
-    }
-    if (seenPaths.has(file.path)) continue
-    if (
-      excludeMatchers.length > 0 &&
-      matchesAnyGlob(file.path, excludeMatchers)
-    ) {
-      continue
-    }
-    seenPaths.add(file.path)
-    eligibleFiles.push(file)
-  }
+  visitEligibleFiles(app, source, sourceFile, excludeMatchers, (file) => {
+    totalEligibleCount += 1
+    insertIntoTopFiles(files, file, maxFiles)
+    return true
+  })
 
-  eligibleFiles.sort((a, b) => a.path.localeCompare(b.path))
-
-  const totalEligibleCount = eligibleFiles.length
-  const files = eligibleFiles.slice(0, maxFiles)
   const truncatedCount = Math.max(0, totalEligibleCount - files.length)
   const mentionables: MentionableFile[] = files.map((file) => ({
     type: 'file',

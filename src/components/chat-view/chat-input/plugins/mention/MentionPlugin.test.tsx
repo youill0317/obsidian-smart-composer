@@ -251,13 +251,12 @@ describe('MentionPlugin popover option rendering', () => {
     expect(vaultHtml).not.toContain('smtcmp-mention-popover-folder-path')
   })
 
-  it('renders batch quick-action options with count metadata and tooltip description', () => {
+  it('renders batch quick-action options with scope metadata and tooltip description', () => {
     const option = new BatchContextTypeaheadOption({
       source: 'open-tabs',
       name: 'Open tabs',
       description: 'Add all open Markdown tabs to chat',
-      count: 3,
-      totalEligibleCount: 3,
+      meta: 'Markdown tabs',
     })
 
     const html = renderOption(option)
@@ -267,28 +266,30 @@ describe('MentionPlugin popover option rendering', () => {
       '<span class="text smtcmp-mention-popover-item-name">Open tabs</span>',
     )
     expect(html).toContain(
-      '<span class="text smtcmp-mention-popover-item-meta">3 notes</span>',
+      '<span class="text smtcmp-mention-popover-item-meta">Markdown tabs</span>',
     )
 
-    const cappedOption = new BatchContextTypeaheadOption({
-      source: 'linked-notes',
-      name: 'Linked notes',
-      description: 'Add outgoing wikilinks from the active note to chat',
-      count: 20,
-      totalEligibleCount: 25,
+    const backlinksOption = new BatchContextTypeaheadOption({
+      source: 'backlinks',
+      name: 'Backlinks',
+      description: 'Add incoming backlinks to the active note to chat',
+      meta: 'Active note',
     })
 
-    const cappedHtml = renderOption(cappedOption)
-    expect(cappedHtml).toContain(
-      '<span class="text smtcmp-mention-popover-item-meta">20 of 25 notes</span>',
+    const backlinksHtml = renderOption(backlinksOption)
+    expect(backlinksHtml).toContain(
+      '<span class="text smtcmp-mention-popover-item-meta">Active note</span>',
     )
   })
 })
 
 describe('getBatchContextQuickActions', () => {
-  it('shows only eligible actions when query is empty and filters by query when non-empty', () => {
+  it('shows applicable actions for empty query and filters by query without scanning resolvedLinks', () => {
     const hub = createMockFile('Hub.md')
     const linked = createMockFile('Notes/Linked.md')
+    const resolvedLinksGetter = jest.fn(() => ({
+      [hub.path]: { [linked.path]: 1 },
+    }))
     const app = createMockApp({
       openFiles: [hub, linked],
       activeFile: hub,
@@ -296,15 +297,18 @@ describe('getBatchContextQuickActions', () => {
         [hub.path]: hub,
         [linked.path]: linked,
       },
-      resolvedLinks: {
-        [hub.path]: { [linked.path]: 1 },
-      },
     })
+    Object.defineProperty(app.metadataCache, 'resolvedLinks', {
+      get: resolvedLinksGetter,
+    })
+
+    const getFileByPathSpy = jest.spyOn(app.vault, 'getFileByPath')
 
     const emptyQueryActions = getBatchContextQuickActions(app, '')
     expect(emptyQueryActions.map((o) => o.name)).toEqual([
       'Open tabs',
       'Linked notes',
+      'Backlinks',
     ])
 
     const backlinksQueryActions = getBatchContextQuickActions(app, 'back')
@@ -312,6 +316,21 @@ describe('getBatchContextQuickActions', () => {
 
     const nonMatchingActions = getBatchContextQuickActions(app, 'zzzzz')
     expect(nonMatchingActions).toEqual([])
+
+    expect(resolvedLinksGetter).not.toHaveBeenCalled()
+    expect(getFileByPathSpy).not.toHaveBeenCalled()
+  })
+
+  it('omits active-note actions on empty query when no Markdown file is active', () => {
+    const noteA = createMockFile('Notes/A.md')
+    const app = createMockApp({
+      openFiles: [noteA],
+      activeFile: null,
+    })
+
+    expect(getBatchContextQuickActions(app, '').map((o) => o.name)).toEqual([
+      'Open tabs',
+    ])
   })
 })
 
