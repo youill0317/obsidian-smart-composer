@@ -115,8 +115,14 @@ describe('getShellEnv', () => {
     expect(mockExecFile).not.toHaveBeenCalled()
   })
 
-  it('resolves POSIX login shell env via execFile with expected arguments and options', async () => {
+  it('resolves POSIX login shell env via execFile with inherited process.env and DISABLE_AUTO_UPDATE override', async () => {
     setPlatform('darwin')
+    process.env = {
+      PATH: '/usr/local/bin:/usr/bin',
+      XDG_CONFIG_HOME: '/Users/test/.config',
+      DISABLE_AUTO_UPDATE: 'false',
+      UNDEFINED_VAR: undefined,
+    }
     mockUserInfo.mockReturnValue({ shell: '/opt/homebrew/bin/zsh' })
     mockExecFile.mockImplementation(
       (
@@ -127,7 +133,7 @@ describe('getShellEnv', () => {
       ) => {
         callback(
           null,
-          `banner\n${SHELL_ENV_DELIMITER}PATH=/opt/homebrew/bin:/usr/bin\nFOO=bar=baz${SHELL_ENV_DELIMITER}\n`,
+          `banner\n${SHELL_ENV_DELIMITER}PATH=/opt/homebrew/bin:/usr/bin\nXDG_CONFIG_HOME=/Users/test/.config\nFOO=bar=baz${SHELL_ENV_DELIMITER}\n`,
           '',
         )
       },
@@ -141,6 +147,7 @@ describe('getShellEnv', () => {
 
     expect(result).toEqual({
       PATH: '/opt/homebrew/bin:/usr/bin',
+      XDG_CONFIG_HOME: '/Users/test/.config',
       FOO: 'bar=baz',
     })
     expect(mockExecFile).toHaveBeenCalledWith(
@@ -150,7 +157,11 @@ describe('getShellEnv', () => {
         `echo -n "${SHELL_ENV_DELIMITER}"; env; echo -n "${SHELL_ENV_DELIMITER}"; exit`,
       ],
       expect.objectContaining({
-        env: { DISABLE_AUTO_UPDATE: 'true' },
+        env: {
+          PATH: '/usr/local/bin:/usr/bin',
+          XDG_CONFIG_HOME: '/Users/test/.config',
+          DISABLE_AUTO_UPDATE: 'true',
+        },
         timeout: 3000,
         signal: controller.signal,
         shell: false,
@@ -158,6 +169,7 @@ describe('getShellEnv', () => {
       }),
       expect.any(Function),
     )
+    expect(process.env.DISABLE_AUTO_UPDATE).toBe('false')
   })
 
   it('falls back through default POSIX shell resolution order', async () => {

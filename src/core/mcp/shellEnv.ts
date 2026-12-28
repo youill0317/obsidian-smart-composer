@@ -125,13 +125,17 @@ export async function getShellEnv(
 
     const shell = await resolveDefaultPosixShell(osModule)
     const timeout = options?.timeoutMs ?? DEFAULT_SHELL_ENV_TIMEOUT_MS
+    const execEnv = {
+      ...normalizeProcessEnv(),
+      ...SHELL_ENV_EXEC_ENV,
+    }
 
     const stdout = await new Promise<string | null>((resolve) => {
       childProcess.execFile(
         shell,
         SHELL_ENV_ARGS,
         {
-          env: SHELL_ENV_EXEC_ENV,
+          env: execEnv,
           timeout,
           signal: options?.signal,
           shell: false,
