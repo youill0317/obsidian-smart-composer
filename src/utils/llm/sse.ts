@@ -28,16 +28,22 @@ export async function* parseJsonSseStream<T>(
         break
       }
     }
-    yield* state.flush()
-    return
-  }
-
-  for await (const chunk of body) {
-    const chunkText = typeof chunk === 'string' ? chunk : decoder.decode(chunk)
-    if (chunkText.length > 0) {
-      yield* state.push(chunkText)
+  } else {
+    for await (const chunk of body) {
+      if (chunk === '') continue
+      // Finish any pending bytes before already-decoded text can overtake them.
+      const chunkText =
+        typeof chunk === 'string'
+          ? decoder.decode() + chunk
+          : decoder.decode(chunk, { stream: true })
+      if (chunkText.length > 0) {
+        yield* state.push(chunkText)
+      }
     }
   }
+
+  const tail = decoder.decode()
+  if (tail) yield* state.push(tail)
   yield* state.flush()
 }
 

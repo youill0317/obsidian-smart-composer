@@ -5,11 +5,15 @@ import { parseJsonSseStream } from './sse'
 
 const encoder = new TextEncoder()
 
-function toWebStream(chunks: string[]): ReadableStream<Uint8Array> {
+function toWebStream(
+  chunks: (string | Uint8Array)[],
+): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
     start(controller) {
       for (const chunk of chunks) {
-        controller.enqueue(encoder.encode(chunk))
+        controller.enqueue(
+          typeof chunk === 'string' ? encoder.encode(chunk) : chunk,
+        )
       }
       controller.close()
     },
@@ -33,6 +37,37 @@ async function collectEvents<T>(source: StreamSource): Promise<T[]> {
 }
 
 describe('parseJsonSseStream', () => {
+  it.each(['Node', 'Web'])(
+    'preserves split UTF-8 bytes on %s streams',
+    async (kind) => {
+      const event = { type: 'response.output_text.delta', delta: '한글🙂' }
+      const bytes = Buffer.from(
+        `data: ${JSON.stringify(event)}\r\n\r\ndata: "끝"`,
+      )
+
+      for (let i = 1; i < bytes.length; i++) {
+        const chunks = [bytes.subarray(0, i), bytes.subarray(i)]
+        const stream =
+          kind === 'Node' ? Readable.from(chunks) : toWebStream(chunks)
+        expect(await collectEvents(stream)).toEqual([event, '끝'])
+      }
+    },
+  )
+
+  it('keeps pending bytes in order when a Node stream switches to text', async () => {
+    const bytes = Buffer.from('한글')
+    const stream = Readable.from([
+      'data: "',
+      bytes.subarray(0, 1),
+      '',
+      // Complete 한 but leave 글 truncated before switching to text.
+      bytes.subarray(1, -1),
+      '끝"',
+      Buffer.from('\n\ndata: "다음"'),
+    ])
+    expect(await collectEvents(stream)).toEqual(['한\uFFFD끝', '다음'])
+  })
+
   const factories: Array<{
     name: string
     create: (chunks: string[]) => StreamSource
