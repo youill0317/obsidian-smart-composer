@@ -7,6 +7,7 @@ import { useApp } from '../../../contexts/app-context'
 import {
   MentionableBlock,
   MentionableFile,
+  MentionableImage,
   MentionableUrl,
 } from '../../../types/mentionable'
 import {
@@ -25,9 +26,12 @@ jest.mock('../../../utils/obsidian', () => ({
   readTFileContent: jest.fn(),
 }))
 
+const mockObsidianMarkdown = jest.fn(({ content }: { content: string }) =>
+  createElement('div', { 'data-testid': 'markdown-preview' }, content),
+)
+
 jest.mock('../ObsidianMarkdown', () => ({
-  ObsidianMarkdown: ({ content }: { content: string }) =>
-    createElement('div', { 'data-testid': 'markdown-preview' }, content),
+  ObsidianMarkdown: (props: { content: string }) => mockObsidianMarkdown(props),
 }))
 
 const mockUseApp = useApp as jest.Mock
@@ -241,6 +245,7 @@ describe('MentionableContentPreview async file and block loading', () => {
 
     mockUseApp.mockReturnValue({ vault: {} })
     mockReadTFileContent.mockReset()
+    mockObsidianMarkdown.mockClear()
 
     container = doc.createElement('div')
     root = createRoot(container as unknown as HTMLElement)
@@ -343,6 +348,99 @@ describe('MentionableContentPreview async file and block loading', () => {
     deferredA.resolve('Stale content from A')
     await flushMicrotasks()
     expect(container.textContent).toBe('Content from B')
+  })
+
+  it('does not render previous note content on the initial render when switching to another note', async () => {
+    const fileA: MentionableFile = {
+      type: 'file',
+      file: { path: 'notes/a.md' } as TFile,
+    }
+    const fileB: MentionableFile = {
+      type: 'file',
+      file: { path: 'notes/b.md' } as TFile,
+    }
+    const keyA = getMentionableKey(serializeMentionable(fileA))
+    const keyB = getMentionableKey(serializeMentionable(fileB))
+
+    const deferredB = createDeferred<string>()
+    mockReadTFileContent
+      .mockResolvedValueOnce('Content from A')
+      .mockReturnValueOnce(deferredB.promise)
+
+    act(() => {
+      root.render(
+        createElement(MentionableContentPreview, {
+          displayedMentionableKey: keyA,
+          mentionables: [fileA, fileB],
+        }),
+      )
+    })
+    await flushMicrotasks()
+    expect(container.textContent).toBe('Content from A')
+
+    mockObsidianMarkdown.mockClear()
+
+    act(() => {
+      root.render(
+        createElement(MentionableContentPreview, {
+          displayedMentionableKey: keyB,
+          mentionables: [fileA, fileB],
+        }),
+      )
+    })
+
+    expect(mockObsidianMarkdown).not.toHaveBeenCalled()
+    expect(container.textContent).toBe('')
+
+    deferredB.resolve('Content from B')
+    await flushMicrotasks()
+    expect(container.textContent).toBe('Content from B')
+  })
+
+  it('does not render previous note content on the initial render when switching to an image', async () => {
+    const fileA: MentionableFile = {
+      type: 'file',
+      file: { path: 'notes/a.md' } as TFile,
+    }
+    const imageMentionable: MentionableImage = {
+      type: 'image',
+      name: 'diagram.png',
+      mimeType: 'image/png',
+      data: 'data:image/png;base64,AAAA',
+    }
+    const keyA = getMentionableKey(serializeMentionable(fileA))
+    const imageKey = getMentionableKey(serializeMentionable(imageMentionable))
+
+    mockReadTFileContent.mockResolvedValueOnce('Content from A')
+
+    act(() => {
+      root.render(
+        createElement(MentionableContentPreview, {
+          displayedMentionableKey: keyA,
+          mentionables: [fileA, imageMentionable],
+        }),
+      )
+    })
+    await flushMicrotasks()
+    expect(container.textContent).toBe('Content from A')
+
+    mockObsidianMarkdown.mockClear()
+
+    act(() => {
+      root.render(
+        createElement(MentionableContentPreview, {
+          displayedMentionableKey: imageKey,
+          mentionables: [fileA, imageMentionable],
+        }),
+      )
+    })
+
+    expect(mockObsidianMarkdown).not.toHaveBeenCalled()
+    const wrapper = container.childNodes[0]
+    const img = wrapper?.childNodes[0]
+    expect(img?.tagName).toBe('IMG')
+    expect(img?.attributes.get('src')).toBe(imageMentionable.data)
+    expect(img?.attributes.get('alt')).toBe(imageMentionable.name)
   })
 
   it('logs read errors and keeps preview empty without unhandled rejections', async () => {

@@ -54,16 +54,30 @@ export function MentionableContentPreview({
     [mentionables],
   )
 
-  const [displayFileContent, setDisplayFileContent] = useState<string | null>(
-    null,
-  )
+  const previewKey =
+    isFilePreviewEnabled && displayedMentionableKey !== null
+      ? `${displayedMentionableKey}\0${mentionablesSignature}`
+      : null
+
+  const [loadedPreview, setLoadedPreview] = useState<{
+    key: string
+    content: string | null
+  } | null>(null)
+
+  const displayFileContent =
+    previewKey !== null && loadedPreview?.key === previewKey
+      ? loadedPreview.content
+      : null
 
   useEffect(() => {
-    setDisplayFileContent(null)
-
-    if (!isFilePreviewEnabled || !displayedMentionable) {
+    if (!previewKey || !displayedMentionable) {
+      setLoadedPreview((prev) => (prev === null ? prev : null))
       return
     }
+
+    setLoadedPreview((prev) =>
+      prev === null || prev.key === previewKey ? prev : null,
+    )
 
     let cancelled = false
 
@@ -97,12 +111,12 @@ export function MentionableContentPreview({
         }
 
         if (!cancelled) {
-          setDisplayFileContent(nextContent)
+          setLoadedPreview({ key: previewKey, content: nextContent })
         }
       } catch (error) {
         if (!cancelled) {
           console.error('Failed to read mentionable preview content:', error)
-          setDisplayFileContent(null)
+          setLoadedPreview({ key: previewKey, content: null })
         }
       }
     }
@@ -112,13 +126,7 @@ export function MentionableContentPreview({
     return () => {
       cancelled = true
     }
-  }, [
-    app,
-    displayedMentionable,
-    displayedMentionableKey,
-    isFilePreviewEnabled,
-    mentionablesSignature,
-  ])
+  }, [app, displayedMentionable, previewKey])
 
   const displayImage: MentionableImage | null = useMemo(() => {
     return displayedMentionable?.type === 'image' ? displayedMentionable : null
