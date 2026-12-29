@@ -49,6 +49,7 @@ import {
 } from '../../types/mentionable'
 import {
   applyChangesToFile,
+  getOriginatingApplyFilePath,
   isAbortError,
   resolveApplyTargetFile,
 } from '../../utils/chat/apply'
@@ -373,6 +374,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       const pinnedMentionable: MentionableFile = {
         type: 'file',
         file: currentFileMentionable.file,
+        pinnedFromCurrentFile: true,
       }
       const pinnedKey = getMentionableKey(
         serializeMentionable(pinnedMentionable),
@@ -382,7 +384,14 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       )
 
       const nextMentionables = alreadyPinned
-        ? prevInputMessage.mentionables.filter((m) => m.type !== 'current-file')
+        ? prevInputMessage.mentionables
+            .filter((m) => m.type !== 'current-file')
+            .map((m) =>
+              m.type === 'file' &&
+              getMentionableKey(serializeMentionable(m)) === pinnedKey
+                ? { ...m, pinnedFromCurrentFile: true as const }
+                : m,
+            )
         : prevInputMessage.mentionables.map((m) =>
             m.type === 'current-file' ? pinnedMentionable : m,
           )
@@ -965,17 +974,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           latestChatMessagesRef.current,
           messageId,
         )
-        let originatingFilePath: string | undefined
-        for (let i = contextMessages.length - 1; i >= 0; i--) {
-          const candidate = contextMessages[i]
-          if (candidate.role === 'user') {
-            const currentFileMentionable = candidate.mentionables.find(
-              (m): m is MentionableCurrentFile => m.type === 'current-file',
-            )
-            originatingFilePath = currentFileMentionable?.file?.path
-            break
-          }
-        }
+        const originatingFilePath = getOriginatingApplyFilePath(contextMessages)
 
         const targetFile = await resolveApplyTargetFile({
           app,

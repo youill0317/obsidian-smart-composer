@@ -12,10 +12,16 @@ export const serializeMentionable = (
 ): SerializedMentionable => {
   switch (mentionable.type) {
     case 'file':
-      return {
-        type: 'file',
-        file: mentionable.file.path,
-      }
+      return mentionable.pinnedFromCurrentFile
+        ? {
+            type: 'file',
+            file: mentionable.file.path,
+            pinnedFromCurrentFile: true,
+          }
+        : {
+            type: 'file',
+            file: mentionable.file.path,
+          }
     case 'folder':
       return {
         type: 'folder',
@@ -64,10 +70,16 @@ export const deserializeMentionable = (
         if (!file) {
           return null
         }
-        return {
-          type: 'file',
-          file: file,
-        }
+        return mentionable.pinnedFromCurrentFile
+          ? {
+              type: 'file',
+              file: file,
+              pinnedFromCurrentFile: true,
+            }
+          : {
+              type: 'file',
+              file: file,
+            }
       }
       case 'folder': {
         const folder = app.vault.getFolderByPath(mentionable.folder)

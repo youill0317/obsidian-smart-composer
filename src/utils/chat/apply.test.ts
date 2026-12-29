@@ -1,6 +1,7 @@
 import { App, TFile, TFolder } from 'obsidian'
 
 import { BaseLLMProvider } from '../../core/llm/base'
+import { ChatMessage } from '../../types/chat'
 import { ChatModel } from '../../types/chat-model.types'
 import { LLMProvider } from '../../types/provider.types'
 
@@ -8,6 +9,7 @@ import {
   applyChangesToFile,
   detectApplyTruncation,
   extractApplyResponseContent,
+  getOriginatingApplyFilePath,
   isAbortError,
   resolveApplyTargetFile,
 } from './apply'
@@ -255,6 +257,72 @@ describe('resolveApplyTargetFile', () => {
 
     expect(result).toBe(targetFile)
     expect(confirmFallback).not.toHaveBeenCalled()
+  })
+})
+
+describe('getOriginatingApplyFilePath', () => {
+  it('returns the path from a current-file mentionable on the preceding user message', () => {
+    const workingNote = makeTFile('notes/working.md')
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: null,
+        promptContent: null,
+        mentionables: [{ type: 'current-file', file: workingNote }],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: '<smtcmp_block>updated</smtcmp_block>',
+      },
+    ]
+
+    expect(getOriginatingApplyFilePath(messages)).toBe('notes/working.md')
+  })
+
+  it('returns the path from a pinnedFromCurrentFile mentionable even alongside other regular file mentions', () => {
+    const referenceNote = makeTFile('notes/reference.md')
+    const pinnedNote = makeTFile('notes/pinned.md')
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: null,
+        promptContent: null,
+        mentionables: [
+          { type: 'file', file: referenceNote },
+          { type: 'file', file: pinnedNote, pinnedFromCurrentFile: true },
+        ],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: '<smtcmp_block>updated</smtcmp_block>',
+      },
+    ]
+
+    expect(getOriginatingApplyFilePath(messages)).toBe('notes/pinned.md')
+  })
+
+  it('returns undefined when the preceding user message only has regular file mentions', () => {
+    const referenceNote = makeTFile('notes/reference.md')
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: null,
+        promptContent: null,
+        mentionables: [{ type: 'file', file: referenceNote }],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: '<smtcmp_block>updated</smtcmp_block>',
+      },
+    ]
+
+    expect(getOriginatingApplyFilePath(messages)).toBeUndefined()
   })
 })
 

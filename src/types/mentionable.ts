@@ -3,6 +3,7 @@ import { TFile, TFolder } from 'obsidian'
 export type MentionableFile = {
   type: 'file'
   file: TFile
+  pinnedFromCurrentFile?: true
 }
 export type MentionableFolder = {
   type: 'folder'
@@ -45,6 +46,7 @@ export type Mentionable =
 type SerializedMentionableFile = {
   type: 'file'
   file: string
+  pinnedFromCurrentFile?: true
 }
 type SerializedMentionableFolder = {
   type: 'folder'

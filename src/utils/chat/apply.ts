@@ -10,7 +10,11 @@ import {
 } from '../../types/chat'
 import { ChatModel } from '../../types/chat-model.types'
 import { RequestMessage } from '../../types/llm/request'
-import { MentionableBlock, MentionableFile } from '../../types/mentionable'
+import {
+  MentionableBlock,
+  MentionableCurrentFile,
+  MentionableFile,
+} from '../../types/mentionable'
 import { LLMProvider } from '../../types/provider.types'
 
 const MAX_CHAT_HISTORY_MESSAGES = 10
@@ -47,6 +51,31 @@ export type ConfirmFallbackFn = (options: {
 export const isAbortError = (error: unknown): boolean => {
   if (!(error instanceof Error)) return false
   return error.name === 'AbortError' || error.name === 'APIUserAbortError'
+}
+
+export const getOriginatingApplyFilePath = (
+  chatMessages: readonly ChatMessage[],
+): string | undefined => {
+  for (let i = chatMessages.length - 1; i >= 0; i--) {
+    const candidate = chatMessages[i]
+    if (candidate.role === 'user') {
+      const currentFileMentionable = candidate.mentionables.find(
+        (m): m is MentionableCurrentFile => m.type === 'current-file',
+      )
+      if (currentFileMentionable?.file?.path) {
+        return currentFileMentionable.file.path
+      }
+      const pinnedFileMentionable = candidate.mentionables.find(
+        (m): m is MentionableFile =>
+          m.type === 'file' && Boolean(m.pinnedFromCurrentFile),
+      )
+      if (pinnedFileMentionable?.file.path) {
+        return pinnedFileMentionable.file.path
+      }
+      return undefined
+    }
+  }
+  return undefined
 }
 
 export const resolveApplyTargetFile = async ({

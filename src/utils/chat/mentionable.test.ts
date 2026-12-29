@@ -1,10 +1,13 @@
-import { TAbstractFile, TFile, TFolder } from 'obsidian'
+import { App, TAbstractFile, TFile, TFolder } from 'obsidian'
 
 import { Mentionable } from '../../types/mentionable'
 
 import {
+  deserializeMentionable,
   filterContextMenuMentionables,
+  getMentionableKey,
   mergeUniqueMentionables,
+  serializeMentionable,
 } from './mentionable'
 
 function createMockFile(path: string): TFile {
@@ -133,5 +136,42 @@ describe('mergeUniqueMentionables', () => {
         { type: 'file', file: createMockFile('Notes/A.md') },
       ]),
     ).toEqual(existing)
+  })
+})
+
+describe('pinnedFromCurrentFile serialization', () => {
+  it('preserves pinnedFromCurrentFile across serializeMentionable and deserializeMentionable', () => {
+    const noteA = createMockFile('Notes/A.md')
+    const mockApp = {
+      vault: {
+        getFileByPath: (path: string) => (path === noteA.path ? noteA : null),
+      },
+    } as unknown as App
+
+    const pinned: Mentionable = {
+      type: 'file',
+      file: noteA,
+      pinnedFromCurrentFile: true,
+    }
+    const serializedPinned = serializeMentionable(pinned)
+    expect(serializedPinned).toEqual({
+      type: 'file',
+      file: 'Notes/A.md',
+      pinnedFromCurrentFile: true,
+    })
+    expect(deserializeMentionable(serializedPinned, mockApp)).toEqual(pinned)
+
+    const regular: Mentionable = { type: 'file', file: noteA }
+    const serializedRegular = serializeMentionable(regular)
+    expect(serializedRegular).toEqual({
+      type: 'file',
+      file: 'Notes/A.md',
+    })
+    expect('pinnedFromCurrentFile' in serializedRegular).toBe(false)
+    expect(deserializeMentionable(serializedRegular, mockApp)).toEqual(regular)
+
+    expect(getMentionableKey(serializedPinned)).toBe(
+      getMentionableKey(serializedRegular),
+    )
   })
 })

@@ -349,14 +349,20 @@ jest.mock('../../core/llm/manager', () => ({
   })),
 }))
 
-jest.mock('../../utils/chat/apply', () => ({
-  applyChangesToFile: jest.fn().mockResolvedValue({ content: 'updated' }),
-  isAbortError: jest.fn(() => false),
-  resolveApplyTargetFile: jest.fn().mockResolvedValue({
-    path: 'note.md',
-    stat: { mtime: 123 },
-  }),
-}))
+jest.mock('../../utils/chat/apply', () => {
+  const actual = jest.requireActual<typeof import('../../utils/chat/apply')>(
+    '../../utils/chat/apply',
+  )
+  return {
+    applyChangesToFile: jest.fn().mockResolvedValue({ content: 'updated' }),
+    getOriginatingApplyFilePath: actual.getOriginatingApplyFilePath,
+    isAbortError: jest.fn(() => false),
+    resolveApplyTargetFile: jest.fn().mockResolvedValue({
+      path: 'note.md',
+      stat: { mtime: 123 },
+    }),
+  }
+})
 
 jest.mock('../../utils/obsidian', () => ({
   openMarkdownFile: jest.fn(),
@@ -3065,11 +3071,13 @@ describe('Current File opt-out, pinning, and Apply retarget confirmation', () =>
     ])
     expect(composerOnPinCurrentFile).not.toBeNull()
 
-    // Click pin -> converts current-file to static MentionableFile
+    // Click pin -> converts current-file to static MentionableFile with pinned provenance
     act(() => {
       composerOnPinCurrentFile?.()
     })
-    expect(composerMentionables).toEqual([{ type: 'file', file: workingNote }])
+    expect(composerMentionables).toEqual([
+      { type: 'file', file: workingNote, pinnedFromCurrentFile: true },
+    ])
 
     // Switching to referenceNote does not overwrite or re-add current-file
     mockActiveFile = referenceNote
@@ -3077,9 +3085,11 @@ describe('Current File opt-out, pinning, and Apply retarget confirmation', () =>
       emitWorkspaceEvent('active-leaf-change')
       emitWorkspaceEvent('file-open')
     })
-    expect(composerMentionables).toEqual([{ type: 'file', file: workingNote }])
+    expect(composerMentionables).toEqual([
+      { type: 'file', file: workingNote, pinnedFromCurrentFile: true },
+    ])
 
-    // Deduplication: if static MentionableFile already exists alongside current-file, pinning removes current-file without duplicating
+    // Deduplication: if static MentionableFile already exists alongside current-file, pinning removes current-file without duplicating and marks provenance
     const chatRef = createRef<ChatRef>()
     act(() => {
       root.render(<Chat ref={chatRef} />)
@@ -3100,7 +3110,7 @@ describe('Current File opt-out, pinning, and Apply retarget confirmation', () =>
       composerOnPinCurrentFile?.()
     })
     expect(composerMentionables).toEqual([
-      { type: 'file', file: referenceNote },
+      { type: 'file', file: referenceNote, pinnedFromCurrentFile: true },
     ])
 
     act(() => {
@@ -3196,6 +3206,119 @@ describe('Current File opt-out, pinning, and Apply retarget confirmation', () =>
       path: 'note.md',
       stat: { mtime: 123 },
     })
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('confirms target mismatch when pinning Note A, submitting, switching to Note B, and applying a filename-less response', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const noteA = makeMockTFile('notes/alpha.md')
+    const noteB = makeMockTFile('notes/beta.md')
+    mockActiveFile = noteA
+
+    const actualApply = jest.requireActual<
+      typeof import('../../utils/chat/apply')
+    >('../../utils/chat/apply')
+    ;(resolveApplyTargetFile as jest.Mock).mockImplementation(
+      actualApply.resolveApplyTargetFile,
+    )
+
+    jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'compiled',
+        similaritySearchResults: undefined,
+      })
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    // 1. Pin Note A
+    expect(composerMentionables).toEqual([
+      { type: 'current-file', file: noteA },
+    ])
+    act(() => {
+      composerOnPinCurrentFile?.()
+    })
+    expect(composerMentionables).toEqual([
+      { type: 'file', file: noteA, pinnedFromCurrentFile: true },
+    ])
+
+    // 2. Submit a question with Note A pinned
+    await act(async () => {
+      composerOnSubmit?.(plainTextToEditorState('Rewrite intro'), false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // 3. Switch active note to Note B and receive a filename-less assistant response
+    mockActiveFile = noteB
+    act(() => {
+      emitWorkspaceEvent('active-leaf-change')
+      emitWorkspaceEvent('file-open')
+    })
+
+    act(() => {
+      streamSetChatMessages?.((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          id: 'a-pinned-origin',
+          content:
+            '<smtcmp_block language="markdown">## Intro\nPinned rewrite</smtcmp_block>',
+        },
+      ])
+    })
+
+    const applyBlock = applyHandlersByCode.get('## Intro\nPinned rewrite')
+    expect(applyBlock).toBeDefined()
+
+    // 4. Cancel confirmation -> ApplyView does not open for Note B
+    ;(confirmAsync as jest.Mock).mockResolvedValueOnce(false)
+    await act(async () => {
+      applyBlock?.('## Intro\nPinned rewrite', undefined)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(confirmAsync).toHaveBeenCalledTimes(1)
+    expect(confirmAsync).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        title: 'Apply to different note?',
+        message: expect.stringContaining('notes/alpha.md'),
+      }),
+    )
+    expect((confirmAsync as jest.Mock).mock.calls[0][1].message).toContain(
+      'notes/beta.md',
+    )
+    expect(applyChangesToFile).not.toHaveBeenCalled()
+    expect(mockSetViewState).not.toHaveBeenCalled()
+
+    // 5. Confirm -> ApplyView opens targeting active Note B
+    ;(confirmAsync as jest.Mock).mockResolvedValueOnce(true)
+    await act(async () => {
+      applyBlock?.('## Intro\nPinned rewrite', undefined)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(confirmAsync).toHaveBeenCalledTimes(2)
+    expect(applyChangesToFile).toHaveBeenCalledTimes(1)
+    expect(mockSetViewState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        state: expect.objectContaining({
+          file: noteB,
+        }),
+      }),
+    )
 
     act(() => {
       root.unmount()
