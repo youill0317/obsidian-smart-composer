@@ -1,4 +1,11 @@
-import { App, Editor, MarkdownFileInfo, MarkdownView, TFile } from 'obsidian'
+import {
+  App,
+  Editor,
+  MarkdownFileInfo,
+  MarkdownView,
+  Notice,
+  TFile,
+} from 'obsidian'
 
 import {
   calculatePathDistanceFromSegments,
@@ -181,6 +188,10 @@ describe('openPluginSettings', () => {
 })
 
 describe('openMarkdownFile', () => {
+  beforeEach(() => {
+    ;(Notice as jest.Mock).mockClear()
+  })
+
   function createMockFile(path: string): TFile {
     const file = Object.create(TFile.prototype) as TFile
     Object.assign(file, { path })
@@ -213,11 +224,13 @@ describe('openMarkdownFile', () => {
       },
     } as unknown as App
 
-    openMarkdownFile(app, 'notes/example.md', 15)
+    const opened = openMarkdownFile(app, 'notes/example.md', 15)
 
+    expect(opened).toBe(true)
     expect(setActiveLeaf).toHaveBeenCalledWith(existingLeaf, { focus: true })
     expect(setEphemeralState).toHaveBeenCalledWith({ line: 14 })
     expect(getLeaf).not.toHaveBeenCalled()
+    expect(Notice).not.toHaveBeenCalled()
   })
 
   it('opens in a new tab when no existing leaf is open and newLeaf is omitted', () => {
@@ -233,10 +246,12 @@ describe('openMarkdownFile', () => {
       },
     } as unknown as App
 
-    openMarkdownFile(app, 'notes/example.md', 8)
+    const opened = openMarkdownFile(app, 'notes/example.md', 8)
 
+    expect(opened).toBe(true)
     expect(getLeaf).toHaveBeenCalledWith('tab')
     expect(openFile).toHaveBeenCalledWith(file, { eState: { line: 7 } })
+    expect(Notice).not.toHaveBeenCalled()
   })
 
   it.each([true, 'tab', 'split', 'window'] as const)(
@@ -257,27 +272,36 @@ describe('openMarkdownFile', () => {
         },
       } as unknown as App
 
-      openMarkdownFile(app, 'notes/example.md', 12, newLeaf)
+      const opened = openMarkdownFile(app, 'notes/example.md', 12, newLeaf)
 
+      expect(opened).toBe(true)
       expect(getLeaf).toHaveBeenCalledWith(newLeaf)
       expect(openFile).toHaveBeenCalledWith(file, { eState: { line: 11 } })
       expect(setActiveLeaf).not.toHaveBeenCalled()
+      expect(Notice).not.toHaveBeenCalled()
     },
   )
 
-  it('does nothing when the file cannot be found', () => {
+  it('shows a Notice with the missing path, opens no leaf, and returns false when the file cannot be found', () => {
     const getLeaf = jest.fn()
+    const getLeavesOfType = jest.fn()
+    const setActiveLeaf = jest.fn()
     const app = {
       vault: { getFileByPath: jest.fn(() => null) },
       workspace: {
-        getLeavesOfType: jest.fn(),
-        setActiveLeaf: jest.fn(),
+        getLeavesOfType,
+        setActiveLeaf,
         getLeaf,
       },
     } as unknown as App
 
-    openMarkdownFile(app, 'missing.md', 3, 'split')
+    const opened = openMarkdownFile(app, 'missing.md', 3, 'split')
 
+    expect(opened).toBe(false)
+    expect(Notice).toHaveBeenCalledTimes(1)
+    expect(Notice).toHaveBeenCalledWith(expect.stringContaining('missing.md'))
     expect(getLeaf).not.toHaveBeenCalled()
+    expect(getLeavesOfType).not.toHaveBeenCalled()
+    expect(setActiveLeaf).not.toHaveBeenCalled()
   })
 })
