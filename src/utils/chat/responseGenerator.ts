@@ -122,11 +122,17 @@ export class ResponseGenerator {
         .find((message) => message.role === 'assistant')
       // An aborted run's chat may already have moved on
       if (lastAssistant && !this.abortSignal?.aborted) {
-        const durationMs = Date.now() - startedAt
+        const elapsedMs = Date.now() - startedAt
         this.updateResponseMessages((messages) =>
           messages.map((message) =>
             message.id === lastAssistant.id && message.role === 'assistant'
-              ? { ...message, metadata: { ...message.metadata, durationMs } }
+              ? {
+                  ...message,
+                  metadata: {
+                    ...message.metadata,
+                    durationMs: (message.metadata?.durationMs ?? 0) + elapsedMs,
+                  },
+                }
               : message,
           ),
         )
@@ -245,7 +251,7 @@ export class ResponseGenerator {
       }
     }
 
-    const allMessages = [...this.receivedMessages, ...this.responseMessages]
+    const allMessages = this.getAllMessages()
     const needsLookup = needsContextWindowLookup(this.model)
     const manualContextWindow =
       'contextWindow' in this.model ? this.model.contextWindow : undefined
@@ -304,7 +310,7 @@ export class ResponseGenerator {
       })
       if (compacted) {
         generatedRequest = await this.promptGenerator.generateRequestMessages({
-          messages: [...this.receivedMessages, ...this.responseMessages],
+          messages: this.getAllMessages(),
           model: this.model,
           contextWindow,
         })
@@ -357,33 +363,69 @@ export class ResponseGenerator {
       },
     )
 
-    // Create a new assistant message for the response if it doesn't exist
-    if (
-      this.responseMessages[this.responseMessages.length - 1]?.role !==
-      'assistant'
-    ) {
-      this.responseMessages.push({
-        role: 'assistant',
-        content: '',
-        id: uuidv4(),
-        metadata: {
-          model: this.model,
-        },
-        // Recorded so later requests leave out at least the same messages
-        requestStartId,
-        requestChars,
-      })
+    const partialAssistantToExtend = isFirstIteration
+      ? this.getEligiblePartialAssistantMessage()
+      : null
+
+    let responseMessageId: string | null = null
+    const ensureResponseAssistantMessage = (): string => {
+      if (responseMessageId) return responseMessageId
+      // Create or seed an assistant message for the response if it doesn't exist
+      if (
+        this.responseMessages[this.responseMessages.length - 1]?.role !==
+        'assistant'
+      ) {
+        if (partialAssistantToExtend) {
+          this.responseMessages.push({
+            ...partialAssistantToExtend,
+            metadata: {
+              ...partialAssistantToExtend.metadata,
+              model: this.model,
+            },
+            requestStartId:
+              requestStartId ?? partialAssistantToExtend.requestStartId,
+            requestChars,
+          })
+        } else {
+          this.responseMessages.push({
+            role: 'assistant',
+            content: '',
+            id: uuidv4(),
+            metadata: {
+              model: this.model,
+            },
+            // Recorded so later requests leave out at least the same messages
+            requestStartId,
+            requestChars,
+          })
+        }
+      }
+      const lastMessage =
+        this.responseMessages[this.responseMessages.length - 1]
+      if (lastMessage?.role !== 'assistant') {
+        throw new Error('Last message is not an assistant message')
+      }
+      responseMessageId = lastMessage.id
+      return responseMessageId
     }
-    const lastMessage = this.responseMessages[this.responseMessages.length - 1]
-    if (lastMessage?.role !== 'assistant') {
-      throw new Error('Last message is not an assistant message')
+
+    if (!partialAssistantToExtend) {
+      ensureResponseAssistantMessage()
     }
-    const responseMessageId = lastMessage.id
+
     let responseToolCalls: Record<number, ToolCallDelta> = {}
     for await (const chunk of stream) {
+      if (
+        partialAssistantToExtend &&
+        !responseMessageId &&
+        !hasChunkPayload(chunk)
+      ) {
+        continue
+      }
+      const targetMessageId = ensureResponseAssistantMessage()
       const { updatedToolCalls } = this.processChunk(
         chunk,
-        responseMessageId,
+        targetMessageId,
         responseToolCalls,
       )
       responseToolCalls = updatedToolCalls
@@ -402,17 +444,21 @@ export class ResponseGenerator {
       })
       .filter((toolCall) => toolCall !== null)
 
-    this.updateResponseMessages((messages) =>
-      messages.map((message) =>
-        message.id === responseMessageId && message.role === 'assistant'
-          ? {
-              ...message,
-              toolCallRequests:
-                toolCallRequests.length > 0 ? toolCallRequests : undefined,
-            }
-          : message,
-      ),
-    )
+    if (responseMessageId) {
+      this.updateResponseMessages((messages) =>
+        messages.map((message) =>
+          message.id === responseMessageId && message.role === 'assistant'
+            ? {
+                ...message,
+                toolCallRequests: mergeToolCallRequests(
+                  message.toolCallRequests,
+                  toolCallRequests,
+                ),
+              }
+            : message,
+        ),
+      )
+    }
     return {
       toolCallRequests: toolCallRequests,
       availableToolNames: new Set(availableTools.map((tool) => tool.name)),
@@ -510,7 +556,7 @@ export class ResponseGenerator {
     previousRequestStartId?: string
     maxInputChars: number
   }): Promise<boolean> {
-    const allMessages = [...this.receivedMessages, ...this.responseMessages]
+    const allMessages = this.getAllMessages()
     const startIndex = allMessages.findIndex((m) => m.id === requestStartId)
     if (startIndex <= 0) return false
 
@@ -559,24 +605,31 @@ export class ResponseGenerator {
         },
       }
 
-      if (anchorIndex < this.receivedMessages.length) {
-        this.receivedMessages[anchorIndex] = updatedAnchor
-        const existingIdx = this.updatedReceivedMessages.findIndex(
-          (m) => m.id === updatedAnchor.id,
-        )
-        if (existingIdx >= 0) {
-          this.updatedReceivedMessages[existingIdx] = updatedAnchor
-        } else {
-          this.updatedReceivedMessages.push(updatedAnchor)
-        }
-        this.notifySubscribers()
-      } else {
-        const responseIndex = anchorIndex - this.receivedMessages.length
+      const responseIndex = this.responseMessages.findIndex(
+        (m) => m.id === updatedAnchor.id,
+      )
+      if (responseIndex >= 0) {
         this.updateResponseMessages((messages) =>
           messages.map((message, index) =>
             index === responseIndex ? updatedAnchor : message,
           ),
         )
+      } else {
+        const receivedIndex = this.receivedMessages.findIndex(
+          (m) => m.id === updatedAnchor.id,
+        )
+        if (receivedIndex >= 0) {
+          this.receivedMessages[receivedIndex] = updatedAnchor
+          const existingIdx = this.updatedReceivedMessages.findIndex(
+            (m) => m.id === updatedAnchor.id,
+          )
+          if (existingIdx >= 0) {
+            this.updatedReceivedMessages[existingIdx] = updatedAnchor
+          } else {
+            this.updatedReceivedMessages.push(updatedAnchor)
+          }
+          this.notifySubscribers()
+        }
       }
       return true
     } catch (error) {
@@ -592,6 +645,36 @@ export class ResponseGenerator {
     } finally {
       this.onCompactionStateChange?.(null)
     }
+  }
+
+  private getEligiblePartialAssistantMessage(): ChatAssistantMessage | null {
+    if (!this.continueFromPartialAssistant) return null
+    const lastReceivedMessage =
+      this.receivedMessages[this.receivedMessages.length - 1]
+    if (
+      !lastReceivedMessage ||
+      lastReceivedMessage.role !== 'assistant' ||
+      lastReceivedMessage.clientCompaction ||
+      lastReceivedMessage.liveVoice
+    ) {
+      return null
+    }
+    return lastReceivedMessage
+  }
+
+  private getAllMessages(): ChatMessage[] {
+    if (this.responseMessages.length === 0) {
+      return [...this.receivedMessages]
+    }
+    const responseIds = new Set(
+      this.responseMessages.map((message) => message.id),
+    )
+    return [
+      ...this.receivedMessages.filter(
+        (message) => !responseIds.has(message.id),
+      ),
+      ...this.responseMessages,
+    ]
   }
 
   private updateResponseMessages(
@@ -707,6 +790,43 @@ function raceWithAbort<T>(
   return Promise.race([result, aborted]).finally(() => {
     signal.removeEventListener('abort', onAbort)
   })
+}
+
+function hasChunkPayload(chunk: LLMResponseStreaming): boolean {
+  const delta = chunk.choices[0]?.delta
+  return Boolean(
+    delta?.content ||
+      delta?.reasoning ||
+      (delta?.tool_calls && delta.tool_calls.length > 0) ||
+      delta?.annotations?.some(
+        (annotation) =>
+          annotation.type === 'url_citation' &&
+          isHttpUrl(annotation.url_citation.url),
+      ) ||
+      delta?.providerMetadata ||
+      chunk.usage,
+  )
+}
+
+function mergeToolCallRequests(
+  prev?: ToolCallRequest[],
+  incoming?: ToolCallRequest[],
+): ToolCallRequest[] | undefined {
+  if (!incoming || incoming.length === 0) {
+    return prev && prev.length > 0 ? prev : undefined
+  }
+  if (!prev || prev.length === 0) {
+    return incoming
+  }
+  const merged = [...prev]
+  const existingIds = new Set(prev.map((toolCall) => toolCall.id))
+  for (const toolCall of incoming) {
+    if (!existingIds.has(toolCall.id)) {
+      merged.push(toolCall)
+      existingIds.add(toolCall.id)
+    }
+  }
+  return merged
 }
 
 // Keep the first entry received per provider (signatures are sent once), but

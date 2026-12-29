@@ -7,6 +7,8 @@ import { LLMProvider } from '../../types/provider.types'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
 
 import * as fetchAnnotationTitlesModule from './fetch-annotation-titles'
+import { mergeResponseMessages } from './merge-response-messages'
+import { parseTagContents } from './parse-tag-content'
 import { PromptGenerator } from './promptGenerator'
 import { ResponseGenerator } from './responseGenerator'
 
@@ -1432,12 +1434,728 @@ describe('ResponseGenerator partial assistant continuation', () => {
     // Original requestMessages array and inputMessages must not be mutated
     expect(originalRequestMessages).toHaveLength(2)
     expect(inputMessages).toHaveLength(2)
-    // Emitted response contains only the new assistant continuation message (no transient user message)
+    expect(
+      inputMessages[1].role === 'assistant' && inputMessages[1].content,
+    ).toBe('Once upon a time')
+    // Emitted response extends the partial assistant message in place (no transient user message)
     expect(emittedResponses).toHaveLength(1)
     expect(emittedResponses[0].role).toBe('assistant')
+    expect(emittedResponses[0].id).toBe('a1')
     if (emittedResponses[0].role === 'assistant') {
-      expect(emittedResponses[0].content).toBe('...and here is the rest.')
+      expect(emittedResponses[0].content).toBe(
+        'Once upon a time...and here is the rest.',
+      )
     }
+  })
+
+  it('heals split <smtcmp_block> and <think> tags in place and merges metadata across repeated continuations', async () => {
+    const nowSpy = jest.spyOn(Date, 'now')
+    nowSpy
+      .mockReturnValueOnce(1_000)
+      .mockReturnValueOnce(1_250)
+      .mockReturnValueOnce(2_000)
+      .mockReturnValueOnce(2_400)
+
+    const streamResponse = jest
+      .fn()
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield {
+            id: 'chunk-1',
+            model: 'gpt-4o-mini',
+            object: 'chat.completion.chunk' as const,
+            choices: [
+              {
+                finish_reason: null,
+                delta: {
+                  reasoning: ' step 2',
+                  content: 'line 2\n',
+                  annotations: [
+                    {
+                      type: 'url_citation' as const,
+                      url_citation: {
+                        url: 'https://example.com/a',
+                        title: 'Duplicate',
+                      },
+                    },
+                    {
+                      type: 'url_citation' as const,
+                      url_citation: {
+                        url: 'https://example.com/b',
+                        title: 'Second',
+                      },
+                    },
+                  ],
+                  providerMetadata: {
+                    deepseek: { reasoningContent: 'ds-thought' },
+                  },
+                },
+              },
+            ],
+          }
+        })(),
+      )
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield {
+            id: 'chunk-2',
+            model: 'gpt-4o-mini',
+            object: 'chat.completion.chunk' as const,
+            usage: {
+              prompt_tokens: 150,
+              completion_tokens: 40,
+              total_tokens: 190,
+            },
+            choices: [
+              {
+                finish_reason: 'stop',
+                delta: {
+                  content: 'line 3\n</smtcmp_block>',
+                },
+              },
+            ],
+          }
+        })(),
+      )
+    const providerClient = {
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const promptGenerator = {
+      generateRequestMessages: jest.fn().mockResolvedValue({
+        requestMessages: [
+          { role: 'user' as const, content: 'Edit note.md' },
+          { role: 'assistant' as const, content: 'partial' },
+        ],
+        requestChars: 80,
+        didAdvanceHistoryStart: false,
+      }),
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+
+    let chatMessages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: null,
+        promptContent: 'Edit note.md',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content:
+          '<think>planning</think><smtcmp_block filename="note.md" language="markdown">\nline 1\n',
+        reasoning: 'step 1',
+        annotations: [
+          {
+            type: 'url_citation',
+            url_citation: { url: 'https://example.com/a', title: 'First' },
+          },
+        ],
+        providerMetadata: {
+          gemini: { thoughtSignature: 'sig-1' },
+        },
+        metadata: {
+          model,
+          durationMs: 500,
+          usage: {
+            prompt_tokens: 100,
+            completion_tokens: 20,
+            total_tokens: 120,
+          },
+        },
+      },
+    ]
+
+    const firstContinue = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: chatMessages,
+      conversationId: 'conv-repeat',
+      enableTools: false,
+      continueFromPartialAssistant: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+    firstContinue.subscribe((responseMessages) => {
+      const merged = mergeResponseMessages(chatMessages, 'a1', responseMessages)
+      if (merged) chatMessages = merged
+    })
+    await firstContinue.run()
+
+    expect(chatMessages).toHaveLength(2)
+    expect(chatMessages[1].id).toBe('a1')
+    if (chatMessages[1].role === 'assistant') {
+      expect(chatMessages[1].reasoning).toBe('step 1 step 2')
+      expect(chatMessages[1].metadata?.durationMs).toBe(750)
+      expect(chatMessages[1].metadata?.usage).toEqual({
+        prompt_tokens: 100,
+        completion_tokens: 20,
+        total_tokens: 120,
+      })
+      expect(chatMessages[1].annotations).toEqual([
+        {
+          type: 'url_citation',
+          url_citation: { url: 'https://example.com/a', title: 'First' },
+        },
+        {
+          type: 'url_citation',
+          url_citation: { url: 'https://example.com/b', title: 'Second' },
+        },
+      ])
+      expect(chatMessages[1].providerMetadata).toEqual({
+        gemini: { thoughtSignature: 'sig-1' },
+        deepseek: { reasoningContent: 'ds-thought' },
+      })
+    }
+
+    const secondContinue = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: chatMessages,
+      conversationId: 'conv-repeat',
+      enableTools: false,
+      continueFromPartialAssistant: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+    secondContinue.subscribe((responseMessages) => {
+      const merged = mergeResponseMessages(chatMessages, 'a1', responseMessages)
+      if (merged) chatMessages = merged
+    })
+    await secondContinue.run()
+
+    expect(chatMessages).toHaveLength(2)
+    expect(chatMessages[1].id).toBe('a1')
+    if (chatMessages[1].role === 'assistant') {
+      expect(chatMessages[1].metadata?.durationMs).toBe(1150)
+      expect(chatMessages[1].metadata?.usage).toEqual({
+        prompt_tokens: 150,
+        completion_tokens: 40,
+        total_tokens: 190,
+      })
+      const parsed = parseTagContents(chatMessages[1].content)
+      expect(parsed).toEqual([
+        { type: 'think', content: 'planning' },
+        {
+          type: 'smtcmp_block',
+          filename: 'note.md',
+          language: 'markdown',
+          startLine: undefined,
+          endLine: undefined,
+          content: 'line 1\nline 2\nline 3',
+        },
+      ])
+    }
+  })
+
+  it('preserves existing toolCallRequests and merges incoming tool calls without duplicates', async () => {
+    const streamResponse = jest
+      .fn()
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield createChunk(' and more', [
+            {
+              index: 0,
+              id: 'call-1',
+              type: 'function',
+              function: { name: 'vault__read', arguments: '{"path":"a.md"}' },
+            },
+            {
+              index: 1,
+              id: 'call-2',
+              type: 'function',
+              function: { name: 'vault__read', arguments: '{"path":"b.md"}' },
+            },
+          ])
+        })(),
+      )
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield createChunk('All done.')
+        })(),
+      )
+    const providerClient = {
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const promptGenerator = {
+      generateRequestMessages: jest.fn().mockResolvedValue({
+        requestMessages: [
+          { role: 'user' as const, content: 'Read files' },
+          { role: 'assistant' as const, content: 'Reading' },
+        ],
+        requestChars: 50,
+        didAdvanceHistoryStart: false,
+      }),
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([
+        {
+          name: 'vault__read',
+          description: 'Read a note',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ]),
+      prepareCall: jest.fn().mockResolvedValue({
+        status: ToolCallResponseStatus.Running,
+      }),
+      callTool: jest.fn().mockResolvedValue({
+        status: ToolCallResponseStatus.Success,
+        data: { type: 'text', text: 'ok' },
+      }),
+    } as unknown as ToolManager
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [
+        {
+          role: 'user',
+          id: 'u1',
+          content: null,
+          promptContent: 'Read files',
+          mentionables: [],
+        },
+        {
+          role: 'assistant',
+          id: 'a1',
+          content: 'Reading',
+          toolCallRequests: [
+            {
+              id: 'call-1',
+              name: 'vault__read',
+              arguments: '{"path":"a.md"}',
+            },
+          ],
+        },
+      ],
+      conversationId: 'conv-merge-tc',
+      enableTools: true,
+      continueFromPartialAssistant: true,
+      maxAutoIterations: 2,
+      promptGenerator,
+      toolManager,
+    })
+
+    let emittedResponses: ChatMessage[] = []
+    generator.subscribe((messages) => {
+      emittedResponses = messages
+    })
+    await generator.run()
+
+    expect(emittedResponses[0].id).toBe('a1')
+    if (emittedResponses[0].role === 'assistant') {
+      expect(emittedResponses[0].toolCallRequests).toEqual([
+        { id: 'call-1', name: 'vault__read', arguments: '{"path":"a.md"}' },
+        { id: 'call-2', name: 'vault__read', arguments: '{"path":"b.md"}' },
+      ])
+    }
+  })
+
+  it('heals split <think> tags in place across continuation', async () => {
+    const streamResponse = jest.fn().mockResolvedValue(
+      (async function* () {
+        yield createChunk(' and step 2</think>Final answer.')
+      })(),
+    )
+    const providerClient = {
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const promptGenerator = {
+      generateRequestMessages: jest.fn().mockResolvedValue({
+        requestMessages: [
+          { role: 'user' as const, content: 'Think carefully' },
+          { role: 'assistant' as const, content: '<think>step 1' },
+        ],
+        requestChars: 40,
+        didAdvanceHistoryStart: false,
+      }),
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [
+        {
+          role: 'user',
+          id: 'u1',
+          content: null,
+          promptContent: 'Think carefully',
+          mentionables: [],
+        },
+        {
+          role: 'assistant',
+          id: 'a1',
+          content: '<think>step 1',
+        },
+      ],
+      conversationId: 'conv-think',
+      enableTools: false,
+      continueFromPartialAssistant: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+
+    let emittedResponses: ChatMessage[] = []
+    generator.subscribe((messages) => {
+      emittedResponses = messages
+    })
+    await generator.run()
+
+    expect(emittedResponses).toHaveLength(1)
+    expect(emittedResponses[0].id).toBe('a1')
+    if (emittedResponses[0].role === 'assistant') {
+      expect(parseTagContents(emittedResponses[0].content)).toEqual([
+        { type: 'think', content: 'step 1 and step 2' },
+        { type: 'string', content: 'Final answer.' },
+      ])
+    }
+  })
+
+  it('splices tool and follow-up assistant messages without duplicating the continued assistant in subsequent iterations', async () => {
+    const streamResponse = jest
+      .fn()
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield createChunk('the note.', [
+            {
+              index: 0,
+              id: 'call-1',
+              type: 'function',
+              function: { name: 'vault__read', arguments: '{"path":"a.md"}' },
+            },
+          ])
+        })(),
+      )
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield createChunk('Done reading.')
+        })(),
+      )
+    const providerClient = {
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const generateRequestMessages = jest
+      .fn()
+      .mockImplementation(({ messages }: { messages: ChatMessage[] }) => {
+        const last = messages[messages.length - 1]
+        return Promise.resolve({
+          requestMessages:
+            last?.role === 'assistant'
+              ? [
+                  { role: 'user' as const, content: 'Read a.md' },
+                  { role: 'assistant' as const, content: last.content },
+                ]
+              : [
+                  { role: 'user' as const, content: 'Read a.md' },
+                  {
+                    role: 'assistant' as const,
+                    content: 'Let me check the note.',
+                  },
+                  {
+                    role: 'tool' as const,
+                    tool_call: {
+                      id: 'call-1',
+                      name: 'vault__read',
+                      arguments: '{"path":"a.md"}',
+                    },
+                    content: 'note contents',
+                  },
+                ],
+          requestChars: 100,
+          didAdvanceHistoryStart: false,
+        })
+      })
+    const promptGenerator = {
+      generateRequestMessages,
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([
+        {
+          name: 'vault__read',
+          description: 'Read a note',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ]),
+      prepareCall: jest.fn().mockResolvedValue({
+        status: ToolCallResponseStatus.Running,
+      }),
+      callTool: jest.fn().mockResolvedValue({
+        status: ToolCallResponseStatus.Success,
+        data: { type: 'text', text: 'note contents' },
+      }),
+    } as unknown as ToolManager
+
+    let chatMessages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: null,
+        promptContent: 'Read a.md',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'Let me check ',
+      },
+    ]
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: chatMessages,
+      conversationId: 'conv-tools',
+      enableTools: true,
+      continueFromPartialAssistant: true,
+      maxAutoIterations: 3,
+      promptGenerator,
+      toolManager,
+    })
+    generator.subscribe((responseMessages) => {
+      const merged = mergeResponseMessages(chatMessages, 'a1', responseMessages)
+      if (merged) chatMessages = merged
+    })
+
+    await generator.run()
+
+    // Iteration 2 must receive [u1, a1 (extended), tool] with NO duplicate a1
+    expect(generateRequestMessages).toHaveBeenCalledTimes(2)
+    const secondIterMessages = generateRequestMessages.mock.calls[1][0]
+      .messages as ChatMessage[]
+    expect(secondIterMessages.map((m) => m.role)).toEqual([
+      'user',
+      'assistant',
+      'tool',
+    ])
+    expect(secondIterMessages.filter((m) => m.id === 'a1')).toHaveLength(1)
+    if (secondIterMessages[1].role === 'assistant') {
+      expect(secondIterMessages[1].content).toBe('Let me check the note.')
+    }
+
+    // Final chat history has [u1, a1 (extended), tool, a2]
+    expect(chatMessages).toHaveLength(4)
+    expect(chatMessages.map((m) => m.role)).toEqual([
+      'user',
+      'assistant',
+      'tool',
+      'assistant',
+    ])
+    expect(chatMessages[1].id).toBe('a1')
+    expect(chatMessages[3].id).not.toBe('a1')
+    if (chatMessages[3].role === 'assistant') {
+      expect(chatMessages[3].content).toBe('Done reading.')
+    }
+  })
+
+  it('does not extend clientCompaction or liveVoice assistant messages in place', async () => {
+    const streamResponse = jest
+      .fn()
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield createChunk('After compaction')
+        })(),
+      )
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield createChunk('After voice')
+        })(),
+      )
+    const providerClient = {
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const promptGenerator = {
+      generateRequestMessages: jest.fn().mockResolvedValue({
+        requestMessages: [
+          { role: 'user' as const, content: 'Hi' },
+          { role: 'assistant' as const, content: 'Existing' },
+        ],
+        requestChars: 20,
+        didAdvanceHistoryStart: false,
+      }),
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+
+    const compactedGen = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [
+        {
+          role: 'assistant',
+          id: 'a-compact',
+          content: 'Existing',
+          clientCompaction: { summary: 'Summary', mode: 'manual' },
+        },
+      ],
+      conversationId: 'conv-compact',
+      enableTools: false,
+      continueFromPartialAssistant: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+    let compactedOut: ChatMessage[] = []
+    compactedGen.subscribe((msgs) => {
+      compactedOut = msgs
+    })
+    await compactedGen.run()
+
+    expect(compactedOut).toHaveLength(1)
+    expect(compactedOut[0].id).not.toBe('a-compact')
+    if (compactedOut[0].role === 'assistant') {
+      expect(compactedOut[0].content).toBe('After compaction')
+    }
+
+    const voiceGen = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [
+        {
+          role: 'assistant',
+          id: 'a-voice',
+          content: 'Spoken reply',
+          liveVoice: true,
+        },
+      ],
+      conversationId: 'conv-voice',
+      enableTools: false,
+      continueFromPartialAssistant: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+    let voiceOut: ChatMessage[] = []
+    voiceGen.subscribe((msgs) => {
+      voiceOut = msgs
+    })
+    await voiceGen.run()
+
+    expect(voiceOut).toHaveLength(1)
+    expect(voiceOut[0].id).not.toBe('a-voice')
+    if (voiceOut[0].role === 'assistant') {
+      expect(voiceOut[0].content).toBe('After voice')
+    }
+  })
+
+  it('leaves the original partial assistant message intact if continuation fails or aborts before any delta arrives', async () => {
+    const providerClient = {
+      streamResponse: jest
+        .fn()
+        .mockResolvedValueOnce(
+          (async function* () {
+            yield {
+              id: 'empty-chunk',
+              model: 'gpt-4o-mini',
+              object: 'chat.completion.chunk' as const,
+              choices: [{ finish_reason: null, delta: { role: 'assistant' } }],
+            }
+            throw new Error('Network failure before content')
+          })(),
+        )
+        .mockResolvedValueOnce({
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                const err = new Error('Aborted')
+                err.name = 'AbortError'
+                return Promise.reject(err)
+              },
+            }
+          },
+        }),
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const promptGenerator = {
+      generateRequestMessages: jest.fn().mockResolvedValue({
+        requestMessages: [
+          { role: 'user' as const, content: 'Write' },
+          { role: 'assistant' as const, content: 'Partial text' },
+        ],
+        requestChars: 20,
+        didAdvanceHistoryStart: false,
+      }),
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+
+    const originalPartial: ChatMessage = {
+      role: 'assistant',
+      id: 'a1',
+      content: 'Partial text',
+      metadata: { model, durationMs: 300 },
+    }
+
+    const failingGen = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [originalPartial],
+      conversationId: 'conv-fail',
+      enableTools: false,
+      continueFromPartialAssistant: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+    const onFailUpdate = jest.fn()
+    failingGen.subscribe(onFailUpdate)
+
+    await expect(failingGen.run()).rejects.toThrow(
+      'Network failure before content',
+    )
+    expect(onFailUpdate).not.toHaveBeenCalled()
+    expect(originalPartial).toEqual({
+      role: 'assistant',
+      id: 'a1',
+      content: 'Partial text',
+      metadata: { model, durationMs: 300 },
+    })
+
+    const abortController = new AbortController()
+    const abortingGen = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [originalPartial],
+      conversationId: 'conv-abort',
+      enableTools: false,
+      continueFromPartialAssistant: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+      abortSignal: abortController.signal,
+    })
+    const onAbortUpdate = jest.fn()
+    abortingGen.subscribe(onAbortUpdate)
+
+    await expect(abortingGen.run()).rejects.toThrow('Aborted')
+    expect(onAbortUpdate).not.toHaveBeenCalled()
   })
 
   it('does not append continuation instruction when flag is false or last request message is not assistant', async () => {

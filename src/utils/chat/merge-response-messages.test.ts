@@ -97,3 +97,27 @@ it('resumes only the current request after all tool approvals are resolved', () 
   expect(getContinuation([pending], pending.id)).toBeNull()
   expect(getContinuation([done, assistant('next')], done.id)).toBeNull()
 })
+
+it('updates a continued partial assistant in place across repeated continuations and splices subsequent tool and assistant messages after it', () => {
+  const partial = assistant('a1', '<smtcmp_block>part1')
+  const voice = spoken('voice')
+  const continued = assistant('a1', '<smtcmp_block>part1part2')
+
+  const afterFirstContinue = mergeResponseMessages(
+    [partial, voice],
+    partial.id,
+    [continued],
+  )
+  expect(afterFirstContinue).toEqual([continued, voice])
+
+  const finalized = assistant('a1', '<smtcmp_block>part1part2</smtcmp_block>')
+  const toolMessage = tool(success)
+  const followUp = assistant('a2', 'Done')
+
+  const afterSecondContinue = mergeResponseMessages(
+    afterFirstContinue ?? [],
+    partial.id,
+    [finalized, toolMessage, followUp],
+  )
+  expect(afterSecondContinue).toEqual([finalized, toolMessage, followUp, voice])
+})
