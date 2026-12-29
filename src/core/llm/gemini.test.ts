@@ -249,6 +249,164 @@ describe('GeminiProvider direct REST and SSE client', () => {
     ])
   })
 
+  it('preserves top-level required, parameter description, and nested required fields while stripping additionalProperties', () => {
+    const cliTool = GeminiProvider.parseRequestTool({
+      type: 'function',
+      function: {
+        name: 'sc_cli_execute',
+        description: 'Execute registered CLI',
+        parameters: {
+          type: 'object',
+          properties: {
+            cliId: { type: 'string', enum: ['rg'] },
+            description: { type: 'string' },
+            args: { type: 'array', items: { type: 'string' } },
+            stdin: { type: 'string' },
+          },
+          required: ['cliId', 'description', 'args'],
+          additionalProperties: false,
+        } as NonNullable<
+          LLMRequestNonStreaming['tools']
+        >[number]['function']['parameters'],
+      },
+    })
+
+    expect(cliTool).toEqual({
+      functionDeclarations: [
+        {
+          name: 'sc_cli_execute',
+          description: 'Execute registered CLI',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              cliId: { type: 'string', enum: ['rg'] },
+              description: { type: 'string' },
+              args: { type: 'array', items: { type: 'string' } },
+              stdin: { type: 'string' },
+            },
+            required: ['cliId', 'description', 'args'],
+          },
+        },
+      ],
+    })
+
+    const mcpTool = GeminiProvider.parseRequestTool({
+      type: 'function',
+      function: {
+        name: 'search_notes',
+        description: 'Search vault notes',
+        parameters: {
+          type: 'object',
+          description: 'Parameters for searching vault notes',
+          additionalProperties: false,
+          properties: {
+            query: { type: 'string' },
+            filter: {
+              type: 'object',
+              description: 'Optional filter criteria',
+              additionalProperties: false,
+              properties: {
+                folder: { type: 'string' },
+                tag: { type: 'string' },
+              },
+              required: ['folder'],
+            },
+          },
+          required: ['query'],
+        } as NonNullable<
+          LLMRequestNonStreaming['tools']
+        >[number]['function']['parameters'],
+      },
+    })
+
+    expect(mcpTool).toEqual({
+      functionDeclarations: [
+        {
+          name: 'search_notes',
+          description: 'Search vault notes',
+          parameters: {
+            type: 'OBJECT',
+            description: 'Parameters for searching vault notes',
+            properties: {
+              query: { type: 'string' },
+              filter: {
+                type: 'object',
+                description: 'Optional filter criteria',
+                properties: {
+                  folder: { type: 'string' },
+                  tag: { type: 'string' },
+                },
+                required: ['folder'],
+              },
+            },
+            required: ['query'],
+          },
+        },
+      ],
+    })
+  })
+
+  it('omits required when undefined, empty, or non-array and omits non-string parameter descriptions', () => {
+    const emptyRequiredTool = GeminiProvider.parseRequestTool({
+      type: 'function',
+      function: {
+        name: 'list_items',
+        description: 'List items',
+        parameters: {
+          type: 'object',
+          properties: {
+            limit: { type: 'number' },
+          },
+          required: [],
+        },
+      },
+    })
+
+    expect(emptyRequiredTool).toEqual({
+      functionDeclarations: [
+        {
+          name: 'list_items',
+          description: 'List items',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              limit: { type: 'number' },
+            },
+          },
+        },
+      ],
+    })
+    expect(
+      emptyRequiredTool.functionDeclarations?.[0].parameters,
+    ).not.toHaveProperty('required')
+
+    const invalidFieldsTool = GeminiProvider.parseRequestTool({
+      type: 'function',
+      function: {
+        name: 'ping',
+        parameters: {
+          type: 'object',
+          properties: {},
+          required: 'not-an-array' as unknown as string[],
+          description: 123 as unknown as string,
+        },
+      },
+    })
+
+    expect(invalidFieldsTool).toEqual({
+      functionDeclarations: [
+        {
+          name: 'ping',
+          description: undefined,
+          parameters: {
+            type: 'OBJECT',
+            properties: {},
+          },
+        },
+      ],
+    })
+  })
+
   it('extracts thoughtSignature from the last part when no function calls exist and round-trips it in subsequent assistant turns', () => {
     const parsed = GeminiProvider.parseNonStreamingResponse(
       {

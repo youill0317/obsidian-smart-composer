@@ -668,15 +668,29 @@ export class GeminiProvider extends BaseLLMProvider<
       tool.function.parameters,
     ) as Record<string, unknown>
 
+    const required = Array.isArray(cleanedParameters.required)
+      ? cleanedParameters.required.filter(
+          (item): item is string => typeof item === 'string',
+        )
+      : undefined
+    const description =
+      typeof cleanedParameters.description === 'string'
+        ? cleanedParameters.description
+        : undefined
+
+    const parameters: Schema = {
+      type: 'OBJECT',
+      properties: cleanedParameters.properties as Record<string, Schema>,
+      ...(required && required.length > 0 && { required }),
+      ...(description !== undefined && { description }),
+    }
+
     return {
       functionDeclarations: [
         {
           name: tool.function.name,
           description: tool.function.description,
-          parameters: {
-            type: 'OBJECT',
-            properties: cleanedParameters.properties as Record<string, Schema>,
-          },
+          parameters,
         },
       ],
     }
