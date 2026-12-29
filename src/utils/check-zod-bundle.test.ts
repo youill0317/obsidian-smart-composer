@@ -310,4 +310,128 @@ describe('check-zod-bundle.mjs', () => {
       'node_modules/tslib/modules/index.js (520 bytes)',
     )
   })
+
+  it('passes when main.js only bundles @anthropic-ai/sdk subpath exports', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/@anthropic-ai/sdk/client.mjs': {
+              bytesInOutput: 25000,
+            },
+            'node_modules/@anthropic-ai/sdk/core/error.mjs': {
+              bytesInOutput: 3200,
+            },
+            'node_modules/@anthropic-ai/sdk/resources/beta/beta.mjs': {
+              bytesInOutput: 1982,
+            },
+            'node_modules/@anthropic-ai/sdk/resources/beta/messages/messages.mjs':
+              { bytesInOutput: 4500 },
+            'node_modules/@anthropic-ai/sdk/resources/models.mjs': {
+              bytesInOutput: 1200,
+            },
+          },
+        },
+      },
+    })
+
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain(
+      'Bundle check passed (@anthropic-ai/sdk): subpath exports only (5 modules, 35882 bytes)',
+    )
+  })
+
+  it('fails when main.js bundles root @anthropic-ai/sdk index entry points', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/@anthropic-ai/sdk/index.mjs': { bytesInOutput: 512 },
+            'node_modules/@anthropic-ai/sdk/index.js': { bytesInOutput: 640 },
+          },
+        },
+      },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain(
+      'Bundle check failed for "@anthropic-ai/sdk"',
+    )
+    expect(result.stderr).toContain(
+      'node_modules/@anthropic-ai/sdk/index.mjs (512 bytes)',
+    )
+    expect(result.stderr).toContain(
+      'node_modules/@anthropic-ai/sdk/index.js (640 bytes)',
+    )
+  })
+
+  it('fails when main.js bundles eager @anthropic-ai/sdk beta or webhook sub-resources', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/@anthropic-ai/sdk/resources/webhooks.mjs': {
+              bytesInOutput: 1100,
+            },
+            'node_modules/@anthropic-ai/sdk/resources/beta/files.mjs': {
+              bytesInOutput: 1200,
+            },
+            'node_modules/@anthropic-ai/sdk/resources/beta/webhooks.js': {
+              bytesInOutput: 1300,
+            },
+          },
+        },
+      },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain(
+      'Bundle check failed for "@anthropic-ai/sdk"',
+    )
+    expect(result.stderr).toContain(
+      'node_modules/@anthropic-ai/sdk/resources/webhooks.mjs (1100 bytes)',
+    )
+    expect(result.stderr).toContain(
+      'node_modules/@anthropic-ai/sdk/resources/beta/files.mjs (1200 bytes)',
+    )
+    expect(result.stderr).toContain(
+      'node_modules/@anthropic-ai/sdk/resources/beta/webhooks.js (1300 bytes)',
+    )
+  })
+
+  it('fails when main.js bundles transitive webhook packages from @anthropic-ai/sdk', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/standardwebhooks/dist/index.js': {
+              bytesInOutput: 4200,
+            },
+            'node_modules/fast-sha256/sha256.js': { bytesInOutput: 6100 },
+            'node_modules/@stablelib/base64/lib/base64.js': {
+              bytesInOutput: 2800,
+            },
+          },
+        },
+      },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain(
+      'Bundle check failed for "@anthropic-ai/sdk"',
+    )
+    expect(result.stderr).toContain(
+      'node_modules/standardwebhooks/dist/index.js (4200 bytes)',
+    )
+    expect(result.stderr).toContain(
+      'node_modules/fast-sha256/sha256.js (6100 bytes)',
+    )
+    expect(result.stderr).toContain(
+      'node_modules/@stablelib/base64/lib/base64.js (2800 bytes)',
+    )
+  })
 })

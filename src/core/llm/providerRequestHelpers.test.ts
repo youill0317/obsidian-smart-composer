@@ -1,4 +1,4 @@
-import Anthropic from '@anthropic-ai/sdk'
+import { AuthenticationError } from '@anthropic-ai/sdk/core/error'
 import OpenAI from 'openai'
 
 import { ChatModel } from '../../types/chat-model.types'
@@ -112,29 +112,25 @@ describe('AnthropicProvider', () => {
 
   it('maps Anthropic.AuthenticationError on both generateResponse and streamResponse', async () => {
     const provider = createProvider('sk-ant-bad')
-    const authError = new Anthropic.AuthenticationError(
+    const authError = new AuthenticationError(
       401,
       { error: { message: 'invalid x-api-key' } },
       'invalid x-api-key',
       new Headers(),
     )
 
-    const client = (
+    const betaMessages = (
       provider as unknown as {
-        client: {
-          beta: {
-            messages: {
-              stream: jest.Mock
-              create: jest.Mock
-            }
-          }
+        betaMessages: {
+          stream: jest.Mock
+          create: jest.Mock
         }
       }
-    ).client
-    client.beta.messages.stream = jest.fn(() => ({
+    ).betaMessages
+    betaMessages.stream = jest.fn(() => ({
       finalMessage: jest.fn().mockRejectedValue(authError),
     }))
-    client.beta.messages.create = jest.fn().mockRejectedValue(authError)
+    betaMessages.create = jest.fn().mockRejectedValue(authError)
 
     await expect(
       provider.generateResponse(model, nonStreamingRequest),
@@ -157,7 +153,7 @@ describe('AnthropicProvider', () => {
 
   it('preserves CORS organization guidance on both generateResponse and streamResponse', async () => {
     const provider = createProvider('sk-ant-cors')
-    const corsError = new Anthropic.AuthenticationError(
+    const corsError = new AuthenticationError(
       401,
       {
         error: {
@@ -168,22 +164,18 @@ describe('AnthropicProvider', () => {
       new Headers(),
     )
 
-    const client = (
+    const betaMessages = (
       provider as unknown as {
-        client: {
-          beta: {
-            messages: {
-              stream: jest.Mock
-              create: jest.Mock
-            }
-          }
+        betaMessages: {
+          stream: jest.Mock
+          create: jest.Mock
         }
       }
-    ).client
-    client.beta.messages.stream = jest.fn(() => ({
+    ).betaMessages
+    betaMessages.stream = jest.fn(() => ({
       finalMessage: jest.fn().mockRejectedValue(corsError),
     }))
-    client.beta.messages.create = jest.fn().mockRejectedValue(corsError)
+    betaMessages.create = jest.fn().mockRejectedValue(corsError)
 
     for (const run of [
       () => provider.generateResponse(model, nonStreamingRequest),
@@ -202,20 +194,16 @@ describe('AnthropicProvider', () => {
   it('passes compaction=false for generateResponse and compaction=true for streamResponse', async () => {
     const provider = createProvider('sk-ant-valid')
     const buildRequestSpy = jest.spyOn(AnthropicProvider, 'buildRequest')
-    const client = (
+    const betaMessages = (
       provider as unknown as {
-        client: {
-          beta: {
-            messages: {
-              stream: jest.Mock
-              create: jest.Mock
-            }
-          }
+        betaMessages: {
+          stream: jest.Mock
+          create: jest.Mock
         }
       }
-    ).client
+    ).betaMessages
 
-    client.beta.messages.stream = jest.fn(() => ({
+    betaMessages.stream = jest.fn(() => ({
       finalMessage: jest.fn().mockResolvedValue({
         id: 'msg-1',
         model: 'claude-sonnet-4-5',
@@ -231,7 +219,7 @@ describe('AnthropicProvider', () => {
         },
       }),
     }))
-    client.beta.messages.create = jest.fn().mockResolvedValue(
+    betaMessages.create = jest.fn().mockResolvedValue(
       (async function* () {
         // empty SDK stream
       })(),
@@ -254,7 +242,7 @@ describe('AnthropicProvider', () => {
       expect.any(Number),
       true,
     )
-    expect(client.beta.messages.create).toHaveBeenCalledWith(
+    expect(betaMessages.create).toHaveBeenCalledWith(
       expect.objectContaining({
         stream: true,
         context_management: {
@@ -355,19 +343,15 @@ describe('AnthropicProvider', () => {
 
   it('streams compaction deltas and aggregates BetaUsage.iterations', async () => {
     const provider = createProvider('sk-ant-valid')
-    const client = (
+    const betaMessages = (
       provider as unknown as {
-        client: {
-          beta: {
-            messages: {
-              create: jest.Mock
-            }
-          }
+        betaMessages: {
+          create: jest.Mock
         }
       }
-    ).client
+    ).betaMessages
 
-    client.beta.messages.create = jest.fn().mockResolvedValue(
+    betaMessages.create = jest.fn().mockResolvedValue(
       (async function* () {
         yield {
           type: 'message_start',
@@ -523,26 +507,20 @@ describe('AnthropicProvider', () => {
       id: 'claude-lookup',
       model: 'claude-custom-lookup-model',
     }
-    const client = (
-      provider as unknown as {
-        client: {
-          models: {
-            retrieve: jest.Mock
-          }
-          beta: {
-            messages: {
-              stream: jest.Mock
-            }
-          }
-        }
+    const { models, betaMessages } = provider as unknown as {
+      models: {
+        retrieve: jest.Mock
       }
-    ).client
+      betaMessages: {
+        stream: jest.Mock
+      }
+    }
 
-    client.models.retrieve = jest.fn().mockResolvedValue({
+    models.retrieve = jest.fn().mockResolvedValue({
       id: 'claude-custom-lookup-model',
       max_tokens: 32768,
     })
-    client.beta.messages.stream = jest.fn(() => ({
+    betaMessages.stream = jest.fn(() => ({
       finalMessage: jest.fn().mockResolvedValue({
         id: 'msg-2',
         model: 'claude-custom-lookup-model',
@@ -564,7 +542,7 @@ describe('AnthropicProvider', () => {
       messages: [{ role: 'user', content: 'Hi' }],
     })
 
-    expect(client.models.retrieve).toHaveBeenCalledWith(
+    expect(models.retrieve).toHaveBeenCalledWith(
       'claude-custom-lookup-model',
       undefined,
       expect.objectContaining({
@@ -572,7 +550,7 @@ describe('AnthropicProvider', () => {
         maxRetries: 0,
       }),
     )
-    expect(client.beta.messages.stream).toHaveBeenCalledWith(
+    expect(betaMessages.stream).toHaveBeenCalledWith(
       expect.objectContaining({ max_tokens: 32768 }),
       expect.any(Object),
     )
