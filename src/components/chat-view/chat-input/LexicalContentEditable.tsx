@@ -16,7 +16,10 @@ import { RefObject, useCallback, useEffect, useRef } from 'react'
 import { useApp } from '../../../contexts/app-context'
 import { SendShortcut } from '../../../settings/schema/setting.types'
 import { MentionableImage } from '../../../types/mentionable'
-import { fuzzySearch } from '../../../utils/fuzzy-search'
+import {
+  fuzzySearch,
+  warmupFuzzySearchTargets,
+} from '../../../utils/fuzzy-search'
 
 import DragDropPaste from './plugins/image/DragDropPastePlugin'
 import ImagePastePlugin from './plugins/image/ImagePastePlugin'
@@ -90,6 +93,28 @@ export default function LexicalContentEditable({
     [app],
   )
 
+  const warmupCancelRef = useRef<(() => void) | null>(null)
+  const triggerMentionWarmup = useCallback(() => {
+    const prevCancel = warmupCancelRef.current
+    warmupCancelRef.current = warmupFuzzySearchTargets(app)
+    prevCancel?.()
+  }, [app])
+
+  const onFocusRef = useRef(onFocus)
+  onFocusRef.current = onFocus
+
+  const handleFocus = useCallback(() => {
+    triggerMentionWarmup()
+    onFocusRef.current?.()
+  }, [triggerMentionWarmup])
+
+  useEffect(() => {
+    return () => {
+      warmupCancelRef.current?.()
+      warmupCancelRef.current = null
+    }
+  }, [app])
+
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
   const onMentionNodeMutationRef = useRef(onMentionNodeMutation)
@@ -137,14 +162,17 @@ export default function LexicalContentEditable({
               background: 'transparent',
             }}
             ariaLabel={ariaLabel}
-            onFocus={onFocus}
+            onFocus={handleFocus}
             ref={contentEditableRef}
           />
         }
         ErrorBoundary={LexicalErrorBoundary}
       />
       <HistoryPlugin />
-      <MentionPlugin searchResultByQuery={searchResultByQuery} />
+      <MentionPlugin
+        searchResultByQuery={searchResultByQuery}
+        onMentionTrigger={triggerMentionWarmup}
+      />
       {onChange && (
         <OnChangePlugin
           ignoreSelectionChange={true}

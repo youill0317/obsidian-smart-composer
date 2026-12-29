@@ -1,7 +1,11 @@
 import fuzzysort from 'fuzzysort'
 import { App, TFile, TFolder } from 'obsidian'
 
-import { SearchableMentionable, fuzzySearch } from './fuzzy-search'
+import {
+  SearchableMentionable,
+  fuzzySearch,
+  warmupFuzzySearchTargets,
+} from './fuzzy-search'
 import { calculatePathDistanceFromSegments, getOpenFiles } from './obsidian'
 
 jest.mock('fuzzysort', () => ({
@@ -607,6 +611,318 @@ describe('fuzzySearch', () => {
 
       expect(actual.length).toBeLessThanOrEqual(20)
       expect(actual.map(mentionableKey)).toEqual(expected.map(mentionableKey))
+    }
+  })
+})
+
+describe('warmupFuzzySearchTargets', () => {
+  type IdleDeadlineMock = {
+    didTimeout: boolean
+    timeRemaining: () => number
+  }
+  type IdleCallbackMock = (deadline: IdleDeadlineMock) => void
+
+  const fixedNow = new Date('2026-06-01T12:00:00Z').getTime()
+  const globalWithIdle = globalThis as unknown as {
+    requestIdleCallback?: (
+      cb: IdleCallbackMock,
+      options?: { timeout?: number },
+    ) => number
+    cancelIdleCallback?: (id: number) => void
+  }
+
+  let originalRequestIdleCallback: typeof globalWithIdle.requestIdleCallback
+  let originalCancelIdleCallback: typeof globalWithIdle.cancelIdleCallback
+
+  beforeEach(() => {
+    originalRequestIdleCallback = globalWithIdle.requestIdleCallback
+    originalCancelIdleCallback = globalWithIdle.cancelIdleCallback
+    jest.spyOn(Date, 'now').mockReturnValue(fixedNow)
+  })
+
+  afterEach(() => {
+    globalWithIdle.requestIdleCallback = originalRequestIdleCallback
+    globalWithIdle.cancelIdleCallback = originalCancelIdleCallback
+    jest.useRealTimers()
+    jest.restoreAllMocks()
+  })
+
+  function installMockIdleScheduler() {
+    let nextId = 1
+    const queue = new Map<number, IdleCallbackMock>()
+    const requestIdleCallback = jest.fn(
+      (cb: IdleCallbackMock, _options?: { timeout?: number }) => {
+        const id = nextId++
+        queue.set(id, cb)
+        return id
+      },
+    )
+    const cancelIdleCallback = jest.fn((id: number) => {
+      queue.delete(id)
+    })
+
+    globalWithIdle.requestIdleCallback = requestIdleCallback
+    globalWithIdle.cancelIdleCallback = cancelIdleCallback
+
+    const flushNext = (
+      deadline: IdleDeadlineMock = {
+        didTimeout: false,
+        timeRemaining: () => 50,
+      },
+    ): boolean => {
+      const firstEntry = queue.entries().next()
+      if (firstEntry.done) {
+        return false
+      }
+      const [id, cb] = firstEntry.value
+      queue.delete(id)
+      cb(deadline)
+      return true
+    }
+
+    return {
+      queue,
+      requestIdleCallback,
+      cancelIdleCallback,
+      flushNext,
+    }
+  }
+
+  function spyOnPrepareWithClockStep(stepMs: number) {
+    let fakeClock = 0
+    jest.spyOn(performance, 'now').mockImplementation(() => fakeClock)
+    const originalPrepare = fuzzysort.prepare.bind(fuzzysort) as (
+      target: string,
+    ) => Fuzzysort.Prepared
+    return jest
+      .spyOn(fuzzysort, 'prepare')
+      .mockImplementation((target: string) => {
+        fakeClock += stepMs
+        return originalPrepare(target)
+      })
+  }
+
+  it('prepares all markdown files and folders across multiple slices and excludes non-markdown files', () => {
+    const scheduler = installMockIdleScheduler()
+    const files = [
+      createMockFile({ path: 'Notes/a.md', mtime: fixedNow }),
+      createMockFile({ path: 'Notes/b.md', mtime: fixedNow }),
+      createMockFile({ path: 'Notes/c.md', mtime: fixedNow }),
+      createMockFile({
+        path: 'Assets/diagram.pdf',
+        mtime: fixedNow,
+        extension: 'pdf',
+      }),
+    ]
+    const folders = [createMockFolder('Notes'), createMockFolder('Archive')]
+    const { app, spies } = createMockApp({ files, folders })
+
+    // Each prepare call costs 3ms -> each item (path + name) costs 6ms,
+    // exceeding the 5ms budget so warmup yields after every item.
+    const prepareSpy = spyOnPrepareWithClockStep(3)
+
+    warmupFuzzySearchTargets(app, { sliceBudgetMs: 5 })
+
+    expect(spies.getMarkdownFiles).toHaveBeenCalledTimes(1)
+    expect(spies.getFiles).not.toHaveBeenCalled()
+    expect(scheduler.requestIdleCallback).toHaveBeenCalledTimes(1)
+    expect(prepareSpy).not.toHaveBeenCalled()
+
+    // Flush slices one by one until complete: 3 md files + 2 folders = 5 slices
+    let slicesRun = 0
+    while (scheduler.flushNext()) {
+      slicesRun++
+    }
+
+    expect(slicesRun).toBe(5)
+    expect(prepareSpy).toHaveBeenCalledTimes(10)
+    expect(prepareSpy).not.toHaveBeenCalledWith('Assets/diagram.pdf')
+    expect(prepareSpy).not.toHaveBeenCalledWith('diagram.pdf')
+
+    // Subsequent fuzzySearch hits warm WeakMap caches with zero prepare calls
+    prepareSpy.mockClear()
+    const results = fuzzySearch(app, 'Notes')
+    expect(prepareSpy).not.toHaveBeenCalled()
+    expect(results.map(mentionableKey)).toContain('file:Notes/a.md')
+    expect(results.map(mentionableKey)).toContain('folder:Notes')
+  })
+
+  it('skips already-cached items and schedules nothing when all targets are already prepared', () => {
+    const scheduler = installMockIdleScheduler()
+    const fileA = createMockFile({ path: 'Notes/cached.md', mtime: fixedNow })
+    const fileB = createMockFile({ path: 'Notes/uncached.md', mtime: fixedNow })
+    const folderA = createMockFolder('Notes')
+    const { app } = createMockApp({
+      files: [fileA, fileB],
+      folders: [folderA],
+    })
+
+    // Pre-populate cache for fileA only via a search on an app containing fileA
+    const { app: singleFileApp } = createMockApp({
+      files: [fileA],
+      folders: [],
+    })
+    fuzzySearch(singleFileApp, 'cached')
+
+    const prepareSpy = jest.spyOn(fuzzysort, 'prepare')
+
+    warmupFuzzySearchTargets(app, { sliceBudgetMs: 50 })
+    expect(scheduler.requestIdleCallback).toHaveBeenCalledTimes(1)
+
+    while (scheduler.flushNext()) {
+      // run all slices
+    }
+
+    // Only fileB (2 prepares) and folderA (2 prepares) should be prepared
+    expect(prepareSpy).toHaveBeenCalledTimes(4)
+    expect(prepareSpy).not.toHaveBeenCalledWith('Notes/cached.md')
+    expect(prepareSpy).not.toHaveBeenCalledWith('cached.md')
+
+    // Calling warmup again when everything is cached schedules no callbacks
+    scheduler.requestIdleCallback.mockClear()
+    prepareSpy.mockClear()
+    warmupFuzzySearchTargets(app)
+    expect(scheduler.requestIdleCallback).not.toHaveBeenCalled()
+    expect(prepareSpy).not.toHaveBeenCalled()
+  })
+
+  it('stops immediately on cancellation and cancels scheduled idle callback', () => {
+    const scheduler = installMockIdleScheduler()
+    const files = [
+      createMockFile({ path: 'Notes/one.md', mtime: fixedNow }),
+      createMockFile({ path: 'Notes/two.md', mtime: fixedNow }),
+      createMockFile({ path: 'Notes/three.md', mtime: fixedNow }),
+    ]
+    const { app } = createMockApp({ files, folders: [] })
+
+    const prepareSpy = spyOnPrepareWithClockStep(3)
+
+    const cancel = warmupFuzzySearchTargets(app, { sliceBudgetMs: 5 })
+
+    // Run 1 slice (prepares one.md and schedules next slice)
+    expect(scheduler.flushNext()).toBe(true)
+    expect(prepareSpy).toHaveBeenCalledTimes(2)
+    expect(scheduler.queue.size).toBe(1)
+
+    // Cancel before the remaining slices run
+    cancel()
+    expect(scheduler.cancelIdleCallback).toHaveBeenCalledTimes(1)
+    expect(scheduler.queue.size).toBe(0)
+    expect(scheduler.flushNext()).toBe(false)
+    expect(prepareSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('deduplicates concurrent warmup jobs per App instance and ref-counts cancellation', () => {
+    const scheduler = installMockIdleScheduler()
+    const files = [
+      createMockFile({ path: 'Notes/first.md', mtime: fixedNow }),
+      createMockFile({ path: 'Notes/second.md', mtime: fixedNow }),
+    ]
+    const { app, spies } = createMockApp({ files, folders: [] })
+
+    const prepareSpy = spyOnPrepareWithClockStep(3)
+
+    const cancelA = warmupFuzzySearchTargets(app, { sliceBudgetMs: 5 })
+    const cancelB = warmupFuzzySearchTargets(app, { sliceBudgetMs: 5 })
+
+    // Only one job started and only one idle callback scheduled
+    expect(spies.getMarkdownFiles).toHaveBeenCalledTimes(1)
+    expect(scheduler.requestIdleCallback).toHaveBeenCalledTimes(1)
+
+    // Cancelling editor A keeps the shared job alive for editor B
+    cancelA()
+    expect(scheduler.cancelIdleCallback).not.toHaveBeenCalled()
+    expect(scheduler.flushNext()).toBe(true)
+    expect(prepareSpy).toHaveBeenCalledTimes(2)
+
+    // Cancelling editor B cancels the remaining scheduled slice
+    cancelB()
+    expect(scheduler.cancelIdleCallback).toHaveBeenCalledTimes(1)
+    expect(scheduler.queue.size).toBe(0)
+  })
+
+  it('falls back to setTimeout when requestIdleCallback is unavailable', () => {
+    globalWithIdle.requestIdleCallback = undefined
+    globalWithIdle.cancelIdleCallback = undefined
+    jest.useFakeTimers()
+
+    const files = [
+      createMockFile({ path: 'Mobile/note-1.md', mtime: fixedNow }),
+      createMockFile({ path: 'Mobile/note-2.md', mtime: fixedNow }),
+    ]
+    const folders = [createMockFolder('Mobile')]
+    const { app } = createMockApp({ files, folders })
+
+    const prepareSpy = jest.spyOn(fuzzysort, 'prepare')
+    const cancel = warmupFuzzySearchTargets(app, {
+      sliceBudgetMs: 50,
+      fallbackDelayMs: 16,
+    })
+
+    expect(prepareSpy).not.toHaveBeenCalled()
+
+    jest.advanceTimersByTime(16)
+    expect(prepareSpy).toHaveBeenCalledTimes(6)
+
+    // Subsequent search requires zero prepare calls
+    prepareSpy.mockClear()
+    fuzzySearch(app, 'note')
+    expect(prepareSpy).not.toHaveBeenCalled()
+    cancel()
+  })
+
+  it('preserves exact top-20 ranking parity before and after warmup, including after renames', () => {
+    const scheduler = installMockIdleScheduler()
+    const files: TFile[] = []
+    const folders: TFolder[] = [
+      createMockFolder('Projects'),
+      createMockFolder('Projects/Alpha'),
+      createMockFolder('Notes'),
+    ]
+
+    for (let i = 0; i < 40; i++) {
+      const folder = i % 2 === 0 ? 'Projects/Alpha' : 'Notes'
+      files.push(
+        createMockFile({
+          path: `${folder}/item-${String(i).padStart(2, '0')}.md`,
+          mtime: fixedNow - (i % 60) * MS_PER_DAY,
+        }),
+      )
+    }
+
+    const activeFile = files[0]
+    const openFiles = [files[5], files[15]]
+    const { app } = createMockApp({ files, folders, activeFile, openFiles })
+
+    const queries = ['', 'item', 'alpha', 'notes', 'vault']
+    const beforeWarmup = queries.map((q) =>
+      baselineFuzzySearch(app, q).map(mentionableKey),
+    )
+
+    warmupFuzzySearchTargets(app, { sliceBudgetMs: 50 })
+    while (scheduler.flushNext()) {
+      // finish warmup
+    }
+
+    queries.forEach((q, idx) => {
+      expect(fuzzySearch(app, q).map(mentionableKey)).toEqual(beforeWarmup[idx])
+    })
+
+    // Rename a warmed file and folder in place and verify parity after re-warmup
+    files[2].path = 'Projects/Alpha/renamed-priority-spec.md'
+    files[2].name = 'renamed-priority-spec.md'
+    folders[1].path = 'Projects/RenamedAlpha'
+    folders[1].name = 'RenamedAlpha'
+
+    warmupFuzzySearchTargets(app, { sliceBudgetMs: 50 })
+    while (scheduler.flushNext()) {
+      // re-warm renamed targets
+    }
+
+    for (const q of ['renamed-priority', 'RenamedAlpha', 'item', 'alpha']) {
+      expect(fuzzySearch(app, q).map(mentionableKey)).toEqual(
+        baselineFuzzySearch(app, q).map(mentionableKey),
+      )
     }
   })
 })

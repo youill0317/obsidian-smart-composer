@@ -9,7 +9,7 @@
 
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import { $createTextNode, COMMAND_PRIORITY_NORMAL, TextNode } from 'lexical'
-import React, { useCallback, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { Mentionable } from '../../../../../types/mentionable'
 import {
@@ -167,12 +167,21 @@ export function renderMentionOptionContent(option: MentionTypeaheadOption) {
 
 export default function NewMentionsPlugin({
   searchResultByQuery,
+  onMentionTrigger,
 }: {
   searchResultByQuery: (query: string) => SearchableMentionable[]
+  onMentionTrigger?: () => void
 }): React.JSX.Element | null {
   const [editor] = useLexicalComposerContext()
 
   const [queryString, setQueryString] = useState<string | null>(null)
+
+  const isMentionQueryActive = queryString !== null
+  useEffect(() => {
+    if (isMentionQueryActive) {
+      onMentionTrigger?.()
+    }
+  }, [isMentionQueryActive, onMentionTrigger])
 
   const results = useMemo(() => {
     if (queryString == null) return []

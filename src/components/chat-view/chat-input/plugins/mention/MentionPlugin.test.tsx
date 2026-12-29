@@ -1,16 +1,36 @@
 import { TFile, TFolder } from 'obsidian'
-import React from 'react'
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { TypeaheadPopoverMenu } from '../shared/TypeaheadPopoverMenu'
 
-import {
+import MentionPlugin, {
   MentionTypeaheadOption,
   getMentionOptionTitle,
   renderMentionOptionContent,
 } from './MentionPlugin'
 
+let capturedOnQueryChange: ((query: string | null) => void) | undefined
+
+jest.mock('@lexical/react/LexicalComposerContext', () => ({
+  useLexicalComposerContext: () => [{}],
+}))
+
+jest.mock('../typeahead-menu/LexicalTypeaheadMenuPlugin', () => ({
+  LexicalTypeaheadMenuPlugin: ({
+    onQueryChange,
+  }: {
+    onQueryChange: (query: string | null) => void
+  }) => {
+    capturedOnQueryChange = onQueryChange
+    return null
+  },
+  useBasicTypeaheadTriggerMatch: () => () => null,
+}))
+
 jest.mock('react-dom', () => ({
+  ...jest.requireActual<typeof import('react-dom')>('react-dom'),
   createPortal: jest.fn((children: React.ReactNode) => children),
 }))
 
@@ -94,5 +114,114 @@ describe('MentionPlugin popover option rendering', () => {
 
     expect(vaultHtml).not.toContain(' title="')
     expect(vaultHtml).not.toContain('smtcmp-mention-popover-folder-path')
+  })
+})
+
+describe('MentionPlugin warmup trigger', () => {
+  class MinimalNode {
+    nodeType: number
+    nodeName: string
+    tagName?: string
+    childNodes: MinimalNode[] = []
+    parentNode: MinimalNode | null = null
+    ownerDocument: MinimalDoc | null = null
+
+    constructor(nodeType: number, nodeName: string) {
+      this.nodeType = nodeType
+      this.nodeName = nodeName
+    }
+
+    appendChild(child: MinimalNode) {
+      child.parentNode = this
+      this.childNodes.push(child)
+      return child
+    }
+
+    removeChild(child: MinimalNode) {
+      const idx = this.childNodes.indexOf(child)
+      if (idx !== -1) this.childNodes.splice(idx, 1)
+      child.parentNode = null
+      return child
+    }
+
+    addEventListener() {}
+    removeEventListener() {}
+  }
+
+  class MinimalDoc extends MinimalNode {
+    defaultView = globalThis
+    body: MinimalNode
+    activeElement: MinimalNode
+
+    constructor() {
+      super(9, '#document')
+      this.body = new MinimalNode(1, 'BODY')
+      this.body.ownerDocument = this
+      this.activeElement = this.body
+    }
+
+    createElement(tag: string) {
+      const el = new MinimalNode(1, tag.toUpperCase())
+      el.ownerDocument = this
+      el.tagName = tag.toUpperCase()
+      return el
+    }
+  }
+
+  it('calls onMentionTrigger when the @ mention query becomes active', () => {
+    const doc = new MinimalDoc()
+    const g = globalThis as Record<string, unknown>
+    g.window = globalThis
+    g.document = doc
+    g.HTMLElement = MinimalNode
+    g.Element = MinimalNode
+    g.Node = MinimalNode
+    g.HTMLIFrameElement = class HTMLIFrameElement extends MinimalNode {}
+    g.IS_REACT_ACT_ENVIRONMENT = true
+
+    capturedOnQueryChange = undefined
+    const onMentionTrigger = jest.fn()
+    const searchResultByQuery = jest.fn(() => [])
+
+    const container = doc.createElement('div') as unknown as HTMLElement
+    const root = createRoot(container)
+
+    act(() => {
+      root.render(
+        <MentionPlugin
+          searchResultByQuery={searchResultByQuery}
+          onMentionTrigger={onMentionTrigger}
+        />,
+      )
+    })
+
+    // Inactive before '@' is typed
+    expect(onMentionTrigger).not.toHaveBeenCalled()
+    expect(capturedOnQueryChange).toBeDefined()
+
+    // Typing '@' sets queryString to '' (active)
+    act(() => {
+      capturedOnQueryChange?.('')
+    })
+    expect(onMentionTrigger).toHaveBeenCalledTimes(1)
+
+    // Continuing to type '@n' keeps query active without re-triggering
+    act(() => {
+      capturedOnQueryChange?.('n')
+    })
+    expect(onMentionTrigger).toHaveBeenCalledTimes(1)
+
+    // Closing and re-opening '@' triggers warmup again
+    act(() => {
+      capturedOnQueryChange?.(null)
+    })
+    act(() => {
+      capturedOnQueryChange?.('')
+    })
+    expect(onMentionTrigger).toHaveBeenCalledTimes(2)
+
+    act(() => {
+      root.unmount()
+    })
   })
 })

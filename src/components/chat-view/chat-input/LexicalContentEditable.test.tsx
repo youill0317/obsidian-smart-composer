@@ -5,7 +5,7 @@ import {
   PASTE_COMMAND,
   SerializedEditorState,
 } from 'lexical'
-import { ReactNode, act, createRef, useEffect } from 'react'
+import { ReactNode, act, createRef, forwardRef, useEffect } from 'react'
 import { Root, createRoot } from 'react-dom/client'
 
 import { Mentionable } from '../../../types/mentionable'
@@ -214,6 +214,14 @@ function createMockEditor(serializedState: SerializedEditorState) {
 let activeMockEditor: LexicalEditor | null = null
 let submitButtonOnClick: (() => void) | null = null
 let vaultChatButtonOnClick: (() => void) | null = null
+let capturedContentEditableOnFocus: (() => void) | undefined
+let capturedMentionOnTrigger: (() => void) | undefined
+const mockWarmupCancelFns: jest.Mock[] = []
+const mockWarmupFuzzySearchTargets = jest.fn((_app: unknown) => {
+  const cancel = jest.fn()
+  mockWarmupCancelFns.push(cancel)
+  return cancel
+})
 
 jest.mock('clsx', () => ({
   __esModule: true,
@@ -229,6 +237,7 @@ jest.mock('obsidian', () => ({
 
 jest.mock('../../../utils/fuzzy-search', () => ({
   fuzzySearch: jest.fn(() => []),
+  warmupFuzzySearchTargets: (app: unknown) => mockWarmupFuzzySearchTargets(app),
 }))
 
 jest.mock('../../../contexts/app-context', () => {
@@ -250,11 +259,18 @@ jest.mock('@lexical/react/LexicalComposerContext', () => ({
 }))
 
 jest.mock('@lexical/react/LexicalRichTextPlugin', () => ({
-  RichTextPlugin: () => null,
+  RichTextPlugin: ({ contentEditable }: { contentEditable: ReactNode }) => (
+    <>{contentEditable}</>
+  ),
 }))
 
 jest.mock('@lexical/react/LexicalContentEditable', () => ({
-  ContentEditable: () => null,
+  ContentEditable: forwardRef<HTMLDivElement, { onFocus?: () => void }>(
+    function MockContentEditable({ onFocus }, _ref) {
+      capturedContentEditableOnFocus = onFocus
+      return null
+    },
+  ),
 }))
 
 jest.mock('@lexical/react/LexicalHistoryPlugin', () => ({
@@ -280,7 +296,10 @@ jest.mock('@lexical/react/LexicalEditorRefPlugin', () => ({
 
 jest.mock('./plugins/mention/MentionPlugin', () => ({
   __esModule: true,
-  default: () => null,
+  default: ({ onMentionTrigger }: { onMentionTrigger?: () => void }) => {
+    capturedMentionOnTrigger = onMentionTrigger
+    return null
+  },
 }))
 
 jest.mock('./plugins/no-format/NoFormatPlugin', () => ({
@@ -388,6 +407,10 @@ describe('LexicalContentEditable and ChatUserInput plugin stability', () => {
     doc = installDomShim()
     submitButtonOnClick = null
     vaultChatButtonOnClick = null
+    capturedContentEditableOnFocus = undefined
+    capturedMentionOnTrigger = undefined
+    mockWarmupFuzzySearchTargets.mockClear()
+    mockWarmupCancelFns.length = 0
     const container = doc.createElement('div') as unknown as HTMLElement
     root = createRoot(container)
   })
@@ -876,5 +899,55 @@ describe('LexicalContentEditable and ChatUserInput plugin stability', () => {
     ).toBe(false)
 
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('triggers mention warmup on focus and mention trigger without warming on mount, and cancels pending slices on unmount', () => {
+    const mock = createMockEditor(makeEditorState('warmup'))
+    activeMockEditor = mock.editor
+
+    const onFocus = jest.fn()
+    const editorRef = createRef<LexicalEditor>()
+    const contentEditableRef = createRef<HTMLDivElement>()
+
+    act(() => {
+      root.render(
+        <LexicalContentEditable
+          editorRef={editorRef}
+          contentEditableRef={contentEditableRef}
+          onFocus={onFocus}
+        />,
+      )
+    })
+
+    // Mounting the editor must not trigger warmup before user interaction
+    expect(mockWarmupFuzzySearchTargets).not.toHaveBeenCalled()
+    expect(capturedContentEditableOnFocus).toBeDefined()
+    expect(capturedMentionOnTrigger).toBeDefined()
+
+    // Focusing the chat input triggers warmup and forwards onFocus
+    act(() => {
+      capturedContentEditableOnFocus?.()
+    })
+    expect(mockWarmupFuzzySearchTargets).toHaveBeenCalledTimes(1)
+    expect(onFocus).toHaveBeenCalledTimes(1)
+    expect(mockWarmupCancelFns).toHaveLength(1)
+    const firstCancel = mockWarmupCancelFns[0]
+    expect(firstCancel).not.toHaveBeenCalled()
+
+    // Triggering '@' mention attaches a new warmup handle and releases the prior one
+    act(() => {
+      capturedMentionOnTrigger?.()
+    })
+    expect(mockWarmupFuzzySearchTargets).toHaveBeenCalledTimes(2)
+    expect(firstCancel).toHaveBeenCalledTimes(1)
+    expect(mockWarmupCancelFns).toHaveLength(2)
+    const secondCancel = mockWarmupCancelFns[1]
+    expect(secondCancel).not.toHaveBeenCalled()
+
+    // Unmounting cancels the active warmup handle
+    act(() => {
+      root.unmount()
+    })
+    expect(secondCancel).toHaveBeenCalledTimes(1)
   })
 })

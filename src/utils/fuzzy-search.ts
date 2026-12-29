@@ -23,6 +23,46 @@ const MAX_EMPTY_NEARBY_SCORE =
   Math.log(MAX_NEARBY_BOOST * EMPTY_QUERY_BASE_SCORE + 1) /
   Math.log(MAX_NEARBY_BOOST + 1)
 const FLOAT_EPSILON = 1e-12
+const DEFAULT_WARMUP_SLICE_BUDGET_MS = 5
+const DEFAULT_WARMUP_IDLE_TIMEOUT_MS = 500
+const DEFAULT_WARMUP_FALLBACK_DELAY_MS = 16
+const SKIP_BUDGET_CHECK_INTERVAL = 64
+
+type IdleDeadlineLike = {
+  didTimeout: boolean
+  timeRemaining: () => number
+}
+
+type RequestIdleCallbackFn = (
+  callback: (deadline: IdleDeadlineLike) => void,
+  options?: { timeout?: number },
+) => number
+
+type CancelIdleCallbackFn = (handle: number) => void
+
+type GlobalWithIdleCallback = typeof globalThis & {
+  requestIdleCallback?: RequestIdleCallbackFn
+  cancelIdleCallback?: CancelIdleCallbackFn
+}
+
+export type WarmupFuzzySearchOptions = {
+  sliceBudgetMs?: number
+  idleTimeoutMs?: number
+  fallbackDelayMs?: number
+}
+
+type ActiveWarmupJob = {
+  files: TFile[] | null
+  folders: TFolder[] | null
+  fileIndex: number
+  folderIndex: number
+  sliceBudgetMs: number
+  idleTimeoutMs: number
+  fallbackDelayMs: number
+  cancelled: boolean
+  handles: Set<symbol>
+  cancelScheduled: (() => void) | null
+}
 
 type FuzzysortInternalResult = Fuzzysort.Result & {
   _score?: number
@@ -75,12 +115,58 @@ type PreparedSearchItem =
 
 const fileTargetCache = new WeakMap<TFile, PreparedFileItem>()
 const folderTargetCache = new WeakMap<TFolder, PreparedFolderItem>()
+const activeWarmupJobs = new WeakMap<App, ActiveWarmupJob>()
 
 const VAULT_SEARCH_ITEM: PreparedVaultItem = {
   type: 'vault',
   path: 'vault',
   preparedPath: fuzzysort.prepare('vault'),
   preparedName: null,
+}
+
+function isFilePrepared(file: TFile): boolean {
+  const cached = fileTargetCache.get(file)
+  return (
+    cached !== undefined &&
+    cached.path === file.path &&
+    cached.name === file.name
+  )
+}
+
+function isFolderPrepared(folder: TFolder): boolean {
+  const cached = folderTargetCache.get(folder)
+  return (
+    cached !== undefined &&
+    cached.path === folder.path &&
+    cached.name === folder.name
+  )
+}
+
+function getTimestampMs(): number {
+  if (
+    typeof performance !== 'undefined' &&
+    typeof performance.now === 'function'
+  ) {
+    return performance.now()
+  }
+  return Date.now()
+}
+
+function normalizeNonNegativeMs(
+  value: number | undefined,
+  fallback: number,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback
+  }
+  return Math.max(0, value)
+}
+
+function warmPreparedTarget(prepared: Fuzzysort.Prepared): void {
+  const target = prepared.target
+  if (target.length > 0) {
+    fuzzysort.single(target[0], prepared)
+  }
 }
 
 function getPreparedFileItem(file: TFile): PreparedFileItem {
@@ -115,6 +201,256 @@ function getPreparedFolderItem(folder: TFolder): PreparedFolderItem {
   }
   folderTargetCache.set(folder, item)
   return item
+}
+
+function createWarmupHandleCanceller(
+  app: App,
+  job: ActiveWarmupJob,
+  handle: symbol,
+): () => void {
+  let released = false
+  return () => {
+    if (released) {
+      return
+    }
+    released = true
+    job.handles.delete(handle)
+    if (job.handles.size === 0 && !job.cancelled) {
+      job.cancelled = true
+      job.cancelScheduled?.()
+      job.cancelScheduled = null
+      job.files = null
+      job.folders = null
+      if (activeWarmupJobs.get(app) === job) {
+        activeWarmupJobs.delete(app)
+      }
+    }
+  }
+}
+
+export function warmupFuzzySearchTargets(
+  app: App,
+  options?: WarmupFuzzySearchOptions,
+): () => void {
+  if (
+    typeof app?.vault?.getMarkdownFiles !== 'function' ||
+    typeof app?.vault?.getAllFolders !== 'function'
+  ) {
+    return () => {}
+  }
+
+  const existingJob = activeWarmupJobs.get(app)
+  if (existingJob && !existingJob.cancelled) {
+    const handle = Symbol('warmup-handle')
+    existingJob.handles.add(handle)
+    return createWarmupHandleCanceller(app, existingJob, handle)
+  }
+
+  const files = app.vault.getMarkdownFiles()
+  const folders = app.vault.getAllFolders()
+
+  let initialFileIndex = 0
+  while (
+    initialFileIndex < files.length &&
+    isFilePrepared(files[initialFileIndex])
+  ) {
+    initialFileIndex++
+  }
+
+  let initialFolderIndex = 0
+  if (initialFileIndex >= files.length) {
+    while (
+      initialFolderIndex < folders.length &&
+      isFolderPrepared(folders[initialFolderIndex])
+    ) {
+      initialFolderIndex++
+    }
+    if (initialFolderIndex >= folders.length) {
+      return () => {}
+    }
+  }
+
+  const handle = Symbol('warmup-handle')
+  const job: ActiveWarmupJob = {
+    files,
+    folders,
+    fileIndex: initialFileIndex,
+    folderIndex: initialFolderIndex,
+    sliceBudgetMs: normalizeNonNegativeMs(
+      options?.sliceBudgetMs,
+      DEFAULT_WARMUP_SLICE_BUDGET_MS,
+    ),
+    idleTimeoutMs: normalizeNonNegativeMs(
+      options?.idleTimeoutMs,
+      DEFAULT_WARMUP_IDLE_TIMEOUT_MS,
+    ),
+    fallbackDelayMs: normalizeNonNegativeMs(
+      options?.fallbackDelayMs,
+      DEFAULT_WARMUP_FALLBACK_DELAY_MS,
+    ),
+    cancelled: false,
+    handles: new Set([handle]),
+    cancelScheduled: null,
+  }
+
+  activeWarmupJobs.set(app, job)
+
+  const cleanupJob = () => {
+    job.cancelled = true
+    job.cancelScheduled?.()
+    job.cancelScheduled = null
+    job.files = null
+    job.folders = null
+    job.handles.clear()
+    if (activeWarmupJobs.get(app) === job) {
+      activeWarmupJobs.delete(app)
+    }
+  }
+
+  const scheduleNextSlice = () => {
+    if (job.cancelled) {
+      return
+    }
+    const g = globalThis as GlobalWithIdleCallback
+    if (typeof g.requestIdleCallback === 'function') {
+      const id = g.requestIdleCallback(
+        (deadline) => {
+          runSlice(deadline)
+        },
+        { timeout: job.idleTimeoutMs },
+      )
+      job.cancelScheduled = () => {
+        if (typeof g.cancelIdleCallback === 'function') {
+          g.cancelIdleCallback(id)
+        }
+      }
+    } else {
+      const id = globalThis.setTimeout(() => {
+        runSlice(undefined)
+      }, job.fallbackDelayMs)
+      job.cancelScheduled = () => {
+        globalThis.clearTimeout(id)
+      }
+    }
+  }
+
+  const runSlice = (deadline?: IdleDeadlineLike) => {
+    if (job.cancelled) {
+      return
+    }
+    job.cancelScheduled = null
+
+    const currentFiles = job.files
+    const currentFolders = job.folders
+    if (!currentFiles || !currentFolders) {
+      cleanupJob()
+      return
+    }
+
+    const sliceStart = getTimestampMs()
+    let preparedInSlice = 0
+    let skippedSinceCheck = 0
+
+    const hasBudget = (): boolean => {
+      if (getTimestampMs() - sliceStart >= job.sliceBudgetMs) {
+        return false
+      }
+      if (deadline && !deadline.didTimeout && deadline.timeRemaining() <= 0) {
+        return false
+      }
+      return true
+    }
+
+    while (job.fileIndex < currentFiles.length) {
+      const file = currentFiles[job.fileIndex]
+      if (isFilePrepared(file)) {
+        job.fileIndex++
+        skippedSinceCheck++
+        if (skippedSinceCheck >= SKIP_BUDGET_CHECK_INTERVAL) {
+          skippedSinceCheck = 0
+          if (!hasBudget()) {
+            scheduleNextSlice()
+            return
+          }
+        }
+        continue
+      }
+
+      if (
+        preparedInSlice > 0
+          ? !hasBudget()
+          : Boolean(
+              deadline && !deadline.didTimeout && deadline.timeRemaining() <= 0,
+            )
+      ) {
+        scheduleNextSlice()
+        return
+      }
+
+      const preparedFile = getPreparedFileItem(file)
+      warmPreparedTarget(preparedFile.preparedPath)
+      warmPreparedTarget(preparedFile.preparedName)
+      job.fileIndex++
+      preparedInSlice++
+      skippedSinceCheck = 0
+
+      if (!hasBudget()) {
+        if (
+          job.fileIndex < currentFiles.length ||
+          job.folderIndex < currentFolders.length
+        ) {
+          scheduleNextSlice()
+          return
+        }
+      }
+    }
+
+    while (job.folderIndex < currentFolders.length) {
+      const folder = currentFolders[job.folderIndex]
+      if (isFolderPrepared(folder)) {
+        job.folderIndex++
+        skippedSinceCheck++
+        if (skippedSinceCheck >= SKIP_BUDGET_CHECK_INTERVAL) {
+          skippedSinceCheck = 0
+          if (!hasBudget()) {
+            scheduleNextSlice()
+            return
+          }
+        }
+        continue
+      }
+
+      if (
+        preparedInSlice > 0
+          ? !hasBudget()
+          : Boolean(
+              deadline && !deadline.didTimeout && deadline.timeRemaining() <= 0,
+            )
+      ) {
+        scheduleNextSlice()
+        return
+      }
+
+      const preparedFolder = getPreparedFolderItem(folder)
+      warmPreparedTarget(preparedFolder.preparedPath)
+      warmPreparedTarget(preparedFolder.preparedName)
+      job.folderIndex++
+      preparedInSlice++
+      skippedSinceCheck = 0
+
+      if (!hasBudget()) {
+        if (job.folderIndex < currentFolders.length) {
+          scheduleNextSlice()
+          return
+        }
+      }
+    }
+
+    cleanupJob()
+  }
+
+  scheduleNextSlice()
+  return createWarmupHandleCanceller(app, job, handle)
 }
 
 function sharesTopLevelFolder(
