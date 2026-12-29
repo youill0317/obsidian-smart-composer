@@ -266,7 +266,9 @@ const toolCallUpdateHandlersByMessageId = new Map<
 >()
 
 const mockMutate = jest.fn()
+const mockAbortActiveStreams = jest.fn(() => 1)
 const mockStopActiveStreams = jest.fn()
+const mockEndLiveVoice = jest.fn()
 const mockGetChatMessagesById = jest.fn<
   Promise<ChatMessage[] | null>,
   [string]
@@ -367,7 +369,6 @@ jest.mock('../../hooks/useChatHistory', () => {
 })
 
 jest.mock('./useChatStreamManager', () => {
-  const abortActiveStreams = jest.fn(() => 1)
   const isRequestCurrent = jest.fn(() => true)
   const isResponding = jest.fn(() => isStreamPending)
   return {
@@ -393,7 +394,7 @@ jest.mock('./useChatStreamManager', () => {
       streamOnStreamStopped = onStreamStopped ?? null
       streamOnStreamError = onStreamError ?? null
       return {
-        abortActiveStreams,
+        abortActiveStreams: mockAbortActiveStreams,
         stopActiveStreams: mockStopActiveStreams,
         isRequestCurrent,
         isResponding,
@@ -408,12 +409,11 @@ jest.mock('./useChatStreamManager', () => {
 })
 
 jest.mock('./useLiveVoice', () => {
-  const end = jest.fn()
   const toggle = jest.fn()
   return {
     useLiveVoice: () => ({
       isActive: false,
-      end,
+      end: mockEndLiveVoice,
       toggle,
       handleToolMessage: mockHandleToolMessage,
       panelProps: {},
@@ -3218,6 +3218,372 @@ describe('Stopped response inline Retry and Continue controls', () => {
 
     expect(buttons).toHaveLength(1)
     expect(buttons[0].textContent).toBe('Continue Response')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+})
+
+describe('Chat lifecycle helpers and cancellable request behavior', () => {
+  const mockedApplyChangesToFile = jest.mocked(applyChangesToFile)
+  const mockedResolveApplyTargetFile = jest.mocked(resolveApplyTargetFile)
+  const mockedReadTFileContent = jest.mocked(readTFileContent)
+
+  beforeEach(() => {
+    isStreamPending = false
+    lastErrorCardProps = null
+    lastQueryProgressProps = null
+    regenerateHandlersByFirstMessageId.clear()
+    applyHandlersByCode.clear()
+    mockMutate.mockClear()
+    mockAbortActiveStreams.mockClear()
+    mockEndLiveVoice.mockClear()
+    mockGetChatMessagesById.mockReset()
+    mockGenerateResponse.mockReset()
+    mockedApplyChangesToFile.mockReset()
+    mockedResolveApplyTargetFile.mockResolvedValue({
+      path: 'note.md',
+      stat: { mtime: 123 },
+    } as unknown as TFile)
+    mockedReadTFileContent.mockResolvedValue('original content')
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    isStreamPending = false
+    mockMutate.mockClear()
+    mockAbortActiveStreams.mockClear()
+    mockEndLiveVoice.mockClear()
+    mockGetChatMessagesById.mockReset()
+  })
+
+  const findEditButton = (container: NodeShim) =>
+    findNode(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        n.attributes.get('aria-label') === 'Edit message',
+    )
+
+  const findInlineEditBox = (container: NodeShim) =>
+    findNode(container, (n) => getClassName(n) === 'smtcmp-user-message-edit')
+
+  const findDimmedNode = (container: NodeShim) =>
+    findNode(container, (n) =>
+      getClassName(n).includes('smtcmp-chat-message-dimmed'),
+    )
+
+  const findContinueButton = (container: NodeShim) =>
+    findNode(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        getClassName(n) === 'smtcmp-continue-response-button',
+    )
+
+  it('clears open inline editor and message dimming when regenerating a response', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'First question',
+      })
+
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: plainTextToEditorState('First question'),
+        promptContent: 'First question',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'First answer',
+      },
+    ]
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => messages)
+    })
+
+    // Open inline editor on u1, which should also dim a1.
+    const editBtn = findEditButton(container)
+    expect(editBtn).not.toBeNull()
+    act(() => {
+      if (editBtn) triggerReactClick(editBtn)
+    })
+    expect(findInlineEditBox(container)).not.toBeNull()
+    expect(findDimmedNode(container)).not.toBeNull()
+
+    // Trigger regenerate on a1 while u1's inline editor is open.
+    const regenerate = regenerateHandlersByFirstMessageId.get('a1')
+    expect(regenerate).toBeDefined()
+    await act(async () => {
+      regenerate?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(findInlineEditBox(container)).toBeNull()
+    expect(findDimmedNode(container)).toBeNull()
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('clears open inline editor and dimming on interrupted-turn retry and query-progress retry', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const compileSpy = jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValueOnce({ promptContent: 'Initial prompt' })
+      .mockRejectedValueOnce(new Error('RAG failure'))
+      .mockResolvedValueOnce({ promptContent: 'Retried prompt' })
+      .mockResolvedValueOnce({ promptContent: 'Interrupted retry prompt' })
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    // 1. Submit first prompt to establish conversationId and messages
+    await act(async () => {
+      composerOnSubmit?.(makeEditorState('Initial prompt'), false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // 2. Submit a second prompt with Vault Search that fails compilation -> sets failedSubmission
+    await act(async () => {
+      composerOnSubmit?.(makeEditorState('Vault query'), true)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(lastQueryProgressProps?.onRetry).toBeDefined()
+
+    // Open inline editor on u1 -> dims subsequent user message u2
+    const editBtn = findEditButton(container)
+    expect(editBtn).not.toBeNull()
+    act(() => {
+      if (editBtn) triggerReactClick(editBtn)
+    })
+    expect(findInlineEditBox(container)).not.toBeNull()
+    expect(findDimmedNode(container)).not.toBeNull()
+
+    // Retry via QueryProgress -> should close inline editor and remove dimming
+    await act(async () => {
+      lastQueryProgressProps?.onRetry?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(findInlineEditBox(container)).toBeNull()
+    expect(findDimmedNode(container)).toBeNull()
+
+    // 3. Simulate stopped-before-response on the latest user message, reopen inline editor on u1, then click Retry
+    const secondCall = mockMutate.mock.calls[1][0] as {
+      chatMessages: ChatMessage[]
+      conversationId: string
+    }
+    const u2 = secondCall.chatMessages[secondCall.chatMessages.length - 1]
+    act(() => {
+      streamOnStreamStopped?.({
+        conversationId: secondCall.conversationId,
+        lastMessageId: u2.id,
+        kind: 'before-response',
+      })
+    })
+    const retryBtn = findContinueButton(container)
+    expect(retryBtn?.textContent).toBe('Retry')
+
+    const editBtnAgain = findEditButton(container)
+    expect(editBtnAgain).not.toBeNull()
+    act(() => {
+      if (editBtnAgain) triggerReactClick(editBtnAgain)
+    })
+    expect(findInlineEditBox(container)).not.toBeNull()
+    expect(findDimmedNode(container)).not.toBeNull()
+
+    await act(async () => {
+      if (retryBtn) triggerReactClick(retryBtn)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(findInlineEditBox(container)).toBeNull()
+    expect(findDimmedNode(container)).toBeNull()
+    expect(compileSpy).toHaveBeenCalledTimes(4)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('calls endLiveVoice both before and after loading a conversation', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    let resolveLoad: ((messages: ChatMessage[] | null) => void) | null = null
+    mockGetChatMessagesById.mockImplementationOnce(
+      () =>
+        new Promise<ChatMessage[] | null>((resolve) => {
+          resolveLoad = resolve
+        }),
+    )
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    mockEndLiveVoice.mockClear()
+    mockAbortActiveStreams.mockClear()
+
+    let loadPromise: Promise<void> | undefined
+    await act(async () => {
+      loadPromise = chatDropdownOnSelect?.('conv-2')
+      await Promise.resolve()
+    })
+
+    // Pre-load cancellation ran once before getChatMessagesById resolved.
+    expect(mockEndLiveVoice).toHaveBeenCalledTimes(1)
+    expect(mockAbortActiveStreams).toHaveBeenCalledTimes(1)
+    expect(mockAbortActiveStreams).toHaveBeenLastCalledWith(undefined)
+
+    // Complete load; post-load cancellation must also end live voice.
+    await act(async () => {
+      resolveLoad?.([
+        {
+          role: 'user',
+          id: 'loaded-u1',
+          content: plainTextToEditorState('Loaded'),
+          promptContent: 'Loaded',
+          mentionables: [],
+        },
+      ])
+      await loadPromise
+    })
+
+    expect(mockEndLiveVoice).toHaveBeenCalledTimes(2)
+    expect(mockAbortActiveStreams).toHaveBeenCalledTimes(2)
+    expect(mockAbortActiveStreams).toHaveBeenLastCalledWith(undefined)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('preserves active Apply on submit and manual compaction while withdrawing approvals, and cancels Apply on conversation switch or new chat', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const chatRef = createRef<ChatRef>()
+
+    jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'Follow-up prompt',
+      })
+
+    let applySignal: AbortSignal | undefined
+    const applyDeferred: {
+      resolve?: (result: {
+        content: string
+        finishReason: string | null
+      }) => void
+    } = {}
+    mockedApplyChangesToFile.mockImplementation(
+      ({ signal }: { signal?: AbortSignal }) => {
+        applySignal = signal
+        return new Promise<{ content: string; finishReason: string | null }>(
+          (resolve) => {
+            applyDeferred.resolve = resolve
+          },
+        )
+      },
+    )
+
+    mockGenerateResponse.mockResolvedValue({
+      choices: [{ message: { content: 'Compacted summary' } }],
+    })
+
+    const initialMessages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: plainTextToEditorState('Edit note'),
+        promptContent: 'Edit note',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: '<smtcmp_block filename="note.md">const x = 1</smtcmp_block>',
+      },
+    ]
+
+    act(() => {
+      root.render(<Chat ref={chatRef} />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => initialMessages)
+    })
+
+    // Start an Apply run
+    const applyHandler = applyHandlersByCode.get('const x = 1')
+    expect(applyHandler).toBeDefined()
+    await act(async () => {
+      applyHandler?.('const x = 1', 'note.md')
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(applySignal).toBeDefined()
+    expect(applySignal?.aborted).toBe(false)
+
+    // 1. Submitting a new user message must NOT abort Apply, and MUST withdraw pending approvals
+    mockAbortActiveStreams.mockClear()
+    await act(async () => {
+      composerOnSubmit?.(makeEditorState('Follow-up prompt'), false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(applySignal?.aborted).toBe(false)
+    expect(mockAbortActiveStreams).toHaveBeenCalledWith({
+      withdrawApprovals: true,
+    })
+
+    // 2. Manual compaction (/compact) must NOT abort Apply, and MUST withdraw pending approvals
+    mockAbortActiveStreams.mockClear()
+    await act(async () => {
+      composerOnSubmit?.(makeEditorState('/compact'), false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(applySignal?.aborted).toBe(false)
+    expect(mockAbortActiveStreams).toHaveBeenCalledWith({
+      withdrawApprovals: true,
+    })
+
+    // 3. Starting a new chat MUST abort Apply and MUST preserve pending approvals (no withdrawApprovals)
+    mockAbortActiveStreams.mockClear()
+    act(() => {
+      chatRef.current?.openNewChat()
+    })
+    expect(applySignal?.aborted).toBe(true)
+    expect(mockAbortActiveStreams).toHaveBeenCalledWith(undefined)
+
+    // Clean up unresolved promise
+    applyDeferred.resolve?.({ content: 'ignored', finishReason: 'stop' })
 
     act(() => {
       root.unmount()
