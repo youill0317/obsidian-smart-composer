@@ -1819,13 +1819,33 @@ button.smtcmp-chat-input-model-select {
     }
   }
 
-  .smtcmp-similarity-search-results__empty {
+  .smtcmp-similarity-search-results__empty,
+  .smtcmp-similarity-search-results__excluded-note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--size-4-2);
     padding: var(--size-4-1) var(--size-4-2);
     font-size: var(--font-smallest);
     color: var(--text-muted);
     line-height: var(--line-height-normal);
     user-select: text;
     -webkit-user-select: text;
+  }
+
+  .smtcmp-similarity-search-results__excluded-note {
+    border-top: 1px solid var(--background-modifier-border);
+    margin-top: var(--size-2-1);
+    padding-top: var(--size-4-2);
+  }
+
+  .smtcmp-similarity-search-results__excluded-action {
+    font-size: var(--font-smallest);
+    padding: var(--size-2-1) var(--size-4-2);
+    height: auto;
+    line-height: var(--line-height-tight);
+    cursor: pointer;
+    flex-shrink: 0;
   }
 
   .smtcmp-similarity-search-item-container {

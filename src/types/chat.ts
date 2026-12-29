@@ -30,6 +30,7 @@ export type ChatUserMessage = {
     similarity: number
   })[]
   similaritySearchEmptyReason?: string
+  similaritySearchExcludedCount?: number
   currentFile?: CurrentFileCapture
   // Said in Live voice and answered there. The chat model only reads it as
   // part of the conversation.
@@ -87,6 +88,7 @@ export type SerializedChatUserMessage = Pick<
   | 'id'
   | 'similaritySearchResults'
   | 'similaritySearchEmptyReason'
+  | 'similaritySearchExcludedCount'
   | 'currentFile'
   | 'liveVoice'
   | 'useVaultSearch'

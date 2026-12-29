@@ -231,7 +231,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const [failedSubmission, setFailedSubmission] = useState<{
     message: ChatUserMessage
     useVaultSearch?: boolean
+    includeExcludedInScope?: boolean
   } | null>(null)
+  const isSearchExcludedConfirmOpenRef = useRef(false)
   const [inlineError, setInlineError] = useState<InlineChatError | null>(null)
   const [interruptedTurn, setInterruptedTurn] =
     useState<StoppedStreamInfo | null>(null)
@@ -633,7 +635,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const handleUserMessageSubmit = async (
     message: ChatUserMessage,
     useVaultSearch?: boolean,
+    options?: { includeExcludedInScope?: boolean },
   ) => {
+    const includeExcludedInScope = Boolean(options?.includeExcludedInScope)
     if (conversationLoadRef.current) return
     endLiveVoice()
     cancelActiveManualCompaction()
@@ -680,6 +684,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                 message: chatMessage,
                 previousMessages: messagesToSend.slice(0, -1),
                 useVaultSearch: effectiveUseVaultSearch,
+                includeExcludedInScope,
                 onQueryProgressChange: (state) => {
                   if (isRequestCurrent(requestGeneration)) {
                     setQueryProgress(state)
@@ -695,6 +700,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
               promptContent,
               similaritySearchResults,
               similaritySearchEmptyReason,
+              similaritySearchExcludedCount,
             } = await promptGenerator.compileUserMessagePrompt({
               message: chatMessage,
             })
@@ -704,6 +710,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
               similaritySearchResults,
               ...(similaritySearchEmptyReason !== undefined
                 ? { similaritySearchEmptyReason }
+                : {}),
+              ...(similaritySearchExcludedCount !== undefined
+                ? { similaritySearchExcludedCount }
                 : {}),
             }
           }
@@ -736,6 +745,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         setFailedSubmission({
           message: submittedMessage,
           useVaultSearch: effectiveUseVaultSearch,
+          ...(includeExcludedInScope ? { includeExcludedInScope: true } : {}),
         })
         setQueryProgress({
           type: 'error',
@@ -1162,6 +1172,86 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const handleUserMessageEditCancel = useCallback(() => {
     setEditingMessageId(null)
   }, [])
+
+  const handleSearchExcludedOnce = useCallback(
+    async (messageId: string) => {
+      if (
+        isSubmitPendingRef.current ||
+        isManualCompactingRef.current ||
+        conversationLoadRef.current ||
+        isRegenerateConfirmOpenRef.current ||
+        isSearchExcludedConfirmOpenRef.current
+      ) {
+        return
+      }
+
+      const messages = latestChatMessagesRef.current
+      const messageIndex = messages.findIndex(
+        (message): message is ChatUserMessage =>
+          message.role === 'user' && message.id === messageId,
+      )
+      if (messageIndex === -1) return
+
+      const targetMessage = messages[messageIndex]
+      if (targetMessage.role !== 'user') return
+
+      const excludedCount = targetMessage.similaritySearchExcludedCount ?? 0
+      if (excludedCount <= 0) return
+
+      const hasLaterMessages = messageIndex < messages.length - 1
+      const conversationId = currentConversationIdRef.current
+      const noteLabel = excludedCount === 1 ? 'note' : 'notes'
+      const confirmMessage =
+        `This will temporarily embed ${excludedCount} excluded ${noteLabel} in memory using your embedding provider and include matching snippets in this chat request. Excluded notes will not be saved to the vault index.` +
+        (hasLaterMessages
+          ? ' Re-running this message will replace later messages in this chat.'
+          : '')
+
+      isSearchExcludedConfirmOpenRef.current = true
+      let confirmed = false
+      try {
+        confirmed = await confirmAsync(app, {
+          title: 'Search excluded notes once?',
+          message: confirmMessage,
+          ctaText: 'Search once',
+        })
+      } finally {
+        isSearchExcludedConfirmOpenRef.current = false
+      }
+      if (!confirmed) return
+      if (
+        currentConversationIdRef.current !== conversationId ||
+        isSubmitPendingRef.current ||
+        isManualCompactingRef.current ||
+        conversationLoadRef.current
+      ) {
+        return
+      }
+
+      const currentMessage = latestChatMessagesRef.current.find(
+        (message): message is ChatUserMessage =>
+          message.role === 'user' && message.id === messageId,
+      )
+      if (!currentMessage) return
+
+      const {
+        similaritySearchResults: _ignoredResults,
+        similaritySearchEmptyReason: _ignoredEmptyReason,
+        similaritySearchExcludedCount: _ignoredExcludedCount,
+        ...restMessage
+      } = currentMessage
+
+      void handleUserMessageSubmitRef.current(
+        {
+          ...restMessage,
+          promptContent: null,
+        },
+        false,
+        { includeExcludedInScope: true },
+      )
+    },
+    [app],
+  )
 
   const handleUserMessageEditSave = useCallback(
     (
@@ -1690,6 +1780,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                       onEditStart={handleUserMessageEditStart}
                       onEditCancel={handleUserMessageEditCancel}
                       onEditSave={handleUserMessageEditSave}
+                      onSearchExcludedOnce={handleSearchExcludedOnce}
                     />
                   )
 
@@ -1818,6 +1909,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                       void handleUserMessageSubmit(
                         failedSubmission.message,
                         failedSubmission.useVaultSearch,
+                        failedSubmission.includeExcludedInScope
+                          ? { includeExcludedInScope: true }
+                          : undefined,
                       )
                     }
                   : undefined

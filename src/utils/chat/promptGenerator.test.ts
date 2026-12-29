@@ -844,7 +844,7 @@ describe('PromptGenerator Vault Search flag handling', () => {
 })
 
 describe('PromptGenerator scoped RAG zero-result and failure handling', () => {
-  it('omits the empty snippets header and sets similaritySearchEmptyReason when scoped RAG returns zero results', async () => {
+  it('preserves exclusion rules by default, records excluded count, and omits the empty snippets header', async () => {
     const processQuery = jest.fn().mockResolvedValue([])
     const largeExcludedContent = 'Archived quarterly metrics '.repeat(200)
     const app = {
@@ -881,12 +881,14 @@ describe('PromptGenerator scoped RAG zero-result and failure handling', () => {
     expect(processQuery).toHaveBeenCalledWith({
       query: 'What were the metrics?',
       scope: { files: ['Archive/annual-review.md'], folders: [] },
+      includeExcludedInScope: false,
       onQueryProgressChange: undefined,
     })
     expect(result.shouldUseRAG).toBe(true)
     expect(result.similaritySearchResults).toEqual([])
+    expect(result.similaritySearchExcludedCount).toBe(1)
     expect(result.similaritySearchEmptyReason).toContain(
-      'minimum similarity threshold',
+      'excluded by RAG include/exclude patterns',
     )
     const promptText = JSON.stringify(result.promptContent)
     expect(promptText).not.toContain(
@@ -946,7 +948,7 @@ describe('PromptGenerator scoped RAG zero-result and failure handling', () => {
     }
   })
 
-  it('includes grounded snippets in the compiled prompt when scoped RAG returns matches for an excluded mention', async () => {
+  it('passes includeExcludedInScope when explicitly requested and includes returned snippets without re-flagging excludedCount', async () => {
     const processQuery = jest.fn().mockResolvedValue([
       {
         id: 1,
@@ -989,11 +991,21 @@ describe('PromptGenerator scoped RAG zero-result and failure handling', () => {
       ],
     }
 
-    const result = await generator.compileUserMessagePrompt({ message })
+    const result = await generator.compileUserMessagePrompt({
+      message,
+      includeExcludedInScope: true,
+    })
 
+    expect(processQuery).toHaveBeenCalledWith({
+      query: 'What was the 2025 revenue growth?',
+      scope: { files: ['Archive/annual-review.md'], folders: [] },
+      includeExcludedInScope: true,
+      onQueryProgressChange: undefined,
+    })
     expect(result.shouldUseRAG).toBe(true)
     expect(result.similaritySearchResults).toHaveLength(1)
     expect(result.similaritySearchEmptyReason).toBeUndefined()
+    expect(result.similaritySearchExcludedCount).toBeUndefined()
     const promptText = JSON.stringify(result.promptContent)
     expect(promptText).toContain(
       'Potentially Relevant Snippets from the current vault',

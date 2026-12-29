@@ -344,7 +344,7 @@ describe('RAGEngine preflight validation and error propagation', () => {
     }
   })
 
-  it('invokes prepareEphemeralScope for scoped queries, passes ephemeralFiles to search, and keeps unscoped queries isolated', async () => {
+  it('preserves exclusion rules by default and only invokes prepareEphemeralScope when includeExcludedInScope is explicitly true', async () => {
     const settings = createOpenAISettings('sk-valid')
     settings.ragOptions = {
       ...settings.ragOptions,
@@ -388,7 +388,28 @@ describe('RAGEngine preflight validation and error propagation', () => {
 
     try {
       const scope = { files: ['Archive/annual-review.md'], folders: [] }
+
+      // Default scoped query does NOT embed or search excluded notes.
       await engine.processQuery({ query: 'annual review', scope })
+
+      expect(prepareEphemeralScope).not.toHaveBeenCalled()
+      expect(performSimilaritySearch).toHaveBeenCalledWith(
+        [1, 0, 0],
+        embeddingModel,
+        {
+          minSimilarity: settings.ragOptions.minSimilarity,
+          limit: settings.ragOptions.limit,
+          scope,
+        },
+      )
+
+      // Explicit one-time opt-in invokes prepareEphemeralScope and passes ephemeralFiles.
+      performSimilaritySearch.mockClear()
+      await engine.processQuery({
+        query: 'annual review',
+        scope,
+        includeExcludedInScope: true,
+      })
 
       expect(prepareEphemeralScope).toHaveBeenCalledTimes(1)
       expect(performSimilaritySearch).toHaveBeenCalledWith(

@@ -442,6 +442,75 @@ describe('SimilaritySearchResults zero-result feedback', () => {
       expect(defaultEmptyNodes[0].textContent).toContain(
         'minimum similarity threshold',
       )
+
+      // Shows explicit one-time opt-in button when excludedCount > 0 in empty state
+      const onSearchExcludedOnce = jest.fn()
+      act(() => {
+        root.render(
+          <SimilaritySearchResults
+            similaritySearchResults={[]}
+            emptyReason="1 mentioned note is excluded by RAG include/exclude patterns."
+            excludedCount={1}
+            onSearchExcludedOnce={onSearchExcludedOnce}
+          />,
+        )
+      })
+
+      const emptyActionButtons = container.findAll((node) =>
+        node.className.includes(
+          'smtcmp-similarity-search-results__excluded-action',
+        ),
+      )
+      expect(emptyActionButtons).toHaveLength(1)
+      expect(emptyActionButtons[0].textContent).toBe('Search excluded once')
+
+      act(() => {
+        invokeReactOnClick(emptyActionButtons[0])
+      })
+      expect(onSearchExcludedOnce).toHaveBeenCalledTimes(1)
+
+      // Shows skipped-notes footer + opt-in button when some results matched and others were excluded
+      act(() => {
+        root.render(
+          <SimilaritySearchResults
+            similaritySearchResults={[
+              {
+                id: 7,
+                path: 'Projects/roadmap.md',
+                mtime: 100,
+                content: 'Roadmap content',
+                model: 'openai/text-embedding-3-small',
+                dimension: 3,
+                metadata: { startLine: 1, endLine: 5 },
+                similarity: 0.88,
+              },
+            ]}
+            excludedCount={2}
+            onSearchExcludedOnce={onSearchExcludedOnce}
+          />,
+        )
+      })
+
+      const excludedNotes = container.findAll((node) =>
+        node.className.includes(
+          'smtcmp-similarity-search-results__excluded-note',
+        ),
+      )
+      expect(excludedNotes).toHaveLength(1)
+      expect(excludedNotes[0].textContent).toContain(
+        '2 excluded notes skipped by RAG patterns.',
+      )
+
+      const nonEmptyActionButtons = container.findAll((node) =>
+        node.className.includes(
+          'smtcmp-similarity-search-results__excluded-action',
+        ),
+      )
+      expect(nonEmptyActionButtons).toHaveLength(1)
+      act(() => {
+        invokeReactOnClick(nonEmptyActionButtons[0])
+      })
+      expect(onSearchExcludedOnce).toHaveBeenCalledTimes(2)
     } finally {
       act(() => {
         root.unmount()

@@ -182,6 +182,7 @@ export class RAGEngine {
   async processQuery({
     query,
     scope,
+    includeExcludedInScope = false,
     onQueryProgressChange,
   }: {
     query: string
@@ -189,6 +190,7 @@ export class RAGEngine {
       files: string[]
       folders: string[]
     }
+    includeExcludedInScope?: boolean
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
   }): Promise<
     (Omit<SelectEmbedding, 'embedding'> & {
@@ -210,7 +212,12 @@ export class RAGEngine {
 
     await indexPromise
     let ephemeralFiles: EphemeralIndexedFile[] | undefined
-    if (isScoped && scope && this.vectorManager?.prepareEphemeralScope) {
+    if (
+      includeExcludedInScope &&
+      isScoped &&
+      scope &&
+      this.vectorManager?.prepareEphemeralScope
+    ) {
       ephemeralFiles = await this.vectorManager.prepareEphemeralScope(
         embeddingModel,
         {

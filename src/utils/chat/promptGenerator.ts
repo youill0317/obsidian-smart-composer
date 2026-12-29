@@ -32,6 +32,7 @@ import {
   isPublicHttpUrl,
   requestPublicUrl,
 } from '../fetch-utils'
+import { compileIndexPatterns, matchesIndexPatterns } from '../glob-utils'
 import { tokenCount } from '../llm/token'
 import {
   getNestedFiles,
@@ -189,6 +190,7 @@ export class PromptGenerator {
             promptContent,
             similaritySearchResults,
             similaritySearchEmptyReason,
+            similaritySearchExcludedCount,
           } = await this.compileUserMessagePrompt({
             message,
           })
@@ -198,6 +200,9 @@ export class PromptGenerator {
             similaritySearchResults,
             ...(similaritySearchEmptyReason !== undefined
               ? { similaritySearchEmptyReason }
+              : {}),
+            ...(similaritySearchExcludedCount !== undefined
+              ? { similaritySearchExcludedCount }
               : {}),
           }
         }
@@ -552,11 +557,13 @@ ${message.annotations
     message,
     previousMessages,
     useVaultSearch,
+    includeExcludedInScope,
     onQueryProgressChange,
   }: {
     message: ChatUserMessage
     previousMessages: ChatMessage[]
     useVaultSearch?: boolean
+    includeExcludedInScope?: boolean
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
   }): Promise<
     Pick<
@@ -564,6 +571,7 @@ ${message.annotations
       | 'promptContent'
       | 'similaritySearchResults'
       | 'similaritySearchEmptyReason'
+      | 'similaritySearchExcludedCount'
       | 'currentFile'
     >
   > {
@@ -571,9 +579,11 @@ ${message.annotations
       promptContent,
       similaritySearchResults,
       similaritySearchEmptyReason,
+      similaritySearchExcludedCount,
     } = await this.compileUserMessagePrompt({
       message,
       useVaultSearch,
+      includeExcludedInScope,
       onQueryProgressChange,
     })
     const currentFile = await this.captureCurrentFile({
@@ -586,6 +596,9 @@ ${message.annotations
       ...(similaritySearchEmptyReason !== undefined
         ? { similaritySearchEmptyReason }
         : {}),
+      ...(similaritySearchExcludedCount !== undefined
+        ? { similaritySearchExcludedCount }
+        : {}),
       currentFile,
     }
   }
@@ -593,10 +606,12 @@ ${message.annotations
   public async compileUserMessagePrompt({
     message,
     useVaultSearch,
+    includeExcludedInScope = false,
     onQueryProgressChange,
   }: {
     message: ChatUserMessage
     useVaultSearch?: boolean
+    includeExcludedInScope?: boolean
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
   }): Promise<{
     promptContent: ChatUserMessage['promptContent']
@@ -605,6 +620,7 @@ ${message.annotations
       similarity: number
     })[]
     similaritySearchEmptyReason?: string
+    similaritySearchExcludedCount?: number
   }> {
     try {
       if (!message.content) {
@@ -620,6 +636,7 @@ ${message.annotations
           })[]
         | undefined = undefined
       let similaritySearchEmptyReason: string | undefined = undefined
+      let similaritySearchExcludedCount: number | undefined = undefined
 
       useVaultSearch =
         (useVaultSearch ?? Boolean(message.useVaultSearch)) ||
@@ -658,6 +675,7 @@ ${message.annotations
 
       let filePrompt: string
       if (shouldUseRAG) {
+        let totalUniqueMentionedFiles = 0
         if (useVaultSearch) {
           similaritySearchResults = await (
             await this.getRagEngine()
@@ -666,6 +684,22 @@ ${message.annotations
             onQueryProgressChange: onQueryProgressChange,
           }) // TODO: Add similarity boosting for mentioned files or folders
         } else {
+          const uniqueMentionedPaths = Array.from(
+            new Set(allFiles.map((file) => file.path)),
+          )
+          totalUniqueMentionedFiles = uniqueMentionedPaths.length
+          if (!includeExcludedInScope && uniqueMentionedPaths.length > 0) {
+            const compiledPatterns = compileIndexPatterns({
+              excludePatterns: this.settings.ragOptions.excludePatterns,
+              includePatterns: this.settings.ragOptions.includePatterns,
+            })
+            const excludedCount = uniqueMentionedPaths.filter(
+              (path) => !matchesIndexPatterns(path, compiledPatterns),
+            ).length
+            if (excludedCount > 0) {
+              similaritySearchExcludedCount = excludedCount
+            }
+          }
           try {
             similaritySearchResults = await (
               await this.getRagEngine()
@@ -675,6 +709,7 @@ ${message.annotations
                 files: files.map((f) => f.path),
                 folders: folders.map((f) => f.path),
               },
+              includeExcludedInScope,
               onQueryProgressChange: onQueryProgressChange,
             })
           } catch (error) {
@@ -713,9 +748,27 @@ ${similaritySearchResults
         } else {
           filePrompt = ''
           if (!similaritySearchEmptyReason) {
-            similaritySearchEmptyReason = useVaultSearch
-              ? 'No vault snippets met the minimum similarity threshold.'
-              : 'No snippets from the mentioned files met the minimum similarity threshold.'
+            if (useVaultSearch) {
+              similaritySearchEmptyReason =
+                'No vault snippets met the minimum similarity threshold.'
+            } else if (
+              similaritySearchExcludedCount !== undefined &&
+              similaritySearchExcludedCount > 0
+            ) {
+              const noteLabel =
+                similaritySearchExcludedCount === 1 ? 'note' : 'notes'
+              if (
+                totalUniqueMentionedFiles > 0 &&
+                similaritySearchExcludedCount >= totalUniqueMentionedFiles
+              ) {
+                similaritySearchEmptyReason = `${similaritySearchExcludedCount} mentioned ${noteLabel} ${similaritySearchExcludedCount === 1 ? 'is' : 'are'} excluded by RAG include/exclude patterns.`
+              } else {
+                similaritySearchEmptyReason = `No snippets from non-excluded mentioned files met the minimum similarity threshold (${similaritySearchExcludedCount} ${noteLabel} ${similaritySearchExcludedCount === 1 ? 'was' : 'were'} excluded by RAG patterns).`
+              }
+            } else {
+              similaritySearchEmptyReason =
+                'No snippets from the mentioned files met the minimum similarity threshold.'
+            }
           }
         }
       } else {
@@ -786,6 +839,9 @@ ${await this.getWebsiteContent(url)}
         similaritySearchResults: similaritySearchResults,
         ...(similaritySearchEmptyReason !== undefined
           ? { similaritySearchEmptyReason }
+          : {}),
+        ...(similaritySearchExcludedCount !== undefined
+          ? { similaritySearchExcludedCount }
           : {}),
       }
     } catch (error) {

@@ -37,6 +37,7 @@ type UserMessageItemProps = {
     content: SerializedEditorState,
     mentionables: Mentionable[],
   ) => void
+  onSearchExcludedOnce?: (messageId: string) => void
 }
 
 function getVisibleMentionables(mentionables: Mentionable[]): Mentionable[] {
@@ -354,6 +355,7 @@ const UserMessageItem = memo(function UserMessageItem({
   onEditStart,
   onEditCancel,
   onEditSave,
+  onSearchExcludedOnce,
 }: UserMessageItemProps) {
   const handleEditStart = useCallback(() => {
     onEditStart(message.id)
@@ -365,6 +367,10 @@ const UserMessageItem = memo(function UserMessageItem({
     },
     [onEditSave, message.id],
   )
+
+  const handleSearchExcludedOnce = useCallback(() => {
+    onSearchExcludedOnce?.(message.id)
+  }, [onSearchExcludedOnce, message.id])
 
   return (
     <div className="smtcmp-chat-messages-user">
@@ -386,6 +392,12 @@ const UserMessageItem = memo(function UserMessageItem({
         <SimilaritySearchResults
           similaritySearchResults={message.similaritySearchResults}
           emptyReason={message.similaritySearchEmptyReason}
+          excludedCount={message.similaritySearchExcludedCount}
+          onSearchExcludedOnce={
+            !isEditing && onSearchExcludedOnce
+              ? handleSearchExcludedOnce
+              : undefined
+          }
         />
       )}
     </div>

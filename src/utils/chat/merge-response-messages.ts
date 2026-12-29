@@ -28,6 +28,7 @@ export const mergeCompiledMessages = (
       promptContent: compiled.promptContent,
       similaritySearchResults: compiled.similaritySearchResults,
       similaritySearchEmptyReason: compiled.similaritySearchEmptyReason,
+      similaritySearchExcludedCount: compiled.similaritySearchExcludedCount,
       currentFile: compiled.currentFile,
     }
   })

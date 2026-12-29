@@ -12,6 +12,34 @@ export const matchesAnyGlob = (
   return matchers.some((matcher) => matcher.match(filePath))
 }
 
+export type CompiledIndexPatterns = {
+  excludeMatchers: Minimatch[]
+  includeMatchers: Minimatch[]
+}
+
+export const compileIndexPatterns = ({
+  excludePatterns,
+  includePatterns,
+}: {
+  excludePatterns: string[]
+  includePatterns: string[]
+}): CompiledIndexPatterns => ({
+  excludeMatchers: compileGlobPatterns(excludePatterns),
+  includeMatchers: compileGlobPatterns(includePatterns),
+})
+
+export const matchesIndexPatterns = (
+  filePath: string,
+  { excludeMatchers, includeMatchers }: CompiledIndexPatterns,
+): boolean => {
+  if (matchesAnyGlob(filePath, excludeMatchers)) {
+    return false
+  }
+  return (
+    includeMatchers.length === 0 || matchesAnyGlob(filePath, includeMatchers)
+  )
+}
+
 export const findFilesMatchingPatterns = async (
   patterns: string[],
   vault: Vault,

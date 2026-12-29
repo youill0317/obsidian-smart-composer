@@ -295,6 +295,9 @@ const projectUserMessage = <TMentionable>(
   ...(message.similaritySearchEmptyReason !== undefined
     ? { similaritySearchEmptyReason: message.similaritySearchEmptyReason }
     : {}),
+  ...(message.similaritySearchExcludedCount !== undefined
+    ? { similaritySearchExcludedCount: message.similaritySearchExcludedCount }
+    : {}),
   currentFile: message.currentFile,
   liveVoice: message.liveVoice,
   useVaultSearch: message.useVaultSearch,

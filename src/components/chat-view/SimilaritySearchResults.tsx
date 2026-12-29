@@ -84,12 +84,19 @@ const DEFAULT_EMPTY_REASON =
 export default function SimilaritySearchResults({
   similaritySearchResults,
   emptyReason,
+  excludedCount,
+  onSearchExcludedOnce,
 }: {
   similaritySearchResults: (Omit<SelectEmbedding, 'embedding'> & {
     similarity: number
   })[]
   emptyReason?: string
+  excludedCount?: number
+  onSearchExcludedOnce?: () => void
 }) {
+  const hasExcludedNotes =
+    typeof excludedCount === 'number' && excludedCount > 0
+
   return (
     <Disclosure
       className="smtcmp-similarity-search-results"
@@ -107,12 +114,39 @@ export default function SimilaritySearchResults({
     >
       {similaritySearchResults.length === 0 ? (
         <div className="smtcmp-similarity-search-results__empty">
-          {emptyReason ?? DEFAULT_EMPTY_REASON}
+          <span>{emptyReason ?? DEFAULT_EMPTY_REASON}</span>
+          {hasExcludedNotes && onSearchExcludedOnce && (
+            <button
+              type="button"
+              className="smtcmp-similarity-search-results__excluded-action"
+              onClick={onSearchExcludedOnce}
+            >
+              Search excluded once
+            </button>
+          )}
         </div>
       ) : (
-        similaritySearchResults.map((chunk) => (
-          <SimiliartySearchItem key={chunk.id} chunk={chunk} />
-        ))
+        <>
+          {similaritySearchResults.map((chunk) => (
+            <SimiliartySearchItem key={chunk.id} chunk={chunk} />
+          ))}
+          {hasExcludedNotes && (
+            <div className="smtcmp-similarity-search-results__excluded-note">
+              <span>
+                {`${excludedCount} excluded ${excludedCount === 1 ? 'note' : 'notes'} skipped by RAG patterns.`}
+              </span>
+              {onSearchExcludedOnce && (
+                <button
+                  type="button"
+                  className="smtcmp-similarity-search-results__excluded-action"
+                  onClick={onSearchExcludedOnce}
+                >
+                  Search excluded once
+                </button>
+              )}
+            </div>
+          )}
+        </>
       )}
     </Disclosure>
   )

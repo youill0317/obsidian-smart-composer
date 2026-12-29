@@ -1,4 +1,3 @@
-import { Minimatch } from 'minimatch'
 import { App, TFile } from 'obsidian'
 
 import { IndexProgress } from '../../../components/chat-view/QueryProgress'
@@ -28,7 +27,11 @@ import { chunkArray } from '../../../utils/common/chunk-array'
 import { retryWithBackoff } from '../../../utils/common/retry-with-backoff'
 import { diagnosticsBuffer } from '../../../utils/diagnostics/diagnostics'
 import { classifyError } from '../../../utils/diagnostics/error-classifier'
-import { compileGlobPatterns, matchesAnyGlob } from '../../../utils/glob-utils'
+import {
+  CompiledIndexPatterns,
+  compileIndexPatterns,
+  matchesIndexPatterns,
+} from '../../../utils/glob-utils'
 
 import { MarkdownTextSplitter } from './markdownTextSplitter'
 import {
@@ -333,10 +336,10 @@ export class VectorManager {
       return []
     }
 
-    const compiledPatterns: CompiledIndexPatterns = {
-      excludeMatchers: compileGlobPatterns(options.excludePatterns),
-      includeMatchers: compileGlobPatterns(options.includePatterns),
-    }
+    const compiledPatterns = compileIndexPatterns({
+      excludePatterns: options.excludePatterns,
+      includePatterns: options.includePatterns,
+    })
     const matchesScope = createScopeMatcher(options.scope)
     const excludedFiles = this.app.vault
       .getMarkdownFiles()
@@ -429,10 +432,10 @@ export class VectorManager {
     updateProgress?: (indexProgress: IndexProgress) => void,
   ): Promise<UpdateVaultIndexResult> {
     const index = await this.store.getIndex(embeddingModel)
-    const compiledPatterns: CompiledIndexPatterns = {
-      excludeMatchers: compileGlobPatterns(options.excludePatterns),
-      includeMatchers: compileGlobPatterns(options.includePatterns),
-    }
+    const compiledPatterns = compileIndexPatterns({
+      excludePatterns: options.excludePatterns,
+      includePatterns: options.includePatterns,
+    })
     let filesToIndex: TFile[]
     if (options.reindexAll) {
       filesToIndex = await this.getFilesToIndex({
@@ -955,21 +958,4 @@ export class VectorManager {
   async getEmbeddingStats(): Promise<EmbeddingDbStats[]> {
     return await this.store.getStats()
   }
-}
-
-type CompiledIndexPatterns = {
-  excludeMatchers: Minimatch[]
-  includeMatchers: Minimatch[]
-}
-
-function matchesIndexPatterns(
-  filePath: string,
-  { excludeMatchers, includeMatchers }: CompiledIndexPatterns,
-): boolean {
-  if (matchesAnyGlob(filePath, excludeMatchers)) {
-    return false
-  }
-  return (
-    includeMatchers.length === 0 || matchesAnyGlob(filePath, includeMatchers)
-  )
 }
