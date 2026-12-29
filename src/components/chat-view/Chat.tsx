@@ -257,6 +257,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   // Set while a conversation loads, so it also tells whether a load is in
   // progress. Each load sets its own object, and an older load is dropped.
   const conversationLoadRef = useRef<object | null>(null)
+  const isRegenerateConfirmOpenRef = useRef(false)
   const previousGroupedChatMessagesRef = useRef<
     (ChatUserMessage | AssistantToolMessageGroup)[]
   >([])
@@ -1258,35 +1259,84 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     [],
   )
 
-  const handleRegenerate = useCallback((group: AssistantToolMessageGroup) => {
-    if (isSubmitPendingRef.current || isManualCompactingRef.current) return
-    const firstGroupMessage = group[0]
-    if (!firstGroupMessage) return
-
-    const messages = latestChatMessagesRef.current
-    const groupStartIndex = messages.findIndex(
-      (message) => message.id === firstGroupMessage.id,
-    )
-    if (groupStartIndex <= 0) return
-
-    let precedingUserMessage: ChatUserMessage | null = null
-    for (let i = groupStartIndex - 1; i >= 0; i--) {
-      const candidate = messages[i]
-      if (candidate.role === 'user') {
-        precedingUserMessage = candidate
-        break
+  const handleRegenerate = useCallback(
+    async (group: AssistantToolMessageGroup) => {
+      if (
+        isSubmitPendingRef.current ||
+        isManualCompactingRef.current ||
+        conversationLoadRef.current ||
+        isRegenerateConfirmOpenRef.current
+      ) {
+        return
       }
-    }
-    if (!precedingUserMessage) return
+      const firstGroupMessage = group[0]
+      const lastGroupMessage = group[group.length - 1]
+      if (!firstGroupMessage || !lastGroupMessage) return
 
-    void handleUserMessageSubmitRef.current(
-      {
-        ...precedingUserMessage,
-        promptContent: null,
-      },
-      precedingUserMessage.useVaultSearch,
-    )
-  }, [])
+      const messages = latestChatMessagesRef.current
+      const groupStartIndex = messages.findIndex(
+        (message) => message.id === firstGroupMessage.id,
+      )
+      const groupEndIndex = messages.findIndex(
+        (message) => message.id === lastGroupMessage.id,
+      )
+      if (groupStartIndex <= 0 || groupEndIndex < groupStartIndex) return
+
+      let precedingUserMessage: ChatUserMessage | null = null
+      for (let i = groupStartIndex - 1; i >= 0; i--) {
+        const candidate = messages[i]
+        if (candidate.role === 'user') {
+          precedingUserMessage = candidate
+          break
+        }
+      }
+      if (!precedingUserMessage) return
+
+      const hasLaterMessages = groupEndIndex < messages.length - 1
+      let messageToRegenerate: ChatUserMessage = precedingUserMessage
+
+      if (hasLaterMessages) {
+        const conversationId = currentConversationIdRef.current
+        const targetUserMessageId = precedingUserMessage.id
+        isRegenerateConfirmOpenRef.current = true
+        let confirmed = false
+        try {
+          confirmed = await confirmAsync(app, {
+            title: 'Regenerate earlier response',
+            message:
+              'Regenerating this response will remove all later messages in this chat.',
+            ctaText: 'Regenerate',
+          })
+        } finally {
+          isRegenerateConfirmOpenRef.current = false
+        }
+        if (!confirmed) return
+        if (
+          currentConversationIdRef.current !== conversationId ||
+          isSubmitPendingRef.current ||
+          isManualCompactingRef.current ||
+          conversationLoadRef.current
+        ) {
+          return
+        }
+        const currentUserMessage = latestChatMessagesRef.current.find(
+          (message): message is ChatUserMessage =>
+            message.role === 'user' && message.id === targetUserMessageId,
+        )
+        if (!currentUserMessage) return
+        messageToRegenerate = currentUserMessage
+      }
+
+      void handleUserMessageSubmitRef.current(
+        {
+          ...messageToRegenerate,
+          promptContent: null,
+        },
+        messageToRegenerate.useVaultSearch,
+      )
+    },
+    [app],
+  )
 
   const handleToolCallUpdate: ToolCallUpdateHandler = useCallback(
     (messageId, toolCallId, response) => {

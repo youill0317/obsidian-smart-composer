@@ -390,6 +390,88 @@ describe('VoyageProvider.getEmbeddings', () => {
       provider.getEmbeddings('voyage-3', ['one']),
     ).rejects.toBeInstanceOf(LLMAPIKeyInvalidException)
   })
+
+  it('handles valid single and batch responses with missing index fields', async () => {
+    const provider = new VoyageProvider({
+      id: 'voyage',
+      type: 'voyage',
+      apiKey: 'voyage-key',
+    })
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: [{ embedding: [0.25, -0.5] }],
+      }),
+    })
+    await expect(provider.getEmbedding('voyage-4', 'single')).resolves.toEqual([
+      0.25, -0.5,
+    ])
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: [{ embedding: [1, 2] }, { embedding: [3, 4] }],
+      }),
+    })
+    await expect(
+      provider.getEmbeddings('voyage-4', ['first', 'second']),
+    ).resolves.toEqual([
+      [1, 2],
+      [3, 4],
+    ])
+  })
+
+  it.each([
+    { name: 'null root', payload: null },
+    { name: 'missing data', payload: {} },
+    { name: 'non-array data', payload: { data: 'invalid' } },
+    { name: 'null item', payload: { data: [null] } },
+    {
+      name: 'string index',
+      payload: { data: [{ index: '0', embedding: [1, 2] }] },
+    },
+    {
+      name: 'NaN index',
+      payload: { data: [{ index: Number.NaN, embedding: [1, 2] }] },
+    },
+    {
+      name: 'non-array embedding',
+      payload: { data: [{ index: 0, embedding: 'invalid' }] },
+    },
+    {
+      name: 'string in embedding',
+      payload: { data: [{ index: 0, embedding: [1, '2'] }] },
+    },
+    {
+      name: 'NaN in embedding',
+      payload: { data: [{ index: 0, embedding: [1, Number.NaN] }] },
+    },
+    {
+      name: 'Infinity in embedding',
+      payload: {
+        data: [{ index: 0, embedding: [1, Number.POSITIVE_INFINITY] }],
+      },
+    },
+  ])('rejects malformed payload: $name', async ({ payload }) => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => payload,
+    })
+
+    const provider = new VoyageProvider({
+      id: 'voyage',
+      type: 'voyage',
+      apiKey: 'voyage-key',
+    })
+
+    await expect(provider.getEmbeddings('voyage-4', ['one'])).rejects.toThrow(
+      /Invalid Voyage AI embedding response/,
+    )
+  })
 })
 
 describe.each([

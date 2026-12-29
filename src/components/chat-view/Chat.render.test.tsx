@@ -2581,9 +2581,343 @@ describe('Vault Search persistence on submit, edit, regenerate, and fallback ret
   })
 })
 
+describe('Regenerate confirmation for earlier assistant turns', () => {
+  const mockedConfirmAsync = confirmAsync as jest.MockedFunction<
+    typeof confirmAsync
+  >
+
+  const makeTurnMessages = () => {
+    const u1: ChatUserMessage = {
+      role: 'user',
+      id: 'u1',
+      content: plainTextToEditorState('First question'),
+      promptContent: 'First question',
+      mentionables: [],
+    }
+    const a1: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a1',
+      content: 'First answer',
+    }
+    const u2: ChatUserMessage = {
+      role: 'user',
+      id: 'u2',
+      content: plainTextToEditorState('Second question'),
+      promptContent: 'Second question',
+      mentionables: [],
+    }
+    const a2: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a2',
+      content: 'Second answer',
+    }
+    return { u1, a1, u2, a2 }
+  }
+
+  beforeEach(() => {
+    isStreamPending = false
+    mockMutate.mockClear()
+    mockedConfirmAsync.mockReset()
+    mockedConfirmAsync.mockResolvedValue(true)
+    regenerateHandlersByFirstMessageId.clear()
+  })
+
+  it('regenerates the latest assistant turn immediately without prompting confirmation', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const { u1, a1, u2, a2 } = makeTurnMessages()
+    const tool2: ChatToolMessage = {
+      role: 'tool',
+      id: 'tool-2',
+      toolCalls: [
+        {
+          request: { id: 'tc-2', name: 'fs__read', arguments: '{}' },
+          response: {
+            status: ToolCallResponseStatus.Success,
+            data: { type: 'text', text: 'note content' },
+          },
+        },
+      ],
+    }
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => [u1, a1, u2, tool2, a2])
+    })
+
+    const regenerateLatest = regenerateHandlersByFirstMessageId.get('tool-2')
+    expect(regenerateLatest).toBeDefined()
+
+    await act(async () => {
+      regenerateLatest?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockedConfirmAsync).not.toHaveBeenCalled()
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    const submittedMessages = mockMutate.mock.calls[0][0]
+      .chatMessages as ChatMessage[]
+    expect(submittedMessages.map((m) => m.id)).toEqual(['u1', 'a1', 'u2'])
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('preserves all messages when confirmation for regenerating an earlier turn is cancelled', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const { u1, a1, u2, a2 } = makeTurnMessages()
+    mockedConfirmAsync.mockResolvedValueOnce(false)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => [u1, a1, u2, a2])
+    })
+
+    const regenerateEarlier = regenerateHandlersByFirstMessageId.get('a1')
+    expect(regenerateEarlier).toBeDefined()
+
+    await act(async () => {
+      regenerateEarlier?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockedConfirmAsync).toHaveBeenCalledTimes(1)
+    expect(mockedConfirmAsync).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        title: expect.any(String),
+        message: expect.stringMatching(/later messages/i),
+        ctaText: 'Regenerate',
+      }),
+    )
+    expect(mockMutate).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('First answer')
+    expect(container.textContent).toContain('Second answer')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('truncates later turns and resubmits when regenerating an earlier turn is confirmed', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const { u1, a1, u2, a2 } = makeTurnMessages()
+    mockedConfirmAsync.mockResolvedValueOnce(true)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => [u1, a1, u2, a2])
+    })
+
+    const regenerateEarlier = regenerateHandlersByFirstMessageId.get('a1')
+    expect(regenerateEarlier).toBeDefined()
+
+    await act(async () => {
+      regenerateEarlier?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockedConfirmAsync).toHaveBeenCalledTimes(1)
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    const submittedMessages = mockMutate.mock.calls[0][0]
+      .chatMessages as ChatMessage[]
+    expect(submittedMessages.map((m) => m.id)).toEqual(['u1'])
+    expect(container.textContent).not.toContain('Second answer')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('prevents duplicate confirmation modals on rapid clicks and resets guard after close', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const { u1, a1, u2, a2 } = makeTurnMessages()
+    let resolveConfirm: ((value: boolean) => void) | null = null
+    mockedConfirmAsync.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm = resolve
+        }),
+    )
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => [u1, a1, u2, a2])
+    })
+
+    const regenerateEarlier = regenerateHandlersByFirstMessageId.get('a1')
+    expect(regenerateEarlier).toBeDefined()
+
+    act(() => {
+      regenerateEarlier?.()
+      regenerateEarlier?.()
+    })
+
+    expect(mockedConfirmAsync).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveConfirm?.(false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockMutate).not.toHaveBeenCalled()
+
+    mockedConfirmAsync.mockResolvedValueOnce(true)
+    await act(async () => {
+      regenerateEarlier?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockedConfirmAsync).toHaveBeenCalledTimes(2)
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('aborts regeneration if the user switches conversations while confirmation is open', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const { u1, a1, u2, a2 } = makeTurnMessages()
+    let resolveConfirm: ((value: boolean) => void) | null = null
+    mockedConfirmAsync.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm = resolve
+        }),
+    )
+
+    const otherConversation: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'other-u1',
+        content: plainTextToEditorState('Other chat question'),
+        promptContent: 'Other chat question',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'other-a1',
+        content: 'Other chat answer',
+      },
+    ]
+    mockGetChatMessagesById.mockResolvedValueOnce(otherConversation)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => [u1, a1, u2, a2])
+    })
+
+    const regenerateEarlier = regenerateHandlersByFirstMessageId.get('a1')
+    expect(regenerateEarlier).toBeDefined()
+
+    act(() => {
+      regenerateEarlier?.()
+    })
+    expect(mockedConfirmAsync).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-other')
+    })
+
+    await act(async () => {
+      resolveConfirm?.(true)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockMutate).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Other chat answer')
+    expect(container.textContent).not.toContain('First answer')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('aborts regeneration if a new submit starts while confirmation is open', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const { u1, a1, u2, a2 } = makeTurnMessages()
+    let resolveConfirm: ((value: boolean) => void) | null = null
+    mockedConfirmAsync.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm = resolve
+        }),
+    )
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => [u1, a1, u2, a2])
+    })
+
+    const regenerateEarlier = regenerateHandlersByFirstMessageId.get('a1')
+    expect(regenerateEarlier).toBeDefined()
+
+    act(() => {
+      regenerateEarlier?.()
+    })
+    expect(mockedConfirmAsync).toHaveBeenCalledTimes(1)
+
+    isStreamPending = true
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    await act(async () => {
+      resolveConfirm?.(true)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockMutate).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Second answer')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+})
+
 describe('Current File opt-out, pinning, and Apply retarget confirmation', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    isStreamPending = false
     applyHandlersByCode.clear()
     toolCallUpdateHandlersByMessageId.clear()
     mockActiveFile = null
