@@ -20,8 +20,10 @@ export class McpSectionModal extends ReactModal<McpSectionComponentProps> {
         app,
         plugin,
       },
+      options: {
+        modalClass: 'smtcmp-wide-modal',
+      },
     })
-    this.modalEl.style.width = '720px'
   }
 }
 
