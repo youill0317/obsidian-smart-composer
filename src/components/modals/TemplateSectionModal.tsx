@@ -15,7 +15,9 @@ export class TemplateSectionModal extends ReactModal<TemplateSectionProps> {
       props: {
         app,
       },
+      options: {
+        modalClass: 'smtcmp-wide-modal',
+      },
     })
-    this.modalEl.style.width = '720px'
   }
 }

@@ -94,9 +94,9 @@ export class EmbeddingDbManageModal extends ReactModal<EmbeddingDbManagerModalCo
       props: { app, plugin },
       options: {
         title: 'Manage Embedding Database',
+        modalClass: 'smtcmp-wide-modal',
       },
     })
-    this.modalEl.style.width = '720px'
   }
 }
 

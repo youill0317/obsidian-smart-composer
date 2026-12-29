@@ -422,6 +422,20 @@ button.smtcmp-disclosure-trigger {
   opacity: 1;
 }
 
+@media (hover: none), (pointer: coarse) {
+  .smtcmp-user-message-actions {
+    opacity: 0.7;
+  }
+
+  .smtcmp-user-message-bubble:active .smtcmp-user-message-actions,
+  .smtcmp-user-message-bubble:focus-within .smtcmp-user-message-actions,
+  .smtcmp-user-message-actions:active,
+  .smtcmp-user-message-actions:focus-within,
+  .smtcmp-user-message-actions--visible {
+    opacity: 1;
+  }
+}
+
 .smtcmp-user-message-edit {
   position: relative;
   display: flex;
@@ -2273,6 +2287,11 @@ button.smtcmp-chat-input-model-select {
 
 .smtcmp-settings-table-api-key:hover {
   text-decoration: underline;
+}
+
+.smtcmp-wide-modal {
+  width: min(720px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
 }
 
 .smtcmp-error-modal {
