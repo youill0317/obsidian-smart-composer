@@ -1,5 +1,8 @@
-import { LLMRequestStreaming } from '../../types/llm/request'
-import { LLMResponseStreaming } from '../../types/llm/response'
+import { LLMOptions, LLMRequestStreaming } from '../../types/llm/request'
+import {
+  LLMResponseNonStreaming,
+  LLMResponseStreaming,
+} from '../../types/llm/response'
 
 import { CodexMessageAdapter, ResponseStreamError } from './codexMessageAdapter'
 
@@ -59,6 +62,38 @@ async function collectStream(
     chunks.push(chunk)
   }
   return chunks
+}
+
+async function collectGenerate(
+  events: unknown[],
+  config: { clientCompaction?: boolean; options?: LLMOptions } = {},
+): Promise<{
+  response: LLMResponseNonStreaming
+  fetchFn: jest.Mock
+}> {
+  const fetchFn = jest.fn(
+    (): Promise<Response> =>
+      Promise.resolve(
+        new Response(encodeSse(events), {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        }),
+      ),
+  )
+  const adapter = new CodexMessageAdapter({
+    endpoint,
+    fetchFn: fetchFn as typeof fetch,
+    clientCompaction: config.clientCompaction,
+  })
+  const response = await adapter.generateResponse(
+    {
+      model: 'fallback-model',
+      stream: false,
+      messages: [{ role: 'user', content: 'Hello' }],
+    },
+    config.options,
+  )
+  return { response, fetchFn }
 }
 
 const request: LLMRequestStreaming = {
@@ -306,17 +341,34 @@ describe('streamResponse', () => {
         },
       },
       {
-        // No prior deltas for output_index 1: must be emitted.
+        // Initial arguments were already emitted on output_item.added: must be skipped.
         type: 'response.function_call_arguments.done',
         item_id: 'fc_2',
         output_index: 1,
         arguments: '{"dir":"."}',
       },
       {
-        // Unknown output_index with no prior output_item.added metadata.
+        type: 'response.output_item.added',
+        output_index: 2,
+        item: {
+          type: 'function_call',
+          call_id: 'call_3',
+          name: 'stat_file',
+          arguments: '',
+        },
+      },
+      {
+        // No prior deltas or initial arguments for output_index 2: must be emitted.
         type: 'response.function_call_arguments.done',
         item_id: 'fc_3',
         output_index: 2,
+        arguments: '{"path":"b.md"}',
+      },
+      {
+        // Unknown output_index with no prior output_item.added metadata.
+        type: 'response.function_call_arguments.done',
+        item_id: 'fc_4',
+        output_index: 3,
         arguments: '{}',
       },
       {
@@ -369,10 +421,10 @@ describe('streamResponse', () => {
       {
         tool_calls: [
           {
-            index: 1,
-            id: 'call_2',
+            index: 2,
+            id: 'call_3',
             type: 'function',
-            function: { name: 'list_files', arguments: '{"dir":"."}' },
+            function: { name: 'stat_file' },
           },
         ],
       },
@@ -380,6 +432,16 @@ describe('streamResponse', () => {
         tool_calls: [
           {
             index: 2,
+            id: 'call_3',
+            type: 'function',
+            function: { name: 'stat_file', arguments: '{"path":"b.md"}' },
+          },
+        ],
+      },
+      {
+        tool_calls: [
+          {
+            index: 3,
             id: undefined,
             type: 'function',
             function: { arguments: '{}' },
@@ -582,6 +644,452 @@ describe('streamResponse', () => {
         },
       ]),
     ).rejects.toThrow(
+      new ResponseStreamError('Response stream ended before completion'),
+    )
+  })
+})
+
+describe('generateResponse', () => {
+  const createdEvent = {
+    type: 'response.created',
+    response: {
+      id: 'resp_456',
+      created_at: 1700000100,
+      model: 'gpt-5-codex',
+    },
+  }
+
+  it('aggregates text deltas, multi-part reasoning summaries, and usage', async () => {
+    const { response } = await collectGenerate([
+      createdEvent,
+      {
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { type: 'message', role: 'assistant', content: [] },
+      },
+      {
+        type: 'response.reasoning_summary_text.delta',
+        item_id: 'rs_1',
+        summary_index: 0,
+        delta: 'Step 1. ',
+      },
+      {
+        // Duplicate of rs_1/0 delta: must be skipped.
+        type: 'response.reasoning_summary_text.done',
+        item_id: 'rs_1',
+        summary_index: 0,
+        text: 'Step 1. ',
+      },
+      {
+        // Second summary part with done-only text: must be appended.
+        type: 'response.reasoning_summary_text.done',
+        item_id: 'rs_1',
+        summary_index: 1,
+        text: 'Step 2.',
+      },
+      {
+        type: 'response.output_text.delta',
+        item_id: 'msg_1',
+        delta: 'Hello ',
+      },
+      {
+        type: 'response.output_text.delta',
+        item_id: 'msg_1',
+        delta: 'world',
+      },
+      {
+        type: 'response.completed',
+        response: {
+          output: [],
+          usage: {
+            input_tokens: 100,
+            output_tokens: 25,
+            total_tokens: 125,
+            input_tokens_details: {
+              cached_tokens: 40,
+              cache_write_tokens: 10,
+            },
+          },
+        },
+      },
+    ])
+
+    expect(response).toEqual({
+      id: 'resp_456',
+      created: 1700000100,
+      model: 'gpt-5-codex',
+      object: 'chat.completion',
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: {
+            role: 'assistant',
+            content: 'Hello world',
+            reasoning: 'Step 1. Step 2.',
+          },
+        },
+      ],
+      usage: {
+        prompt_tokens: 100,
+        completion_tokens: 25,
+        total_tokens: 125,
+        cache_read_tokens: 40,
+        cache_write_tokens: 10,
+      },
+    })
+  })
+
+  it('tolerates response.reasoning_text.delta without content_part.added and keeps reasoning summary', async () => {
+    const { response } = await collectGenerate([
+      createdEvent,
+      {
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { type: 'reasoning', id: 'rs_1', summary: [] },
+      },
+      {
+        type: 'response.reasoning_text.delta',
+        item_id: 'rs_1',
+        output_index: 0,
+        content_index: 0,
+        delta: 'internal chain of thought',
+      },
+      {
+        type: 'response.reasoning_summary_text.delta',
+        item_id: 'rs_1',
+        summary_index: 0,
+        delta: 'Concise summary',
+      },
+      {
+        type: 'response.output_text.delta',
+        item_id: 'msg_1',
+        delta: 'Answer',
+      },
+      {
+        type: 'response.completed',
+        response: { output: [] },
+      },
+    ])
+
+    expect(response).toEqual({
+      id: 'resp_456',
+      created: 1700000100,
+      model: 'gpt-5-codex',
+      object: 'chat.completion',
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: {
+            role: 'assistant',
+            content: 'Answer',
+            reasoning: 'Concise summary',
+          },
+        },
+      ],
+    })
+  })
+
+  it('aggregates tool calls ordered by numeric index without duplicating initial arguments', async () => {
+    const { response } = await collectGenerate([
+      createdEvent,
+      {
+        type: 'response.output_item.added',
+        output_index: 2,
+        item: {
+          type: 'function_call',
+          call_id: 'call_3',
+          name: 'stat_file',
+          arguments: '',
+        },
+      },
+      {
+        type: 'response.function_call_arguments.done',
+        item_id: 'fc_3',
+        output_index: 2,
+        arguments: '{"path":"b.md"}',
+      },
+      {
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: {
+          type: 'function_call',
+          call_id: 'call_1',
+          name: 'read_file',
+          arguments: '',
+        },
+      },
+      {
+        type: 'response.function_call_arguments.delta',
+        item_id: 'fc_1',
+        output_index: 0,
+        delta: '{"path":',
+      },
+      {
+        type: 'response.function_call_arguments.delta',
+        item_id: 'fc_1',
+        output_index: 0,
+        delta: '"a.md"}',
+      },
+      {
+        type: 'response.function_call_arguments.done',
+        item_id: 'fc_1',
+        output_index: 0,
+        arguments: '{"path":"a.md"}',
+      },
+      {
+        type: 'response.output_item.added',
+        output_index: 1,
+        item: {
+          type: 'function_call',
+          call_id: 'call_2',
+          name: 'list_files',
+          arguments: '{"dir":"."}',
+        },
+      },
+      {
+        type: 'response.function_call_arguments.done',
+        item_id: 'fc_2',
+        output_index: 1,
+        arguments: '{"dir":"."}',
+      },
+      {
+        type: 'response.completed',
+        response: { output: [] },
+      },
+    ])
+
+    expect(response.choices[0].message.tool_calls).toEqual([
+      {
+        id: 'call_1',
+        type: 'function',
+        function: { name: 'read_file', arguments: '{"path":"a.md"}' },
+      },
+      {
+        id: 'call_2',
+        type: 'function',
+        function: { name: 'list_files', arguments: '{"dir":"."}' },
+      },
+      {
+        id: 'call_3',
+        type: 'function',
+        function: { name: 'stat_file', arguments: '{"path":"b.md"}' },
+      },
+    ])
+  })
+
+  it('captures server compaction from output_item.done or response.completed and suppresses it for clientCompaction', async () => {
+    const { response: fromDone } = await collectGenerate([
+      createdEvent,
+      {
+        type: 'response.output_item.done',
+        item: { type: 'compaction', id: 'cmp_1', encrypted_content: 'enc_1' },
+      },
+      {
+        type: 'response.completed',
+        response: {
+          output: [
+            { type: 'compaction', id: 'cmp_2', encrypted_content: 'enc_2' },
+          ],
+        },
+      },
+    ])
+
+    expect(fromDone.choices[0].message.providerMetadata).toEqual({
+      openai: {
+        compaction: {
+          type: 'compaction',
+          id: 'cmp_1',
+          encrypted_content: 'enc_1',
+        },
+        endpoint,
+      },
+    })
+
+    const { response: fromCompleted } = await collectGenerate([
+      createdEvent,
+      {
+        type: 'response.completed',
+        response: {
+          output: [{ type: 'compaction', encrypted_content: 'enc_2' }],
+        },
+      },
+    ])
+
+    expect(fromCompleted.choices[0].message.providerMetadata).toEqual({
+      openai: {
+        compaction: {
+          type: 'compaction',
+          encrypted_content: 'enc_2',
+        },
+        endpoint,
+      },
+    })
+
+    const { response: clientCompacted } = await collectGenerate(
+      [
+        createdEvent,
+        {
+          type: 'response.output_item.done',
+          item: { type: 'compaction', encrypted_content: 'enc_3' },
+        },
+        {
+          type: 'response.completed',
+          response: {
+            output: [{ type: 'compaction', encrypted_content: 'enc_3' }],
+          },
+        },
+      ],
+      { clientCompaction: true },
+    )
+
+    expect(clientCompacted.choices[0].message.providerMetadata).toBeUndefined()
+  })
+
+  it('returns finish_reason length and usage on response.incomplete', async () => {
+    const { response } = await collectGenerate([
+      createdEvent,
+      {
+        type: 'response.output_text.delta',
+        item_id: 'msg_1',
+        delta: 'Truncated',
+      },
+      {
+        type: 'response.incomplete',
+        response: {
+          usage: {
+            input_tokens: 50,
+            output_tokens: 100,
+            total_tokens: 150,
+          },
+        },
+      },
+    ])
+
+    expect(response).toEqual({
+      id: 'resp_456',
+      created: 1700000100,
+      model: 'gpt-5-codex',
+      object: 'chat.completion',
+      choices: [
+        {
+          finish_reason: 'length',
+          message: {
+            role: 'assistant',
+            content: 'Truncated',
+          },
+        },
+      ],
+      usage: {
+        prompt_tokens: 50,
+        completion_tokens: 100,
+        total_tokens: 150,
+      },
+    })
+  })
+
+  it('succeeds with fallback metadata when response.created is omitted', async () => {
+    const { response } = await collectGenerate([
+      {
+        type: 'response.output_text.delta',
+        item_id: 'item_text_1',
+        delta: 'Hi!',
+      },
+      {
+        type: 'response.completed',
+        response: { output: [] },
+      },
+    ])
+
+    expect(response).toMatchObject({
+      id: 'codex-response',
+      model: 'fallback-model',
+      object: 'chat.completion',
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: {
+            role: 'assistant',
+            content: 'Hi!',
+          },
+        },
+      ],
+    })
+    expect(typeof response.created).toBe('number')
+  })
+
+  it('forwards AbortSignal to fetchFn', async () => {
+    const controller = new AbortController()
+    const { fetchFn } = await collectGenerate(
+      [
+        createdEvent,
+        {
+          type: 'response.completed',
+          response: { output: [] },
+        },
+      ],
+      { options: { signal: controller.signal } },
+    )
+
+    expect(fetchFn).toHaveBeenCalledWith(
+      endpoint,
+      expect.objectContaining({
+        method: 'POST',
+        signal: controller.signal,
+      }),
+    )
+  })
+
+  it('throws ResponseStreamError on error, response.failed, partial EOF, and empty EOF', async () => {
+    await expect(
+      collectGenerate([
+        createdEvent,
+        {
+          type: 'error',
+          message: 'Rate limited',
+          code: 'rate_limit_exceeded',
+          param: 'model',
+        },
+      ]),
+    ).rejects.toMatchObject({
+      name: 'ResponseStreamError',
+      message: 'Rate limited',
+      code: 'rate_limit_exceeded',
+      param: 'model',
+    })
+
+    await expect(
+      collectGenerate([
+        createdEvent,
+        {
+          type: 'response.failed',
+          response: {
+            error: {
+              message: 'Server failure',
+              code: 'server_error',
+            },
+          },
+        },
+      ]),
+    ).rejects.toMatchObject({
+      name: 'ResponseStreamError',
+      message: 'Server failure',
+      code: 'server_error',
+    })
+
+    await expect(
+      collectGenerate([
+        createdEvent,
+        {
+          type: 'response.output_text.delta',
+          item_id: 'msg_1',
+          delta: 'partial',
+        },
+      ]),
+    ).rejects.toThrow(
+      new ResponseStreamError('Response stream ended before completion'),
+    )
+
+    await expect(collectGenerate([])).rejects.toThrow(
       new ResponseStreamError('Response stream ended before completion'),
     )
   })

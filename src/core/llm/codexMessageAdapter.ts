@@ -6,7 +6,6 @@ import type {
   ResponseInput,
   ResponseInputItem,
   ResponseInputMessageContentList,
-  ResponseReasoningItem,
   ResponseStreamEvent,
 } from 'openai/resources/responses/responses'
 
@@ -21,8 +20,10 @@ import {
   XaiCompactionItem,
 } from '../../types/llm/request'
 import {
+  Annotation,
   LLMResponseNonStreaming,
   LLMResponseStreaming,
+  ResponseProviderMetadata,
   ResponseUsage,
   ToolCall,
   ToolCallDelta,
@@ -87,7 +88,7 @@ export class CodexMessageAdapter {
     options?: LLMOptions,
     headers?: Record<string, string>,
   ): Promise<LLMResponseNonStreaming> {
-    // Codex Responses require stream: true; build a snapshot from the stream.
+    // Codex Responses require stream: true; aggregate the streaming chunks.
     const body = this.buildRequestBody({ request, stream: true })
     const stream = await postStream(this.endpoint, body, {
       headers,
@@ -95,97 +96,109 @@ export class CodexMessageAdapter {
       fetchFn: this.fetchFn,
     })
 
-    let summaryText = ''
-    let responsePayload: Response | undefined
-    let compaction: OpenAICompactionItem | undefined
-    let finishReason: 'stop' | 'length' | undefined
-    for await (const chunk of parseJsonSseStream<ResponseStreamEvent>(stream)) {
-      if (chunk.type === 'response.created') {
-        responsePayload = chunk.response
+    let id = 'codex-response'
+    let created: number | undefined
+    let model = request.model
+    let finishReason: string | null = null
+    let usage: ResponseUsage | undefined
+    let role = 'assistant'
+    let content = ''
+    let reasoning = ''
+    const annotations: Annotation[] = []
+    let providerMetadata: ResponseProviderMetadata | undefined
+    const toolCallsByIndex = new Map<
+      number,
+      { id?: string; name: string; arguments: string }
+    >()
+
+    for await (const chunk of this.streamResponseGenerator(
+      stream,
+      request.model,
+    )) {
+      id = chunk.id
+      if (chunk.created !== undefined) {
+        created = chunk.created
+      }
+      model = chunk.model
+      if (chunk.usage !== undefined) {
+        usage = chunk.usage
+      }
+
+      const choice = chunk.choices[0]
+      if (!choice) {
         continue
       }
 
-      if (
-        !this.clientCompaction &&
-        chunk.type === 'response.output_item.done' &&
-        chunk.item.type === 'compaction'
-      ) {
-        compaction = toCompactionItem(chunk.item)
+      if (choice.finish_reason !== null) {
+        finishReason = choice.finish_reason
       }
 
-      if (chunk.type === 'error') {
-        throw toStreamError(chunk, 'Response stream error')
+      const { delta } = choice
+      if (delta.role) {
+        role = delta.role
       }
-
-      if (chunk.type === 'response.failed') {
-        throw toStreamError(chunk.response.error, 'Response failed')
+      if (delta.content) {
+        content += delta.content
       }
-
-      if (chunk.type === 'response.completed') {
-        finishReason = 'stop'
-      } else if (chunk.type === 'response.incomplete') {
-        finishReason = 'length'
+      if (delta.reasoning) {
+        reasoning += delta.reasoning
       }
-
-      if (!responsePayload) {
-        throw new Error(
-          `Stream event received before response.created: ${chunk.type}`,
-        )
+      if (delta.annotations?.length) {
+        annotations.push(...delta.annotations)
       }
-
-      if (chunk.type === 'response.reasoning_summary_text.delta') {
-        summaryText += chunk.delta
-        continue
+      if (delta.providerMetadata) {
+        providerMetadata = delta.providerMetadata
       }
-
-      if (chunk.type === 'response.reasoning_summary_text.done') {
-        if (!summaryText.length) {
-          summaryText = chunk.text
+      if (delta.tool_calls?.length) {
+        for (const toolCallDelta of delta.tool_calls) {
+          const existing = toolCallsByIndex.get(toolCallDelta.index) ?? {
+            name: '',
+            arguments: '',
+          }
+          if (toolCallDelta.id !== undefined) {
+            existing.id = toolCallDelta.id
+          }
+          if (toolCallDelta.function?.name) {
+            existing.name = toolCallDelta.function.name
+          }
+          if (toolCallDelta.function?.arguments) {
+            existing.arguments += toolCallDelta.function.arguments
+          }
+          toolCallsByIndex.set(toolCallDelta.index, existing)
         }
-        continue
       }
-
-      responsePayload = accumulateResponseSnapshot(responsePayload, chunk)
     }
 
-    if (!responsePayload) {
-      throw new Error('Stream ended without receiving a response payload')
-    }
-    if (!finishReason) {
-      throw new ResponseStreamError('Response stream ended before completion')
-    }
-
-    const content = extractResponseText(responsePayload)
-    const toolCalls = extractToolCalls(responsePayload)
-    const reasoningSummary =
-      extractReasoningSummary(responsePayload) ??
-      (summaryText.length ? summaryText : undefined)
-    if (!this.clientCompaction) {
-      compaction = compaction ?? extractCompaction(responsePayload)
-    }
+    const toolCalls: ToolCall[] = Array.from(toolCallsByIndex.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([, call]) => ({
+        ...(call.id !== undefined ? { id: call.id } : {}),
+        type: 'function',
+        function: {
+          name: call.name,
+          ...(call.arguments.length > 0 ? { arguments: call.arguments } : {}),
+        },
+      }))
 
     return {
-      id: responsePayload.id,
-      created: responsePayload.created_at,
-      model: responsePayload.model,
+      id,
+      ...(created !== undefined ? { created } : {}),
+      model,
       object: 'chat.completion',
       choices: [
         {
           finish_reason: finishReason,
           message: {
-            role: 'assistant',
+            role,
             content,
-            ...(reasoningSummary ? { reasoning: reasoningSummary } : {}),
+            ...(reasoning.length > 0 ? { reasoning } : {}),
+            ...(annotations.length > 0 ? { annotations } : {}),
             ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
-            ...(compaction && {
-              providerMetadata: {
-                openai: { compaction, endpoint: this.endpoint },
-              },
-            }),
+            ...(providerMetadata ? { providerMetadata } : {}),
           },
         },
       ],
-      usage: mapUsage(responsePayload.usage),
+      ...(usage !== undefined ? { usage } : {}),
     }
   }
 
@@ -277,13 +290,14 @@ export class CodexMessageAdapter {
         }
         if (chunk.item.type === 'function_call') {
           const toolCallIndex = chunk.output_index
+          const hasInitialArguments = Boolean(chunk.item.arguments?.length)
           const toolCallDelta: ToolCallDelta = {
             index: toolCallIndex,
             id: chunk.item.call_id,
             type: 'function',
             function: {
               name: chunk.item.name,
-              ...(chunk.item.arguments?.length
+              ...(hasInitialArguments
                 ? { arguments: chunk.item.arguments }
                 : {}),
             },
@@ -292,6 +306,9 @@ export class CodexMessageAdapter {
             id: chunk.item.call_id,
             name: chunk.item.name,
           })
+          if (hasInitialArguments) {
+            toolCallHasDelta.add(toolCallIndex)
+          }
           yield buildChunk({ tool_calls: [toolCallDelta] })
         }
         continue
@@ -624,45 +641,6 @@ function normalizeUserContent(
   })
 }
 
-function extractResponseText(payload: Response): string {
-  if (payload.output_text) {
-    return payload.output_text
-  }
-  return payload.output
-    .flatMap((item) => (item.type === 'message' ? item.content : []))
-    .flatMap((part) => (part.type === 'output_text' ? [part.text] : []))
-    .join('')
-}
-
-function extractToolCalls(payload: Response): ToolCall[] {
-  const toolCalls: ToolCall[] = []
-  for (const output of payload.output) {
-    if (output.type === 'function_call') {
-      toolCalls.push({
-        id: output.call_id,
-        type: 'function',
-        function: {
-          name: output.name,
-          ...(output.arguments?.length ? { arguments: output.arguments } : {}),
-        },
-      })
-    }
-  }
-  return toolCalls
-}
-
-function extractReasoningSummary(payload: Response): string | undefined {
-  const reasoningItem = payload.output.find(
-    (item): item is ResponseReasoningItem => item.type === 'reasoning',
-  )
-  if (!reasoningItem?.summary?.length) return undefined
-  const summaryText = reasoningItem.summary
-    .filter((part) => part.type === 'summary_text')
-    .map((part) => part.text)
-    .join('')
-  return summaryText.length > 0 ? summaryText : undefined
-}
-
 function toCompactionItem(item: {
   id?: string | null
   encrypted_content: string
@@ -685,103 +663,6 @@ function extractCompaction(
     }
   }
   return compaction
-}
-
-function accumulateResponseSnapshot(
-  snapshot: Response,
-  event: ResponseStreamEvent,
-): Response {
-  switch (event.type) {
-    case 'response.output_item.added': {
-      snapshot.output.push(event.item)
-      return snapshot
-    }
-    case 'response.content_part.added': {
-      const output = snapshot.output[event.output_index]
-      if (!output) {
-        throw new Error(`missing output at index ${event.output_index}`)
-      }
-      const part = event.part
-      if (output.type === 'message' && part.type !== 'reasoning_text') {
-        output.content.push(part)
-      } else if (
-        output.type === 'reasoning' &&
-        part.type === 'reasoning_text'
-      ) {
-        if (!output.content) {
-          output.content = []
-        }
-        output.content.push(part)
-      }
-      return snapshot
-    }
-    case 'response.output_text.delta': {
-      const output = snapshot.output[event.output_index]
-      if (!output) {
-        throw new Error(`missing output at index ${event.output_index}`)
-      }
-      if (output.type === 'message') {
-        const content = output.content[event.content_index]
-        if (!content) {
-          throw new Error(`missing content at index ${event.content_index}`)
-        }
-        if (content.type !== 'output_text') {
-          throw new Error(
-            `expected content to be 'output_text', got ${content.type}`,
-          )
-        }
-        content.text += event.delta
-      }
-      return snapshot
-    }
-    case 'response.function_call_arguments.delta': {
-      const output = snapshot.output[event.output_index]
-      if (!output) {
-        throw new Error(`missing output at index ${event.output_index}`)
-      }
-      if (output.type === 'function_call') {
-        output.arguments += event.delta
-      }
-      return snapshot
-    }
-    case 'response.function_call_arguments.done': {
-      const output = snapshot.output[event.output_index]
-      if (!output) {
-        throw new Error(`missing output at index ${event.output_index}`)
-      }
-      if (output.type === 'function_call' && !output.arguments?.length) {
-        output.arguments = event.arguments
-      }
-      return snapshot
-    }
-    case 'response.reasoning_text.delta': {
-      const output = snapshot.output[event.output_index]
-      if (!output) {
-        throw new Error(`missing output at index ${event.output_index}`)
-      }
-      if (output.type === 'reasoning') {
-        const content = output.content?.[event.content_index]
-        if (!content) {
-          throw new Error(`missing content at index ${event.content_index}`)
-        }
-        if (content.type !== 'reasoning_text') {
-          const contentType = (content as { type: string }).type
-          throw new Error(
-            `expected content to be 'reasoning_text', got ${contentType}`,
-          )
-        }
-        content.text += event.delta
-      }
-      return snapshot
-    }
-    case 'response.completed':
-      return event.response
-    case 'response.incomplete':
-      return event.response
-    case 'error':
-      return snapshot
-  }
-  return snapshot
 }
 
 // input_tokens already includes the cached tokens and cache writes.
