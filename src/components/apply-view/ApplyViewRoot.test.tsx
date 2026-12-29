@@ -1723,4 +1723,41 @@ describe('ApplyViewRoot blank-line and deletion preservation', () => {
       root.unmount()
     })
   })
+
+  it('sets a title attribute on the header title for truncated filenames', async () => {
+    const file = makeTFile(
+      'notes/a-very-long-note-title-that-truncates-in-narrow-panes.md',
+    )
+    vaultFiles = { [file.path]: file }
+    fileContents = { [file.path]: 'Before' }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{
+            file,
+            originalContent: 'Before',
+            newContent: 'After',
+          }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const titleNodes = findNodes(container, (n) =>
+      n.classList.contains('view-header-title'),
+    )
+    expect(titleNodes).toHaveLength(1)
+    expect(titleNodes[0].textContent).toBe(`Applying: ${file.name}`)
+    expect(titleNodes[0].getAttribute('title')).toBe(`Applying: ${file.name}`)
+
+    act(() => {
+      root.unmount()
+    })
+  })
 })
