@@ -19,6 +19,7 @@ const SHARD_COUNT = 64
 const PREAMBLE_BYTES = 12
 export const DEFAULT_SEARCH_SLICE_BUDGET_MS = 8
 const SEARCH_YIELD_CHECK_INTERVAL = 16
+const MAX_SEARCH_RESTARTS = 2
 
 export function createAbortError(message = 'The operation was aborted'): Error {
   const error = new Error(message)
@@ -323,6 +324,7 @@ export class ModelVectorIndex {
   private files = new Map<string, IndexedFile>()
   private dirtyShards = new Set<number>()
   private flushQueue: Promise<void> = Promise.resolve()
+  private mutationVersion = 0
 
   private constructor(
     adapter: VectorStorageAdapter,
@@ -421,20 +423,27 @@ export class ModelVectorIndex {
     }
     this.files.set(path, file)
     this.dirtyShards.add(file.shard)
+    this.mutationVersion++
   }
 
   deleteFiles(paths: string[]) {
+    let deleted = false
     for (const path of paths) {
       const file = this.files.get(path)
       if (file) {
         this.files.delete(path)
         this.dirtyShards.add(file.shard)
+        deleted = true
       }
+    }
+    if (deleted) {
+      this.mutationVersion++
     }
   }
 
   clear() {
     this.files.clear()
+    this.mutationVersion++
     for (let shard = 0; shard < SHARD_COUNT; shard++) {
       this.dirtyShards.add(shard)
     }
@@ -474,88 +483,131 @@ export class ModelVectorIndex {
     }
 
     const scope = options.scope
-    let snapshot: IndexedFile[]
-    if (scope && scope.files.length > 0 && scope.folders.length === 0) {
-      snapshot = []
-      for (const path of new Set(scope.files)) {
-        const file = this.files.get(path)
-        if (file) {
-          snapshot.push(file)
-        }
-      }
-    } else if (scope && (scope.files.length > 0 || scope.folders.length > 0)) {
-      const matchesScope = createScopeMatcher(scope)
-      snapshot = []
-      for (const file of this.files.values()) {
-        if (matchesScope(file.path)) {
-          snapshot.push(file)
-        }
-      }
-    } else {
-      snapshot = Array.from(this.files.values())
-    }
+    const isFileOnlyScope = Boolean(
+      scope && scope.files.length > 0 && scope.folders.length === 0,
+    )
+    const isFilteredScope = Boolean(
+      !isFileOnlyScope &&
+        scope &&
+        (scope.files.length > 0 || scope.folders.length > 0),
+    )
+    const scopeFilePaths =
+      isFileOnlyScope && scope ? [...new Set(scope.files)] : null
+    const matchesScope = isFilteredScope ? createScopeMatcher(scope) : null
 
-    const topMatches: SearchMatch[] = []
-    let minThreshold = options.minSimilarity
-
-    const scoreFile = (file: IndexedFile) => {
-      const { vectors, norms } = file
-      for (let c = 0; c < norms.length; c++) {
-        let dot = 0
-        const offset = c * dimension
-        for (let j = 0; j < dimension; j++) {
-          dot += vectors[offset + j] * queryVector[j]
-        }
-        // Zero vectors give NaN, which never passes the threshold.
-        const similarity = dot / (norms[c] * queryNorm)
-        if (similarity > minThreshold) {
-          if (topMatches.length < limit) {
-            pushMinHeap(topMatches, { file, chunk: c, similarity })
-            if (topMatches.length === limit) {
-              minThreshold = topMatches[0].similarity
-            }
-          } else {
-            const root = topMatches[0]
-            root.file = file
-            root.chunk = c
-            root.similarity = similarity
-            siftDownMinHeap(topMatches, 0)
-            minThreshold = topMatches[0].similarity
+    const captureSnapshot = (): IndexedFile[] => {
+      if (scopeFilePaths) {
+        const snapshot: IndexedFile[] = []
+        for (const path of scopeFilePaths) {
+          const file = this.files.get(path)
+          if (file) {
+            snapshot.push(file)
           }
         }
+        return snapshot
       }
+      if (matchesScope) {
+        const snapshot: IndexedFile[] = []
+        for (const file of this.files.values()) {
+          if (matchesScope(file.path)) {
+            snapshot.push(file)
+          }
+        }
+        return snapshot
+      }
+      return Array.from(this.files.values())
     }
 
     const sliceBudgetMs =
       options.sliceBudgetMs ?? DEFAULT_SEARCH_SLICE_BUDGET_MS
-    let sliceStart = nowMs()
-    for (let i = 0; i < snapshot.length; i++) {
-      scoreFile(snapshot[i])
-      if (
-        (i + 1) % SEARCH_YIELD_CHECK_INTERVAL === 0 &&
-        i + 1 < snapshot.length &&
-        nowMs() - sliceStart >= sliceBudgetMs
-      ) {
-        await yieldToEventLoop()
-        if (options.signal?.aborted) {
-          throw createAbortError()
+
+    for (let attempt = 0; ; attempt++) {
+      const startVersion = this.mutationVersion
+      const snapshot = captureSnapshot()
+      const topMatches: SearchMatch[] = []
+      let minThreshold = options.minSimilarity
+
+      const scoreFile = (file: IndexedFile) => {
+        const { vectors, norms } = file
+        for (let c = 0; c < norms.length; c++) {
+          let dot = 0
+          const offset = c * dimension
+          for (let j = 0; j < dimension; j++) {
+            dot += vectors[offset + j] * queryVector[j]
+          }
+          // Zero vectors give NaN, which never passes the threshold.
+          const similarity = dot / (norms[c] * queryNorm)
+          if (similarity > minThreshold) {
+            if (topMatches.length < limit) {
+              pushMinHeap(topMatches, { file, chunk: c, similarity })
+              if (topMatches.length === limit) {
+                minThreshold = topMatches[0].similarity
+              }
+            } else {
+              const root = topMatches[0]
+              root.file = file
+              root.chunk = c
+              root.similarity = similarity
+              siftDownMinHeap(topMatches, 0)
+              minThreshold = topMatches[0].similarity
+            }
+          }
         }
-        sliceStart = nowMs()
       }
+
+      let restarted = false
+      let sliceStart = nowMs()
+      for (let i = 0; i < snapshot.length; i++) {
+        const file = snapshot[i]
+        if (
+          this.mutationVersion !== startVersion &&
+          this.files.get(file.path) !== file
+        ) {
+          continue
+        }
+        scoreFile(file)
+        if (
+          (i + 1) % SEARCH_YIELD_CHECK_INTERVAL === 0 &&
+          i + 1 < snapshot.length &&
+          nowMs() - sliceStart >= sliceBudgetMs
+        ) {
+          await yieldToEventLoop()
+          if (options.signal?.aborted) {
+            throw createAbortError()
+          }
+          if (
+            this.mutationVersion !== startVersion &&
+            attempt < MAX_SEARCH_RESTARTS
+          ) {
+            restarted = true
+            break
+          }
+          sliceStart = nowMs()
+        }
+      }
+
+      if (restarted) {
+        continue
+      }
+
+      const liveMatches =
+        this.mutationVersion === startVersion
+          ? topMatches
+          : topMatches.filter(({ file }) => this.files.get(file.path) === file)
+
+      liveMatches.sort((a, b) => b.similarity - a.similarity)
+
+      return liveMatches.map(({ file, chunk, similarity }) => ({
+        id: file.chunks[chunk].id,
+        path: file.path,
+        mtime: file.mtime,
+        content: file.chunks[chunk].content,
+        model: this.model,
+        dimension,
+        metadata: file.chunks[chunk].metadata,
+        similarity,
+      }))
     }
-
-    topMatches.sort((a, b) => b.similarity - a.similarity)
-
-    return topMatches.map(({ file, chunk, similarity }) => ({
-      id: file.chunks[chunk].id,
-      path: file.path,
-      mtime: file.mtime,
-      content: file.chunks[chunk].content,
-      model: this.model,
-      dimension,
-      metadata: file.chunks[chunk].metadata,
-      similarity,
-    }))
   }
 
   // Writes the shards changed since the last flush. Flushes run one at a

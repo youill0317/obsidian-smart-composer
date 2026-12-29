@@ -333,7 +333,7 @@ describe('ModelVectorIndex.search', () => {
     }
   })
 
-  it('scans a consistent point-in-time snapshot when setFile, deleteFiles, and clear run between slices', async () => {
+  it('restarts and excludes deleted or replaced note content when setFile and deleteFiles run between slices', async () => {
     const { adapter } = memoryAdapter()
     const index = await new VectorStore(adapter).getIndex(model)
     for (let i = 0; i < 64; i++) {
@@ -342,11 +342,47 @@ describe('ModelVectorIndex.search', () => {
       ])
     }
 
-    const expectedBeforeMutation = await index.search([1, 0, 0], {
+    const searchPromise = index.search([1, 0, 0], {
       minSimilarity: 0,
-      limit: 10,
+      limit: 5,
+      sliceBudgetMs: 0,
+    })
+
+    // Mutate top-ranked notes while the search is yielding between slices
+    setTimeout(() => {
+      index.setFile('notes/note-0.md', 999, [chunk('replaced-0', [1, 0, 0])])
+      index.setFile('notes/note-1.md', 999, [chunk('demoted-1', [0, 0, 1])])
+      index.deleteFiles(['notes/note-2.md'])
+    }, 0)
+
+    const results = await searchPromise
+    const expectedAfterMutation = await index.search([1, 0, 0], {
+      minSimilarity: 0,
+      limit: 5,
       sliceBudgetMs: Infinity,
     })
+
+    expect(results).toEqual(expectedAfterMutation)
+    expect(results).toHaveLength(5)
+    expect(results[0]).toMatchObject({
+      path: 'notes/note-0.md',
+      content: 'replaced-0',
+    })
+    expect(results.map((r) => r.content)).not.toContain('original-0')
+    expect(results.map((r) => r.content)).not.toContain('original-1')
+    expect(results.map((r) => r.content)).not.toContain('original-2')
+    expect(results.map((r) => r.path)).not.toContain('notes/note-1.md')
+    expect(results.map((r) => r.path)).not.toContain('notes/note-2.md')
+  })
+
+  it('returns empty results when clear runs between slices', async () => {
+    const { adapter } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+    for (let i = 0; i < 64; i++) {
+      index.setFile(`notes/note-${i}.md`, i, [
+        chunk(`original-${i}`, [1, i * 0.01, 0]),
+      ])
+    }
 
     const searchPromise = index.search([1, 0, 0], {
       minSimilarity: 0,
@@ -354,16 +390,64 @@ describe('ModelVectorIndex.search', () => {
       sliceBudgetMs: 0,
     })
 
-    // Schedule mutations while the search is yielding between slices
     setTimeout(() => {
-      index.setFile('notes/note-0.md', 999, [chunk('replaced-0', [0, 0, 1])])
-      index.deleteFiles(['notes/note-1.md', 'notes/note-2.md'])
       index.clear()
     }, 0)
 
     const results = await searchPromise
-    expect(results).toEqual(expectedBeforeMutation)
+    expect(results).toEqual([])
     expect(index.chunkCount).toBe(0)
+  })
+
+  it('terminates and still excludes deleted or replaced content under continuous mutations exceeding max restarts', async () => {
+    const { adapter } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+    for (let i = 0; i < 64; i++) {
+      index.setFile(`notes/note-${i}.md`, i, [
+        chunk(`original-${i}`, [1, i * 0.01, 0]),
+      ])
+    }
+
+    const deletedPaths = new Set<string>()
+    const replacedOldContents = new Set<string>()
+    let tick = 0
+    let done = false
+
+    const scheduleMutation = () => {
+      setTimeout(() => {
+        if (done) return
+        const targetIndex = tick++
+        if (targetIndex < 20) {
+          const path = `notes/note-${targetIndex}.md`
+          if (targetIndex % 2 === 0) {
+            index.deleteFiles([path])
+            deletedPaths.add(path)
+          } else {
+            index.setFile(path, 1000 + targetIndex, [
+              chunk(`replaced-${targetIndex}`, [0, 0, 1]),
+            ])
+            replacedOldContents.add(`original-${targetIndex}`)
+          }
+          scheduleMutation()
+        }
+      }, 0)
+    }
+
+    const searchPromise = index.search([1, 0, 0], {
+      minSimilarity: 0,
+      limit: 10,
+      sliceBudgetMs: 0,
+    })
+    scheduleMutation()
+
+    const results = await searchPromise
+    done = true
+
+    expect(tick).toBeGreaterThan(2)
+    for (const result of results) {
+      expect(deletedPaths.has(result.path)).toBe(false)
+      expect(replacedOldContents.has(result.content)).toBe(false)
+    }
   })
 
   it('rejects with AbortError when signal is already aborted or aborts between slices', async () => {
