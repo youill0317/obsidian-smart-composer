@@ -3,7 +3,7 @@ import { Root, createRoot } from 'react-dom/client'
 
 import { ObsidianDropdown } from './ObsidianDropdown'
 import { ObsidianTextArea, ObsidianTextAreaHandle } from './ObsidianTextArea'
-import { ObsidianTextInput } from './ObsidianTextInput'
+import { ObsidianTextInput, ObsidianTextInputHandle } from './ObsidianTextInput'
 
 type Listener = () => void
 
@@ -589,6 +589,60 @@ describe('ObsidianTextInput', () => {
     })
     expect(input.setValueSpy).toHaveBeenCalledWith('external')
     unmount()
+  })
+
+  it('exposes imperative flush and getValue via ref', () => {
+    const onChange = jest.fn()
+    const ref = createRef<ObsidianTextInputHandle>()
+    const { unmount } = mount(
+      <ObsidianTextInput
+        ref={ref}
+        value="1000"
+        onChange={onChange}
+        debounceMs={300}
+      />,
+    )
+
+    const input = createdTextInputs[0]
+    input.inputEl.focus()
+    input.simulateInput('2048')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(ref.current?.getValue()).toBe('2048')
+
+    ref.current?.flush()
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('2048')
+
+    act(() => {
+      jest.advanceTimersByTime(500)
+    })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    unmount()
+  })
+
+  it('catches rejected async onChange promises on blur and unmount without unhandled rejections', async () => {
+    const onChange = jest.fn().mockRejectedValue(new Error('save failed'))
+    const { unmount } = mount(
+      <ObsidianTextInput value="10" onChange={onChange} debounceMs={300} />,
+    )
+
+    const input = createdTextInputs[0]
+    input.inputEl.focus()
+    input.simulateInput('20')
+
+    await act(async () => {
+      input.inputEl.blur()
+      await Promise.resolve()
+    })
+    expect(onChange).toHaveBeenCalledWith('20')
+
+    input.inputEl.focus()
+    input.simulateInput('30')
+    await act(async () => {
+      unmount()
+      await Promise.resolve()
+    })
+    expect(onChange).toHaveBeenCalledWith('30')
   })
 })
 

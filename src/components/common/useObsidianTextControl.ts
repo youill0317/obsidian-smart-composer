@@ -35,6 +35,18 @@ export function useObsidianTextControl<
   const pendingValueRef = useRef<string | null>(null)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  const emitChange = useCallback((nextValue: string) => {
+    const result: unknown = onChangeRef.current(nextValue)
+    if (
+      result !== null &&
+      typeof result === 'object' &&
+      'then' in result &&
+      typeof (result as PromiseLike<unknown>).then === 'function'
+    ) {
+      void Promise.resolve(result).catch(() => {})
+    }
+  }, [])
+
   const flushPending = useCallback(() => {
     if (debounceTimerRef.current !== null) {
       clearTimeout(debounceTimerRef.current)
@@ -43,11 +55,11 @@ export function useObsidianTextControl<
     if (pendingValueRef.current !== null) {
       const pending = pendingValueRef.current
       pendingValueRef.current = null
-      onChangeRef.current(pending)
+      emitChange(pending)
       return true
     }
     return false
-  }, [])
+  }, [emitChange])
 
   const getValue = useCallback(
     () =>
@@ -106,14 +118,14 @@ export function useObsidianTextControl<
           if (pendingValueRef.current !== null) {
             const pending = pendingValueRef.current
             pendingValueRef.current = null
-            onChangeRef.current(pending)
+            emitChange(pending)
           }
         }, delay)
       } else {
-        onChangeRef.current(v)
+        emitChange(v)
       }
     })
-  }, [component])
+  }, [component, emitChange])
 
   useEffect(() => {
     if (!component) return

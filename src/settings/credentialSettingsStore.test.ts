@@ -323,3 +323,92 @@ it('clears removed keychain secrets and resolves even when onSaved throws', asyn
     consoleErrorSpy.mockRestore()
   }
 })
+
+it('waits for queued writes to finish and invoke onSaved in waitForPendingWrites', async () => {
+  const { storage, notify } = fixture()
+  let resolveSave!: () => void
+  const save = jest.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveSave = resolve
+      }),
+  )
+  const onSaved = jest.fn()
+  const store = new CredentialSettingsStore(storage, save, notify, onSaved)
+  const initialLoad = store.load({ version: SETTINGS_SCHEMA_VERSION })
+  resolveSave()
+  await initialLoad
+  onSaved.mockClear()
+  save.mockClear()
+
+  let resolveUpdateSave!: () => void
+  save.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveUpdateSave = resolve
+      }),
+  )
+
+  void store.update((s) => ({
+    ...s,
+    ragOptions: {
+      ...s.ragOptions,
+      chunkSize: 2048,
+    },
+  }))
+
+  let drained = false
+  const drainPromise = store.waitForPendingWrites().then(() => {
+    drained = true
+  })
+
+  await Promise.resolve()
+  expect(drained).toBe(false)
+  expect(onSaved).not.toHaveBeenCalled()
+
+  resolveUpdateSave()
+  await drainPromise
+
+  expect(drained).toBe(true)
+  expect(store.settings.ragOptions.chunkSize).toBe(2048)
+  expect(onSaved).toHaveBeenCalledTimes(1)
+  expect(onSaved.mock.calls[0][0].ragOptions.chunkSize).toBe(2048)
+})
+
+it('surfaces saveData rejection to waitForPendingWrites callers and resolves cleanly once idle', async () => {
+  const { storage, save, notify } = fixture()
+  const store = new CredentialSettingsStore(storage, save, notify)
+  await store.load({ version: SETTINGS_SCHEMA_VERSION })
+  save.mockClear()
+
+  let rejectSave!: (error: Error) => void
+  save.mockImplementationOnce(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectSave = reject
+      }),
+  )
+
+  const updatePromise = store
+    .update((s) => ({
+      ...s,
+      ragOptions: {
+        ...s.ragOptions,
+        excludePatterns: ['private/**'],
+      },
+    }))
+    .catch(() => {})
+
+  const drainPromise = store.waitForPendingWrites()
+  await Promise.resolve()
+  rejectSave(new Error('disk full'))
+
+  await expect(drainPromise).rejects.toThrow(
+    'Smart Composer settings could not be saved.',
+  )
+  await updatePromise
+  expect(store.settings.ragOptions.excludePatterns).toEqual([])
+
+  // Subsequent idle drain resolves without replaying past settled failures.
+  await expect(store.waitForPendingWrites()).resolves.toBeUndefined()
+})

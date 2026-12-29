@@ -22,7 +22,11 @@ import { McpManager } from './core/mcp/mcpManager'
 import { OcrBatchController } from './core/ocr/ocrBatch'
 import { OcrConverter, isPdf } from './core/ocr/ocrConverter'
 import { RAGEngine } from './core/rag/ragEngine'
-import { RAGErrorSummary, classifyRAGError } from './core/rag/ragErrors'
+import {
+  RAGErrorSummary,
+  RAGException,
+  classifyRAGError,
+} from './core/rag/ragErrors'
 import { ToolManager } from './core/tools/toolManager'
 import { TranscriptionService } from './core/transcription/transcriptionService'
 import { VoiceNoteGenerator } from './core/transcription/voiceNoteGenerator'
@@ -405,6 +409,26 @@ export default class SmartComposerPlugin extends Plugin {
       : null
     let noticeDurationMs = 1500
     try {
+      try {
+        await this.credentialStore.waitForPendingWrites()
+      } catch (error) {
+        const reason =
+          error instanceof Error
+            ? error.message
+            : 'Smart Composer settings could not be saved.'
+        throw new RAGException(
+          {
+            code: 'save-failed',
+            title: 'Settings could not be saved',
+            message: `${reason} Vault indexing was cancelled.`,
+            modelId: this.settings.embeddingModelId,
+            reason,
+            canOpenSettings: false,
+            canRetry: true,
+          },
+          error,
+        )
+      }
       const ragEngine = await this.getRAGEngine()
       const result = await ragEngine.updateVaultIndex(
         { reindexAll: options.reindexAll },
@@ -797,10 +821,8 @@ export default class SmartComposerPlugin extends Plugin {
     if (!this.ragEngineInitPromise) {
       this.ragEngineInitPromise = (async () => {
         try {
-          this.ragEngine = new RAGEngine(
-            this.settings,
-            await this.getVectorManager(),
-          )
+          const vectorManager = await this.getVectorManager()
+          this.ragEngine = new RAGEngine(this.settings, vectorManager)
           return this.ragEngine
         } catch (error) {
           this.ragEngineInitPromise = null
