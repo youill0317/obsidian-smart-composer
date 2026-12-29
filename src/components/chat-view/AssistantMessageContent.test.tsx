@@ -1,4 +1,4 @@
-import { MarkdownRenderer } from 'obsidian'
+import { MarkdownRenderer, TFile } from 'obsidian'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 
@@ -6,6 +6,10 @@ import { ChatAssistantMessage } from '../../types/chat'
 
 import AssistantMessageContent from './AssistantMessageContent'
 import AssistantToolMessageGroupItem from './AssistantToolMessageGroupItem'
+
+const mockGetAbstractFileByPath = jest.fn(
+  (_path?: string): TFile | null => null,
+)
 
 jest.mock('../../contexts/app-context', () => ({
   useApp: () => ({
@@ -15,7 +19,7 @@ jest.mock('../../contexts/app-context', () => ({
       trigger: jest.fn(),
     },
     vault: {
-      getAbstractFileByPath: () => null,
+      getAbstractFileByPath: mockGetAbstractFileByPath,
     },
   }),
 }))
@@ -558,5 +562,71 @@ describe('AssistantMessageContent streaming and sibling memoization', () => {
     await act(async () => {
       root.unmount()
     })
+  })
+
+  it('uses active note sourcePath when smtcmp_block filename does not exist and verified target path when it does', async () => {
+    const existingFile = Object.create(TFile.prototype) as TFile
+    Object.assign(existingFile, { path: 'docs/existing.md' })
+    mockGetAbstractFileByPath.mockImplementation((path?: string) =>
+      path === 'docs/existing.md' ? existingFile : null,
+    )
+
+    const renderSpy = jest
+      .spyOn(MarkdownRenderer, 'render')
+      .mockResolvedValue(undefined)
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as HTMLElement)
+
+    try {
+      await act(async () => {
+        root.render(
+          <AssistantMessageContent
+            messageId="assistant-source-path-1"
+            content={[
+              '<smtcmp_block filename="missing-folder/ghost.md" language="markdown">',
+              'See [[./sibling]]',
+              '</smtcmp_block>',
+              '<smtcmp_block filename="docs/existing.md" language="markdown">',
+              'See [[./sibling]]',
+              '</smtcmp_block>',
+            ].join('\n')}
+            handleApply={jest.fn()}
+            onCancelApply={jest.fn()}
+            applyingBlockId={null}
+          />,
+        )
+      })
+
+      expect(renderSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        'See [[./sibling]]',
+        expect.anything(),
+        'active.md',
+        expect.anything(),
+      )
+      expect(renderSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        'See [[./sibling]]',
+        expect.anything(),
+        'docs/existing.md',
+        expect.anything(),
+      )
+      expect(renderSpy).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        'missing-folder/ghost.md',
+        expect.anything(),
+      )
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      mockGetAbstractFileByPath.mockReset()
+      mockGetAbstractFileByPath.mockReturnValue(null)
+    }
   })
 })

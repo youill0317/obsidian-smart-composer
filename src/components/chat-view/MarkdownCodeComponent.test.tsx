@@ -1,9 +1,20 @@
-import { Notice } from 'obsidian'
+import { App, Notice, TFile, TFolder } from 'obsidian'
 import { ComponentProps, act } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import { ApplyProgressContext, ApplyProgressStore } from './applyProgressStore'
 import MarkdownCodeComponent from './MarkdownCodeComponent'
+
+const mockGetAbstractFileByPath = jest.fn()
+
+jest.mock('../../contexts/app-context', () => ({
+  useApp: () =>
+    ({
+      vault: {
+        getAbstractFileByPath: mockGetAbstractFileByPath,
+      },
+    }) as unknown as App,
+}))
 
 jest.mock('../common/FileLinkButton', () => ({
   FileLinkButton: ({
@@ -277,6 +288,8 @@ describe('MarkdownCodeComponent', () => {
     })
     ;(Notice as jest.Mock).mockClear()
     mockSyntaxHighlighterRender.mockClear()
+    mockGetAbstractFileByPath.mockReset()
+    mockGetAbstractFileByPath.mockReturnValue(null)
   })
 
   afterEach(() => {
@@ -449,20 +462,55 @@ describe('MarkdownCodeComponent', () => {
       await unmount()
     })
 
-    it('passes filename as sourcePath to ObsidianMarkdown in formatted preview mode and omits it when absent', async () => {
+    it('passes verified vault TFile path as sourcePath and omits sourcePath for missing, folder, or absent filenames', async () => {
+      const existingFile = Object.create(TFile.prototype) as TFile
+      Object.assign(existingFile, { path: 'docs/spec.md' })
+      const folder = Object.create(TFolder.prototype) as TFolder
+      Object.assign(folder, { path: 'docs' })
+
+      mockGetAbstractFileByPath.mockImplementation((path: string) => {
+        if (path === 'docs/spec.md') return existingFile
+        if (path === 'docs') return folder
+        return null
+      })
+
       const { container, rerender, unmount } = await mountComponent({
         language: 'markdown',
-        filename: 'docs/spec.md',
+        filename: '  docs/spec.md  ',
         children: 'See [[sibling-note]]',
       })
 
-      const markdownWithFile = findNodes(
+      const markdownWithExistingFile = findNodes(
         container,
         (n) => n.getAttribute('data-testid') === 'obsidian-markdown',
       )[0]
-      expect(markdownWithFile.getAttribute('data-source-path')).toBe(
+      expect(markdownWithExistingFile.getAttribute('data-source-path')).toBe(
         'docs/spec.md',
       )
+
+      await rerender({
+        language: 'markdown',
+        filename: 'nonexistent-folder/missing.md',
+        children: 'See [[sibling-note]]',
+      })
+
+      const markdownWithMissingFile = findNodes(
+        container,
+        (n) => n.getAttribute('data-testid') === 'obsidian-markdown',
+      )[0]
+      expect(markdownWithMissingFile.getAttribute('data-source-path')).toBe('')
+
+      await rerender({
+        language: 'markdown',
+        filename: 'docs',
+        children: 'See [[sibling-note]]',
+      })
+
+      const markdownWithFolder = findNodes(
+        container,
+        (n) => n.getAttribute('data-testid') === 'obsidian-markdown',
+      )[0]
+      expect(markdownWithFolder.getAttribute('data-source-path')).toBe('')
 
       await rerender({
         language: 'markdown',

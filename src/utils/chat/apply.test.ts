@@ -10,6 +10,7 @@ import {
   extractApplyResponseContent,
   isAbortError,
   resolveApplyTargetFile,
+  resolveExistingApplyTargetFile,
 } from './apply'
 
 function makeTFile(path: string, mtime = 1000): TFile {
@@ -46,6 +47,33 @@ function makeMockApp({
     },
   } as unknown as App
 }
+
+describe('resolveExistingApplyTargetFile', () => {
+  it('returns the vault TFile when filename matches an existing file (trimming whitespace)', () => {
+    const targetFile = makeTFile('notes/target.md')
+    const app = makeMockApp({
+      vaultFiles: { 'notes/target.md': targetFile },
+    })
+
+    expect(resolveExistingApplyTargetFile(app, '  notes/target.md  ')).toBe(
+      targetFile,
+    )
+  })
+
+  it('returns null when filename is omitted, blank, missing, or points to a folder', () => {
+    const folder = makeTFolder('notes')
+    const app = makeMockApp({
+      vaultFiles: { notes: folder },
+    })
+
+    expect(resolveExistingApplyTargetFile(app, undefined)).toBeNull()
+    expect(resolveExistingApplyTargetFile(app, '   ')).toBeNull()
+    expect(
+      resolveExistingApplyTargetFile(app, 'missing-folder/note.md'),
+    ).toBeNull()
+    expect(resolveExistingApplyTargetFile(app, 'notes')).toBeNull()
+  })
+})
 
 describe('resolveApplyTargetFile', () => {
   it('resolves explicit filename from vault even when another note is active', async () => {

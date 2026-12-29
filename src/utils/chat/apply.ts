@@ -49,6 +49,20 @@ export const isAbortError = (error: unknown): boolean => {
   return error.name === 'AbortError' || error.name === 'APIUserAbortError'
 }
 
+export const resolveExistingApplyTargetFile = (
+  app: App,
+  filename?: string,
+): TFile | null => {
+  const trimmedFilename = filename?.trim()
+  if (!trimmedFilename) {
+    return null
+  }
+
+  const normalizedFilename = normalizePath(trimmedFilename)
+  const resolved = app.vault?.getAbstractFileByPath?.(normalizedFilename)
+  return resolved instanceof TFile ? resolved : null
+}
+
 export const resolveApplyTargetFile = async ({
   app,
   filename,
@@ -69,12 +83,12 @@ export const resolveApplyTargetFile = async ({
     return activeFile
   }
 
-  const normalizedFilename = normalizePath(trimmedFilename)
-  const resolved = app.vault.getAbstractFileByPath(normalizedFilename)
-  if (resolved instanceof TFile) {
+  const resolved = resolveExistingApplyTargetFile(app, trimmedFilename)
+  if (resolved) {
     return resolved
   }
 
+  const normalizedFilename = normalizePath(trimmedFilename)
   const activeFile = app.workspace.getActiveFile()
   if (!activeFile) {
     throw new Error(

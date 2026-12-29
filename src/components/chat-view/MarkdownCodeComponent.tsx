@@ -10,6 +10,8 @@ import {
   useSyncExternalStore,
 } from 'react'
 
+import { useApp } from '../../contexts/app-context'
+import { resolveExistingApplyTargetFile } from '../../utils/chat/apply'
 import { FileLinkButton } from '../common/FileLinkButton'
 
 import { ApplyProgressContext } from './applyProgressStore'
@@ -67,6 +69,7 @@ const MarkdownCodeComponent = memo(function MarkdownCodeComponent({
   isStreaming?: boolean
   children?: string
 }) {
+  const app = useApp()
   const [isPreviewMode, setIsPreviewMode] = useState(() =>
     isMarkdownLanguage(language),
   )
@@ -196,7 +199,7 @@ const MarkdownCodeComponent = memo(function MarkdownCodeComponent({
           <ObsidianMarkdown
             content={String(children)}
             scale="sm"
-            sourcePath={filename}
+            sourcePath={resolveExistingApplyTargetFile(app, filename)?.path}
           />
         </div>
       ) : (
