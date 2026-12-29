@@ -3,10 +3,10 @@ import { App, normalizePath } from 'obsidian'
 import { PGLITE_DB_PATH } from '../../constants'
 import { ChatConversationManager } from '../../utils/chat/chatHistoryManager'
 import { DatabaseManager } from '../DatabaseManager'
-import { DuplicateTemplateException } from '../exception'
 
 import { ChatManager } from './chat/ChatManager'
 import { INITIAL_MIGRATION_MARKER, ROOT_DIR } from './constants'
+import { DuplicateTemplateException } from './exception'
 import { TemplateManager } from './template/TemplateManager'
 
 async function hasMigrationCompleted(app: App): Promise<boolean> {
@@ -100,8 +100,6 @@ async function transferTemplatesFromDrizzle(
           `Failed to verify migration of template ${template.name}`,
         )
       }
-
-      await drizzleTemplateManager.deleteTemplate(template.id)
     } catch (error) {
       if (error instanceof DuplicateTemplateException) {
         console.log(`Duplicate template found: ${template.name}. Skipping...`)

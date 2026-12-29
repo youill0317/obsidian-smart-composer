@@ -6,6 +6,7 @@ import { DatabaseException } from '../exception'
 
 import { INITIAL_MIGRATION_MARKER, ROOT_DIR, TEMPLATE_DIR } from './constants'
 import { migrateToJsonDatabase } from './migrateToJsonDatabase'
+import { TemplateManager } from './template/TemplateManager'
 
 type MockVault = {
   app: App
@@ -128,7 +129,6 @@ describe('migrateToJsonDatabase', () => {
     const vault = createMockVault({ legacyArchiveBytes: archiveBytes })
     vault.dirs.add(`${ROOT_DIR}/${TEMPLATE_DIR}`)
 
-    const deleteTemplate = jest.fn(async () => true)
     const fakeDbManager = {
       getTemplateManager: () => ({
         findAllTemplates: jest.fn(async () => [
@@ -140,7 +140,6 @@ describe('migrateToJsonDatabase', () => {
             updatedAt: new Date(),
           },
         ]),
-        deleteTemplate,
       }),
     } as unknown as DatabaseManager
 
@@ -149,7 +148,6 @@ describe('migrateToJsonDatabase', () => {
     await migrateToJsonDatabase(vault.app, getDbManager)
 
     expect(getDbManager).toHaveBeenCalledTimes(1)
-    expect(deleteTemplate).toHaveBeenCalledWith('tpl-1')
     const migratedTemplates = [...vault.files.keys()].filter((p) =>
       p.startsWith(`${ROOT_DIR}/${TEMPLATE_DIR}/`),
     )
@@ -162,6 +160,79 @@ describe('migrateToJsonDatabase', () => {
     expect(new Uint8Array(storedArchive ?? new ArrayBuffer(0))).toEqual(
       archiveBytes,
     )
+  })
+
+  it('skips duplicate templates thrown by JSON TemplateManager without logging console.error', async () => {
+    const archiveBytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00])
+    const existingTemplatePath = `${ROOT_DIR}/${TEMPLATE_DIR}/v1_Summarize_11111111-1111-1111-1111-111111111111.json`
+    const vault = createMockVault({
+      legacyArchiveBytes: archiveBytes,
+      textFiles: {
+        [existingTemplatePath]: JSON.stringify({
+          id: '11111111-1111-1111-1111-111111111111',
+          name: 'Summarize',
+          content: { nodes: [] },
+          createdAt: 1700000000000,
+          updatedAt: 1700000000000,
+          schemaVersion: 1,
+        }),
+      },
+    })
+    vault.dirs.add(`${ROOT_DIR}/${TEMPLATE_DIR}`)
+
+    // Simulate a template created concurrently between migrateToJsonDatabase's
+    // pre-check findByName() and TemplateManager.createTemplate()'s duplicate check.
+    const findByNameSpy = jest
+      .spyOn(TemplateManager.prototype, 'findByName')
+      .mockResolvedValueOnce(null)
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+
+    const fakeDbManager = {
+      getTemplateManager: () => ({
+        findAllTemplates: jest.fn(async () => [
+          {
+            id: 'tpl-1',
+            name: 'Summarize',
+            content: { nodes: [] },
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+          {
+            id: 'tpl-2',
+            name: 'Translate',
+            content: { nodes: [] },
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        ]),
+      }),
+    } as unknown as DatabaseManager
+
+    const getDbManager = jest.fn(async () => fakeDbManager)
+
+    try {
+      await migrateToJsonDatabase(vault.app, getDbManager)
+
+      expect(consoleErrorSpy).not.toHaveBeenCalled()
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        'Duplicate template found: Summarize. Skipping...',
+      )
+      const migratedTemplates = [...vault.files.keys()].filter((p) =>
+        p.startsWith(`${ROOT_DIR}/${TEMPLATE_DIR}/`),
+      )
+      expect(migratedTemplates).toHaveLength(2)
+      expect(migratedTemplates.some((p) => p.includes('_Translate_'))).toBe(
+        true,
+      )
+      expect(vault.files.has(`${ROOT_DIR}/${INITIAL_MIGRATION_MARKER}`)).toBe(
+        true,
+      )
+    } finally {
+      findByNameSpy.mockRestore()
+      consoleLogSpy.mockRestore()
+      consoleErrorSpy.mockRestore()
+    }
   })
 
   it('propagates errors and skips completion marker when the legacy archive is unreadable', async () => {
