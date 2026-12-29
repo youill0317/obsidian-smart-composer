@@ -1,8 +1,11 @@
 import { App, Platform, TFile, TFolder, requestUrl } from 'obsidian'
 
 import { plainTextToEditorState } from '../../components/chat-view/chat-input/utils/plain-text-to-editor-state'
+import { RAGEngine } from '../../core/rag/ragEngine'
+import { VectorManager } from '../../database/modules/vector/VectorManager'
 import { smartComposerSettingsSchema } from '../../settings/schema/setting.types'
 import { ChatMessage, ChatUserMessage } from '../../types/chat'
+import { EmbeddingModelClient } from '../../types/embedding'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
 import * as fetchUtils from '../fetch-utils'
 
@@ -1026,7 +1029,7 @@ describe('PromptGenerator Vault Search flag handling', () => {
     expect(textPart).not.toContain('Potentially Relevant Snippets')
   })
 
-  it('runs scoped and unscoped RAG queries and merges deduplicated chunks when mentions exceed thresholdTokens during Vault Search', async () => {
+  it('passes priorityScope in a single processQuery call when mentions exceed thresholdTokens during Vault Search', async () => {
     const largeFile = Object.assign(new TFile(), {
       path: 'large-folder/big.md',
       name: 'big.md',
@@ -1059,10 +1062,7 @@ describe('PromptGenerator Vault Search flag handling', () => {
       metadata: { startLine: 10, endLine: 15 },
       similarity: 0.85,
     }
-    const processQuery = jest
-      .fn()
-      .mockResolvedValueOnce([scopedHit])
-      .mockResolvedValueOnce([{ ...scopedHit }, vaultHit])
+    const processQuery = jest.fn().mockResolvedValue([scopedHit, vaultHit])
     const app = {
       vault: { cachedRead },
       workspace: { getLeavesOfType: () => [] },
@@ -1093,17 +1093,13 @@ describe('PromptGenerator Vault Search flag handling', () => {
       useVaultSearch: true,
     })
 
-    expect(processQuery).toHaveBeenCalledTimes(2)
-    expect(processQuery).toHaveBeenNthCalledWith(1, {
+    expect(processQuery).toHaveBeenCalledTimes(1)
+    expect(processQuery).toHaveBeenCalledWith({
       query: 'Find details across large folder and vault',
-      scope: {
+      priorityScope: {
         files: [],
         folders: ['large-folder'],
       },
-      onQueryProgressChange: undefined,
-    })
-    expect(processQuery).toHaveBeenNthCalledWith(2, {
-      query: 'Find details across large folder and vault',
       onQueryProgressChange: undefined,
     })
     expect(result.shouldUseRAG).toBe(true)
@@ -1119,5 +1115,133 @@ describe('PromptGenerator Vault Search flag handling', () => {
     expect(textPart).toContain('Scoped chunk from big.md')
     expect(textPart).toContain('Vault chunk from other.md')
     expect(textPart.match(/Scoped chunk from big\.md/g)).toHaveLength(1)
+  })
+
+  it('shares a single query embedding and enforces ragOptions.limit when combining over-threshold mentions with Vault Search via RAGEngine', async () => {
+    const largeFile = Object.assign(new TFile(), {
+      path: 'large-folder/big.md',
+      name: 'big.md',
+    })
+    const largeFolder = Object.assign(new TFolder(), {
+      path: 'large-folder',
+      name: 'large-folder',
+      children: [largeFile],
+    })
+    const cachedRead = jest.fn(async () =>
+      'This is a long document exceeding the small threshold '.repeat(20),
+    )
+    const baseSettings = smartComposerSettingsSchema.parse({})
+    const settings = {
+      ...baseSettings,
+      providers: baseSettings.providers.map((provider) =>
+        provider.id === 'openai'
+          ? { ...provider, apiKey: 'sk-test' }
+          : provider,
+      ),
+      embeddingModelId: 'openai/text-embedding-3-small',
+      ragOptions: {
+        ...baseSettings.ragOptions,
+        thresholdTokens: 10,
+        limit: 3,
+      },
+    }
+
+    const makeHit = (
+      id: number,
+      path: string,
+      content: string,
+      similarity: number,
+    ) => ({
+      id,
+      path,
+      mtime: 1000,
+      content,
+      model: 'openai/text-embedding-3-small',
+      dimension: 3,
+      metadata: { startLine: 1, endLine: 3 },
+      similarity,
+    })
+
+    const updateVaultIndex = jest
+      .fn()
+      .mockResolvedValue({ indexedFiles: 0, failedFiles: [] })
+    const performSimilaritySearch = jest.fn(
+      async (
+        _queryVector: number[],
+        _model: EmbeddingModelClient,
+        options: { scope?: { files: string[]; folders: string[] } },
+      ) =>
+        options.scope
+          ? [
+              makeHit(1, 'large-folder/s1.md', 'Scoped hit 1', 0.91),
+              makeHit(2, 'large-folder/s2.md', 'Scoped hit 2', 0.88),
+              makeHit(3, 'large-folder/s3.md', 'Scoped hit 3', 0.84),
+            ]
+          : [
+              makeHit(4, 'notes/v1.md', 'Vault hit 1', 0.96),
+              makeHit(5, 'notes/v2.md', 'Vault hit 2', 0.93),
+              makeHit(6, 'notes/v3.md', 'Vault hit 3', 0.89),
+            ],
+    )
+    const vectorManager = {
+      updateVaultIndex,
+      performSimilaritySearch,
+    } as unknown as VectorManager
+
+    const ragEngine = new RAGEngine(settings, vectorManager)
+    const embeddingModel = (
+      ragEngine as unknown as { embeddingModel: EmbeddingModelClient }
+    ).embeddingModel
+    const getEmbeddingSpy = jest
+      .spyOn(embeddingModel, 'getEmbedding')
+      .mockResolvedValue([0.4, 0.5, 0.6])
+
+    const app = {
+      vault: { cachedRead },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const generator = new PromptGenerator(
+      jest.fn().mockResolvedValue(ragEngine),
+      app,
+      settings,
+    )
+
+    try {
+      const message: ChatUserMessage = {
+        role: 'user',
+        id: 'large-folder-real-rag-budget',
+        content: plainTextToEditorState('Find related notes within budget'),
+        promptContent: null,
+        mentionables: [{ type: 'folder', folder: largeFolder }],
+      }
+
+      const result = await generator.compileUserMessagePrompt({
+        message,
+        useVaultSearch: true,
+      })
+
+      expect(getEmbeddingSpy).toHaveBeenCalledTimes(1)
+      expect(updateVaultIndex).toHaveBeenCalledTimes(1)
+      expect(performSimilaritySearch).toHaveBeenCalledTimes(2)
+      expect(result.similaritySearchResults).toHaveLength(3)
+      expect(result.similaritySearchResults?.map((r) => r.path)).toEqual([
+        'large-folder/s1.md',
+        'large-folder/s2.md',
+        'notes/v1.md',
+      ])
+
+      const textPart = Array.isArray(result.promptContent)
+        ? (result.promptContent.find((part) => part.type === 'text')?.text ??
+          '')
+        : ''
+      expect(textPart).toContain('Scoped hit 1')
+      expect(textPart).toContain('Scoped hit 2')
+      expect(textPart).toContain('Vault hit 1')
+      expect(textPart).not.toContain('Scoped hit 3')
+      expect(textPart).not.toContain('Vault hit 2')
+      expect(textPart).not.toContain('Vault hit 3')
+    } finally {
+      getEmbeddingSpy.mockRestore()
+    }
   })
 })

@@ -76,6 +76,68 @@ function hasEmbeddingConfigChanged(
   return !areValuesEqual(prevProvider, nextProvider)
 }
 
+type RAGQueryResult = Omit<SelectEmbedding, 'embedding'> & {
+  similarity: number
+}
+
+function mergeScopedAndVaultResults(
+  scopedResults: RAGQueryResult[],
+  vaultResults: RAGQueryResult[],
+  limit: number,
+): RAGQueryResult[] {
+  if (limit <= 0) {
+    return []
+  }
+
+  const chunkKey = (chunk: RAGQueryResult) =>
+    `${chunk.path}:${chunk.metadata.startLine}:${chunk.metadata.endLine}`
+
+  const seenScopedKeys = new Set<string>()
+  const uniqueScoped: RAGQueryResult[] = []
+  for (const chunk of scopedResults) {
+    const key = chunkKey(chunk)
+    if (!seenScopedKeys.has(key)) {
+      seenScopedKeys.add(key)
+      uniqueScoped.push(chunk)
+    }
+  }
+
+  const seenVaultKeys = new Set<string>()
+  const uniqueVaultOnly: RAGQueryResult[] = []
+  for (const chunk of vaultResults) {
+    const key = chunkKey(chunk)
+    if (!seenScopedKeys.has(key) && !seenVaultKeys.has(key)) {
+      seenVaultKeys.add(key)
+      uniqueVaultOnly.push(chunk)
+    }
+  }
+
+  const targetScopedCount = Math.ceil(limit / 2)
+  const targetVaultCount = limit - targetScopedCount
+
+  let scopedCount = Math.min(uniqueScoped.length, targetScopedCount)
+  let vaultCount = Math.min(uniqueVaultOnly.length, targetVaultCount)
+
+  const remainingBudget = limit - scopedCount - vaultCount
+  if (remainingBudget > 0) {
+    const extraScoped = Math.min(
+      uniqueScoped.length - scopedCount,
+      remainingBudget,
+    )
+    scopedCount += extraScoped
+    const extraVault = Math.min(
+      uniqueVaultOnly.length - vaultCount,
+      remainingBudget - extraScoped,
+    )
+    vaultCount += extraVault
+  }
+
+  return [
+    ...uniqueScoped.slice(0, scopedCount),
+    ...uniqueVaultOnly.slice(0, vaultCount),
+  ]
+}
+
 // TODO: do we really need this class? It seems like unnecessary abstraction.
 export class RAGEngine {
   private settings: SmartComposerSettings
@@ -172,6 +234,7 @@ export class RAGEngine {
   async processQuery({
     query,
     scope,
+    priorityScope,
     onQueryProgressChange,
   }: {
     query: string
@@ -179,12 +242,12 @@ export class RAGEngine {
       files: string[]
       folders: string[]
     }
+    priorityScope?: {
+      files: string[]
+      folders: string[]
+    }
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
-  }): Promise<
-    (Omit<SelectEmbedding, 'embedding'> & {
-      similarity: number
-    })[]
-  > {
+  }): Promise<RAGQueryResult[]> {
     const embeddingModel = this.ensureEmbeddingModelReady()
     // TODO: Decide the vault index update strategy.
     // Current approach: Update on every query.
@@ -202,16 +265,52 @@ export class RAGEngine {
     onQueryProgressChange?.({
       type: 'querying',
     })
-    const queryResult =
-      (await this.vectorManager?.performSimilaritySearch(
-        queryEmbedding,
-        embeddingModel,
-        {
-          minSimilarity: this.settings.ragOptions.minSimilarity,
-          limit: this.settings.ragOptions.limit,
-          scope,
-        },
-      )) ?? []
+    const hasPriorityScope =
+      !scope &&
+      Boolean(
+        priorityScope &&
+          (priorityScope.files.length > 0 || priorityScope.folders.length > 0),
+      )
+
+    let queryResult: RAGQueryResult[] = []
+    if (this.vectorManager) {
+      if (hasPriorityScope && priorityScope) {
+        const [scopedResults, vaultResults] = await Promise.all([
+          this.vectorManager.performSimilaritySearch(
+            queryEmbedding,
+            embeddingModel,
+            {
+              minSimilarity: this.settings.ragOptions.minSimilarity,
+              limit: this.settings.ragOptions.limit,
+              scope: priorityScope,
+            },
+          ),
+          this.vectorManager.performSimilaritySearch(
+            queryEmbedding,
+            embeddingModel,
+            {
+              minSimilarity: this.settings.ragOptions.minSimilarity,
+              limit: this.settings.ragOptions.limit,
+            },
+          ),
+        ])
+        queryResult = mergeScopedAndVaultResults(
+          scopedResults,
+          vaultResults,
+          this.settings.ragOptions.limit,
+        )
+      } else {
+        queryResult = await this.vectorManager.performSimilaritySearch(
+          queryEmbedding,
+          embeddingModel,
+          {
+            minSimilarity: this.settings.ragOptions.minSimilarity,
+            limit: this.settings.ragOptions.limit,
+            scope,
+          },
+        )
+      }
+    }
     onQueryProgressChange?.({
       type: 'querying-done',
       queryResult,

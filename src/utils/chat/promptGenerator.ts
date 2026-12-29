@@ -693,26 +693,11 @@ ${results
               : ''
           filePrompt = `${explicitFilePrompt}${ragPrompt}`
         } else if (useVaultSearch && exceedsThreshold) {
-          const scopedResults = await ragEngine.processQuery({
+          similaritySearchResults = await ragEngine.processQuery({
             query,
-            scope,
+            priorityScope: scope,
             onQueryProgressChange: onQueryProgressChange,
           })
-          const vaultResults = await ragEngine.processQuery({
-            query,
-            onQueryProgressChange: onQueryProgressChange,
-          })
-          const seenChunkKeys = new Set<string>()
-          similaritySearchResults = [...scopedResults, ...vaultResults].filter(
-            (chunk) => {
-              const key = `${chunk.path}:${chunk.metadata.startLine}:${chunk.metadata.endLine}`
-              if (seenChunkKeys.has(key)) {
-                return false
-              }
-              seenChunkKeys.add(key)
-              return true
-            },
-          )
           filePrompt = formatRagSnippetsPrompt(similaritySearchResults)
         } else {
           similaritySearchResults = await ragEngine.processQuery({

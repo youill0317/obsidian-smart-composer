@@ -344,3 +344,244 @@ describe('RAGEngine preflight validation and error propagation', () => {
     }
   })
 })
+
+describe('RAGEngine priorityScope shared embedding and result budget', () => {
+  const makeChunk = (
+    id: number,
+    path: string,
+    startLine: number,
+    endLine: number,
+    similarity: number,
+  ) => ({
+    id,
+    path,
+    mtime: 1000,
+    content: `content-${id}`,
+    model: 'openai/text-embedding-3-small',
+    dimension: 3,
+    metadata: { startLine, endLine },
+    similarity,
+  })
+
+  it('shares a single query embedding and index update and caps merged results at ragOptions.limit', async () => {
+    const baseSettings = createOpenAISettings('sk-valid')
+    const settings = createSettings({
+      ...baseSettings,
+      ragOptions: {
+        ...baseSettings.ragOptions,
+        limit: 4,
+      },
+    })
+
+    const updateVaultIndex = jest
+      .fn()
+      .mockResolvedValue({ indexedFiles: 0, failedFiles: [] })
+    const scopedChunks = [
+      makeChunk(1, 'large-folder/a.md', 1, 5, 0.92),
+      makeChunk(2, 'large-folder/b.md', 1, 5, 0.89),
+      makeChunk(3, 'large-folder/c.md', 1, 5, 0.86),
+      makeChunk(4, 'large-folder/d.md', 1, 5, 0.83),
+    ]
+    const vaultChunks = [
+      makeChunk(10, 'notes/v1.md', 1, 5, 0.98),
+      makeChunk(11, 'notes/v2.md', 1, 5, 0.95),
+      makeChunk(12, 'notes/v3.md', 1, 5, 0.91),
+      makeChunk(13, 'notes/v4.md', 1, 5, 0.88),
+    ]
+    const performSimilaritySearch = jest.fn(
+      async (
+        _queryVector: number[],
+        _model: EmbeddingModelClient,
+        options: { scope?: { files: string[]; folders: string[] } },
+      ) => (options.scope ? scopedChunks : vaultChunks),
+    )
+    const vectorManager = {
+      updateVaultIndex,
+      performSimilaritySearch,
+    } as unknown as VectorManager
+
+    const engine = new RAGEngine(settings, vectorManager)
+    const embeddingModel = (
+      engine as unknown as { embeddingModel: EmbeddingModelClient }
+    ).embeddingModel
+    const sharedVector = [0.25, 0.5, 0.75]
+    const getEmbeddingSpy = jest
+      .spyOn(embeddingModel, 'getEmbedding')
+      .mockResolvedValue(sharedVector)
+
+    const progressStates: QueryProgressState[] = []
+    try {
+      const results = await engine.processQuery({
+        query: 'architecture overview',
+        priorityScope: {
+          files: [],
+          folders: ['large-folder'],
+        },
+        onQueryProgressChange: (state) => progressStates.push(state),
+      })
+
+      expect(updateVaultIndex).toHaveBeenCalledTimes(1)
+      expect(updateVaultIndex).toHaveBeenCalledWith(
+        embeddingModel,
+        expect.objectContaining({
+          reindexAll: false,
+          scope: undefined,
+        }),
+        expect.any(Function),
+      )
+      expect(getEmbeddingSpy).toHaveBeenCalledTimes(1)
+      expect(getEmbeddingSpy).toHaveBeenCalledWith('architecture overview', {
+        purpose: 'query',
+      })
+      expect(performSimilaritySearch).toHaveBeenCalledTimes(2)
+      expect(performSimilaritySearch).toHaveBeenNthCalledWith(
+        1,
+        sharedVector,
+        embeddingModel,
+        expect.objectContaining({
+          limit: 4,
+          scope: { files: [], folders: ['large-folder'] },
+        }),
+      )
+      expect(performSimilaritySearch).toHaveBeenNthCalledWith(
+        2,
+        sharedVector,
+        embeddingModel,
+        expect.objectContaining({
+          limit: 4,
+        }),
+      )
+      expect(performSimilaritySearch.mock.calls[1][2].scope).toBeUndefined()
+
+      expect(results).toHaveLength(4)
+      expect(results.map((r) => r.path)).toEqual([
+        'large-folder/a.md',
+        'large-folder/b.md',
+        'notes/v1.md',
+        'notes/v2.md',
+      ])
+      expect(progressStates.map((s) => s.type)).toEqual([
+        'querying',
+        'querying-done',
+      ])
+      const doneState = progressStates[1]
+      expect(doneState.type).toBe('querying-done')
+      if (doneState.type === 'querying-done') {
+        expect(doneState.queryResult).toEqual(results)
+      }
+    } finally {
+      getEmbeddingSpy.mockRestore()
+    }
+  })
+
+  it('deduplicates overlapping chunks and backfills unused budget from the other side', async () => {
+    const baseSettings = createOpenAISettings('sk-valid')
+    const settings = createSettings({
+      ...baseSettings,
+      ragOptions: {
+        ...baseSettings.ragOptions,
+        limit: 4,
+      },
+    })
+
+    const overlap = makeChunk(1, 'large-folder/a.md', 1, 5, 0.96)
+    const updateVaultIndex = jest
+      .fn()
+      .mockResolvedValue({ indexedFiles: 0, failedFiles: [] })
+
+    // Case 1: Only 1 scoped hit, 3 unique vault hits -> backfills to 4 total.
+    const performSimilaritySearch = jest
+      .fn()
+      .mockImplementationOnce(async () => [overlap])
+      .mockImplementationOnce(async () => [
+        { ...overlap },
+        makeChunk(2, 'notes/v1.md', 1, 5, 0.91),
+        makeChunk(3, 'notes/v2.md', 1, 5, 0.89),
+        makeChunk(4, 'notes/v3.md', 1, 5, 0.85),
+      ])
+    const vectorManager = {
+      updateVaultIndex,
+      performSimilaritySearch,
+    } as unknown as VectorManager
+
+    const engine = new RAGEngine(settings, vectorManager)
+    const embeddingModel = (
+      engine as unknown as { embeddingModel: EmbeddingModelClient }
+    ).embeddingModel
+    const getEmbeddingSpy = jest
+      .spyOn(embeddingModel, 'getEmbedding')
+      .mockResolvedValue([0.1, 0.2, 0.3])
+
+    try {
+      const results1 = await engine.processQuery({
+        query: 'backfill vault',
+        priorityScope: { files: [], folders: ['large-folder'] },
+      })
+      expect(results1.map((r) => r.path)).toEqual([
+        'large-folder/a.md',
+        'notes/v1.md',
+        'notes/v2.md',
+        'notes/v3.md',
+      ])
+
+      // Case 2: 4 scoped hits, only 1 unique vault hit -> backfills to 3 scoped + 1 vault = 4 total.
+      performSimilaritySearch
+        .mockImplementationOnce(async () => [
+          overlap,
+          makeChunk(2, 'large-folder/b.md', 1, 5, 0.9),
+          makeChunk(3, 'large-folder/c.md', 1, 5, 0.88),
+          makeChunk(4, 'large-folder/d.md', 1, 5, 0.84),
+        ])
+        .mockImplementationOnce(async () => [
+          { ...overlap },
+          makeChunk(5, 'notes/only-vault.md', 1, 5, 0.93),
+        ])
+
+      const results2 = await engine.processQuery({
+        query: 'backfill scoped',
+        priorityScope: { files: [], folders: ['large-folder'] },
+      })
+      expect(results2.map((r) => r.path)).toEqual([
+        'large-folder/a.md',
+        'large-folder/b.md',
+        'large-folder/c.md',
+        'notes/only-vault.md',
+      ])
+    } finally {
+      getEmbeddingSpy.mockRestore()
+    }
+  })
+
+  it('runs a single unscoped similarity search when priorityScope is empty', async () => {
+    const settings = createOpenAISettings('sk-valid')
+    const updateVaultIndex = jest
+      .fn()
+      .mockResolvedValue({ indexedFiles: 0, failedFiles: [] })
+    const vaultHit = makeChunk(1, 'notes/v1.md', 1, 5, 0.92)
+    const performSimilaritySearch = jest.fn().mockResolvedValue([vaultHit])
+    const vectorManager = {
+      updateVaultIndex,
+      performSimilaritySearch,
+    } as unknown as VectorManager
+
+    const engine = new RAGEngine(settings, vectorManager)
+    const embeddingModel = (
+      engine as unknown as { embeddingModel: EmbeddingModelClient }
+    ).embeddingModel
+    const getEmbeddingSpy = jest
+      .spyOn(embeddingModel, 'getEmbedding')
+      .mockResolvedValue([0.1, 0.2, 0.3])
+
+    try {
+      const results = await engine.processQuery({
+        query: 'empty priority scope',
+        priorityScope: { files: [], folders: [] },
+      })
+      expect(getEmbeddingSpy).toHaveBeenCalledTimes(1)
+      expect(performSimilaritySearch).toHaveBeenCalledTimes(1)
+      expect(results).toEqual([vaultHit])
+    } finally {
+      getEmbeddingSpy.mockRestore()
+    }
+  })
+})
