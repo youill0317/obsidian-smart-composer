@@ -3,6 +3,7 @@ import {
   Editor,
   MarkdownFileInfo,
   MarkdownView,
+  Notice,
   PaneType,
   TFile,
   TFolder,
@@ -128,16 +129,19 @@ export function openMarkdownFile(
   filePath: string,
   startLine?: number,
   newLeaf?: PaneType | boolean,
-) {
+): boolean {
   const file = app.vault.getFileByPath(filePath)
-  if (!file) return
+  if (!file) {
+    new Notice(`File not found: ${filePath}`)
+    return false
+  }
 
   if (newLeaf) {
     const leaf = app.workspace.getLeaf(newLeaf)
     leaf.openFile(file, {
       eState: startLine ? { line: startLine - 1 } : undefined, // -1 because line is 0-indexed
     })
-    return
+    return true
   }
 
   const existingLeaf = app.workspace
@@ -160,6 +164,7 @@ export function openMarkdownFile(
       eState: startLine ? { line: startLine - 1 } : undefined, // -1 because line is 0-indexed
     })
   }
+  return true
 }
 
 export type TextInsertion = {
