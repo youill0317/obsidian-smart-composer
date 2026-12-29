@@ -20,6 +20,7 @@ import {
   parseToolName,
   validateServerName,
 } from './tool-name-utils'
+import { formatMcpToolCallResult } from './tool-result-utils'
 
 export class McpManager {
   static readonly TOOL_NAME_DELIMITER = '__' // Delimiter for tool name construction (serverName__toolName)
@@ -580,25 +581,18 @@ export class McpManager {
         },
       )) as McpToolCallResult
 
-      if (result.content.length === 0) {
-        throw new Error('Tool call returned no content')
-      }
-      if (result.content[0].type !== 'text') {
-        throw new Error(
-          `Tool result with content type ${result.content[0].type} is not currently supported.`,
-        )
-      }
+      const text = formatMcpToolCallResult(result)
       if (result.isError) {
         return {
           status: ToolCallResponseStatus.Error,
-          error: result.content[0].text,
+          error: text,
         }
       }
       return {
         status: ToolCallResponseStatus.Success,
         data: {
           type: 'text',
-          text: result.content[0].text,
+          text,
         },
       }
     } catch (error) {

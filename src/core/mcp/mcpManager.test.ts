@@ -470,3 +470,318 @@ describe('McpManager process leak and lifecycle guards', () => {
     expect(getUnclosedClients()).toEqual([])
   })
 })
+
+describe('McpManager.callTool result normalization', () => {
+  beforeEach(() => {
+    createdClients = []
+    onClientCreated = null
+    onShellEnvImport = null
+    mockShellEnvSync = jest.fn(() => ({ PATH: '/usr/bin' }))
+  })
+
+  async function setupConnectedManager() {
+    const manager = new McpManager({
+      settings: makeSettings([makeServerConfig('srv')]),
+      registerSettingsListener: () => jest.fn(),
+    })
+    await manager.initialize()
+    const client = createdClients[0]
+    return { manager, client }
+  }
+
+  it('returns single text block unchanged', async () => {
+    const { manager, client } = await setupConnectedManager()
+    const rawText = '  exact single block output\nwith newline  '
+    client.callTool.mockResolvedValue({
+      content: [{ type: 'text', text: rawText }],
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Success,
+      data: {
+        type: 'text',
+        text: rawText,
+      },
+    })
+    manager.cleanup()
+  })
+
+  it('joins multiple text blocks in original order', async () => {
+    const { manager, client } = await setupConnectedManager()
+    client.callTool.mockResolvedValue({
+      content: [
+        { type: 'text', text: 'First block' },
+        { type: 'text', text: 'Second block' },
+        { type: 'text', text: 'Third block' },
+      ],
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Success,
+      data: {
+        type: 'text',
+        text: 'First block\n\nSecond block\n\nThird block',
+      },
+    })
+    manager.cleanup()
+  })
+
+  it('formats embedded text resource blocks even when first', async () => {
+    const { manager, client } = await setupConnectedManager()
+    client.callTool.mockResolvedValue({
+      content: [
+        {
+          type: 'resource',
+          resource: {
+            uri: 'file:///notes/summary.md',
+            mimeType: 'text/markdown',
+            text: '# Summary\nAll items complete.',
+          },
+        },
+        {
+          type: 'resource',
+          resource: {
+            uri: 'file:///notes/plain.txt',
+            text: 'Plain note body',
+          },
+        },
+        {
+          type: 'text',
+          text: 'Trailing summary',
+        },
+      ],
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Success,
+      data: {
+        type: 'text',
+        text: [
+          '[Resource: file:///notes/summary.md (text/markdown)]\n# Summary\nAll items complete.',
+          '[Resource: file:///notes/plain.txt]\nPlain note body',
+          'Trailing summary',
+        ].join('\n\n'),
+      },
+    })
+    manager.cleanup()
+  })
+
+  it('emits omitted-binary notice for embedded blob resources without inlining base64 data', async () => {
+    const { manager, client } = await setupConnectedManager()
+    const secretBase64 = 'JVBERi0xLjQKMSAwIG9iaiA8PC9UeXBlL0NhdGFsb2c+Pg=='
+    client.callTool.mockResolvedValue({
+      content: [
+        {
+          type: 'resource',
+          resource: {
+            uri: 'file:///docs/report.pdf',
+            mimeType: 'application/pdf',
+            blob: secretBase64,
+          },
+        },
+        {
+          type: 'resource',
+          resource: {
+            uri: 'file:///docs/raw.bin',
+            blob: 'AAAA',
+          },
+        },
+      ],
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Success,
+      data: {
+        type: 'text',
+        text: [
+          '[Omitted binary resource: file:///docs/report.pdf (application/pdf)]',
+          '[Omitted binary resource: file:///docs/raw.bin]',
+        ].join('\n\n'),
+      },
+    })
+    if (response.status === ToolCallResponseStatus.Success) {
+      expect(response.data.text).not.toContain(secretBase64)
+    }
+    manager.cleanup()
+  })
+
+  it('formats resource_link blocks as block zero with title or name, URI, MIME type, and description', async () => {
+    const { manager, client } = await setupConnectedManager()
+    client.callTool.mockResolvedValue({
+      content: [
+        {
+          type: 'resource_link',
+          name: 'quarterly_report',
+          title: 'Quarterly Report',
+          uri: 'https://example.com/reports/q4',
+          mimeType: 'text/html',
+          description: 'Q4 revenue and retention metrics',
+        },
+        {
+          type: 'resource_link',
+          name: 'raw_index',
+          uri: 'file:///vault/index.md',
+        },
+      ],
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Success,
+      data: {
+        type: 'text',
+        text: [
+          '[Resource link: Quarterly Report - https://example.com/reports/q4 (text/html)]\nQ4 revenue and retention metrics',
+          '[Resource link: raw_index - file:///vault/index.md]',
+        ].join('\n\n'),
+      },
+    })
+    manager.cleanup()
+  })
+
+  it('emits omitted-media notices for image and audio blocks without inlining base64 data', async () => {
+    const { manager, client } = await setupConnectedManager()
+    const imageBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'
+    const audioBase64 = 'UklGRiQAAABXQVZFZm10IBAAAAABAAEA'
+    client.callTool.mockResolvedValue({
+      content: [
+        {
+          type: 'image',
+          mimeType: 'image/png',
+          data: imageBase64,
+        },
+        {
+          type: 'audio',
+          mimeType: 'audio/wav',
+          data: audioBase64,
+        },
+      ],
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Success,
+      data: {
+        type: 'text',
+        text: [
+          '[Omitted image content (image/png)]',
+          '[Omitted audio content (audio/wav)]',
+        ].join('\n\n'),
+      },
+    })
+    if (response.status === ToolCallResponseStatus.Success) {
+      expect(response.data.text).not.toContain(imageBase64)
+      expect(response.data.text).not.toContain(audioBase64)
+    }
+    manager.cleanup()
+  })
+
+  it('emits unsupported-type notice for unrecognized content blocks instead of throwing', async () => {
+    const { manager, client } = await setupConnectedManager()
+    client.callTool.mockResolvedValue({
+      content: [
+        { type: 'custom_widget', payload: { id: 1 } },
+        { type: 'text', text: 'Fallback text' },
+      ],
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Success,
+      data: {
+        type: 'text',
+        text: '[Unsupported MCP content block type: custom_widget]\n\nFallback text',
+      },
+    })
+    manager.cleanup()
+  })
+
+  it('serializes structuredContent as formatted JSON when content is empty', async () => {
+    const { manager, client } = await setupConnectedManager()
+    const structuredContent = {
+      matches: [{ path: 'notes/a.md', score: 0.92 }],
+      total: 1,
+    }
+    client.callTool.mockResolvedValue({
+      content: [],
+      structuredContent,
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Success,
+      data: {
+        type: 'text',
+        text: JSON.stringify(structuredContent, null, 2),
+      },
+    })
+    manager.cleanup()
+  })
+
+  it('returns error when both content and structuredContent are empty', async () => {
+    const { manager, client } = await setupConnectedManager()
+    client.callTool.mockResolvedValue({
+      content: [],
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Error,
+      error: 'Tool call returned no content',
+    })
+    manager.cleanup()
+  })
+
+  it('joins all formatted blocks into error message when isError is true', async () => {
+    const { manager, client } = await setupConnectedManager()
+    client.callTool.mockResolvedValue({
+      content: [
+        { type: 'text', text: 'Validation failed' },
+        {
+          type: 'resource',
+          resource: {
+            uri: 'file:///logs/error.txt',
+            mimeType: 'text/plain',
+            text: 'Line 42: missing field "query"',
+          },
+        },
+        { type: 'text', text: 'Retry with a non-empty query.' },
+      ],
+      isError: true,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Error,
+      error: [
+        'Validation failed',
+        '[Resource: file:///logs/error.txt (text/plain)]\nLine 42: missing field "query"',
+        'Retry with a non-empty query.',
+      ].join('\n\n'),
+    })
+    manager.cleanup()
+  })
+})
