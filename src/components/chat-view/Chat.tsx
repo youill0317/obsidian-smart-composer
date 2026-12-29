@@ -1299,9 +1299,37 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     updateConversationAsync()
   }, [currentConversationId, chatMessages, createOrUpdateConversation])
 
+  const clearCurrentFileIfPresent = useCallback(() => {
+    updateInputMessage((prevInputMessage) => {
+      const existingCurrentFile = prevInputMessage.mentionables.find(
+        (m): m is MentionableCurrentFile => m.type === 'current-file',
+      )
+      if (!existingCurrentFile || existingCurrentFile.file === null) {
+        return prevInputMessage
+      }
+
+      return {
+        ...prevInputMessage,
+        mentionables: [
+          {
+            type: 'current-file',
+            file: null,
+          },
+          ...prevInputMessage.mentionables.filter(
+            (m) => m.type !== 'current-file',
+          ),
+        ],
+      }
+    })
+  }, [updateInputMessage])
+
   // Updates the currentFile of the bottom composer when the active file changes
   const handleActiveFileChange = useCallback(() => {
     const activeFile = app.workspace.getActiveFile()
+    if (!activeFile) {
+      clearCurrentFileIfPresent()
+      return
+    }
 
     updateInputMessage((prevInputMessage) => {
       const existingCurrentFile = prevInputMessage.mentionables.find(
@@ -1329,18 +1357,25 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         ],
       }
     })
-  }, [app.workspace, updateInputMessage])
+  }, [app.workspace, clearCurrentFileIfPresent, updateInputMessage])
+
+  // Only clear a stale current-file on layout-change when no file is active;
+  // never re-attach a current-file that the user explicitly excluded.
+  const handleLayoutChange = useCallback(() => {
+    if (app.workspace.getActiveFile() !== null) return
+    clearCurrentFileIfPresent()
+  }, [app.workspace, clearCurrentFileIfPresent])
 
   useEffect(() => {
     app.workspace.on('active-leaf-change', handleActiveFileChange)
     app.workspace.on('file-open', handleActiveFileChange)
-    app.workspace.on('layout-change', handleActiveFileChange)
+    app.workspace.on('layout-change', handleLayoutChange)
     return () => {
       app.workspace.off('active-leaf-change', handleActiveFileChange)
       app.workspace.off('file-open', handleActiveFileChange)
-      app.workspace.off('layout-change', handleActiveFileChange)
+      app.workspace.off('layout-change', handleLayoutChange)
     }
-  }, [app.workspace, handleActiveFileChange])
+  }, [app.workspace, handleActiveFileChange, handleLayoutChange])
 
   const hasActiveGeneration = useCallback(
     () => isSubmitPendingRef.current || isManualCompactingRef.current,

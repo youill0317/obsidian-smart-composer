@@ -2625,4 +2625,86 @@ describe('Vault Search persistence on submit, edit, regenerate, and fallback ret
       workspace.getActiveFile = originalGetActiveFile
     }
   })
+
+  it('preserves explicit current-file exclusion across layout-change and null active-file events', () => {
+    const { useApp } = jest.requireMock<{
+      useApp: () => {
+        workspace: {
+          getActiveFile: () => TFile | null
+          on: jest.Mock
+          off: jest.Mock
+        }
+      }
+    }>('../../contexts/app-context')
+    const workspace = useApp().workspace
+    const originalGetActiveFile = workspace.getActiveFile
+
+    const activeNote = {
+      name: 'active.md',
+      path: 'notes/active.md',
+    } as TFile
+    let currentActiveFile: TFile | null = activeNote
+    workspace.getActiveFile = () => currentActiveFile
+    workspace.on.mockClear()
+    workspace.off.mockClear()
+
+    try {
+      const doc = installDomShim()
+      const container = doc.createElement('div') as unknown as HTMLElement
+      const root = createRoot(container)
+      act(() => {
+        root.render(<Chat />)
+      })
+
+      expect(composerMentionables).toEqual([
+        { type: 'current-file', file: activeNote },
+      ])
+
+      // User explicitly removes the current-file badge from the composer
+      act(() => {
+        composerSetMentionables?.((prev) =>
+          prev.filter((m) => m.type !== 'current-file'),
+        )
+      })
+      expect(composerMentionables).toEqual([])
+
+      const layoutChangeCall = workspace.on.mock.calls.find(
+        (call: unknown[]) => call[0] === 'layout-change',
+      ) as [string, () => void] | undefined
+      const activeLeafChangeCall = workspace.on.mock.calls.find(
+        (call: unknown[]) => call[0] === 'active-leaf-change',
+      ) as [string, () => void] | undefined
+      expect(layoutChangeCall).toBeDefined()
+      expect(activeLeafChangeCall).toBeDefined()
+
+      // A screen/layout state change while the same file is active must not re-attach it
+      act(() => {
+        layoutChangeCall?.[1]()
+      })
+      expect(composerMentionables).toEqual([])
+
+      // Closing the last tab while current-file is already excluded must also keep it excluded
+      currentActiveFile = null
+      act(() => {
+        layoutChangeCall?.[1]()
+        activeLeafChangeCall?.[1]()
+      })
+      expect(composerMentionables).toEqual([])
+
+      act(() => {
+        root.unmount()
+      })
+
+      expect(workspace.off).toHaveBeenCalledWith(
+        'layout-change',
+        layoutChangeCall?.[1],
+      )
+      expect(workspace.off).toHaveBeenCalledWith(
+        'active-leaf-change',
+        activeLeafChangeCall?.[1],
+      )
+    } finally {
+      workspace.getActiveFile = originalGetActiveFile
+    }
+  })
 })

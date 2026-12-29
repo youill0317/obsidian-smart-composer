@@ -1052,4 +1052,93 @@ describe('useMentionableHandlers', () => {
     expect(nestedNode.remove).not.toHaveBeenCalled()
     expect(currentMentionables).toHaveLength(1)
   })
+
+  it('preserves explicit current-file exclusion across vault rename and delete events', () => {
+    const vaultListeners = new Map<string, Set<(...args: unknown[]) => void>>()
+    const app = {
+      vault: {
+        getFileByPath: () => null,
+        getFolderByPath: () => null,
+        on: jest.fn(
+          (event: string, cb: (...args: unknown[]) => void): EventRef => {
+            if (!vaultListeners.has(event)) {
+              vaultListeners.set(event, new Set())
+            }
+            vaultListeners.get(event)?.add(cb)
+            return { event, cb }
+          },
+        ),
+        offref: jest.fn(),
+      },
+    } as unknown as App
+
+    const activeFile = {
+      name: 'active.md',
+      path: 'notes/active.md',
+    } as TFile
+    const keptFile = {
+      name: 'kept.md',
+      path: 'notes/kept.md',
+    } as TFile
+
+    const currentFileMentionable: MentionableCurrentFile = {
+      type: 'current-file',
+      file: activeFile,
+    }
+    const keptMentionable: MentionableFile = {
+      type: 'file',
+      file: keptFile,
+    }
+
+    mockNodesOfType.mockReturnValue([])
+    const editor = {
+      read: (cb: () => unknown) => cb(),
+      update: (cb: () => void) => cb(),
+    } as unknown as LexicalEditor
+
+    let currentMentionables: Mentionable[] = []
+    let hookResult!: ReturnType<typeof useMentionableHandlers>
+
+    function Harness() {
+      const editorRef = useRef<LexicalEditor | null>(editor)
+      const [mentionables, setMentionables] = useState<Mentionable[]>([
+        currentFileMentionable,
+        keptMentionable,
+      ])
+      currentMentionables = mentionables
+      hookResult = useMentionableHandlers({
+        app,
+        editorRef,
+        mentionables,
+        setMentionables,
+      })
+      return null
+    }
+
+    act(() => {
+      root.render(<Harness />)
+    })
+
+    // User explicitly removes current-file
+    act(() => {
+      hookResult.handleMentionableDelete(currentFileMentionable)
+    })
+    expect(currentMentionables).toEqual([keptMentionable])
+
+    // Renaming the excluded active file must not re-attach it
+    activeFile.name = 'active-renamed.md'
+    activeFile.path = 'notes/active-renamed.md'
+    act(() => {
+      vaultListeners
+        .get('rename')
+        ?.forEach((cb) => cb(activeFile, 'notes/active.md'))
+    })
+    expect(currentMentionables).toEqual([keptMentionable])
+
+    // Deleting the excluded active file must also keep only the remaining attachment
+    act(() => {
+      vaultListeners.get('delete')?.forEach((cb) => cb(activeFile))
+    })
+    expect(currentMentionables).toEqual([keptMentionable])
+  })
 })
