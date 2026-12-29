@@ -1421,3 +1421,302 @@ describe('ApplyViewRoot undo history, active hunk focus, and imperative actions'
     })
   })
 })
+
+describe('ApplyViewRoot blank-line and deletion preservation', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    vaultListeners = {}
+    vaultFiles = {}
+    fileContents = {}
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it('preserves YAML frontmatter without phantom blank lines across Accept, Copy proposed, and Reload diff', async () => {
+    const originalContent =
+      'Junk line\n---\ntitle: Frontmatter Note\n---\n\nBody line 1\nBody line 2\n'
+    const newContent =
+      '---\ntitle: Frontmatter Note\n---\n\nBody line 1\nBody line 2\n'
+
+    const file = makeTFile('notes/frontmatter.md')
+    vaultFiles = { 'notes/frontmatter.md': file }
+    fileContents = { 'notes/frontmatter.md': originalContent }
+
+    const writeText = jest.fn().mockResolvedValue(undefined)
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { clipboard: { writeText } },
+      configurable: true,
+    })
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const closeMock = jest.fn()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          state={{ file, originalContent, newContent }}
+          close={closeMock}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    // Simulate external edit so Copy proposed and Reload diff buttons are visible
+    const diskContent =
+      'Junk line\n---\ntitle: Frontmatter Note\n---\n\nBody line 1\nExternal line 2\n'
+    fileContents['notes/frontmatter.md'] = diskContent
+    await act(async () => {
+      for (const handler of vaultListeners.modify ?? []) {
+        handler(file)
+      }
+      await flushMicrotasks()
+    })
+
+    const copyButton = findNodes(
+      container,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Copy proposed content',
+    )[0]
+    expect(copyButton).toBeDefined()
+
+    await act(async () => {
+      await clickNode(copyButton)
+      await flushMicrotasks()
+    })
+    expect(writeText).toHaveBeenCalledWith(newContent)
+
+    const reloadButton = findNodes(
+      container,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Reload diff',
+    )[0]
+    expect(reloadButton).toBeDefined()
+
+    await act(async () => {
+      await clickNode(reloadButton)
+      await flushMicrotasks()
+    })
+
+    const acceptButton = findNodes(
+      container,
+      (n) =>
+        n.nodeName === 'BUTTON' &&
+        n.getAttribute('aria-label') === 'Accept changes',
+    )[0]
+    expect(acceptButton).toBeDefined()
+
+    await act(async () => {
+      await clickNode(acceptButton)
+      await flushMicrotasks()
+    })
+
+    expect(mockApp.vault.modify).toHaveBeenCalledWith(file, newContent)
+    expect(closeMock).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('preserves unchanged blank lines and trailing newlines when rejecting all hunks', async () => {
+    const originalContent = 'Paragraph one\n\nParagraph two\n'
+    const newContent = 'Paragraph one edited\n\nParagraph two edited\n'
+
+    const file = makeTFile('notes/reject-all.md')
+    vaultFiles = { 'notes/reject-all.md': file }
+    fileContents = { 'notes/reject-all.md': originalContent }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const actionsRef = createRef<ApplyViewActions>()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          ref={actionsRef}
+          state={{ file, originalContent, newContent }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    // Reject both hunks via imperative action and button click
+    act(() => {
+      actionsRef.current?.rejectIncoming()
+    })
+    act(() => {
+      const acceptCurrentButtons = findNodes(
+        container,
+        (n) =>
+          n.nodeName === 'BUTTON' && n.classList.contains('smtcmp-exclude'),
+      )
+      expect(acceptCurrentButtons).toHaveLength(1)
+      clickNode(acceptCurrentButtons[0])
+    })
+
+    await act(async () => {
+      actionsRef.current?.acceptAll()
+      await flushMicrotasks()
+    })
+
+    expect(mockApp.vault.modify).toHaveBeenCalledWith(file, originalContent)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('renders and resolves pure blank-line insertion and deletion hunks cleanly', async () => {
+    // 1. Pure blank-line insertion: Accept Incoming keeps the blank line
+    const originalInsert = 'Line A\nLine B'
+    const incomingInsert = 'Line A\n\nLine B'
+    const fileInsert = makeTFile('notes/blank-insert.md')
+    vaultFiles = { 'notes/blank-insert.md': fileInsert }
+    fileContents = { 'notes/blank-insert.md': originalInsert }
+
+    const doc = installDomShim()
+    const container1 = doc.createElement('div')
+    const root1 = createRoot(container1 as unknown as Element)
+    const actionsRef1 = createRef<ApplyViewActions>()
+
+    await act(async () => {
+      root1.render(
+        <ApplyViewRoot
+          ref={actionsRef1}
+          state={{
+            file: fileInsert,
+            originalContent: originalInsert,
+            newContent: incomingInsert,
+          }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const addedBlocks = findNodes(
+      container1,
+      (n) =>
+        n.classList.contains('smtcmp-diff-block') &&
+        n.classList.contains('added'),
+    )
+    expect(addedBlocks).toHaveLength(1)
+
+    act(() => {
+      actionsRef1.current?.acceptIncoming()
+    })
+
+    await act(async () => {
+      actionsRef1.current?.acceptAll()
+      await flushMicrotasks()
+    })
+    expect(mockApp.vault.modify).toHaveBeenLastCalledWith(
+      fileInsert,
+      incomingInsert,
+    )
+
+    act(() => {
+      root1.unmount()
+    })
+
+    // 2. Pure blank-line deletion: Accept Current restores the blank line
+    const originalDelete = 'Line A\n\nLine B'
+    const incomingDelete = 'Line A\nLine B'
+    const fileDelete = makeTFile('notes/blank-delete.md')
+    vaultFiles = { 'notes/blank-delete.md': fileDelete }
+    fileContents = { 'notes/blank-delete.md': originalDelete }
+
+    const container2 = doc.createElement('div')
+    const root2 = createRoot(container2 as unknown as Element)
+    const actionsRef2 = createRef<ApplyViewActions>()
+
+    await act(async () => {
+      root2.render(
+        <ApplyViewRoot
+          ref={actionsRef2}
+          state={{
+            file: fileDelete,
+            originalContent: originalDelete,
+            newContent: incomingDelete,
+          }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    const removedBlocks = findNodes(
+      container2,
+      (n) =>
+        n.classList.contains('smtcmp-diff-block') &&
+        n.classList.contains('removed'),
+    )
+    expect(removedBlocks).toHaveLength(1)
+
+    act(() => {
+      actionsRef2.current?.rejectIncoming()
+    })
+
+    await act(async () => {
+      actionsRef2.current?.acceptAll()
+      await flushMicrotasks()
+    })
+    expect(mockApp.vault.modify).toHaveBeenLastCalledWith(
+      fileDelete,
+      originalDelete,
+    )
+
+    act(() => {
+      root2.unmount()
+    })
+  })
+
+  it('handles empty-file transitions without adding extra newlines', async () => {
+    const file = makeTFile('notes/empty-transition.md')
+    vaultFiles = { 'notes/empty-transition.md': file }
+    fileContents = { 'notes/empty-transition.md': 'Old line 1\nOld line 2' }
+
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const actionsRef = createRef<ApplyViewActions>()
+
+    await act(async () => {
+      root.render(
+        <ApplyViewRoot
+          ref={actionsRef}
+          state={{
+            file,
+            originalContent: 'Old line 1\nOld line 2',
+            newContent: '',
+          }}
+          close={jest.fn()}
+        />,
+      )
+      await flushMicrotasks()
+    })
+
+    act(() => {
+      actionsRef.current?.acceptIncoming()
+    })
+
+    await act(async () => {
+      actionsRef.current?.acceptAll()
+      await flushMicrotasks()
+    })
+
+    expect(mockApp.vault.modify).toHaveBeenCalledWith(file, '')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+})

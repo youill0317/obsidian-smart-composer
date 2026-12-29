@@ -20,6 +20,7 @@ export const assembleDiffContent = (diff: DiffBlock[]): string => {
       }
       return diffBlock.value
     })
+    .filter((value): value is string => value !== undefined)
     .join('\n')
 }
 

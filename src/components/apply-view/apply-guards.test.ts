@@ -1,5 +1,7 @@
 import { App, TFile } from 'obsidian'
 
+import { createDiffBlocks } from '../../utils/chat/diff'
+
 import {
   assembleDiffContent,
   checkExternalFileStatus,
@@ -57,6 +59,103 @@ describe('assembleDiffContent', () => {
       ]),
     ).toBe('# Title\nnew\nfooter')
   })
+
+  it('omits undefined pure deletion blocks without injecting blank lines', () => {
+    expect(
+      assembleDiffContent([
+        {
+          type: 'modified',
+          originalValue: 'preamble',
+          modifiedValue: undefined,
+        },
+        { type: 'unchanged', value: '---\ntitle: Note\n---' },
+      ]),
+    ).toBe('---\ntitle: Note\n---')
+
+    expect(
+      assembleDiffContent([
+        { type: 'unchanged', value: '- item 1' },
+        {
+          type: 'modified',
+          originalValue: '- item 2',
+          modifiedValue: undefined,
+        },
+        { type: 'unchanged', value: '- item 3' },
+      ]),
+    ).toBe('- item 1\n- item 3')
+
+    expect(
+      assembleDiffContent([
+        { type: 'modified', originalValue: 'line 1', modifiedValue: undefined },
+        { type: 'modified', originalValue: 'line 2', modifiedValue: undefined },
+      ]),
+    ).toBe('')
+  })
+
+  it('preserves empty-string blank lines and trailing newlines', () => {
+    expect(
+      assembleDiffContent([
+        { type: 'unchanged', value: 'Paragraph 1' },
+        { type: 'unchanged', value: '' },
+        { type: 'unchanged', value: 'Paragraph 2' },
+        { type: 'unchanged', value: '' },
+      ]),
+    ).toBe('Paragraph 1\n\nParagraph 2\n')
+  })
+
+  it.each([
+    {
+      name: 'deletion before YAML frontmatter',
+      original: 'Preamble to remove\n---\ntitle: Spec\n---\n\nBody',
+      incoming: '---\ntitle: Spec\n---\n\nBody',
+    },
+    {
+      name: 'middle paragraph deletion',
+      original: 'First\n\nRemove me\n\nLast',
+      incoming: 'First\n\nLast',
+    },
+    {
+      name: 'list item deletion',
+      original: '- one\n- two\n- three',
+      incoming: '- one\n- three',
+    },
+    {
+      name: 'unchanged single blank line between edits',
+      original: 'Alpha v1\n\nBeta v1',
+      incoming: 'Alpha v2\n\nBeta v2',
+    },
+    {
+      name: 'preserved trailing newline',
+      original: '# Heading\nOld body\n',
+      incoming: '# Heading\nNew body\n',
+    },
+    {
+      name: 'pure blank-line insertion',
+      original: 'Line A\nLine B',
+      incoming: 'Line A\n\nLine B',
+    },
+    {
+      name: 'pure blank-line deletion',
+      original: 'Line A\n\nLine B',
+      incoming: 'Line A\nLine B',
+    },
+    {
+      name: 'empty file to non-empty content',
+      original: '',
+      incoming: '# New Note\n\nHello world\n',
+    },
+    {
+      name: 'non-empty content to empty file',
+      original: '# Old Note\n\nGoodbye',
+      incoming: '',
+    },
+  ])(
+    'round-trips createDiffBlocks + assembleDiffContent for $name',
+    ({ original, incoming }) => {
+      const blocks = createDiffBlocks(original, incoming)
+      expect(assembleDiffContent(blocks)).toBe(incoming)
+    },
+  )
 })
 
 describe('checkExternalFileStatus', () => {
