@@ -199,4 +199,92 @@ describe('createDiffBlocks', () => {
       computeDiffSpy.mockRestore()
     }
   })
+
+  it('preserves single unchanged blank lines between modified blocks', () => {
+    const original = 'Paragraph one\n\nParagraph two'
+    const modified = 'Paragraph one updated\n\nParagraph two updated'
+
+    const blocks = createDiffBlocks(original, modified)
+
+    expect(blocks).toEqual([
+      expect.objectContaining({
+        type: 'modified',
+        originalValue: 'Paragraph one',
+        modifiedValue: 'Paragraph one updated',
+      }),
+      { type: 'unchanged', value: '' },
+      expect.objectContaining({
+        type: 'modified',
+        originalValue: 'Paragraph two',
+        modifiedValue: 'Paragraph two updated',
+      }),
+    ])
+  })
+
+  it('preserves trailing unchanged blank lines (trailing newlines)', () => {
+    const original = '# Title\nOld line\n'
+    const modified = '# Title\nNew line\n'
+
+    const blocks = createDiffBlocks(original, modified)
+
+    expect(blocks).toEqual([
+      { type: 'unchanged', value: '# Title' },
+      expect.objectContaining({
+        type: 'modified',
+        originalValue: 'Old line',
+        modifiedValue: 'New line',
+      }),
+      { type: 'unchanged', value: '' },
+    ])
+  })
+
+  it('emits modified blocks for pure blank-line insertions and deletions', () => {
+    const insertedBlocks = createDiffBlocks(
+      'Line 1\nLine 2',
+      'Line 1\n\nLine 2',
+    )
+    expect(insertedBlocks).toEqual([
+      { type: 'unchanged', value: 'Line 1' },
+      {
+        type: 'modified',
+        originalValue: undefined,
+        modifiedValue: '',
+      },
+      { type: 'unchanged', value: 'Line 2' },
+    ])
+
+    const deletedBlocks = createDiffBlocks('Line 1\n\nLine 2', 'Line 1\nLine 2')
+    expect(deletedBlocks).toEqual([
+      { type: 'unchanged', value: 'Line 1' },
+      {
+        type: 'modified',
+        originalValue: '',
+        modifiedValue: undefined,
+      },
+      { type: 'unchanged', value: 'Line 2' },
+    ])
+  })
+
+  it('handles empty-file transitions without computing inline segments on empty sides', () => {
+    const toNonEmpty = createDiffBlocks('', 'Hello\nWorld')
+    expect(toNonEmpty).toEqual([
+      {
+        type: 'modified',
+        originalValue: '',
+        modifiedValue: 'Hello\nWorld',
+      },
+    ])
+
+    const toEmpty = createDiffBlocks('Hello\nWorld', '')
+    expect(toEmpty).toEqual([
+      {
+        type: 'modified',
+        originalValue: 'Hello\nWorld',
+        modifiedValue: '',
+      },
+    ])
+
+    const bothEmpty = createDiffBlocks('', '')
+    expect(bothEmpty).toEqual([{ type: 'unchanged', value: '' }])
+  })
 })

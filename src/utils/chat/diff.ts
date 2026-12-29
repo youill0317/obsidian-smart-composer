@@ -168,13 +168,14 @@ export function createDiffBlocks(
 
     // Emit unchanged blocks
     if (oStart > lastOriginalEndLineNumberExclusive) {
-      const unchangedValue = currentLines
-        .slice(lastOriginalEndLineNumberExclusive - 1, oStart - 1)
-        .join('\n')
-      if (unchangedValue.length > 0) {
+      const unchangedSlice = currentLines.slice(
+        lastOriginalEndLineNumberExclusive - 1,
+        oStart - 1,
+      )
+      if (unchangedSlice.length > 0) {
         blocks.push({
           type: 'unchanged',
-          value: unchangedValue,
+          value: unchangedSlice.join('\n'),
         })
       }
     }
@@ -184,7 +185,7 @@ export function createDiffBlocks(
     const modifiedSlice = incomingLines.slice(mStart - 1, mEnd - 1)
     const originalValue = originalSlice.join('\n')
     const modifiedValue = modifiedSlice.join('\n')
-    if (originalValue.length > 0 || modifiedValue.length > 0) {
+    if (originalSlice.length > 0 || modifiedSlice.length > 0) {
       const hasBothSides = originalValue.length > 0 && modifiedValue.length > 0
       const innerChanges = change.innerChanges
       const originalSegments =
@@ -208,8 +209,8 @@ export function createDiffBlocks(
 
       blocks.push({
         type: 'modified',
-        originalValue: originalValue.length > 0 ? originalValue : undefined,
-        modifiedValue: modifiedValue.length > 0 ? modifiedValue : undefined,
+        originalValue: originalSlice.length > 0 ? originalValue : undefined,
+        modifiedValue: modifiedSlice.length > 0 ? modifiedValue : undefined,
         ...(originalSegments ? { originalSegments } : {}),
         ...(modifiedSegments ? { modifiedSegments } : {}),
       })
@@ -220,13 +221,13 @@ export function createDiffBlocks(
 
   // Emit final unchanged blocks (if any)
   if (currentLines.length > lastOriginalEndLineNumberExclusive - 1) {
-    const unchangedValue = currentLines
-      .slice(lastOriginalEndLineNumberExclusive - 1)
-      .join('\n')
-    if (unchangedValue.length > 0) {
+    const unchangedSlice = currentLines.slice(
+      lastOriginalEndLineNumberExclusive - 1,
+    )
+    if (unchangedSlice.length > 0) {
       blocks.push({
         type: 'unchanged',
-        value: unchangedValue,
+        value: unchangedSlice.join('\n'),
       })
     }
   }

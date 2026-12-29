@@ -409,7 +409,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     const acceptCurrentBlock = useCallback(
       (index: number) => {
         applyBlockResolution(index, (currentPart) => {
-          if (!currentPart.originalValue) {
+          if (currentPart.originalValue === undefined) {
             return null
           }
           return {
@@ -424,7 +424,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     const acceptIncomingBlock = useCallback(
       (index: number) => {
         applyBlockResolution(index, (currentPart) => {
-          if (!currentPart.modifiedValue) {
+          if (currentPart.modifiedValue === undefined) {
             return null
           }
           return {
@@ -438,12 +438,19 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
 
     const acceptBothBlocks = useCallback(
       (index: number) => {
-        applyBlockResolution(index, (currentPart) => ({
-          type: 'unchanged',
-          value: [currentPart.originalValue, currentPart.modifiedValue]
-            .filter(Boolean)
-            .join('\n'),
-        }))
+        applyBlockResolution(index, (currentPart) => {
+          const values = [
+            currentPart.originalValue,
+            currentPart.modifiedValue,
+          ].filter((value): value is string => value !== undefined)
+          if (values.length === 0) {
+            return null
+          }
+          return {
+            type: 'unchanged',
+            value: values.join('\n'),
+          }
+        })
       },
       [applyBlockResolution],
     )
@@ -494,7 +501,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
       applyBlockResolution(
         activeIndex,
         (currentPart) => {
-          if (!currentPart.modifiedValue) {
+          if (currentPart.modifiedValue === undefined) {
             return null
           }
           return {
@@ -515,7 +522,7 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
       applyBlockResolution(
         activeIndex,
         (currentPart) => {
-          if (!currentPart.originalValue) {
+          if (currentPart.originalValue === undefined) {
             return null
           }
           return {
@@ -909,7 +916,7 @@ const DiffBlockView = memo(function DiffBlockView({
         className={`smtcmp-diff-block-container${isActive ? ' is-active' : ''}`}
         ref={handleRef}
       >
-        {part.originalValue && part.originalValue.length > 0 && (
+        {part.originalValue !== undefined && (
           <div className="smtcmp-diff-block removed">
             <div style={{ width: '100%' }}>
               {renderDiffContent(
@@ -920,7 +927,7 @@ const DiffBlockView = memo(function DiffBlockView({
             </div>
           </div>
         )}
-        {part.modifiedValue && part.modifiedValue.length > 0 && (
+        {part.modifiedValue !== undefined && (
           <div className="smtcmp-diff-block added">
             <div style={{ width: '100%' }}>
               {renderDiffContent(
