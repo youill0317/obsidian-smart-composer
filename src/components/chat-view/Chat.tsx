@@ -1035,6 +1035,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   handleLoadConversationRef.current = handleLoadConversation
   const handleNewChatRef = useRef(handleNewChat)
   handleNewChatRef.current = handleNewChat
+  const chatListRef = useRef(chatList)
+  chatListRef.current = chatList
 
   const chatHistoryIcon = useMemo(() => <History size={18} />, [])
 
@@ -1048,7 +1050,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   const handleDeleteConversation = useCallback(
     async (conversationId: string) => {
-      const target = chatList.find((chat) => chat.id === conversationId)
+      const target = chatListRef.current.find(
+        (chat) => chat.id === conversationId,
+      )
       const confirmed = await confirmAsync(app, {
         title: 'Delete conversation',
         message: target
@@ -1061,7 +1065,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       await deleteConversation(conversationId)
       clearConversationDraft(draftsByConversationIdRef.current, conversationId)
       if (conversationId === currentConversationIdRef.current) {
-        const nextConversation = chatList.find(
+        const nextConversation = chatListRef.current.find(
           (chat) => chat.id !== conversationId,
         )
         if (nextConversation) {
@@ -1074,7 +1078,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       }
       return true
     },
-    [app, chatList, deleteConversation],
+    [app, deleteConversation],
   )
 
   const handleUpdateConversationTitle = useCallback(

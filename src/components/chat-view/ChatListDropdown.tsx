@@ -10,7 +10,15 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Notice } from 'obsidian'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 
 import { ChatConversationMetadata } from '../../database/json/chat/types'
 
@@ -407,6 +415,114 @@ export function getClampedIndexAfterDelete(
   return Math.min(deletedIndex, remainingLength - 1)
 }
 
+export const DEFAULT_VIEWPORT_HEIGHT = 200
+export const DEFAULT_ROW_HEIGHT = 40
+export const VIRTUAL_OVERSCAN = 6
+export const VIRTUALIZATION_THRESHOLD = 20
+
+export function computeVirtualWindow({
+  totalCount,
+  scrollTop,
+  viewportHeight,
+  rowHeight,
+  overscan = VIRTUAL_OVERSCAN,
+}: {
+  totalCount: number
+  scrollTop: number
+  viewportHeight: number
+  rowHeight: number
+  overscan?: number
+}): {
+  startIndex: number
+  endIndex: number
+  topSpacerHeight: number
+  bottomSpacerHeight: number
+} {
+  if (totalCount === 0) {
+    return {
+      startIndex: 0,
+      endIndex: 0,
+      topSpacerHeight: 0,
+      bottomSpacerHeight: 0,
+    }
+  }
+
+  if (totalCount <= VIRTUALIZATION_THRESHOLD) {
+    return {
+      startIndex: 0,
+      endIndex: totalCount,
+      topSpacerHeight: 0,
+      bottomSpacerHeight: 0,
+    }
+  }
+
+  const safeRowHeight = rowHeight > 0 ? rowHeight : DEFAULT_ROW_HEIGHT
+  const safeViewportHeight =
+    viewportHeight > 0 ? viewportHeight : DEFAULT_VIEWPORT_HEIGHT
+  const maxScrollTop = Math.max(
+    0,
+    totalCount * safeRowHeight - safeViewportHeight,
+  )
+  const clampedScrollTop = Math.max(0, Math.min(scrollTop, maxScrollTop))
+
+  const visibleStart = Math.floor(clampedScrollTop / safeRowHeight)
+  const visibleEnd = Math.ceil(
+    (clampedScrollTop + safeViewportHeight) / safeRowHeight,
+  )
+
+  const startIndex = Math.max(0, visibleStart - overscan)
+  const endIndex = Math.min(totalCount, visibleEnd + overscan)
+
+  return {
+    startIndex,
+    endIndex,
+    topSpacerHeight: startIndex * safeRowHeight,
+    bottomSpacerHeight: Math.max(0, totalCount - endIndex) * safeRowHeight,
+  }
+}
+
+export function getScrollTopForIndex({
+  index,
+  totalCount,
+  scrollTop,
+  viewportHeight,
+  rowHeight,
+  align = 'nearest',
+}: {
+  index: number
+  totalCount: number
+  scrollTop: number
+  viewportHeight: number
+  rowHeight: number
+  align?: 'nearest' | 'center'
+}): number {
+  if (totalCount <= 0) return 0
+  const safeRowHeight = rowHeight > 0 ? rowHeight : DEFAULT_ROW_HEIGHT
+  const safeViewportHeight =
+    viewportHeight > 0 ? viewportHeight : DEFAULT_VIEWPORT_HEIGHT
+  const maxScrollTop = Math.max(
+    0,
+    totalCount * safeRowHeight - safeViewportHeight,
+  )
+  const clampedIndex = Math.max(0, Math.min(index, totalCount - 1))
+  const itemTop = clampedIndex * safeRowHeight
+  const itemBottom = itemTop + safeRowHeight
+
+  if (align === 'center') {
+    const centered =
+      itemTop - Math.max(0, (safeViewportHeight - safeRowHeight) / 2)
+    return Math.max(0, Math.min(centered, maxScrollTop))
+  }
+
+  if (itemTop < scrollTop) {
+    return Math.max(0, Math.min(itemTop, maxScrollTop))
+  }
+  if (itemBottom > scrollTop + safeViewportHeight) {
+    return Math.max(0, Math.min(itemBottom - safeViewportHeight, maxScrollTop))
+  }
+  return Math.max(0, Math.min(scrollTop, maxScrollTop))
+}
+
 const FILTER_TABS: { id: ChatListFilterTab; label: string }[] = [
   { id: 'all', label: 'All' },
   { id: 'pinned', label: 'Pinned' },
@@ -435,35 +551,140 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   const [open, setOpen] = useState(false)
   const [openTimestamp, setOpenTimestamp] = useState<number>(() => Date.now())
   const [searchQuery, setSearchQuery] = useState('')
+  const deferredSearchQuery = useDeferredValue(searchQuery)
   const [activeTab, setActiveTab] = useState<ChatListFilterTab>('all')
   const [focusedIndex, setFocusedIndex] = useState<number>(0)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [scrollTop, setScrollTop] = useState<number>(0)
+  const [viewportHeight, setViewportHeight] = useState<number>(
+    DEFAULT_VIEWPORT_HEIGHT,
+  )
+  const [rowHeight, setRowHeight] = useState<number>(DEFAULT_ROW_HEIGHT)
+
+  const listRef = useRef<HTMLUListElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const titleButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
   const emptyStateRef = useRef<HTMLLIElement>(null)
-  const wasOpenRef = useRef(false)
   const pendingDeleteRef = useRef<{ id: string; index: number } | null>(null)
+  const pendingFocusIdRef = useRef<string | null>(null)
+  const pendingScrollTopRef = useRef<number | null>(null)
+  const scrollTopRef = useRef<number>(scrollTop)
+  scrollTopRef.current = scrollTop
 
   const filteredChatList = useMemo(
-    () => filterChatList(chatList, { query: searchQuery, tab: activeTab }),
-    [chatList, searchQuery, activeTab],
+    () =>
+      filterChatList(chatList, { query: deferredSearchQuery, tab: activeTab }),
+    [chatList, deferredSearchQuery, activeTab],
+  )
+
+  const { startIndex, endIndex, topSpacerHeight, bottomSpacerHeight } = useMemo(
+    () =>
+      computeVirtualWindow({
+        totalCount: filteredChatList.length,
+        scrollTop,
+        viewportHeight,
+        rowHeight,
+      }),
+    [filteredChatList.length, scrollTop, viewportHeight, rowHeight],
+  )
+
+  const visibleChats = useMemo(
+    () => filteredChatList.slice(startIndex, endIndex),
+    [filteredChatList, startIndex, endIndex],
+  )
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (nextOpen && !open) {
+        const activeChats = filterChatList(chatList, { query: '', tab: 'all' })
+        const currentIndex = activeChats.findIndex(
+          (chat) => chat.id === currentConversationId,
+        )
+        const initialIndex = currentIndex === -1 ? 0 : currentIndex
+        const initialScrollTop =
+          activeChats.length > VIRTUALIZATION_THRESHOLD
+            ? getScrollTopForIndex({
+                index: initialIndex,
+                totalCount: activeChats.length,
+                scrollTop: 0,
+                viewportHeight,
+                rowHeight,
+                align: 'center',
+              })
+            : 0
+        setOpenTimestamp(Date.now())
+        setSearchQuery('')
+        setActiveTab('all')
+        setFocusedIndex(initialIndex)
+        setEditingId(null)
+        setScrollTop(initialScrollTop)
+        pendingScrollTopRef.current = initialScrollTop
+        pendingDeleteRef.current = null
+        pendingFocusIdRef.current = null
+      } else if (!nextOpen) {
+        pendingDeleteRef.current = null
+        pendingFocusIdRef.current = null
+      }
+      setOpen(nextOpen)
+    },
+    [open, chatList, currentConversationId, viewportHeight, rowHeight],
   )
 
   useEffect(() => {
-    if (open && !wasOpenRef.current) {
-      setOpenTimestamp(Date.now())
-      setSearchQuery('')
-      setActiveTab('all')
-      const activeChats = filterChatList(chatList, { query: '', tab: 'all' })
-      const currentIndex = activeChats.findIndex(
-        (chat) => chat.id === currentConversationId,
-      )
-      setFocusedIndex(currentIndex === -1 ? 0 : currentIndex)
-      setEditingId(null)
-      pendingDeleteRef.current = null
+    if (!open || pendingScrollTopRef.current === null) return
+    const listEl = listRef.current
+    if (!listEl) return
+    const targetScrollTop = pendingScrollTopRef.current
+    pendingScrollTopRef.current = null
+    if (listEl.scrollTop !== targetScrollTop) {
+      listEl.scrollTop = targetScrollTop
     }
-    wasOpenRef.current = open
-  }, [open, chatList, currentConversationId])
+  }, [open, scrollTop])
+
+  useEffect(() => {
+    if (!open || filteredChatList.length === 0) return
+    const listEl = listRef.current
+    if (!listEl) return
+
+    const measuredViewportHeight = listEl.clientHeight ?? 0
+    if (
+      measuredViewportHeight > 0 &&
+      measuredViewportHeight !== viewportHeight
+    ) {
+      setViewportHeight(measuredViewportHeight)
+    }
+
+    const childElements = Array.from(listEl.children ?? [])
+    const firstRowEl = childElements.find((child) => {
+      const className =
+        typeof (child as HTMLElement).className === 'string'
+          ? (child as HTMLElement).className
+          : ''
+      return (
+        !className.includes('smtcmp-chat-list-dropdown-spacer') &&
+        !className.includes('smtcmp-chat-list-dropdown-empty')
+      )
+    }) as HTMLElement | undefined
+
+    const measuredRowHeight =
+      firstRowEl?.getBoundingClientRect?.().height ||
+      firstRowEl?.offsetHeight ||
+      0
+    if (measuredRowHeight > 0 && Math.abs(measuredRowHeight - rowHeight) >= 1) {
+      setRowHeight(measuredRowHeight)
+    }
+  }, [open, filteredChatList.length, startIndex, viewportHeight, rowHeight])
+
+  useEffect(() => {
+    if (!open) return
+    const pendingFocusId = pendingFocusIdRef.current
+    if (!pendingFocusId) return
+    const targetButton = titleButtonRefs.current.get(pendingFocusId)
+    if (targetButton) {
+      pendingFocusIdRef.current = null
+      targetButton.focus()
+    }
+  }, [open, startIndex, endIndex, filteredChatList])
 
   useEffect(() => {
     if (!open) return
@@ -476,14 +697,39 @@ export const ChatListDropdown = memo(function ChatListDropdown({
       pendingDeleteRef.current = null
       if (filteredChatList.length === 0) {
         setFocusedIndex(0)
+        setScrollTop(0)
+        pendingScrollTopRef.current = 0
+        pendingFocusIdRef.current = null
         emptyStateRef.current?.focus()
       } else {
         const nextIndex = getClampedIndexAfterDelete(
           pendingDelete.index,
           filteredChatList.length,
         )
+        const nextChat = filteredChatList[nextIndex]
         setFocusedIndex(nextIndex)
-        titleButtonRefs.current.get(filteredChatList[nextIndex].id)?.focus()
+        const nextScrollTop =
+          filteredChatList.length > VIRTUALIZATION_THRESHOLD
+            ? getScrollTopForIndex({
+                index: nextIndex,
+                totalCount: filteredChatList.length,
+                scrollTop: scrollTopRef.current,
+                viewportHeight,
+                rowHeight,
+                align: 'nearest',
+              })
+            : 0
+        if (nextScrollTop !== scrollTopRef.current) {
+          pendingScrollTopRef.current = nextScrollTop
+          setScrollTop(nextScrollTop)
+        }
+        const targetButton = titleButtonRefs.current.get(nextChat.id)
+        if (targetButton) {
+          pendingFocusIdRef.current = null
+          targetButton.focus()
+        } else {
+          pendingFocusIdRef.current = nextChat.id
+        }
       }
       return
     }
@@ -493,7 +739,12 @@ export const ChatListDropdown = memo(function ChatListDropdown({
     } else if (focusedIndex >= filteredChatList.length) {
       setFocusedIndex(filteredChatList.length - 1)
     }
-  }, [open, filteredChatList, focusedIndex])
+  }, [open, filteredChatList, focusedIndex, viewportHeight, rowHeight])
+
+  const handleListScroll = useCallback((e: React.UIEvent<HTMLUListElement>) => {
+    const nextScrollTop = e.currentTarget.scrollTop
+    setScrollTop((prev) => (prev === nextScrollTop ? prev : nextScrollTop))
+  }, [])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -512,8 +763,29 @@ export const ChatListDropdown = memo(function ChatListDropdown({
       if (nextIndex !== null) {
         e.preventDefault()
         setFocusedIndex(nextIndex)
+        if (filteredChatList.length > VIRTUALIZATION_THRESHOLD) {
+          const nextScrollTop = getScrollTopForIndex({
+            index: nextIndex,
+            totalCount: filteredChatList.length,
+            scrollTop: scrollTopRef.current,
+            viewportHeight,
+            rowHeight,
+            align: 'nearest',
+          })
+          if (nextScrollTop !== scrollTopRef.current) {
+            pendingScrollTopRef.current = nextScrollTop
+            setScrollTop(nextScrollTop)
+          }
+        }
         if (!isInSearchInput) {
-          titleButtonRefs.current.get(filteredChatList[nextIndex].id)?.focus()
+          const nextChat = filteredChatList[nextIndex]
+          const targetButton = titleButtonRefs.current.get(nextChat.id)
+          if (targetButton) {
+            pendingFocusIdRef.current = null
+            targetButton.focus()
+          } else {
+            pendingFocusIdRef.current = nextChat.id
+          }
         }
         return
       }
@@ -529,7 +801,14 @@ export const ChatListDropdown = memo(function ChatListDropdown({
         setOpen(false)
       }
     },
-    [filteredChatList, editingId, focusedIndex, onSelect],
+    [
+      filteredChatList,
+      editingId,
+      focusedIndex,
+      onSelect,
+      viewportHeight,
+      rowHeight,
+    ],
   )
 
   const handleTitleButtonRef = useCallback(
@@ -592,12 +871,14 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   }, [])
 
   const emptyMessage =
-    chatList.length === 0 && activeTab === 'all' && searchQuery.trim() === ''
+    chatList.length === 0 &&
+    activeTab === 'all' &&
+    deferredSearchQuery.trim() === ''
       ? 'No conversations'
       : 'No matching conversations'
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={open} onOpenChange={handleOpenChange}>
       <Popover.Trigger asChild>
         <button
           type="button"
@@ -654,6 +935,8 @@ export const ChatListDropdown = memo(function ChatListDropdown({
                 onChange={(e) => {
                   setSearchQuery(e.target.value)
                   setFocusedIndex(0)
+                  setScrollTop(0)
+                  pendingScrollTopRef.current = 0
                 }}
               />
             </div>
@@ -675,6 +958,8 @@ export const ChatListDropdown = memo(function ChatListDropdown({
                   onClick={() => {
                     setActiveTab(tab.id)
                     setFocusedIndex(0)
+                    setScrollTop(0)
+                    pendingScrollTopRef.current = 0
                   }}
                 >
                   {tab.label}
@@ -682,7 +967,11 @@ export const ChatListDropdown = memo(function ChatListDropdown({
               ))}
             </div>
           </div>
-          <ul aria-label="Conversations">
+          <ul
+            ref={listRef}
+            aria-label="Conversations"
+            onScroll={handleListScroll}
+          >
             {filteredChatList.length === 0 ? (
               <li
                 ref={emptyStateRef}
@@ -692,31 +981,50 @@ export const ChatListDropdown = memo(function ChatListDropdown({
                 {emptyMessage}
               </li>
             ) : (
-              filteredChatList.map((chat, index) => (
-                <ChatListItem
-                  key={chat.id}
-                  id={chat.id}
-                  index={index}
-                  title={chat.title}
-                  updatedAt={chat.updatedAt}
-                  referenceNow={openTimestamp}
-                  pinned={chat.pinned}
-                  archived={chat.archived}
-                  isCurrent={chat.id === currentConversationId}
-                  isFocused={focusedIndex === index}
-                  isEditing={editingId === chat.id}
-                  onTitleButtonRef={handleTitleButtonRef}
-                  onMouseEnter={handleFocusIndex}
-                  onFocus={handleFocusIndex}
-                  onSelect={handleSelectChat}
-                  onDelete={handleDeleteChat}
-                  onStartEdit={handleStartEdit}
-                  onFinishEdit={handleFinishEdit}
-                  onCancelEdit={handleCancelEdit}
-                  onTogglePin={onTogglePin}
-                  onToggleArchive={onToggleArchive}
-                />
-              ))
+              <>
+                {topSpacerHeight > 0 && (
+                  <li
+                    aria-hidden="true"
+                    className="smtcmp-chat-list-dropdown-spacer"
+                    style={{ height: `${topSpacerHeight}px` }}
+                  />
+                )}
+                {visibleChats.map((chat, offset) => {
+                  const index = startIndex + offset
+                  return (
+                    <ChatListItem
+                      key={chat.id}
+                      id={chat.id}
+                      index={index}
+                      title={chat.title}
+                      updatedAt={chat.updatedAt}
+                      referenceNow={openTimestamp}
+                      pinned={chat.pinned}
+                      archived={chat.archived}
+                      isCurrent={chat.id === currentConversationId}
+                      isFocused={focusedIndex === index}
+                      isEditing={editingId === chat.id}
+                      onTitleButtonRef={handleTitleButtonRef}
+                      onMouseEnter={handleFocusIndex}
+                      onFocus={handleFocusIndex}
+                      onSelect={handleSelectChat}
+                      onDelete={handleDeleteChat}
+                      onStartEdit={handleStartEdit}
+                      onFinishEdit={handleFinishEdit}
+                      onCancelEdit={handleCancelEdit}
+                      onTogglePin={onTogglePin}
+                      onToggleArchive={onToggleArchive}
+                    />
+                  )
+                })}
+                {bottomSpacerHeight > 0 && (
+                  <li
+                    aria-hidden="true"
+                    className="smtcmp-chat-list-dropdown-spacer"
+                    style={{ height: `${bottomSpacerHeight}px` }}
+                  />
+                )}
+              </>
             )}
           </ul>
         </Popover.Content>

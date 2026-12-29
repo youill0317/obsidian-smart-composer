@@ -9,12 +9,17 @@ import { ChatConversationMetadata } from '../../database/json/chat/types'
 import {
   ChatListDropdown,
   ChatListItem,
+  DEFAULT_ROW_HEIGHT,
+  DEFAULT_VIEWPORT_HEIGHT,
   TitleInput,
+  VIRTUAL_OVERSCAN,
+  computeVirtualWindow,
   filterChatList,
   finishConversationRename,
   formatChatTimestamp,
   getClampedIndexAfterDelete,
   getNextFocusedIndexAfterKey,
+  getScrollTopForIndex,
   handleTitleInputKeyDown,
 } from './ChatListDropdown'
 
@@ -505,10 +510,17 @@ class NodeShim {
   _listeners: Record<string, ((...args: unknown[]) => void)[]> = {}
   _text = ''
   focused = false
+  scrollTop = 0
+  clientHeight = 0
+  offsetHeight = 0
 
   constructor(nodeType: number, nodeName: string) {
     this.nodeType = nodeType
     this.nodeName = nodeName
+  }
+
+  get children(): NodeShim[] {
+    return this.childNodes.filter((c) => c.nodeType === 1)
   }
 
   get firstChild() {
@@ -874,6 +886,347 @@ describe('ChatListDropdown memoization and handler stability', () => {
         root.unmount()
       })
       dateNowSpy.mockRestore()
+      restore()
+    }
+  })
+})
+
+function makeLargeChatList(count: number): ChatConversationMetadata[] {
+  return Array.from({ length: count }, (_, i) => ({
+    id: `chat-${i}`,
+    title: `Conversation ${i}`,
+    updatedAt: Date.UTC(2026, 5, 1, 12, 0) - i * 60_000,
+    schemaVersion: 1,
+  }))
+}
+
+function getReactProps(node: NodeShim): Record<string, unknown> | undefined {
+  const entry = Object.entries(node as unknown as Record<string, unknown>).find(
+    ([key]) => key.startsWith('__reactProps$'),
+  )
+  return entry?.[1] as Record<string, unknown> | undefined
+}
+
+function getRenderedRowItems(container: NodeShim): NodeShim[] {
+  return findNodes(
+    container,
+    (n) =>
+      n.tagName === 'LI' &&
+      !n.className.includes('smtcmp-chat-list-dropdown-spacer') &&
+      !n.className.includes('smtcmp-chat-list-dropdown-empty'),
+  )
+}
+
+function getSpacerItems(container: NodeShim): NodeShim[] {
+  return findNodes(
+    container,
+    (n) =>
+      n.tagName === 'LI' &&
+      n.className.includes('smtcmp-chat-list-dropdown-spacer'),
+  )
+}
+
+describe('ChatListDropdown virtualization and single-pass open', () => {
+  beforeEach(() => {
+    lastPopoverRootProps = null
+    lastPopoverContentProps = null
+    mockPencilRenderCount = 0
+  })
+
+  it('computes bounded virtual windows and scroll offsets across list positions', () => {
+    const topWindow = computeVirtualWindow({
+      totalCount: 500,
+      scrollTop: 0,
+      viewportHeight: DEFAULT_VIEWPORT_HEIGHT,
+      rowHeight: DEFAULT_ROW_HEIGHT,
+    })
+    expect(topWindow.startIndex).toBe(0)
+    expect(topWindow.endIndex).toBe(
+      Math.ceil(DEFAULT_VIEWPORT_HEIGHT / DEFAULT_ROW_HEIGHT) +
+        VIRTUAL_OVERSCAN,
+    )
+    expect(topWindow.topSpacerHeight).toBe(0)
+    expect(topWindow.bottomSpacerHeight).toBe(
+      (500 - topWindow.endIndex) * DEFAULT_ROW_HEIGHT,
+    )
+
+    const midScrollTop = getScrollTopForIndex({
+      index: 250,
+      totalCount: 500,
+      scrollTop: 0,
+      viewportHeight: DEFAULT_VIEWPORT_HEIGHT,
+      rowHeight: DEFAULT_ROW_HEIGHT,
+      align: 'center',
+    })
+    const midWindow = computeVirtualWindow({
+      totalCount: 500,
+      scrollTop: midScrollTop,
+      viewportHeight: DEFAULT_VIEWPORT_HEIGHT,
+      rowHeight: DEFAULT_ROW_HEIGHT,
+    })
+    expect(midWindow.startIndex).toBeLessThanOrEqual(250)
+    expect(midWindow.endIndex).toBeGreaterThan(250)
+    expect(midWindow.endIndex - midWindow.startIndex).toBeLessThanOrEqual(20)
+    expect(midWindow.topSpacerHeight).toBeGreaterThan(0)
+    expect(midWindow.bottomSpacerHeight).toBeGreaterThan(0)
+  })
+
+  it('bounds rendered DOM rows at 500 chats and refreshes openTimestamp in a single render pass', () => {
+    const { doc, restore } = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const initialNow = new Date(2026, 11, 25, 14, 0, 0).getTime()
+    let currentNow = initialNow
+    const dateNowSpy = jest
+      .spyOn(Date, 'now')
+      .mockImplementation(() => currentNow)
+
+    const chats = makeLargeChatList(500)
+    chats[0] = { ...chats[0], updatedAt: initialNow - 10_000 }
+
+    const expectedInitialWindowCount =
+      Math.ceil(DEFAULT_VIEWPORT_HEIGHT / DEFAULT_ROW_HEIGHT) + VIRTUAL_OVERSCAN
+
+    try {
+      act(() => {
+        root.render(
+          <ChatListDropdown
+            chatList={chats}
+            currentConversationId="chat-0"
+            onSelect={jest.fn().mockResolvedValue(undefined)}
+            onDelete={jest.fn().mockResolvedValue(true)}
+            onUpdateTitle={jest.fn().mockResolvedValue(undefined)}
+          >
+            <span>History</span>
+          </ChatListDropdown>,
+        )
+      })
+
+      expect(getRenderedRowItems(container)).toHaveLength(
+        expectedInitialWindowCount,
+      )
+      expect(getSpacerItems(container)).toHaveLength(1)
+      expect(getSpacerItems(container)[0].attributes.get('aria-hidden')).toBe(
+        'true',
+      )
+
+      // Advance clock and open: openTimestamp should update in a single pass
+      currentNow = initialNow + 5 * 60_000
+      mockPencilRenderCount = 0
+
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+
+      // Single pass: each windowed row renders once with the new openTimestamp
+      expect(mockPencilRenderCount).toBe(expectedInitialWindowCount)
+      expect(getRenderedRowItems(container)).toHaveLength(
+        expectedInitialWindowCount,
+      )
+
+      const firstTimestamp = findNodes(
+        container,
+        (n) =>
+          n.tagName === 'SPAN' &&
+          n.className.includes('smtcmp-chat-list-dropdown-item-timestamp'),
+      )[0]?.textContent
+      expect(firstTimestamp).toBe(
+        formatChatTimestamp(chats[0].updatedAt, currentNow),
+      )
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+      dateNowSpy.mockRestore()
+      restore()
+    }
+  })
+
+  it('computes initial scroll offset so a currentConversationId far down the list mounts in view', () => {
+    const { doc, restore } = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const chats = makeLargeChatList(500)
+
+    try {
+      act(() => {
+        root.render(
+          <ChatListDropdown
+            chatList={chats}
+            currentConversationId="chat-250"
+            onSelect={jest.fn().mockResolvedValue(undefined)}
+            onDelete={jest.fn().mockResolvedValue(true)}
+            onUpdateTitle={jest.fn().mockResolvedValue(undefined)}
+          >
+            <span>History</span>
+          </ChatListDropdown>,
+        )
+      })
+
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+
+      const listEl = findNodes(container, (n) => n.tagName === 'UL')[0]
+      expect(listEl.scrollTop).toBeGreaterThan(0)
+
+      const renderedRows = getRenderedRowItems(container)
+      expect(renderedRows.length).toBeLessThanOrEqual(20)
+      expect(getSpacerItems(container)).toHaveLength(2)
+
+      const currentButton = findNodes(
+        container,
+        (n) =>
+          n.tagName === 'BUTTON' && n.attributes.get('aria-current') === 'true',
+      )[0]
+      expect(currentButton?.textContent).toBe('Conversation 250')
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+      restore()
+    }
+  })
+
+  it('moves focus across virtual window boundaries with ArrowDown and ArrowUp', () => {
+    const { doc, restore } = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const chats = makeLargeChatList(500)
+
+    try {
+      act(() => {
+        root.render(
+          <ChatListDropdown
+            chatList={chats}
+            currentConversationId="chat-0"
+            onSelect={jest.fn().mockResolvedValue(undefined)}
+            onDelete={jest.fn().mockResolvedValue(true)}
+            onUpdateTitle={jest.fn().mockResolvedValue(undefined)}
+          >
+            <span>History</span>
+          </ChatListDropdown>,
+        )
+      })
+
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+
+      // Move 15 rows down (past initial window of 11 rows)
+      for (let i = 0; i < 15; i += 1) {
+        act(() => {
+          lastPopoverContentProps?.onKeyDown?.({
+            key: 'ArrowDown',
+            preventDefault: jest.fn(),
+            target: null,
+          } as unknown as React.KeyboardEvent)
+        })
+      }
+
+      const listEl = findNodes(container, (n) => n.tagName === 'UL')[0]
+      expect(listEl.scrollTop).toBeGreaterThan(0)
+      expect(doc.activeElement.textContent).toBe('Conversation 15')
+      expect(getRenderedRowItems(container).length).toBeLessThanOrEqual(20)
+
+      // Move 15 rows back up to index 0
+      for (let i = 0; i < 15; i += 1) {
+        act(() => {
+          lastPopoverContentProps?.onKeyDown?.({
+            key: 'ArrowUp',
+            preventDefault: jest.fn(),
+            target: null,
+          } as unknown as React.KeyboardEvent)
+        })
+      }
+
+      expect(listEl.scrollTop).toBe(0)
+      expect(doc.activeElement.textContent).toBe('Conversation 0')
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+      restore()
+    }
+  })
+
+  it('clamps and restores focus after deleting the last row in a virtualized list', async () => {
+    const { doc, restore } = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const chats = makeLargeChatList(500)
+    const onDelete = jest.fn().mockResolvedValue(true)
+
+    try {
+      act(() => {
+        root.render(
+          <ChatListDropdown
+            chatList={chats}
+            currentConversationId="chat-499"
+            onSelect={jest.fn().mockResolvedValue(undefined)}
+            onDelete={onDelete}
+            onUpdateTitle={jest.fn().mockResolvedValue(undefined)}
+          >
+            <span>History</span>
+          </ChatListDropdown>,
+        )
+      })
+
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+
+      const deleteButton = findNodes(
+        container,
+        (n) =>
+          n.tagName === 'BUTTON' &&
+          n.attributes.get('aria-label') === 'Delete Conversation 499',
+      )[0]
+      expect(deleteButton).toBeDefined()
+
+      const onClick = getReactProps(deleteButton)?.onClick as
+        | ((e: { stopPropagation: () => void }) => Promise<void>)
+        | undefined
+      expect(onClick).toBeDefined()
+
+      await act(async () => {
+        await onClick?.({ stopPropagation: jest.fn() })
+      })
+
+      expect(onDelete).toHaveBeenCalledWith('chat-499')
+
+      const remainingChats = chats.slice(0, 499)
+      act(() => {
+        root.render(
+          <ChatListDropdown
+            chatList={remainingChats}
+            currentConversationId="chat-498"
+            onSelect={jest.fn().mockResolvedValue(undefined)}
+            onDelete={onDelete}
+            onUpdateTitle={jest.fn().mockResolvedValue(undefined)}
+          >
+            <span>History</span>
+          </ChatListDropdown>,
+        )
+      })
+
+      expect(doc.activeElement.textContent).toBe('Conversation 498')
+      const selectedRow = getRenderedRowItems(container).find((n) =>
+        n.className.includes('selected'),
+      )
+      expect(selectedRow?.textContent).toContain('Conversation 498')
+    } finally {
+      act(() => {
+        root.unmount()
+      })
       restore()
     }
   })

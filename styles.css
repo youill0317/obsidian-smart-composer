@@ -1051,6 +1051,18 @@ input[type='search'].smtcmp-chat-list-dropdown-search-input {
   gap: var(--size-4-1);
 }
 
+.smtcmp-popover ul li.smtcmp-chat-list-dropdown-spacer {
+  padding: 0;
+  margin: 0;
+  min-height: 0;
+  max-height: none;
+  border: 0;
+  overflow: hidden;
+  background: transparent;
+  cursor: default;
+  pointer-events: none;
+}
+
 .smtcmp-chat-list-dropdown-item-main {
   display: flex;
   flex-direction: column;
