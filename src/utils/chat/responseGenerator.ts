@@ -47,6 +47,7 @@ export type ResponseGeneratorParams = {
   conversationId: string
   enableTools: boolean
   enableAutoCompaction?: boolean
+  continueFromPartialAssistant?: boolean
   maxAutoIterations: number
   promptGenerator: PromptGenerator
   toolManager: ToolManager
@@ -55,12 +56,16 @@ export type ResponseGeneratorParams = {
   onCompactionFallback?: (error: unknown) => void
 }
 
+const CONTINUE_PARTIAL_ASSISTANT_INSTRUCTION =
+  'Continue your previous response from where you stopped without repeating prior text.'
+
 export class ResponseGenerator {
   private readonly providerClient: BaseLLMProvider<LLMProvider>
   private readonly model: ChatModel
   private readonly conversationId: string
   private readonly enableTools: boolean
   private readonly enableAutoCompaction: boolean
+  private readonly continueFromPartialAssistant: boolean
   private readonly promptGenerator: PromptGenerator
   private readonly toolManager: ToolManager
   private readonly abortSignal?: AbortSignal
@@ -85,6 +90,8 @@ export class ResponseGenerator {
     this.conversationId = params.conversationId
     this.enableTools = params.enableTools
     this.enableAutoCompaction = params.enableAutoCompaction ?? false
+    this.continueFromPartialAssistant =
+      params.continueFromPartialAssistant ?? false
     this.maxAutoIterations = Math.max(1, params.maxAutoIterations) // Ensure maxAutoIterations is at least 1
     this.receivedMessages = [...params.messages]
     this.promptGenerator = params.promptGenerator
@@ -133,7 +140,7 @@ export class ResponseGenerator {
     for (let i = 0; i < this.maxAutoIterations; i++) {
       if (this.abortSignal?.aborted) return
       const { toolCallRequests, availableToolNames } =
-        await this.streamSingleResponse()
+        await this.streamSingleResponse(i === 0)
       if (toolCallRequests.length === 0) {
         return
       }
@@ -227,7 +234,7 @@ export class ResponseGenerator {
     }
   }
 
-  private async streamSingleResponse(): Promise<{
+  private async streamSingleResponse(isFirstIteration: boolean): Promise<{
     toolCallRequests: ToolCallRequest[]
     availableToolNames: Set<string>
   }> {
@@ -305,6 +312,19 @@ export class ResponseGenerator {
     }
 
     const { requestMessages, requestStartId, requestChars } = generatedRequest
+    const lastRequestMessage = requestMessages[requestMessages.length - 1]
+    const messagesForRequest =
+      this.continueFromPartialAssistant &&
+      isFirstIteration &&
+      lastRequestMessage?.role === 'assistant'
+        ? [
+            ...requestMessages,
+            {
+              role: 'user' as const,
+              content: CONTINUE_PARTIAL_ASSISTANT_INSTRUCTION,
+            },
+          ]
+        : requestMessages
 
     // Set tools to undefined when no tools are available since some providers
     // reject empty tools arrays.
@@ -327,7 +347,7 @@ export class ResponseGenerator {
       this.model,
       {
         model: this.model.model,
-        messages: requestMessages,
+        messages: messagesForRequest,
         tools,
         prompt_cache_key: this.conversationId,
         stream: true,

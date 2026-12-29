@@ -108,6 +108,7 @@ import QueryProgress, { QueryProgressState } from './QueryProgress'
 import { ToolCallUpdateHandler } from './ToolMessage'
 import { useAutoScroll } from './useAutoScroll'
 import {
+  StoppedStreamInfo,
   SubmitChatVariables,
   useChatStreamManager,
 } from './useChatStreamManager'
@@ -232,6 +233,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     useVaultSearch?: boolean
   } | null>(null)
   const [inlineError, setInlineError] = useState<InlineChatError | null>(null)
+  const [interruptedTurn, setInterruptedTurn] =
+    useState<StoppedStreamInfo | null>(null)
   const [isManualCompacting, setIsManualCompacting] = useState(false)
   const [autoCompactionProgress, setAutoCompactionProgress] =
     useState<AutoCompactionProgress | null>(null)
@@ -359,6 +362,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   const handleStreamError = useCallback(
     (classified: ClassifiedError, variables: SubmitChatVariables) => {
+      setInterruptedTurn(null)
       setInlineError({
         kind: 'chat',
         classified: sanitizeClassifiedError(classified),
@@ -370,6 +374,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     },
     [autoScrollToBottom, sanitizeClassifiedError],
   )
+
+  const handleStreamStopped = useCallback((info: StoppedStreamInfo) => {
+    if (info.conversationId !== currentConversationIdRef.current) return
+    setInterruptedTurn(info)
+  }, [])
 
   const handleAutoCompactionFallback = useCallback(() => {
     new Notice('Auto-compaction failed; trimmed earlier messages instead.')
@@ -395,6 +404,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     autoScrollToBottom,
     promptGenerator,
     onStreamError: handleStreamError,
+    onStreamStopped: handleStreamStopped,
     onAutoCompactionStateChange: setAutoCompactionProgress,
     onAutoCompactionFallback: handleAutoCompactionFallback,
   })
@@ -557,6 +567,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       })
       setFailedSubmission(null)
       setInlineError(null)
+      setInterruptedTurn(null)
       requestAnimationFrame(() => {
         forceScrollToBottom()
       })
@@ -613,6 +624,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     })
     setFailedSubmission(null)
     setInlineError(null)
+    setInterruptedTurn(null)
     resetAutoScroll()
   }
 
@@ -631,6 +643,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     })
     setFailedSubmission(null)
     setInlineError(null)
+    setInterruptedTurn(null)
 
     const effectiveUseVaultSearch =
       useVaultSearch === false
@@ -774,6 +787,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       setQueryProgress({ type: 'idle' })
       setFailedSubmission(null)
       setInlineError(null)
+      setInterruptedTurn(null)
       if (options?.clearComposer !== false) {
         clearConversationDraft(
           draftsByConversationIdRef.current,
@@ -995,6 +1009,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     if (!inlineError) return
     const currentError = inlineError
     setInlineError(null)
+    setInterruptedTurn(null)
 
     if (currentError.kind === 'apply') {
       void handleApply(currentError.retryPayload)
@@ -1229,6 +1244,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       if (liveVoiceRef.current.handleToolMessage(updatedMessage, continuation))
         return
       if (!continuation) return
+      setInterruptedTurn(null)
       submitChatMutateRef.current({
         chatMessages: continuation,
         conversationId: currentConversationIdRef.current,
@@ -1267,12 +1283,91 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const handleContinueResponse = useCallback(() => {
     if (!lastRequestMessage) return
     setInlineError(null)
+    setInterruptedTurn(null)
     submitChatMutation.mutate({
       chatMessages: chatMessages.slice(
         0,
         chatMessages.indexOf(lastRequestMessage) + 1,
       ),
       conversationId: currentConversationId,
+    })
+    requestAnimationFrame(() => {
+      forceScrollToBottom()
+    })
+  }, [
+    submitChatMutation,
+    chatMessages,
+    lastRequestMessage,
+    currentConversationId,
+    forceScrollToBottom,
+  ])
+
+  const activeInterruptedTurn = useMemo(() => {
+    if (
+      submitChatMutation.isPending ||
+      isManualCompacting ||
+      inlineError !== null ||
+      showContinueResponseButton ||
+      !interruptedTurn ||
+      !lastRequestMessage
+    ) {
+      return null
+    }
+    if (
+      interruptedTurn.conversationId !== currentConversationId ||
+      interruptedTurn.lastMessageId !== lastRequestMessage.id
+    ) {
+      return null
+    }
+    if (
+      interruptedTurn.kind === 'before-response' &&
+      lastRequestMessage.role !== 'user'
+    ) {
+      return null
+    }
+    if (
+      interruptedTurn.kind === 'partial-response' &&
+      lastRequestMessage.role !== 'assistant'
+    ) {
+      return null
+    }
+    return interruptedTurn
+  }, [
+    submitChatMutation.isPending,
+    isManualCompacting,
+    inlineError,
+    showContinueResponseButton,
+    interruptedTurn,
+    lastRequestMessage,
+    currentConversationId,
+  ])
+
+  const handleRetryInterruptedTurn = useCallback(() => {
+    if (isSubmitPendingRef.current || isManualCompactingRef.current) return
+    if (!lastRequestMessage || lastRequestMessage.role !== 'user') return
+    setInterruptedTurn(null)
+    setInlineError(null)
+    void handleUserMessageSubmitRef.current(
+      {
+        ...lastRequestMessage,
+        promptContent: null,
+      },
+      lastRequestMessage.useVaultSearch,
+    )
+  }, [lastRequestMessage])
+
+  const handleContinueInterruptedTurn = useCallback(() => {
+    if (isSubmitPendingRef.current || isManualCompactingRef.current) return
+    if (!lastRequestMessage || lastRequestMessage.role !== 'assistant') return
+    setInterruptedTurn(null)
+    setInlineError(null)
+    submitChatMutation.mutate({
+      chatMessages: chatMessages.slice(
+        0,
+        chatMessages.indexOf(lastRequestMessage) + 1,
+      ),
+      conversationId: currentConversationId,
+      continueFromPartialAssistant: true,
     })
     requestAnimationFrame(() => {
       forceScrollToBottom()
@@ -1707,6 +1802,25 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                   onClick={handleContinueResponse}
                 >
                   <div>Continue Response</div>
+                </button>
+              </div>
+            )}
+            {activeInterruptedTurn && (
+              <div className="smtcmp-continue-response-button-container">
+                <button
+                  type="button"
+                  className="smtcmp-continue-response-button"
+                  onClick={
+                    activeInterruptedTurn.kind === 'before-response'
+                      ? handleRetryInterruptedTurn
+                      : handleContinueInterruptedTurn
+                  }
+                >
+                  <div>
+                    {activeInterruptedTurn.kind === 'before-response'
+                      ? 'Retry'
+                      : 'Continue'}
+                  </div>
                 </button>
               </div>
             )}

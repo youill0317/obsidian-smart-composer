@@ -17,6 +17,7 @@ import { ChatMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
 import {
   getContinuation,
+  getLastRequestMessage,
   mergeResponseMessages,
 } from '../../utils/chat/merge-response-messages'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
@@ -35,6 +36,15 @@ import { reportChatError } from './chatErrorReporting'
 export type SubmitChatVariables = {
   chatMessages: ChatMessage[]
   conversationId: string
+  continueFromPartialAssistant?: boolean
+}
+
+export type StoppedStreamKind = 'before-response' | 'partial-response'
+
+export type StoppedStreamInfo = {
+  conversationId: string
+  lastMessageId: string
+  kind: StoppedStreamKind
 }
 
 type UseChatStreamManagerParams = {
@@ -46,6 +56,7 @@ type UseChatStreamManagerParams = {
     classified: ClassifiedError,
     variables: SubmitChatVariables,
   ) => void
+  onStreamStopped?: (info: StoppedStreamInfo) => void
   onAutoCompactionStateChange?: (state: AutoCompactionProgress | null) => void
   onAutoCompactionFallback?: (error: unknown) => void
 }
@@ -75,6 +86,7 @@ export function useChatStreamManager({
   autoScrollToBottom,
   promptGenerator,
   onStreamError,
+  onStreamStopped,
   onAutoCompactionStateChange,
   onAutoCompactionFallback,
 }: UseChatStreamManagerParams): UseChatStreamManager {
@@ -204,6 +216,7 @@ export function useChatStreamManager({
     mutationFn: async ({
       chatMessages,
       conversationId,
+      continueFromPartialAssistant,
     }: SubmitChatVariables): Promise<ChatMessage[]> => {
       if (chatMessages.length === 0) return []
 
@@ -212,9 +225,36 @@ export function useChatStreamManager({
       respondingGenerationRef.current = requestGeneration
       const abortController = new AbortController()
       activeStreamAbortControllersRef.current.push(abortController)
+      let abortedDueToMissingAnchor = false
+
+      const reportStreamStopped = () => {
+        if (abortedDueToMissingAnchor || !isRequestCurrent(requestGeneration)) {
+          return
+        }
+        const lastRequestMessage = getLastRequestMessage(
+          latestChatMessagesRef.current,
+        )
+        if (!lastRequestMessage) return
+        if (lastRequestMessage.role === 'user') {
+          onStreamStopped?.({
+            conversationId,
+            lastMessageId: lastRequestMessage.id,
+            kind: 'before-response',
+          })
+        } else if (lastRequestMessage.role === 'assistant') {
+          onStreamStopped?.({
+            conversationId,
+            lastMessageId: lastRequestMessage.id,
+            kind: 'partial-response',
+          })
+        }
+      }
 
       try {
         let messages = chatMessages
+        let shouldContinueFromPartialAssistant = Boolean(
+          continueFromPartialAssistant,
+        )
         for (;;) {
           const lastMessage = messages[messages.length - 1]
           const responseGenerator = new ResponseGenerator({
@@ -224,6 +264,7 @@ export function useChatStreamManager({
             conversationId,
             enableTools: settings.chatOptions.enableTools,
             enableAutoCompaction: settings.chatOptions.enableAutoCompaction,
+            continueFromPartialAssistant: shouldContinueFromPartialAssistant,
             maxAutoIterations: settings.chatOptions.maxAutoIterations,
             promptGenerator,
             toolManager,
@@ -239,6 +280,7 @@ export function useChatStreamManager({
               }
             },
           })
+          shouldContinueFromPartialAssistant = false
 
           let response: ChatMessage[] = []
           const unsubscribeResponseGenerator = responseGenerator.subscribe(
@@ -255,6 +297,7 @@ export function useChatStreamManager({
                   // The last message no longer exists in the chat history.
                   // This likely means a new message was submitted while this stream was running.
                   // Abort this stream and keep the current chat history.
+                  abortedDueToMissingAnchor = true
                   abortController.abort()
                   return prevChatMessages
                 }
@@ -268,7 +311,10 @@ export function useChatStreamManager({
           } finally {
             unsubscribeResponseGenerator()
           }
-          if (abortController.signal.aborted) return []
+          if (abortController.signal.aborted) {
+            reportStreamStopped()
+            return []
+          }
 
           // The user can answer the approvals of the last tool calls before
           // the other calls end. The response goes on from them then.
@@ -284,6 +330,7 @@ export function useChatStreamManager({
       } catch (error) {
         // Ignore AbortError
         if (error instanceof Error && error.name === 'AbortError') {
+          reportStreamStopped()
           return []
         }
         throw error

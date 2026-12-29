@@ -212,6 +212,19 @@ let activeAssistantId = ''
 let streamSetChatMessages:
   | ((updater: (messages: ChatMessage[]) => ChatMessage[]) => void)
   | null = null
+let streamOnStreamStopped:
+  | ((info: {
+      conversationId: string
+      lastMessageId: string
+      kind: 'before-response' | 'partial-response'
+    }) => void)
+  | null = null
+let streamOnStreamError:
+  | ((
+      classified: { retryable: boolean; message: string },
+      variables: { chatMessages: ChatMessage[]; conversationId: string },
+    ) => void)
+  | null = null
 let composerInitialState: SerializedEditorState | null = null
 let composerMentionables: Mentionable[] = []
 let composerOnChange: ((content: SerializedEditorState) => void) | null = null
@@ -359,12 +372,25 @@ jest.mock('./useChatStreamManager', () => {
   return {
     useChatStreamManager: ({
       setChatMessages,
+      onStreamStopped,
+      onStreamError,
     }: {
       setChatMessages: (
         updater: (messages: ChatMessage[]) => ChatMessage[],
       ) => void
+      onStreamStopped?: (info: {
+        conversationId: string
+        lastMessageId: string
+        kind: 'before-response' | 'partial-response'
+      }) => void
+      onStreamError?: (
+        classified: { retryable: boolean; message: string },
+        variables: { chatMessages: ChatMessage[]; conversationId: string },
+      ) => void
     }) => {
       streamSetChatMessages = setChatMessages
+      streamOnStreamStopped = onStreamStopped ?? null
+      streamOnStreamError = onStreamError ?? null
       return {
         abortActiveStreams,
         stopActiveStreams: mockStopActiveStreams,
@@ -2545,5 +2571,322 @@ describe('Vault Search persistence on submit, edit, regenerate, and fallback ret
       globalThis.requestAnimationFrame = originalRaf
       globalThis.cancelAnimationFrame = originalCancelRaf
     }
+  })
+})
+
+describe('Stopped response inline Retry and Continue controls', () => {
+  beforeEach(() => {
+    isStreamPending = false
+    mockMutate.mockClear()
+    mockGetChatMessagesById.mockReset()
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    isStreamPending = false
+    mockMutate.mockClear()
+    mockGetChatMessagesById.mockReset()
+  })
+
+  const findContinueButton = (container: NodeShim) =>
+    findNode(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        getClassName(n) === 'smtcmp-continue-response-button',
+    )
+
+  it('shows Retry when stopped before the first token and re-runs submission with preserved useVaultSearch and composer draft', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const compileSpy = jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'Recompiled prompt',
+      })
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    // Submit a prompt with useVaultSearch: true so we capture the conversationId
+    await act(async () => {
+      composerOnSubmit?.(makeEditorState('Explain quantum computing'), true)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    const firstCall = mockMutate.mock.calls[0][0] as {
+      chatMessages: ChatMessage[]
+      conversationId: string
+    }
+    const submittedUserMsg = firstCall.chatMessages[
+      firstCall.chatMessages.length - 1
+    ] as ChatUserMessage
+    expect(submittedUserMsg.role).toBe('user')
+    expect(submittedUserMsg.useVaultSearch).toBe(true)
+
+    // User starts typing a draft in the composer while stopped
+    const draftState = makeEditorState('Follow-up draft')
+    act(() => {
+      composerOnChange?.(draftState)
+    })
+
+    // Simulate user stopping stream before any assistant token arrived
+    act(() => {
+      streamOnStreamStopped?.({
+        conversationId: firstCall.conversationId,
+        lastMessageId: submittedUserMsg.id,
+        kind: 'before-response',
+      })
+    })
+
+    const retryButton = findContinueButton(container)
+    expect(retryButton).not.toBeNull()
+    expect(retryButton?.textContent).toBe('Retry')
+
+    // Click Retry
+    compileSpy.mockClear()
+    mockMutate.mockClear()
+    await act(async () => {
+      if (retryButton) triggerReactClick(retryButton)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Retry button is cleared, prompt is recompiled with preserved useVaultSearch and promptContent: null
+    expect(findContinueButton(container)).toBeNull()
+    expect(compileSpy).toHaveBeenCalledTimes(1)
+    expect(compileSpy.mock.calls[0][0]).toMatchObject({
+      useVaultSearch: true,
+      message: expect.objectContaining({
+        id: submittedUserMsg.id,
+        promptContent: null,
+      }),
+    })
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('shows Continue when stopped mid-stream and calls submitChatMutation with continueFromPartialAssistant: true', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'Write a list',
+      })
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    await act(async () => {
+      composerOnSubmit?.(makeEditorState('Write a list'), false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const firstCall = mockMutate.mock.calls[0][0] as {
+      chatMessages: ChatMessage[]
+      conversationId: string
+    }
+
+    const partialAssistant: ChatAssistantMessage = {
+      role: 'assistant',
+      id: 'a-partial',
+      content: '1. First item\n2. Sec',
+    }
+    act(() => {
+      streamSetChatMessages?.((prev) => [...prev, partialAssistant])
+    })
+
+    act(() => {
+      streamOnStreamStopped?.({
+        conversationId: firstCall.conversationId,
+        lastMessageId: partialAssistant.id,
+        kind: 'partial-response',
+      })
+    })
+
+    const continueButton = findContinueButton(container)
+    expect(continueButton).not.toBeNull()
+    expect(continueButton?.textContent).toBe('Continue')
+
+    mockMutate.mockClear()
+    act(() => {
+      if (continueButton) triggerReactClick(continueButton)
+    })
+
+    expect(findContinueButton(container)).toBeNull()
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    expect(mockMutate).toHaveBeenCalledWith({
+      chatMessages: expect.arrayContaining([
+        expect.objectContaining({ id: partialAssistant.id }),
+      ]),
+      conversationId: firstCall.conversationId,
+      continueFromPartialAssistant: true,
+    })
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('clears the stopped recovery control on conversation switch, new message submission, or inline error', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'Hello',
+      })
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    await act(async () => {
+      composerOnSubmit?.(makeEditorState('Hello'), false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const firstCall = mockMutate.mock.calls[0][0] as {
+      chatMessages: ChatMessage[]
+      conversationId: string
+    }
+    const userMsg = firstCall.chatMessages[0]
+
+    // Stop before response -> Retry shown
+    act(() => {
+      streamOnStreamStopped?.({
+        conversationId: firstCall.conversationId,
+        lastMessageId: userMsg.id,
+        kind: 'before-response',
+      })
+    })
+    expect(findContinueButton(container)?.textContent).toBe('Retry')
+
+    // Inline error hides/clears Retry
+    act(() => {
+      streamOnStreamError?.(
+        { retryable: true, message: 'Network error' },
+        firstCall,
+      )
+    })
+    expect(findContinueButton(container)).toBeNull()
+
+    // Submitting a new message clears any stopped state
+    await act(async () => {
+      composerOnSubmit?.(makeEditorState('Second prompt'), false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const secondCall = mockMutate.mock.calls[1][0] as {
+      chatMessages: ChatMessage[]
+      conversationId: string
+    }
+    const secondUserMsg =
+      secondCall.chatMessages[secondCall.chatMessages.length - 1]
+
+    act(() => {
+      streamOnStreamStopped?.({
+        conversationId: secondCall.conversationId,
+        lastMessageId: secondUserMsg.id,
+        kind: 'before-response',
+      })
+    })
+    expect(findContinueButton(container)?.textContent).toBe('Retry')
+
+    // Switching conversations clears Retry
+    mockGetChatMessagesById.mockResolvedValue([
+      {
+        role: 'user',
+        id: 'other-u1',
+        content: makeEditorState('Other chat'),
+        promptContent: 'Other chat',
+        mentionables: [],
+      },
+    ])
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-other')
+    })
+    expect(findContinueButton(container)).toBeNull()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('does not duplicate buttons when the last request message is a finished or aborted tool message', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'Run tool',
+      })
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    await act(async () => {
+      composerOnSubmit?.(makeEditorState('Run tool'), false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const abortedToolMsg: ChatToolMessage = {
+      role: 'tool',
+      id: 'tool-1',
+      toolCalls: [
+        {
+          request: { id: 'tc-1', name: 'read_file' },
+          response: { status: ToolCallResponseStatus.Aborted },
+        },
+      ],
+    }
+
+    act(() => {
+      streamSetChatMessages?.((prev) => [...prev, abortedToolMsg])
+    })
+
+    // Even if an earlier interruptedTurn existed, tool Continue Response takes precedence without duplication
+    const buttons: NodeShim[] = []
+    const collectButtons = (node: NodeShim) => {
+      if (
+        node.tagName === 'BUTTON' &&
+        getClassName(node) === 'smtcmp-continue-response-button'
+      ) {
+        buttons.push(node)
+      }
+      for (const child of node.childNodes) collectButtons(child)
+    }
+    collectButtons(container)
+
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0].textContent).toBe('Continue Response')
+
+    act(() => {
+      root.unmount()
+    })
   })
 })
