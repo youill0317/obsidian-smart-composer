@@ -1,4 +1,4 @@
-import { App, Platform, TFile, requestUrl } from 'obsidian'
+import { App, Platform, TFile, TFolder, requestUrl } from 'obsidian'
 
 import { plainTextToEditorState } from '../../components/chat-view/chat-input/utils/plain-text-to-editor-state'
 import { smartComposerSettingsSchema } from '../../settings/schema/setting.types'
@@ -840,5 +840,284 @@ describe('PromptGenerator Vault Search flag handling', () => {
     expect(processQuery).not.toHaveBeenCalled()
     expect(result.shouldUseRAG).toBe(false)
     expect(result.similaritySearchResults).toBeUndefined()
+  })
+
+  it('allows explicit useVaultSearch: false to override @Vault mentionables and preserves attached files', async () => {
+    const processQuery = jest.fn()
+    const noteFile = Object.assign(new TFile(), {
+      path: 'notes/spec.md',
+      name: 'spec.md',
+    })
+    const app = {
+      vault: {
+        cachedRead: jest.fn(async (file: TFile) =>
+          file.path === 'notes/spec.md' ? 'Explicit spec content' : '',
+        ),
+      },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const generator = new PromptGenerator(
+      jest.fn().mockResolvedValue({ processQuery }),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'vault-mention-override-false',
+      content: plainTextToEditorState('Retry without Vault Search'),
+      promptContent: null,
+      mentionables: [{ type: 'vault' }, { type: 'file', file: noteFile }],
+      useVaultSearch: true,
+    }
+
+    const result = await generator.compileUserMessagePrompt({
+      message,
+      useVaultSearch: false,
+    })
+
+    expect(processQuery).not.toHaveBeenCalled()
+    expect(result.shouldUseRAG).toBe(false)
+    expect(result.similaritySearchResults).toBeUndefined()
+    const promptText = JSON.stringify(result.promptContent)
+    expect(promptText).toContain('notes/spec.md')
+    expect(promptText).toContain('Explicit spec content')
+  })
+
+  it('includes explicit @file and @folder notes alongside non-overlapping Vault Search snippets', async () => {
+    const mentionedFile = Object.assign(new TFile(), {
+      path: 'notes/explicit.md',
+      name: 'explicit.md',
+    })
+    const folderFile = Object.assign(new TFile(), {
+      path: 'projects/plan.md',
+      name: 'plan.md',
+    })
+    const folder = Object.assign(new TFolder(), {
+      path: 'projects',
+      name: 'projects',
+      children: [folderFile],
+    })
+    const fileMap: Record<string, string> = {
+      'notes/explicit.md': 'Explicit file body',
+      'projects/plan.md': 'Folder plan body',
+    }
+    const cachedRead = jest.fn(async (file: TFile) => fileMap[file.path] ?? '')
+    const processQuery = jest.fn().mockResolvedValue([
+      {
+        id: 1,
+        path: 'notes/explicit.md',
+        mtime: 1000,
+        content: 'Explicit file body',
+        model: 'test-embed',
+        dimension: 3,
+        metadata: { startLine: 1, endLine: 1 },
+        similarity: 0.99,
+      },
+      {
+        id: 2,
+        path: 'notes/vault-only.md',
+        mtime: 1000,
+        content: 'Related vault hit',
+        model: 'test-embed',
+        dimension: 3,
+        metadata: { startLine: 5, endLine: 6 },
+        similarity: 0.88,
+      },
+    ])
+    const app = {
+      vault: { cachedRead },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const generator = new PromptGenerator(
+      jest.fn().mockResolvedValue({ processQuery }),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'vault-with-file-and-folder',
+      content: plainTextToEditorState('Compare with related notes'),
+      promptContent: null,
+      mentionables: [
+        { type: 'vault' },
+        { type: 'file', file: mentionedFile },
+        { type: 'folder', folder },
+      ],
+    }
+
+    const result = await generator.compileUserMessagePrompt({ message })
+
+    expect(processQuery).toHaveBeenCalledTimes(1)
+    expect(processQuery).toHaveBeenCalledWith({
+      query: 'Compare with related notes',
+      onQueryProgressChange: undefined,
+    })
+    expect(result.shouldUseRAG).toBe(true)
+    expect(result.similaritySearchResults).toHaveLength(1)
+    expect(result.similaritySearchResults?.[0].path).toBe('notes/vault-only.md')
+
+    const textPart = Array.isArray(result.promptContent)
+      ? (result.promptContent.find((part) => part.type === 'text')?.text ?? '')
+      : ''
+    expect(textPart).toContain('```notes/explicit.md\nExplicit file body\n```')
+    expect(textPart).toContain('```projects/plan.md\nFolder plan body\n```')
+    expect(textPart).toContain('notes/vault-only.md')
+    expect(textPart).toContain('Related vault hit')
+    expect(textPart.match(/```notes\/explicit\.md/g)).toHaveLength(1)
+  })
+
+  it('deduplicates overlapping @file and @folder paths before reading files', async () => {
+    const sharedFile = Object.assign(new TFile(), {
+      path: 'projects/shared.md',
+      name: 'shared.md',
+    })
+    const folder = Object.assign(new TFolder(), {
+      path: 'projects',
+      name: 'projects',
+      children: [sharedFile],
+    })
+    const cachedRead = jest.fn(async () => 'Shared content')
+    const processQuery = jest.fn().mockResolvedValue([
+      {
+        id: 1,
+        path: 'projects/shared.md',
+        mtime: 1000,
+        content: 'Shared content',
+        model: 'test-embed',
+        dimension: 3,
+        metadata: { startLine: 1, endLine: 1 },
+        similarity: 0.97,
+      },
+    ])
+    const app = {
+      vault: { cachedRead },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const generator = new PromptGenerator(
+      jest.fn().mockResolvedValue({ processQuery }),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'dedupe-file-folder',
+      content: plainTextToEditorState('Summarize shared note'),
+      promptContent: null,
+      mentionables: [
+        { type: 'file', file: sharedFile },
+        { type: 'folder', folder },
+      ],
+    }
+
+    const result = await generator.compileUserMessagePrompt({
+      message,
+      useVaultSearch: true,
+    })
+
+    expect(cachedRead).toHaveBeenCalledTimes(1)
+    expect(result.similaritySearchResults).toEqual([])
+    const textPart = Array.isArray(result.promptContent)
+      ? (result.promptContent.find((part) => part.type === 'text')?.text ?? '')
+      : ''
+    expect(textPart.match(/```projects\/shared\.md/g)).toHaveLength(1)
+    expect(textPart).not.toContain('Potentially Relevant Snippets')
+  })
+
+  it('runs scoped and unscoped RAG queries and merges deduplicated chunks when mentions exceed thresholdTokens during Vault Search', async () => {
+    const largeFile = Object.assign(new TFile(), {
+      path: 'large-folder/big.md',
+      name: 'big.md',
+    })
+    const largeFolder = Object.assign(new TFolder(), {
+      path: 'large-folder',
+      name: 'large-folder',
+      children: [largeFile],
+    })
+    const cachedRead = jest.fn(async () =>
+      'This is a long document exceeding the small threshold '.repeat(20),
+    )
+    const scopedHit = {
+      id: 10,
+      path: 'large-folder/big.md',
+      mtime: 1000,
+      content: 'Scoped chunk from big.md',
+      model: 'test-embed',
+      dimension: 3,
+      metadata: { startLine: 1, endLine: 5 },
+      similarity: 0.91,
+    }
+    const vaultHit = {
+      id: 20,
+      path: 'notes/other.md',
+      mtime: 1000,
+      content: 'Vault chunk from other.md',
+      model: 'test-embed',
+      dimension: 3,
+      metadata: { startLine: 10, endLine: 15 },
+      similarity: 0.85,
+    }
+    const processQuery = jest
+      .fn()
+      .mockResolvedValueOnce([scopedHit])
+      .mockResolvedValueOnce([{ ...scopedHit }, vaultHit])
+    const app = {
+      vault: { cachedRead },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const settings = smartComposerSettingsSchema.parse({
+      ragOptions: {
+        thresholdTokens: 10,
+      },
+    })
+    const generator = new PromptGenerator(
+      jest.fn().mockResolvedValue({ processQuery }),
+      app,
+      settings,
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'large-folder-vault-search',
+      content: plainTextToEditorState(
+        'Find details across large folder and vault',
+      ),
+      promptContent: null,
+      mentionables: [{ type: 'folder', folder: largeFolder }],
+    }
+
+    const result = await generator.compileUserMessagePrompt({
+      message,
+      useVaultSearch: true,
+    })
+
+    expect(processQuery).toHaveBeenCalledTimes(2)
+    expect(processQuery).toHaveBeenNthCalledWith(1, {
+      query: 'Find details across large folder and vault',
+      scope: {
+        files: [],
+        folders: ['large-folder'],
+      },
+      onQueryProgressChange: undefined,
+    })
+    expect(processQuery).toHaveBeenNthCalledWith(2, {
+      query: 'Find details across large folder and vault',
+      onQueryProgressChange: undefined,
+    })
+    expect(result.shouldUseRAG).toBe(true)
+    expect(result.similaritySearchResults).toHaveLength(2)
+    expect(result.similaritySearchResults?.map((r) => r.path)).toEqual([
+      'large-folder/big.md',
+      'notes/other.md',
+    ])
+
+    const textPart = Array.isArray(result.promptContent)
+      ? (result.promptContent.find((part) => part.type === 'text')?.text ?? '')
+      : ''
+    expect(textPart).toContain('Scoped chunk from big.md')
+    expect(textPart).toContain('Vault chunk from other.md')
+    expect(textPart.match(/Scoped chunk from big\.md/g)).toHaveLength(1)
   })
 })

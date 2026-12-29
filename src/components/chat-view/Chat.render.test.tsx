@@ -2394,6 +2394,111 @@ describe('Vault Search persistence on submit, edit, regenerate, and fallback ret
     })
   })
 
+  it('enables Send without Vault Search when @Vault fails on normal submit and strips @Vault on fallback', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const compileSpy = jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockRejectedValueOnce(new Error('Embedding service unavailable'))
+      .mockResolvedValue({
+        promptContent: 'Plain fallback prompt with file',
+        similaritySearchResults: undefined,
+      })
+
+    isStreamPending = false
+    mockMutate.mockClear()
+    regenerateHandlersByFirstMessageId.clear()
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    const attachedFile = {
+      path: 'notes/context.md',
+      name: 'context.md',
+    } as TFile
+
+    // Attach @Vault and @file in the composer
+    act(() => {
+      composerSetMentionables?.([
+        { type: 'vault' },
+        { type: 'file', file: attachedFile },
+      ])
+    })
+
+    // 1. Submit via plain Enter (ChatUserInput passes useVaultSearch: false)
+    await act(async () => {
+      composerOnSubmit?.(
+        plainTextToEditorState('Check @Vault with note'),
+        false,
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(compileSpy).toHaveBeenCalledTimes(1)
+    expect(compileSpy.mock.calls[0][0].useVaultSearch).toBe(true)
+    expect(lastQueryProgressProps?.onSendWithoutVaultSearch).toBeDefined()
+
+    // 2. Click "Send without Vault Search"
+    await act(async () => {
+      lastQueryProgressProps?.onSendWithoutVaultSearch?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(compileSpy).toHaveBeenCalledTimes(2)
+    expect(compileSpy.mock.calls[1][0].useVaultSearch).toBe(false)
+    expect(compileSpy.mock.calls[1][0].message.mentionables).toEqual([
+      { type: 'file', file: attachedFile },
+    ])
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    const fallbackUser = mockMutate.mock.calls[0][0]
+      .chatMessages[0] as ChatUserMessage
+    expect(fallbackUser.useVaultSearch).toBeUndefined()
+    expect(fallbackUser.mentionables).toEqual([
+      { type: 'file', file: attachedFile },
+    ])
+
+    // 3. Regenerating after fallback should stay plain and not re-enable Vault Search
+    act(() => {
+      streamSetChatMessages?.((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          id: 'a-after-vault-mention-fallback',
+          content: 'Plain answer',
+        },
+      ])
+    })
+
+    const regenerateHandler = regenerateHandlersByFirstMessageId.get(
+      'a-after-vault-mention-fallback',
+    )
+    expect(regenerateHandler).toBeDefined()
+
+    await act(async () => {
+      regenerateHandler?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(compileSpy).toHaveBeenCalledTimes(3)
+    expect(compileSpy.mock.calls[2][0].useVaultSearch).toBe(false)
+    const regeneratedUser = mockMutate.mock.calls[1][0]
+      .chatMessages[0] as ChatUserMessage
+    expect(regeneratedUser.useVaultSearch).toBeUndefined()
+    expect(regeneratedUser.mentionables).toEqual([
+      { type: 'file', file: attachedFile },
+    ])
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
   it('triggers zero Chat, group, text renderer, or sibling code block re-renders across 1,000 apply onProgress callbacks and cleans up on cancel/unmount', async () => {
     const doc = installDomShim()
     const originalRaf = globalThis.requestAnimationFrame

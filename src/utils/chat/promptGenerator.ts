@@ -596,10 +596,12 @@ ${message.annotations
       let similaritySearchResults = undefined
 
       useVaultSearch =
-        (useVaultSearch ?? Boolean(message.useVaultSearch)) ||
-        message.mentionables.some(
-          (m): m is MentionableVault => m.type === 'vault',
-        )
+        useVaultSearch === false
+          ? false
+          : (useVaultSearch ?? Boolean(message.useVaultSearch)) ||
+            message.mentionables.some(
+              (m): m is MentionableVault => m.type === 'vault',
+            )
 
       onQueryProgressChange?.({
         type: 'reading-mentionables',
@@ -613,7 +615,14 @@ ${message.annotations
       const nestedFiles = folders.flatMap((folder) =>
         getNestedFiles(folder, this.app.vault),
       )
-      const allFiles = [...files, ...nestedFiles]
+      const seenFilePaths = new Set<string>()
+      const allFiles = [...files, ...nestedFiles].filter((file) => {
+        if (seenFilePaths.has(file.path)) {
+          return false
+        }
+        seenFilePaths.add(file.path)
+        return true
+      })
       const fileContents = await readMultipleTFiles(allFiles, this.app)
 
       // Count tokens incrementally to avoid long processing times on large content sets
@@ -628,29 +637,22 @@ ${message.annotations
         }
         return false
       }
-      const shouldUseRAG = useVaultSearch || (await exceedsTokenThreshold())
+      const exceedsThreshold = await exceedsTokenThreshold()
+      const shouldUseRAG = useVaultSearch || exceedsThreshold
 
-      let filePrompt: string
-      if (shouldUseRAG) {
-        similaritySearchResults = useVaultSearch
-          ? await (
-              await this.getRagEngine()
-            ).processQuery({
-              query,
-              onQueryProgressChange: onQueryProgressChange,
-            }) // TODO: Add similarity boosting for mentioned files or folders
-          : await (
-              await this.getRagEngine()
-            ).processQuery({
-              query,
-              scope: {
-                files: files.map((f) => f.path),
-                folders: folders.map((f) => f.path),
-              },
-              onQueryProgressChange: onQueryProgressChange,
-            })
-        filePrompt = `## Potentially Relevant Snippets from the current vault
-${similaritySearchResults
+      const formatExplicitFilesPrompt = () =>
+        allFiles
+          .map((file, index) => {
+            return `\`\`\`${file.path}\n${fileContents[index]}\n\`\`\`\n`
+          })
+          .join('')
+
+      const formatRagSnippetsPrompt = (
+        results: (Omit<SelectEmbedding, 'embedding'> & {
+          similarity: number
+        })[],
+      ) => `## Potentially Relevant Snippets from the current vault
+${results
   .map(({ path, content, metadata }) => {
     const newContent =
       this.getModelPromptLevel() == PromptLevel.Default
@@ -662,16 +664,66 @@ ${similaritySearchResults
     return `\`\`\`${path}\n${newContent}\n\`\`\`\n`
   })
   .join('')}\n${
-          this.getModelPromptLevel() == PromptLevel.Default
-            ? this.getRagInstructionPrompt()
-            : ''
-        }`
-      } else {
-        filePrompt = allFiles
-          .map((file, index) => {
-            return `\`\`\`${file.path}\n${fileContents[index]}\n\`\`\`\n`
+        this.getModelPromptLevel() == PromptLevel.Default
+          ? this.getRagInstructionPrompt()
+          : ''
+      }`
+
+      let filePrompt: string
+      if (shouldUseRAG) {
+        const ragEngine = await this.getRagEngine()
+        const scope = {
+          files: Array.from(new Set(files.map((f) => f.path))),
+          folders: Array.from(new Set(folders.map((f) => f.path))),
+        }
+
+        if (useVaultSearch && !exceedsThreshold) {
+          const explicitFilePrompt = formatExplicitFilesPrompt()
+          const vaultResults = await ragEngine.processQuery({
+            query,
+            onQueryProgressChange: onQueryProgressChange,
           })
-          .join('')
+          const injectedFilePaths = new Set(allFiles.map((file) => file.path))
+          similaritySearchResults = vaultResults.filter(
+            (result) => !injectedFilePaths.has(result.path),
+          )
+          const ragPrompt =
+            similaritySearchResults.length > 0 || explicitFilePrompt === ''
+              ? formatRagSnippetsPrompt(similaritySearchResults)
+              : ''
+          filePrompt = `${explicitFilePrompt}${ragPrompt}`
+        } else if (useVaultSearch && exceedsThreshold) {
+          const scopedResults = await ragEngine.processQuery({
+            query,
+            scope,
+            onQueryProgressChange: onQueryProgressChange,
+          })
+          const vaultResults = await ragEngine.processQuery({
+            query,
+            onQueryProgressChange: onQueryProgressChange,
+          })
+          const seenChunkKeys = new Set<string>()
+          similaritySearchResults = [...scopedResults, ...vaultResults].filter(
+            (chunk) => {
+              const key = `${chunk.path}:${chunk.metadata.startLine}:${chunk.metadata.endLine}`
+              if (seenChunkKeys.has(key)) {
+                return false
+              }
+              seenChunkKeys.add(key)
+              return true
+            },
+          )
+          filePrompt = formatRagSnippetsPrompt(similaritySearchResults)
+        } else {
+          similaritySearchResults = await ragEngine.processQuery({
+            query,
+            scope,
+            onQueryProgressChange: onQueryProgressChange,
+          })
+          filePrompt = formatRagSnippetsPrompt(similaritySearchResults)
+        }
+      } else {
+        filePrompt = formatExplicitFilesPrompt()
       }
 
       const blocks = message.mentionables.filter(

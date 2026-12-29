@@ -632,17 +632,33 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setFailedSubmission(null)
     setInlineError(null)
 
+    const hasVaultMention = message.mentionables.some(
+      (mentionable) => mentionable.type === 'vault',
+    )
     const effectiveUseVaultSearch =
       useVaultSearch === false
         ? false
-        : Boolean(useVaultSearch ?? message.useVaultSearch)
+        : Boolean(useVaultSearch ?? message.useVaultSearch) || hasVaultMention
     const {
       useVaultSearch: _ignoredUseVaultSearch,
       ...messageWithoutVaultSearch
     } = message
+    const normalizedMentionables =
+      useVaultSearch === false
+        ? messageWithoutVaultSearch.mentionables.filter(
+            (mentionable) => mentionable.type !== 'vault',
+          )
+        : messageWithoutVaultSearch.mentionables
     const submittedMessage: ChatUserMessage = effectiveUseVaultSearch
-      ? { ...messageWithoutVaultSearch, useVaultSearch: true }
-      : messageWithoutVaultSearch
+      ? {
+          ...messageWithoutVaultSearch,
+          mentionables: normalizedMentionables,
+          useVaultSearch: true,
+        }
+      : {
+          ...messageWithoutVaultSearch,
+          mentionables: normalizedMentionables,
+        }
 
     // Update the chat history to show the new user message
     updateChatMessages((prev) => {
@@ -1117,7 +1133,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       )
       void handleUserMessageSubmitRef.current(
         { ...latestInputMessageRef.current, content },
-        useVaultSearch,
+        useVaultSearch ? true : undefined,
       )
       updateInputMessage(getNewInputMessage(app))
     },
