@@ -1329,3 +1329,199 @@ describe('ResponseGenerator pre-flight parallelization and context window lookup
     await expect(sharedLookupPromise).resolves.toBe(65536)
   })
 })
+
+describe('ResponseGenerator partial assistant continuation', () => {
+  const model: ChatModel = {
+    id: 'test-model',
+    providerId: 'openai',
+    providerType: 'openai',
+    model: 'gpt-4o',
+  }
+
+  const createChunk = (
+    content: string,
+    toolCalls?: LLMResponseStreaming['choices'][0]['delta']['tool_calls'],
+  ): LLMResponseStreaming => ({
+    id: 'chunk-1',
+    model: 'gpt-4o',
+    object: 'chat.completion.chunk',
+    choices: [
+      {
+        finish_reason: 'stop',
+        delta: {
+          content,
+          ...(toolCalls ? { tool_calls: toolCalls } : {}),
+        },
+      },
+    ],
+  })
+
+  it('appends a transient user continuation instruction on the first iteration without mutating chat history', async () => {
+    const streamResponse = jest.fn().mockResolvedValue(
+      (async function* () {
+        yield createChunk('...and here is the rest.')
+      })(),
+    )
+    const providerClient = {
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const originalRequestMessages = [
+      { role: 'user' as const, content: 'Write a story' },
+      { role: 'assistant' as const, content: 'Once upon a time' },
+    ]
+    const promptGenerator = {
+      generateRequestMessages: jest.fn().mockResolvedValue({
+        requestMessages: originalRequestMessages,
+        requestChars: 42,
+        didAdvanceHistoryStart: false,
+      }),
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+
+    const inputMessages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: null,
+        promptContent: 'Write a story',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content: 'Once upon a time',
+      },
+    ]
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: inputMessages,
+      conversationId: 'conv-continue',
+      enableTools: false,
+      continueFromPartialAssistant: true,
+      maxAutoIterations: 2,
+      promptGenerator,
+      toolManager,
+    })
+
+    let emittedResponses: ChatMessage[] = []
+    generator.subscribe((messages) => {
+      emittedResponses = messages
+    })
+
+    await generator.run()
+
+    expect(streamResponse).toHaveBeenCalledTimes(1)
+    const sentMessages = streamResponse.mock.calls[0][1].messages
+    expect(sentMessages).toHaveLength(3)
+    expect(sentMessages[0]).toEqual({ role: 'user', content: 'Write a story' })
+    expect(sentMessages[1]).toEqual({
+      role: 'assistant',
+      content: 'Once upon a time',
+    })
+    expect(sentMessages[2].role).toBe('user')
+    expect(sentMessages[2].content).toMatch(/continue/i)
+    expect(sentMessages[2].content).toMatch(/without repeating/i)
+
+    // Original requestMessages array and inputMessages must not be mutated
+    expect(originalRequestMessages).toHaveLength(2)
+    expect(inputMessages).toHaveLength(2)
+    // Emitted response contains only the new assistant continuation message (no transient user message)
+    expect(emittedResponses).toHaveLength(1)
+    expect(emittedResponses[0].role).toBe('assistant')
+    if (emittedResponses[0].role === 'assistant') {
+      expect(emittedResponses[0].content).toBe('...and here is the rest.')
+    }
+  })
+
+  it('does not append continuation instruction when flag is false or last request message is not assistant', async () => {
+    const streamResponse = jest
+      .fn()
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield createChunk('Reply 1')
+        })(),
+      )
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield createChunk('Reply 2')
+        })(),
+      )
+    const providerClient = {
+      streamResponse,
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const promptGenerator = {
+      generateRequestMessages: jest
+        .fn()
+        .mockResolvedValueOnce({
+          requestMessages: [
+            { role: 'user' as const, content: 'Hello' },
+            { role: 'assistant' as const, content: 'Partial' },
+          ],
+          requestChars: 20,
+          didAdvanceHistoryStart: false,
+        })
+        .mockResolvedValueOnce({
+          requestMessages: [{ role: 'user' as const, content: 'Hello' }],
+          requestChars: 10,
+          didAdvanceHistoryStart: false,
+        }),
+    } as unknown as PromptGenerator
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+
+    const withoutFlag = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [
+        {
+          role: 'user',
+          id: 'u1',
+          content: null,
+          promptContent: 'Hello',
+          mentionables: [],
+        },
+        { role: 'assistant', id: 'a1', content: 'Partial' },
+      ],
+      conversationId: 'conv-no-flag',
+      enableTools: false,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+    await withoutFlag.run()
+    expect(streamResponse.mock.calls[0][1].messages).toHaveLength(2)
+
+    const endingWithUser = new ResponseGenerator({
+      providerClient,
+      model,
+      messages: [
+        {
+          role: 'user',
+          id: 'u1',
+          content: null,
+          promptContent: 'Hello',
+          mentionables: [],
+        },
+      ],
+      conversationId: 'conv-user-end',
+      enableTools: false,
+      continueFromPartialAssistant: true,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+    })
+    await endingWithUser.run()
+    expect(streamResponse.mock.calls[1][1].messages).toHaveLength(1)
+  })
+})
