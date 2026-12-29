@@ -2,6 +2,7 @@ import { DataAdapter, normalizePath } from 'obsidian'
 
 import { VECTOR_STORE_DIR } from '../../../constants'
 import { EmbeddingDbStats } from '../../../types/embedding'
+import { mapWithConcurrency } from '../../../utils/common/bounded-concurrency'
 import { SelectEmbedding, VectorMetaData } from '../../schema'
 
 // Embeddings live in per-model directories, split into a fixed number of
@@ -11,12 +12,42 @@ import { SelectEmbedding, VectorMetaData } from '../../schema'
 // Shard file layout (little endian):
 //   u32 magic | u32 version | u32 header byte length | header JSON (UTF-8)
 //   | zero padding to a 4-byte boundary | float32 vectors in header order
+//   (v2 adds: | float32 L2 norms in header order)
 const SHARD_MAGIC = 0x53435653
-// Bump when the layout or SHARD_COUNT changes; older shards are then
-// discarded and their notes re-indexed.
-const SHARD_VERSION = 1
+const SHARD_VERSION_V1 = 1
+const SHARD_VERSION_V2 = 2
+// Bump when the layout or SHARD_COUNT changes; unknown versions are discarded
+// and their notes re-indexed. Both v1 and v2 are readable; new writes use v2.
+const SHARD_VERSION = SHARD_VERSION_V2
 const SHARD_COUNT = 64
 const PREAMBLE_BYTES = 12
+const SHARD_LOAD_CONCURRENCY = 4
+const SHARD_DECODE_SLICE_MS = 8
+
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
+
+function now(): number {
+  return typeof performance !== 'undefined' &&
+    typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+}
+
+function yieldToEventLoop(): Promise<void> {
+  if (typeof MessageChannel !== 'undefined') {
+    return new Promise((resolve) => {
+      const channel = new MessageChannel()
+      channel.port1.onmessage = () => {
+        channel.port1.close()
+        channel.port2.close()
+        resolve()
+      }
+      channel.port2.postMessage(undefined)
+    })
+  }
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
 
 export type VectorStorageAdapter = Pick<
   DataAdapter,
@@ -146,7 +177,7 @@ function shardFileName(shard: number): string {
 
 // Model ids such as "voyage/voyage-4" are not valid directory names.
 function modelDirName(modelId: string): string {
-  return Array.from(new TextEncoder().encode(modelId), (byte) =>
+  return Array.from(textEncoder.encode(modelId), (byte) =>
     /[A-Za-z0-9_-]/.test(String.fromCharCode(byte))
       ? String.fromCharCode(byte)
       : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`,
@@ -182,40 +213,51 @@ function encodeShard(
       })),
     })),
   }
-  const headerBytes = new TextEncoder().encode(JSON.stringify(header))
+  const headerBytes = textEncoder.encode(JSON.stringify(header))
   const vectorOffset = Math.ceil((PREAMBLE_BYTES + headerBytes.length) / 4) * 4
   const floatCount = files.reduce((acc, file) => acc + file.vectors.length, 0)
+  const chunkCount = files.reduce((acc, file) => acc + file.chunks.length, 0)
+  const normsOffset = vectorOffset + floatCount * Float32Array.BYTES_PER_ELEMENT
 
-  const buffer = new ArrayBuffer(vectorOffset + floatCount * 4)
+  const buffer = new ArrayBuffer(
+    normsOffset + chunkCount * Float32Array.BYTES_PER_ELEMENT,
+  )
   const view = new DataView(buffer)
   view.setUint32(0, SHARD_MAGIC, true)
   view.setUint32(4, SHARD_VERSION, true)
   view.setUint32(8, headerBytes.length, true)
   new Uint8Array(buffer, PREAMBLE_BYTES, headerBytes.length).set(headerBytes)
   const floats = new Float32Array(buffer, vectorOffset, floatCount)
-  let offset = 0
+  const norms = new Float32Array(buffer, normsOffset, chunkCount)
+  let vectorWriteOffset = 0
+  let normWriteOffset = 0
   for (const file of files) {
-    floats.set(file.vectors, offset)
-    offset += file.vectors.length
+    floats.set(file.vectors, vectorWriteOffset)
+    vectorWriteOffset += file.vectors.length
+    norms.set(file.norms, normWriteOffset)
+    normWriteOffset += file.norms.length
   }
   return buffer
 }
 
 // Returns null for anything that is not a complete shard of this format,
 // e.g. a file cut short by a crash during a write.
-function parseShard(
-  data: ArrayBuffer,
-): { header: ShardHeader; floats: Float32Array } | null {
+function parseShard(data: ArrayBuffer): {
+  header: ShardHeader
+  floats: Float32Array
+  norms: Float32Array | null
+} | null {
   // A view into a larger buffer (e.g. a Node Buffer) would misplace offsets.
   const buffer = ArrayBuffer.isView(data)
     ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
     : data
   if (buffer.byteLength < PREAMBLE_BYTES) return null
   const view = new DataView(buffer)
-  if (
-    view.getUint32(0, true) !== SHARD_MAGIC ||
-    view.getUint32(4, true) !== SHARD_VERSION
-  ) {
+  if (view.getUint32(0, true) !== SHARD_MAGIC) {
+    return null
+  }
+  const version = view.getUint32(4, true)
+  if (version !== SHARD_VERSION_V1 && version !== SHARD_VERSION_V2) {
     return null
   }
   const headerLength = view.getUint32(8, true)
@@ -224,9 +266,7 @@ function parseShard(
   let header: ShardHeader
   try {
     header = JSON.parse(
-      new TextDecoder().decode(
-        new Uint8Array(buffer, PREAMBLE_BYTES, headerLength),
-      ),
+      textDecoder.decode(new Uint8Array(buffer, PREAMBLE_BYTES, headerLength)),
     ) as ShardHeader
   } catch {
     return null
@@ -251,16 +291,24 @@ function parseShard(
     (acc, file) => acc + file.chunks.length,
     0,
   )
-  if (buffer.byteLength - vectorOffset !== chunkCount * header.dimension * 4) {
+  const vectorFloatCount = chunkCount * header.dimension
+  const vectorByteLength = vectorFloatCount * Float32Array.BYTES_PER_ELEMENT
+  const expectedByteLength =
+    version === SHARD_VERSION_V2
+      ? vectorOffset +
+        vectorByteLength +
+        chunkCount * Float32Array.BYTES_PER_ELEMENT
+      : vectorOffset + vectorByteLength
+  if (buffer.byteLength !== expectedByteLength) {
     return null
   }
   return {
     header,
-    floats: new Float32Array(
-      buffer,
-      vectorOffset,
-      chunkCount * header.dimension,
-    ),
+    floats: new Float32Array(buffer, vectorOffset, vectorFloatCount),
+    norms:
+      version === SHARD_VERSION_V2
+        ? new Float32Array(buffer, vectorOffset + vectorByteLength, chunkCount)
+        : null,
   }
 }
 
@@ -277,13 +325,19 @@ function decodeShard(
   ) {
     return null
   }
-  let offset = 0
+  let vectorOffset = 0
+  let normOffset = 0
   return parsed.header.files.map((file) => {
+    const chunkCount = file.chunks.length
     const vectors = parsed.floats.slice(
-      offset,
-      offset + file.chunks.length * dimension,
+      vectorOffset,
+      vectorOffset + chunkCount * dimension,
     )
-    offset += vectors.length
+    vectorOffset += vectors.length
+    const norms = parsed.norms
+      ? parsed.norms.slice(normOffset, normOffset + chunkCount)
+      : computeNorms(vectors, dimension)
+    normOffset += chunkCount
     return {
       path: file.path,
       mtime: file.mtime,
@@ -294,7 +348,7 @@ function decodeShard(
         metadata,
       })),
       vectors,
-      norms: computeNorms(vectors, dimension),
+      norms,
     }
   })
 }
@@ -337,27 +391,39 @@ export class ModelVectorIndex {
         return shard < SHARD_COUNT ? [{ filePath, shard }] : []
       },
     )
-    await Promise.all(
-      shardFiles.map(async ({ filePath, shard }) => {
-        const files = decodeShard(
-          await adapter.readBinary(filePath),
-          model,
-          dimension,
-        )
+    let sliceStart = 0
+    let decodedInSlice = 0
+    await mapWithConcurrency(
+      shardFiles,
+      SHARD_LOAD_CONCURRENCY,
+      async ({ filePath, shard }) => {
+        let buffer: ArrayBuffer | null = await adapter.readBinary(filePath)
+        if (decodedInSlice > 0 && now() - sliceStart >= SHARD_DECODE_SLICE_MS) {
+          await yieldToEventLoop()
+          decodedInSlice = 0
+        }
+        if (decodedInSlice === 0) {
+          sliceStart = now()
+        }
+        const files = decodeShard(buffer, model, dimension)
+        buffer = null
         if (!files) {
           // Rewrite or remove it on the next flush; its notes get re-indexed.
           console.warn(`Discarding unreadable embedding shard ${filePath}`)
           index.dirtyShards.add(shard)
-          return
-        }
-        for (const file of files) {
-          index.files.set(file.path, file)
-          if (file.shard !== shard) {
-            index.dirtyShards.add(shard)
-            index.dirtyShards.add(file.shard)
+        } else {
+          for (const file of files) {
+            index.files.set(file.path, file)
+            if (file.shard !== shard) {
+              index.dirtyShards.add(shard)
+              index.dirtyShards.add(file.shard)
+            }
           }
         }
-      }),
+        decodedInSlice += 1
+        await yieldToEventLoop()
+        decodedInSlice = 0
+      },
     )
     return index
   }
