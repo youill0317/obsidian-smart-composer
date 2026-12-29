@@ -65,11 +65,13 @@ export class PromptGenerator {
     messages,
     model,
     contextWindow,
+    signal,
   }: {
     messages: ChatMessage[]
     model: Pick<ChatModel, 'providerType' | 'model'>
     // The model's context window, when the provider reported one
     contextWindow?: number | Promise<number | undefined>
+    signal?: AbortSignal
   }): Promise<{
     requestMessages: RequestMessage[]
     // Characters of the request as the provider's adapter sends it
@@ -85,7 +87,10 @@ export class PromptGenerator {
       throw new Error('No messages provided')
     }
 
-    const compiledMessages = await this.ensureCompiledUserMessages(messages)
+    const compiledMessages = await this.ensureCompiledUserMessages(
+      messages,
+      signal,
+    )
 
     if (!compiledMessages.some((message) => message.role === 'user')) {
       throw new Error('No user messages found')
@@ -135,15 +140,20 @@ export class PromptGenerator {
   public async generateCompactionHistoryMessages({
     messages,
     model,
+    signal,
   }: {
     messages: ChatMessage[]
     model: Pick<ChatModel, 'providerType' | 'model'>
+    signal?: AbortSignal
   }): Promise<RequestMessage[]> {
     if (messages.length === 0) {
       return []
     }
 
-    const compiledMessages = await this.ensureCompiledUserMessages(messages)
+    const compiledMessages = await this.ensureCompiledUserMessages(
+      messages,
+      signal,
+    )
     const historyStart = this.getExistingHistoryStart(compiledMessages)
     let cut = -1
     let compactionAnchor: CompactionAnchor | undefined
@@ -178,6 +188,7 @@ export class PromptGenerator {
 
   private async ensureCompiledUserMessages(
     messages: ChatMessage[],
+    signal?: AbortSignal,
   ): Promise<ChatMessage[]> {
     // Ensure all user messages have prompt content
     // This is a fallback for cases where compilation was missed earlier in the process
@@ -187,6 +198,7 @@ export class PromptGenerator {
           const { promptContent, similaritySearchResults } =
             await this.compileUserMessagePrompt({
               message,
+              ...(signal ? { signal } : {}),
             })
           return {
             ...message,
@@ -546,11 +558,13 @@ ${message.annotations
     previousMessages,
     useVaultSearch,
     onQueryProgressChange,
+    signal,
   }: {
     message: ChatUserMessage
     previousMessages: ChatMessage[]
     useVaultSearch?: boolean
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
+    signal?: AbortSignal
   }): Promise<
     Pick<
       ChatUserMessage,
@@ -562,6 +576,7 @@ ${message.annotations
         message,
         useVaultSearch,
         onQueryProgressChange,
+        ...(signal ? { signal } : {}),
       })
     const currentFile = await this.captureCurrentFile({
       message,
@@ -574,10 +589,12 @@ ${message.annotations
     message,
     useVaultSearch,
     onQueryProgressChange,
+    signal,
   }: {
     message: ChatUserMessage
     useVaultSearch?: boolean
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
+    signal?: AbortSignal
   }): Promise<{
     promptContent: ChatUserMessage['promptContent']
     shouldUseRAG: boolean
@@ -638,6 +655,7 @@ ${message.annotations
             ).processQuery({
               query,
               onQueryProgressChange: onQueryProgressChange,
+              ...(signal ? { signal } : {}),
             }) // TODO: Add similarity boosting for mentioned files or folders
           : await (
               await this.getRagEngine()
@@ -648,6 +666,7 @@ ${message.annotations
                 folders: folders.map((f) => f.path),
               },
               onQueryProgressChange: onQueryProgressChange,
+              ...(signal ? { signal } : {}),
             })
         filePrompt = `## Potentially Relevant Snippets from the current vault
 ${similaritySearchResults
@@ -734,7 +753,9 @@ ${await this.getWebsiteContent(url)}
         similaritySearchResults: similaritySearchResults,
       }
     } catch (error) {
-      console.error('Failed to compile user message', error)
+      if (!(error instanceof Error && error.name === 'AbortError')) {
+        console.error('Failed to compile user message', error)
+      }
       onQueryProgressChange?.({
         type: 'idle',
       })

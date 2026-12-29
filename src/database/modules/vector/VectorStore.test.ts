@@ -48,7 +48,10 @@ it('finds the right note and line after reopening an index', async () => {
   await index.flush()
 
   const reloaded = await new VectorStore(adapter).getIndex(model)
-  const results = reloaded.search([0, 1, 0], { minSimilarity: 0.5, limit: 10 })
+  const results = await reloaded.search([0, 1, 0], {
+    minSimilarity: 0.5,
+    limit: 10,
+  })
   expect(results).toMatchObject([
     { path: 'notes/a.md', content: 'second', metadata: { startLine: 5 } },
   ])
@@ -113,7 +116,7 @@ describe('ModelVectorIndex.search', () => {
     const valuesSpy = jest.spyOn(internalFiles, 'values')
     const getSpy = jest.spyOn(internalFiles, 'get')
 
-    const results = index.search([1, 0, 0], {
+    const results = await index.search([1, 0, 0], {
       minSimilarity: 0,
       limit: 10,
       scope: {
@@ -143,7 +146,7 @@ describe('ModelVectorIndex.search', () => {
     index.setFile('work-extra/c.md', 4, [chunk('work-extra', [1, 0, 0])])
     index.setFile('other.md', 5, [chunk('other', [1, 0, 0])])
 
-    const results = index.search([1, 0, 0], {
+    const results = await index.search([1, 0, 0], {
       minSimilarity: 0,
       limit: 10,
       scope: { files: ['root.md'], folders: ['work'] },
@@ -164,14 +167,23 @@ describe('ModelVectorIndex.search', () => {
       chunk('valid-chunk', [1, 0, 0]),
     ])
 
-    expect(() => index.search([1, 0], { minSimilarity: 0, limit: 0 })).toThrow(
-      'Query embedding has 2 dimensions, expected 3',
-    )
-    expect(index.search([1, 0, 0], { minSimilarity: 0, limit: 0 })).toEqual([])
-    expect(index.search([1, 0, 0], { minSimilarity: 0, limit: -3 })).toEqual([])
-    expect(index.search([0, 0, 0], { minSimilarity: -1, limit: 5 })).toEqual([])
+    await expect(
+      index.search([1, 0], { minSimilarity: 0, limit: 0 }),
+    ).rejects.toThrow('Query embedding has 2 dimensions, expected 3')
+    expect(
+      await index.search([1, 0, 0], { minSimilarity: 0, limit: 0 }),
+    ).toEqual([])
+    expect(
+      await index.search([1, 0, 0], { minSimilarity: 0, limit: -3 }),
+    ).toEqual([])
+    expect(
+      await index.search([0, 0, 0], { minSimilarity: -1, limit: 5 }),
+    ).toEqual([])
 
-    const results = index.search([1, 0, 0], { minSimilarity: -1, limit: 5 })
+    const results = await index.search([1, 0, 0], {
+      minSimilarity: -1,
+      limit: 5,
+    })
     expect(results).toHaveLength(1)
     expect(results[0].content).toBe('valid-chunk')
   })
@@ -206,7 +218,7 @@ describe('ModelVectorIndex.search', () => {
     reference.sort((a, b) => b.similarity - a.similarity)
 
     for (const limit of [1, 5, 10]) {
-      const results = index.search(query, { minSimilarity: 0.2, limit })
+      const results = await index.search(query, { minSimilarity: 0.2, limit })
       const expected = reference.slice(0, limit)
       expect(results).toHaveLength(expected.length)
       results.forEach((result, idx) => {
@@ -215,6 +227,172 @@ describe('ModelVectorIndex.search', () => {
         expect(result.similarity).toBeCloseTo(expected[idx].similarity, 5)
       })
     }
+  })
+
+  it('yields to the event loop when scanning a corpus that exceeds sliceBudgetMs', async () => {
+    const { adapter } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+    for (let i = 0; i < 64; i++) {
+      index.setFile(`notes/note-${i}.md`, i, [
+        chunk(`chunk-${i}`, [Math.cos(i * 0.1), Math.sin(i * 0.1), 0.5]),
+      ])
+    }
+
+    let timerRanBeforeSearchCompleted = false
+    let searchCompleted = false
+
+    const searchPromise = index
+      .search([1, 0, 0], {
+        minSimilarity: -1,
+        limit: 10,
+        sliceBudgetMs: 0,
+      })
+      .then((res) => {
+        searchCompleted = true
+        return res
+      })
+
+    const timerPromise = new Promise<void>((resolve) => {
+      setTimeout(() => {
+        if (!searchCompleted) {
+          timerRanBeforeSearchCompleted = true
+        }
+        resolve()
+      }, 0)
+    })
+
+    const [results] = await Promise.all([searchPromise, timerPromise])
+    expect(results).toHaveLength(10)
+    expect(timerRanBeforeSearchCompleted).toBe(true)
+  })
+
+  it('preserves 100% top-K ranking parity with a full-sort reference across global, file-only, folder, and mixed scopes while yielding', async () => {
+    const { adapter } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+    const query = [0.6, 0.7, 0.4]
+    const queryNorm = Math.hypot(...query)
+
+    const allChunks: { path: string; content: string; similarity: number }[] =
+      []
+    for (let i = 0; i < 80; i++) {
+      const folder = i % 4 === 0 ? 'work' : i % 4 === 1 ? 'work-extra' : 'notes'
+      const path = `${folder}/note-${i}.md`
+      const fileChunks = []
+      for (let c = 0; c < 2; c++) {
+        const angle = (i * 2 + c + 1) * 0.021
+        const vec = [Math.cos(angle), Math.sin(angle), ((i + c) % 9) * 0.08]
+        const content = `chunk-${i}-${c}`
+        fileChunks.push(chunk(content, vec, c + 1))
+
+        const f32 = new Float32Array(vec)
+        const dot = f32[0] * query[0] + f32[1] * query[1] + f32[2] * query[2]
+        const norm = Math.sqrt(
+          f32[0] * f32[0] + f32[1] * f32[1] + f32[2] * f32[2],
+        )
+        const similarity = dot / (norm * queryNorm)
+        allChunks.push({ path, content, similarity })
+      }
+      index.setFile(path, i, fileChunks)
+    }
+
+    const scopes = [
+      undefined,
+      {
+        files: [
+          'notes/note-2.md',
+          'work/note-4.md',
+          'notes/note-10.md',
+          'work-extra/note-5.md',
+        ],
+        folders: [],
+      },
+      { files: [], folders: ['work'] },
+      { files: ['notes/note-2.md', 'notes/note-6.md'], folders: ['work'] },
+    ]
+
+    for (const scope of scopes) {
+      const matchesScope = createScopeMatcher(scope)
+      const expected = allChunks
+        .filter((item) => matchesScope(item.path) && item.similarity > 0.1)
+        .sort((a, b) => b.similarity - a.similarity)
+        .slice(0, 10)
+
+      const results = await index.search(query, {
+        minSimilarity: 0.1,
+        limit: 10,
+        scope,
+        sliceBudgetMs: 0,
+      })
+
+      expect(results).toHaveLength(expected.length)
+      results.forEach((result, idx) => {
+        expect(result.path).toBe(expected[idx].path)
+        expect(result.content).toBe(expected[idx].content)
+        expect(result.similarity).toBeCloseTo(expected[idx].similarity, 6)
+      })
+    }
+  })
+
+  it('scans a consistent point-in-time snapshot when setFile, deleteFiles, and clear run between slices', async () => {
+    const { adapter } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+    for (let i = 0; i < 64; i++) {
+      index.setFile(`notes/note-${i}.md`, i, [
+        chunk(`original-${i}`, [1, i * 0.01, 0]),
+      ])
+    }
+
+    const expectedBeforeMutation = await index.search([1, 0, 0], {
+      minSimilarity: 0,
+      limit: 10,
+      sliceBudgetMs: Infinity,
+    })
+
+    const searchPromise = index.search([1, 0, 0], {
+      minSimilarity: 0,
+      limit: 10,
+      sliceBudgetMs: 0,
+    })
+
+    // Schedule mutations while the search is yielding between slices
+    setTimeout(() => {
+      index.setFile('notes/note-0.md', 999, [chunk('replaced-0', [0, 0, 1])])
+      index.deleteFiles(['notes/note-1.md', 'notes/note-2.md'])
+      index.clear()
+    }, 0)
+
+    const results = await searchPromise
+    expect(results).toEqual(expectedBeforeMutation)
+    expect(index.chunkCount).toBe(0)
+  })
+
+  it('rejects with AbortError when signal is already aborted or aborts between slices', async () => {
+    const { adapter } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+    for (let i = 0; i < 64; i++) {
+      index.setFile(`notes/note-${i}.md`, i, [chunk(`chunk-${i}`, [1, 0, 0])])
+    }
+
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(
+      index.search([1, 0, 0], {
+        minSimilarity: 0,
+        limit: 10,
+        signal: preAborted.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    const midScanController = new AbortController()
+    const searchPromise = index.search([1, 0, 0], {
+      minSimilarity: 0,
+      limit: 10,
+      signal: midScanController.signal,
+      sliceBudgetMs: 0,
+    })
+    midScanController.abort()
+
+    await expect(searchPromise).rejects.toMatchObject({ name: 'AbortError' })
   })
 })
 
@@ -420,17 +598,17 @@ describe('shard decode buffer isolation', () => {
     const stripId = ({
       id: _id,
       ...rest
-    }: ReturnType<typeof index.search>[number]) => rest
+    }: Awaited<ReturnType<typeof index.search>>[number]) => rest
 
     const query = [1, 0, 0]
-    const beforeReopen = index
-      .search(query, { minSimilarity: 0, limit: 10 })
-      .map(stripId)
+    const beforeReopen = (
+      await index.search(query, { minSimilarity: 0, limit: 10 })
+    ).map(stripId)
 
     const reloaded = await new VectorStore(adapter).getIndex(model)
-    const afterReopen = reloaded
-      .search(query, { minSimilarity: 0, limit: 10 })
-      .map(stripId)
+    const afterReopen = (
+      await reloaded.search(query, { minSimilarity: 0, limit: 10 })
+    ).map(stripId)
     expect(afterReopen).toEqual(beforeReopen)
 
     const internalFiles = getInternalFiles(reloaded)
@@ -441,9 +619,9 @@ describe('shard decode buffer isolation', () => {
 
     reloaded.deleteFiles([pathA])
     expect(internalFiles.has(pathA)).toBe(false)
-    const afterDelete = reloaded
-      .search(query, { minSimilarity: 0, limit: 10 })
-      .map(stripId)
+    const afterDelete = (
+      await reloaded.search(query, { minSimilarity: 0, limit: 10 })
+    ).map(stripId)
     expect(afterDelete).toEqual(
       beforeReopen.filter((result) => result.path !== pathA),
     )
@@ -460,14 +638,14 @@ describe('shard decode buffer isolation', () => {
       expect(updatedEntryB.vectors.buffer).not.toBe(bufferC)
     }
 
-    const afterReplaceX = reloaded
-      .search(query, { minSimilarity: 0, limit: 10 })
-      .map(stripId)
+    const afterReplaceX = (
+      await reloaded.search(query, { minSimilarity: 0, limit: 10 })
+    ).map(stripId)
     expect(afterReplaceX).toEqual(
       beforeReopen.filter((result) => result.path === pathC),
     )
 
-    const afterReplaceY = reloaded.search([0, 1, 0], {
+    const afterReplaceY = await reloaded.search([0, 1, 0], {
       minSimilarity: 0,
       limit: 10,
     })

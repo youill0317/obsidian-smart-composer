@@ -1524,4 +1524,62 @@ describe('ResponseGenerator partial assistant continuation', () => {
     await endingWithUser.run()
     expect(streamResponse.mock.calls[1][1].messages).toHaveLength(1)
   })
+
+  it('forwards abortSignal to promptGenerator.generateRequestMessages', async () => {
+    const controller = new AbortController()
+    const generateRequestMessages = jest.fn().mockResolvedValue({
+      requestMessages: [{ role: 'user' as const, content: 'Hello' }],
+      requestChars: 10,
+      didAdvanceHistoryStart: false,
+    })
+    const promptGenerator = {
+      generateRequestMessages,
+    } as unknown as PromptGenerator
+
+    const providerClient = {
+      streamResponse: jest.fn().mockResolvedValue(
+        (async function* () {
+          yield createChunk('Done')
+        })(),
+      ),
+      getContextWindow: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BaseLLMProvider<LLMProvider>
+
+    const toolManager = {
+      listAvailableTools: jest.fn().mockResolvedValue([]),
+    } as unknown as ToolManager
+
+    const generator = new ResponseGenerator({
+      providerClient,
+      model: {
+        providerType: 'openai',
+        providerId: 'openai',
+        id: 'openai/gpt-4o',
+        model: 'gpt-4o',
+      },
+      messages: [
+        {
+          role: 'user',
+          id: 'u-abort-signal',
+          content: null,
+          promptContent: 'Hello',
+          mentionables: [],
+        },
+      ],
+      conversationId: 'conv-abort-signal',
+      enableTools: false,
+      maxAutoIterations: 1,
+      promptGenerator,
+      toolManager,
+      abortSignal: controller.signal,
+    })
+
+    await generator.run()
+
+    expect(generateRequestMessages).toHaveBeenCalledWith(
+      expect.objectContaining({
+        signal: controller.signal,
+      }),
+    )
+  })
 })

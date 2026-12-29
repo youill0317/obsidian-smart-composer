@@ -10,7 +10,11 @@ import { RAGException, RAGSetupException } from '../../../core/rag/ragErrors'
 import { EmbeddingModelClient } from '../../../types/embedding'
 
 import { VectorManager } from './VectorManager'
-import { VectorStorageAdapter, VectorStore } from './VectorStore'
+import {
+  ModelVectorIndex,
+  VectorStorageAdapter,
+  VectorStore,
+} from './VectorStore'
 
 jest.mock('../../../utils/common/retry-with-backoff', () => {
   const actual = jest.requireActual<
@@ -703,5 +707,57 @@ describe('VectorManager empty-file handling in getFilesToIndex', () => {
     expect(cachedRead).toHaveBeenCalledWith(
       expect.objectContaining({ path: 'notes/empty-without-size.md' }),
     )
+  })
+})
+
+describe('VectorManager.performSimilaritySearch abort propagation', () => {
+  it('propagates AbortSignal and rejects with AbortError when aborted before or during search', async () => {
+    const fileContents: Record<string, string> = {}
+    for (let i = 0; i < 64; i++) {
+      fileContents[`notes/doc-${i}.md`] = `Note content ${i}`
+    }
+    const app = createMockApp(fileContents)
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel({
+      getEmbedding: async () => [1, 0, 0],
+    })
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: [],
+      includePatterns: [],
+    })
+
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(
+      manager.performSimilaritySearch([1, 0, 0], model, {
+        minSimilarity: 0,
+        limit: 10,
+        signal: preAborted.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    const index = await store.getIndex(model)
+    const origSearch: ModelVectorIndex['search'] = index.search.bind(index)
+    const searchSpy = jest
+      .spyOn(index, 'search')
+      .mockImplementation((queryVector, options) =>
+        origSearch(queryVector, { ...options, sliceBudgetMs: 0 }),
+      )
+
+    try {
+      const controller = new AbortController()
+      const searchPromise = manager.performSimilaritySearch([1, 0, 0], model, {
+        minSimilarity: 0,
+        limit: 10,
+        signal: controller.signal,
+      })
+      controller.abort()
+      await expect(searchPromise).rejects.toMatchObject({ name: 'AbortError' })
+    } finally {
+      searchSpy.mockRestore()
+    }
   })
 })

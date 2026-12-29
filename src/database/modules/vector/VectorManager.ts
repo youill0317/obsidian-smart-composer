@@ -36,6 +36,7 @@ import {
   EmbeddingSearchResult,
   ModelVectorIndex,
   VectorStore,
+  createAbortError,
   createScopeMatcher,
 } from './VectorStore'
 
@@ -128,10 +129,17 @@ export class VectorManager {
         files: string[]
         folders: string[]
       }
+      signal?: AbortSignal
     },
   ): Promise<EmbeddingSearchResult[]> {
+    if (options.signal?.aborted) {
+      throw createAbortError()
+    }
     const index = await this.store.getIndex(embeddingModel)
-    return index.search(queryVector, options)
+    if (options.signal?.aborted) {
+      throw createAbortError()
+    }
+    return await index.search(queryVector, options)
   }
 
   async updateVaultIndex(

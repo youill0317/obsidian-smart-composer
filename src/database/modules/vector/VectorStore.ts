@@ -17,6 +17,22 @@ const SHARD_MAGIC = 0x53435653
 const SHARD_VERSION = 1
 const SHARD_COUNT = 64
 const PREAMBLE_BYTES = 12
+export const DEFAULT_SEARCH_SLICE_BUDGET_MS = 8
+const SEARCH_YIELD_CHECK_INTERVAL = 16
+
+export function createAbortError(message = 'The operation was aborted'): Error {
+  const error = new Error(message)
+  error.name = 'AbortError'
+  return error
+}
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now()
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
 
 export type VectorStorageAdapter = Pick<
   DataAdapter,
@@ -424,10 +440,19 @@ export class ModelVectorIndex {
     }
   }
 
-  search(
+  async search(
     queryVector: number[],
-    options: { minSimilarity: number; limit: number; scope?: SearchScope },
-  ): EmbeddingSearchResult[] {
+    options: {
+      minSimilarity: number
+      limit: number
+      scope?: SearchScope
+      signal?: AbortSignal
+      sliceBudgetMs?: number
+    },
+  ): Promise<EmbeddingSearchResult[]> {
+    if (options.signal?.aborted) {
+      throw createAbortError()
+    }
     const dimension = this.dimension
     if (queryVector.length !== dimension) {
       throw new Error(
@@ -446,6 +471,28 @@ export class ModelVectorIndex {
     queryNorm = Math.sqrt(queryNorm)
     if (queryNorm === 0) {
       return []
+    }
+
+    const scope = options.scope
+    let snapshot: IndexedFile[]
+    if (scope && scope.files.length > 0 && scope.folders.length === 0) {
+      snapshot = []
+      for (const path of new Set(scope.files)) {
+        const file = this.files.get(path)
+        if (file) {
+          snapshot.push(file)
+        }
+      }
+    } else if (scope && (scope.files.length > 0 || scope.folders.length > 0)) {
+      const matchesScope = createScopeMatcher(scope)
+      snapshot = []
+      for (const file of this.files.values()) {
+        if (matchesScope(file.path)) {
+          snapshot.push(file)
+        }
+      }
+    } else {
+      snapshot = Array.from(this.files.values())
     }
 
     const topMatches: SearchMatch[] = []
@@ -479,24 +526,21 @@ export class ModelVectorIndex {
       }
     }
 
-    const scope = options.scope
-    if (scope && scope.files.length > 0 && scope.folders.length === 0) {
-      for (const path of new Set(scope.files)) {
-        const file = this.files.get(path)
-        if (file) {
-          scoreFile(file)
+    const sliceBudgetMs =
+      options.sliceBudgetMs ?? DEFAULT_SEARCH_SLICE_BUDGET_MS
+    let sliceStart = nowMs()
+    for (let i = 0; i < snapshot.length; i++) {
+      scoreFile(snapshot[i])
+      if (
+        (i + 1) % SEARCH_YIELD_CHECK_INTERVAL === 0 &&
+        i + 1 < snapshot.length &&
+        nowMs() - sliceStart >= sliceBudgetMs
+      ) {
+        await yieldToEventLoop()
+        if (options.signal?.aborted) {
+          throw createAbortError()
         }
-      }
-    } else if (scope && (scope.files.length > 0 || scope.folders.length > 0)) {
-      const matchesScope = createScopeMatcher(scope)
-      for (const file of this.files.values()) {
-        if (matchesScope(file.path)) {
-          scoreFile(file)
-        }
-      }
-    } else {
-      for (const file of this.files.values()) {
-        scoreFile(file)
+        sliceStart = nowMs()
       }
     }
 

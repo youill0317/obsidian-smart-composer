@@ -264,6 +264,7 @@ export async function summarizeConversation({
     await promptGenerator.generateCompactionHistoryMessages({
       messages,
       model,
+      ...(abortSignal ? { signal: abortSignal } : {}),
     })
 
   const boundedHistoryMessages = boundCompactionHistoryMessages(

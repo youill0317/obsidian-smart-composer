@@ -115,7 +115,10 @@ describe('migrateVectorsFromPglite', () => {
       id: 'openai/text-embedding-3-small',
       dimension: 3,
     })
-    const results = index.search([1, 0, 0], { minSimilarity: 0.5, limit: 5 })
+    const results = await index.search([1, 0, 0], {
+      minSimilarity: 0.5,
+      limit: 5,
+    })
     expect(results).toMatchObject([
       { path: 'notes/hello.md', content: 'hello world' },
     ])

@@ -266,6 +266,7 @@ export class ResponseGenerator {
       messages: allMessages,
       model: this.model,
       contextWindow: contextWindowInput,
+      ...(this.abortSignal ? { signal: this.abortSignal } : {}),
     })
     const toolsPromise = this.enableTools
       ? this.toolManager.listAvailableTools()
@@ -307,6 +308,7 @@ export class ResponseGenerator {
           messages: [...this.receivedMessages, ...this.responseMessages],
           model: this.model,
           contextWindow,
+          ...(this.abortSignal ? { signal: this.abortSignal } : {}),
         })
       }
     }
@@ -701,7 +703,10 @@ function raceWithAbort<T>(
   const result = promise.then((value) => ({ aborted: false as const, value }))
   let onAbort: () => void
   const aborted = new Promise<{ aborted: true }>((resolve) => {
-    onAbort = () => resolve({ aborted: true })
+    onAbort = () => {
+      void result.catch(() => {})
+      resolve({ aborted: true })
+    }
     signal.addEventListener('abort', onAbort, { once: true })
   })
   return Promise.race([result, aborted]).finally(() => {

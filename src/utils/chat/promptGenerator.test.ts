@@ -841,4 +841,39 @@ describe('PromptGenerator Vault Search flag handling', () => {
     expect(result.shouldUseRAG).toBe(false)
     expect(result.similaritySearchResults).toBeUndefined()
   })
+
+  it('forwards AbortSignal from generateRequestMessages and compileUserMessagePrompt to RAGEngine.processQuery', async () => {
+    const processQuery = jest.fn().mockResolvedValue([])
+    const app = {
+      vault: { cachedRead: async () => '' },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const generator = new PromptGenerator(
+      jest.fn().mockResolvedValue({ processQuery }),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const controller = new AbortController()
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'vault-abort-1',
+      content: plainTextToEditorState('Search with abort signal'),
+      promptContent: null,
+      mentionables: [],
+      useVaultSearch: true,
+    }
+
+    await generator.generateRequestMessages({
+      messages: [message],
+      model: { providerType: 'openai', model: 'gpt-4o' },
+      signal: controller.signal,
+    })
+
+    expect(processQuery).toHaveBeenCalledWith({
+      query: 'Search with abort signal',
+      onQueryProgressChange: undefined,
+      signal: controller.signal,
+    })
+  })
 })

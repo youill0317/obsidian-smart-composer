@@ -343,4 +343,81 @@ describe('RAGEngine preflight validation and error propagation', () => {
       getClientSpy.mockRestore()
     }
   })
+
+  it('forwards AbortSignal to performSimilaritySearch and rejects with AbortError when aborted', async () => {
+    const settings = createOpenAISettings('sk-valid')
+    const updateVaultIndex = jest
+      .fn()
+      .mockResolvedValue({ indexedFiles: 0, failedFiles: [] })
+    const performSimilaritySearch = jest
+      .fn()
+      .mockImplementation(
+        async (
+          _queryVector: number[],
+          _model: EmbeddingModelClient,
+          options: { signal?: AbortSignal },
+        ) => {
+          if (options.signal?.aborted) {
+            const err = new Error('The operation was aborted')
+            err.name = 'AbortError'
+            throw err
+          }
+          return []
+        },
+      )
+    const vectorManager = {
+      updateVaultIndex,
+      performSimilaritySearch,
+    } as unknown as VectorManager
+
+    const engine = new RAGEngine(settings, vectorManager)
+    const embeddingModel = (
+      engine as unknown as { embeddingModel: EmbeddingModelClient }
+    ).embeddingModel
+    const getEmbeddingSpy = jest
+      .spyOn(embeddingModel, 'getEmbedding')
+      .mockResolvedValue([0.1, 0.2, 0.3])
+
+    try {
+      // 1. Pre-aborted signal rejects immediately without indexing or searching
+      const preAborted = new AbortController()
+      preAborted.abort()
+      await expect(
+        engine.processQuery({ query: 'aborted', signal: preAborted.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+      expect(updateVaultIndex).not.toHaveBeenCalled()
+      expect(performSimilaritySearch).not.toHaveBeenCalled()
+
+      // 2. Active signal is forwarded to performSimilaritySearch
+      const activeController = new AbortController()
+      await engine.processQuery({
+        query: 'active',
+        signal: activeController.signal,
+      })
+      expect(performSimilaritySearch).toHaveBeenCalledWith(
+        [0.1, 0.2, 0.3],
+        embeddingModel,
+        expect.objectContaining({
+          signal: activeController.signal,
+        }),
+      )
+
+      // 3. Signal aborted while search runs propagates AbortError
+      const midSearchController = new AbortController()
+      performSimilaritySearch.mockImplementationOnce(async () => {
+        midSearchController.abort()
+        const err = new Error('The operation was aborted')
+        err.name = 'AbortError'
+        throw err
+      })
+      await expect(
+        engine.processQuery({
+          query: 'mid-abort',
+          signal: midSearchController.signal,
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+    } finally {
+      getEmbeddingSpy.mockRestore()
+    }
+  })
 })

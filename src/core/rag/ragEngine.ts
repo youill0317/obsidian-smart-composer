@@ -1,5 +1,6 @@
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
 import { VectorManager } from '../../database/modules/vector/VectorManager'
+import { createAbortError } from '../../database/modules/vector/VectorStore'
 import { SelectEmbedding } from '../../database/schema'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
 import {
@@ -173,6 +174,7 @@ export class RAGEngine {
     query,
     scope,
     onQueryProgressChange,
+    signal,
   }: {
     query: string
     scope?: {
@@ -180,11 +182,15 @@ export class RAGEngine {
       folders: string[]
     }
     onQueryProgressChange?: (queryProgress: QueryProgressState) => void
+    signal?: AbortSignal
   }): Promise<
     (Omit<SelectEmbedding, 'embedding'> & {
       similarity: number
     })[]
   > {
+    if (signal?.aborted) {
+      throw createAbortError()
+    }
     const embeddingModel = this.ensureEmbeddingModelReady()
     // TODO: Decide the vault index update strategy.
     // Current approach: Update on every query.
@@ -199,6 +205,9 @@ export class RAGEngine {
 
     await indexPromise
     const queryEmbedding = await queryEmbeddingPromise
+    if (signal?.aborted) {
+      throw createAbortError()
+    }
     onQueryProgressChange?.({
       type: 'querying',
     })
@@ -210,6 +219,7 @@ export class RAGEngine {
           minSimilarity: this.settings.ragOptions.minSimilarity,
           limit: this.settings.ragOptions.limit,
           scope,
+          ...(signal ? { signal } : {}),
         },
       )) ?? []
     onQueryProgressChange?.({
