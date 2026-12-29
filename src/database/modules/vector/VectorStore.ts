@@ -12,13 +12,10 @@ import { SelectEmbedding, VectorMetaData } from '../../schema'
 // Shard file layout (little endian):
 //   u32 magic | u32 version | u32 header byte length | header JSON (UTF-8)
 //   | zero padding to a 4-byte boundary | float32 vectors in header order
-//   (v2 adds: | float32 L2 norms in header order)
 const SHARD_MAGIC = 0x53435653
-const SHARD_VERSION_V1 = 1
-const SHARD_VERSION_V2 = 2
-// Bump when the layout or SHARD_COUNT changes; unknown versions are discarded
-// and their notes re-indexed. Both v1 and v2 are readable; new writes use v2.
-const SHARD_VERSION = SHARD_VERSION_V2
+// Bump when the layout or SHARD_COUNT changes; older shards are then
+// discarded and their notes re-indexed.
+const SHARD_VERSION = 1
 const SHARD_COUNT = 64
 const PREAMBLE_BYTES = 12
 const SHARD_LOAD_CONCURRENCY = 4
@@ -216,48 +213,37 @@ function encodeShard(
   const headerBytes = textEncoder.encode(JSON.stringify(header))
   const vectorOffset = Math.ceil((PREAMBLE_BYTES + headerBytes.length) / 4) * 4
   const floatCount = files.reduce((acc, file) => acc + file.vectors.length, 0)
-  const chunkCount = files.reduce((acc, file) => acc + file.chunks.length, 0)
-  const normsOffset = vectorOffset + floatCount * Float32Array.BYTES_PER_ELEMENT
 
-  const buffer = new ArrayBuffer(
-    normsOffset + chunkCount * Float32Array.BYTES_PER_ELEMENT,
-  )
+  const buffer = new ArrayBuffer(vectorOffset + floatCount * 4)
   const view = new DataView(buffer)
   view.setUint32(0, SHARD_MAGIC, true)
   view.setUint32(4, SHARD_VERSION, true)
   view.setUint32(8, headerBytes.length, true)
   new Uint8Array(buffer, PREAMBLE_BYTES, headerBytes.length).set(headerBytes)
   const floats = new Float32Array(buffer, vectorOffset, floatCount)
-  const norms = new Float32Array(buffer, normsOffset, chunkCount)
-  let vectorWriteOffset = 0
-  let normWriteOffset = 0
+  let offset = 0
   for (const file of files) {
-    floats.set(file.vectors, vectorWriteOffset)
-    vectorWriteOffset += file.vectors.length
-    norms.set(file.norms, normWriteOffset)
-    normWriteOffset += file.norms.length
+    floats.set(file.vectors, offset)
+    offset += file.vectors.length
   }
   return buffer
 }
 
 // Returns null for anything that is not a complete shard of this format,
 // e.g. a file cut short by a crash during a write.
-function parseShard(data: ArrayBuffer): {
-  header: ShardHeader
-  floats: Float32Array
-  norms: Float32Array | null
-} | null {
+function parseShard(
+  data: ArrayBuffer,
+): { header: ShardHeader; floats: Float32Array } | null {
   // A view into a larger buffer (e.g. a Node Buffer) would misplace offsets.
   const buffer = ArrayBuffer.isView(data)
     ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
     : data
   if (buffer.byteLength < PREAMBLE_BYTES) return null
   const view = new DataView(buffer)
-  if (view.getUint32(0, true) !== SHARD_MAGIC) {
-    return null
-  }
-  const version = view.getUint32(4, true)
-  if (version !== SHARD_VERSION_V1 && version !== SHARD_VERSION_V2) {
+  if (
+    view.getUint32(0, true) !== SHARD_MAGIC ||
+    view.getUint32(4, true) !== SHARD_VERSION
+  ) {
     return null
   }
   const headerLength = view.getUint32(8, true)
@@ -291,24 +277,16 @@ function parseShard(data: ArrayBuffer): {
     (acc, file) => acc + file.chunks.length,
     0,
   )
-  const vectorFloatCount = chunkCount * header.dimension
-  const vectorByteLength = vectorFloatCount * Float32Array.BYTES_PER_ELEMENT
-  const expectedByteLength =
-    version === SHARD_VERSION_V2
-      ? vectorOffset +
-        vectorByteLength +
-        chunkCount * Float32Array.BYTES_PER_ELEMENT
-      : vectorOffset + vectorByteLength
-  if (buffer.byteLength !== expectedByteLength) {
+  if (buffer.byteLength - vectorOffset !== chunkCount * header.dimension * 4) {
     return null
   }
   return {
     header,
-    floats: new Float32Array(buffer, vectorOffset, vectorFloatCount),
-    norms:
-      version === SHARD_VERSION_V2
-        ? new Float32Array(buffer, vectorOffset + vectorByteLength, chunkCount)
-        : null,
+    floats: new Float32Array(
+      buffer,
+      vectorOffset,
+      chunkCount * header.dimension,
+    ),
   }
 }
 
@@ -325,19 +303,13 @@ function decodeShard(
   ) {
     return null
   }
-  let vectorOffset = 0
-  let normOffset = 0
+  let offset = 0
   return parsed.header.files.map((file) => {
-    const chunkCount = file.chunks.length
     const vectors = parsed.floats.slice(
-      vectorOffset,
-      vectorOffset + chunkCount * dimension,
+      offset,
+      offset + file.chunks.length * dimension,
     )
-    vectorOffset += vectors.length
-    const norms = parsed.norms
-      ? parsed.norms.slice(normOffset, normOffset + chunkCount)
-      : computeNorms(vectors, dimension)
-    normOffset += chunkCount
+    offset += vectors.length
     return {
       path: file.path,
       mtime: file.mtime,
@@ -348,7 +320,7 @@ function decodeShard(
         metadata,
       })),
       vectors,
-      norms,
+      norms: computeNorms(vectors, dimension),
     }
   })
 }
