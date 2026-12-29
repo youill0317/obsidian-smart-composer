@@ -154,8 +154,13 @@ const MarkdownCodeComponent = memo(function MarkdownCodeComponent({
       <button
         className="clickable-icon smtcmp-code-block-header-button"
         onClick={() => {
+          if (isStreaming) {
+            return
+          }
           onApply(blockId ?? '', String(children), filename)
         }}
+        disabled={isStreaming}
+        aria-disabled={isStreaming ? 'true' : undefined}
         aria-label="Apply"
       >
         <Play size={10} aria-hidden="true" />

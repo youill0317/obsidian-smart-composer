@@ -10,9 +10,13 @@ import {
 
 function makeTFile(path: string, mtime = 1000): TFile {
   const file = Object.create(TFile.prototype) as TFile
+  const name = path.split('/').pop() ?? path
+  const lastDot = name.lastIndexOf('.')
+  const extension = lastDot > 0 ? name.slice(lastDot + 1) : ''
   Object.assign(file, {
     path,
-    name: path.split('/').pop() ?? path,
+    name,
+    extension,
     stat: { mtime, ctime: mtime, size: 10 },
   })
   return file
@@ -33,6 +37,9 @@ function makeMockApp({
         fileContents[file.path] = content
       }),
   )
+  const cachedRead = jest.fn(
+    async (file: TFile) => fileContents[file.path] ?? '',
+  )
   const app = {
     workspace: {
       getLeavesOfType: jest.fn(() => []),
@@ -41,12 +48,12 @@ function makeMockApp({
       getAbstractFileByPath: jest.fn(
         (path: string) => vaultFiles[path] ?? null,
       ),
-      cachedRead: jest.fn(async (file: TFile) => fileContents[file.path] ?? ''),
+      cachedRead,
       modify,
     },
   } as unknown as App
 
-  return { app, modify }
+  return { app, modify, cachedRead }
 }
 
 describe('assembleDiffContent', () => {
@@ -340,6 +347,61 @@ describe('executeGuardedApplyWrite', () => {
     resolveModify()
     await expect(first).resolves.toEqual({ status: 'saved' })
     expect(modify).toHaveBeenCalledTimes(1)
+    expect(lockRef.current).toBe(false)
+  })
+
+  it.each([
+    { path: 'docs/report.pdf', forceOverwrite: false },
+    { path: 'images/diagram.png', forceOverwrite: true },
+    { path: 'notes/extensionless', forceOverwrite: true },
+  ])(
+    'blocks writes to non-markdown file "$path" (forceOverwrite=$forceOverwrite)',
+    async ({ path, forceOverwrite }) => {
+      const file = makeTFile(path)
+      const { app, modify, cachedRead } = makeMockApp({
+        vaultFiles: { [path]: file },
+        fileContents: { [path]: 'binary-bytes' },
+      })
+      const lockRef = { current: false }
+
+      const result = await executeGuardedApplyWrite({
+        app,
+        file,
+        originalContent: 'binary-bytes',
+        newContent: '# Rewritten text',
+        forceOverwrite,
+        lockRef,
+      })
+
+      expect(result.status).toBe('error')
+      if (result.status === 'error') {
+        expect(result.error).toBeInstanceOf(Error)
+        expect((result.error as Error).message).toContain('markdown (.md)')
+      }
+      expect(modify).not.toHaveBeenCalled()
+      expect(cachedRead).not.toHaveBeenCalled()
+      expect(lockRef.current).toBe(false)
+    },
+  )
+
+  it('allows writes to uppercase .MD files', async () => {
+    const file = makeTFile('notes/UPPER.MD')
+    const { app, modify } = makeMockApp({
+      vaultFiles: { 'notes/UPPER.MD': file },
+      fileContents: { 'notes/UPPER.MD': 'original' },
+    })
+    const lockRef = { current: false }
+
+    const result = await executeGuardedApplyWrite({
+      app,
+      file,
+      originalContent: 'original',
+      newContent: 'updated',
+      lockRef,
+    })
+
+    expect(result).toEqual({ status: 'saved' })
+    expect(modify).toHaveBeenCalledWith(file, 'updated')
     expect(lockRef.current).toBe(false)
   })
 })

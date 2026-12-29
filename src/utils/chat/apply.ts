@@ -49,6 +49,10 @@ export const isAbortError = (error: unknown): boolean => {
   return error.name === 'AbortError' || error.name === 'APIUserAbortError'
 }
 
+export const isSupportedApplyTargetFile = (file: TFile): boolean => {
+  return file.extension.toLowerCase() === 'md'
+}
+
 export const resolveApplyTargetFile = async ({
   app,
   filename,
@@ -66,12 +70,22 @@ export const resolveApplyTargetFile = async ({
         'No file is currently open to apply changes. Please open a file and try again.',
       )
     }
+    if (!isSupportedApplyTargetFile(activeFile)) {
+      throw new Error(
+        `Cannot apply changes to "${activeFile.path}". Apply is only supported for markdown (.md) files.`,
+      )
+    }
     return activeFile
   }
 
   const normalizedFilename = normalizePath(trimmedFilename)
   const resolved = app.vault.getAbstractFileByPath(normalizedFilename)
   if (resolved instanceof TFile) {
+    if (!isSupportedApplyTargetFile(resolved)) {
+      throw new Error(
+        `Cannot apply changes to "${resolved.path}". Apply is only supported for markdown (.md) files.`,
+      )
+    }
     return resolved
   }
 
@@ -79,6 +93,11 @@ export const resolveApplyTargetFile = async ({
   if (!activeFile) {
     throw new Error(
       `Target file "${normalizedFilename}" was not found in the vault.`,
+    )
+  }
+  if (!isSupportedApplyTargetFile(activeFile)) {
+    throw new Error(
+      `Target file "${normalizedFilename}" was not found in the vault, and the active file "${activeFile.path}" is not a markdown (.md) file.`,
     )
   }
 

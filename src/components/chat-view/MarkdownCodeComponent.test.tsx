@@ -641,7 +641,7 @@ describe('MarkdownCodeComponent', () => {
   })
 
   describe('streaming forwarding, apply callback, and memoization', () => {
-    it('forwards isStreaming to MemoizedSyntaxHighlighterWrapper and keeps Apply arguments intact', async () => {
+    it('forwards isStreaming, disables Apply buttons while streaming, and invokes onApply once streaming finishes', async () => {
       const onApply = jest.fn()
       const { container, rerender, unmount } = await mountComponent({
         blockId: 'msg-42:3',
@@ -658,22 +658,22 @@ describe('MarkdownCodeComponent', () => {
       )[0]
       expect(syntaxNode.getAttribute('data-is-streaming')).toBe('true')
 
-      const applyButtons = findNodes(
+      const streamingApplyButtons = findNodes(
         container,
         (n) =>
           n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Apply',
       )
-      expect(applyButtons).toHaveLength(2)
+      expect(streamingApplyButtons).toHaveLength(2)
 
-      await act(async () => {
-        invokeReactOnClick(applyButtons[0])
-      })
+      for (const button of streamingApplyButtons) {
+        expect(button.getAttribute('disabled')).toBe('')
+        expect(button.getAttribute('aria-disabled')).toBe('true')
+        await act(async () => {
+          invokeReactOnClick(button)
+        })
+      }
 
-      expect(onApply).toHaveBeenCalledWith(
-        'msg-42:3',
-        'const value = 42',
-        'src/app.ts',
-      )
+      expect(onApply).not.toHaveBeenCalled()
 
       await rerender({
         blockId: 'msg-42:3',
@@ -689,6 +689,35 @@ describe('MarkdownCodeComponent', () => {
         (n) => n.getAttribute('data-testid') === 'syntax-highlighter',
       )[0]
       expect(updatedSyntaxNode.getAttribute('data-is-streaming')).toBe('false')
+
+      const finishedApplyButtons = findNodes(
+        container,
+        (n) =>
+          n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Apply',
+      )
+      expect(finishedApplyButtons).toHaveLength(2)
+
+      for (const button of finishedApplyButtons) {
+        expect(button.getAttribute('disabled')).toBeNull()
+        expect(button.getAttribute('aria-disabled')).toBeNull()
+      }
+
+      await act(async () => {
+        invokeReactOnClick(finishedApplyButtons[0])
+      })
+
+      expect(onApply).toHaveBeenCalledTimes(1)
+      expect(onApply).toHaveBeenCalledWith(
+        'msg-42:3',
+        'const value = 42',
+        'src/app.ts',
+      )
+
+      await act(async () => {
+        invokeReactOnClick(finishedApplyButtons[1])
+      })
+
+      expect(onApply).toHaveBeenCalledTimes(2)
 
       await unmount()
     })

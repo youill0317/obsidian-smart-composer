@@ -291,9 +291,13 @@ jest.mock('../../utils/obsidian', () => ({
 
 function makeTFile(path: string, mtime = 1000): TFile {
   const file = Object.create(TFile.prototype) as TFile
+  const name = path.split('/').pop() ?? path
+  const lastDot = name.lastIndexOf('.')
+  const extension = lastDot > 0 ? name.slice(lastDot + 1) : ''
   Object.assign(file, {
     path,
-    name: path.split('/').pop() ?? path,
+    name,
+    extension,
     stat: { mtime, ctime: mtime, size: 10 },
   })
   return file
