@@ -1,8 +1,16 @@
 import { App, Component, Keymap, MarkdownRenderer } from 'obsidian'
+import { StrictMode, act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 
 import { CHAT_VIEW_TYPE } from '../../constants'
+import { useApp } from '../../contexts/app-context'
+import { useChatView } from '../../contexts/chat-view-context'
 
-import { ObsidianCodeBlock, renderMarkdownContent } from './ObsidianMarkdown'
+import {
+  ObsidianCodeBlock,
+  ObsidianMarkdown,
+  renderMarkdownContent,
+} from './ObsidianMarkdown'
 
 jest.mock('../../contexts/app-context', () => ({
   useApp: jest.fn(),
@@ -307,5 +315,585 @@ describe('renderMarkdownContent', () => {
       'split',
     )
     isModEventSpy.mockRestore()
+  })
+
+  it('passes a scoped child Component instead of chatView to MarkdownRenderer.render', async () => {
+    const app = {
+      workspace: { getActiveFile: () => ({ path: 'note.md' }) },
+    } as unknown as App
+    const chatView = new TrackingComponent()
+    chatView.load()
+    const container = createFakeContainer()
+
+    let receivedParent: Component | undefined
+    const nestedRenderChild = new TrackingComponent()
+
+    renderSpy.mockImplementationOnce(
+      (_app, _content, _target, _sourcePath, component: Component) => {
+        receivedParent = component
+        component.addChild(nestedRenderChild)
+        return Promise.resolve()
+      },
+    )
+
+    const committed = await renderMarkdownContent({
+      app,
+      chatView,
+      content: 'hello',
+      containerEl: container as unknown as HTMLElement,
+      isCancelled: () => false,
+    })
+
+    expect(receivedParent).toBeInstanceOf(Component)
+    expect(receivedParent).not.toBe(chatView)
+    expect(committed).toBe(receivedParent)
+    expect(chatView.activeChildren.size).toBe(1)
+    expect(nestedRenderChild.loadCount).toBe(1)
+    expect(nestedRenderChild.unloadCount).toBe(0)
+
+    chatView.unload()
+    expect(nestedRenderChild.unloadCount).toBe(1)
+  })
+
+  it('falls back to load and unload when chatView omits addChild and removeChild', async () => {
+    const app = {
+      workspace: { getActiveFile: () => ({ path: 'note.md' }) },
+    } as unknown as App
+    const plainChatView = {} as unknown as Component
+    const container = createFakeContainer()
+    const nestedRenderChild = new TrackingComponent()
+
+    renderSpy.mockImplementationOnce(
+      (_app, _content, _target, _sourcePath, component: Component) => {
+        component.addChild(nestedRenderChild)
+        return Promise.resolve()
+      },
+    )
+
+    const committed = await renderMarkdownContent({
+      app,
+      chatView: plainChatView,
+      content: 'cancelled-plain',
+      containerEl: container as unknown as HTMLElement,
+      isCancelled: () => true,
+    })
+
+    expect(committed).toBeNull()
+    expect(nestedRenderChild.loadCount).toBe(1)
+    expect(nestedRenderChild.unloadCount).toBe(1)
+  })
+
+  it('unloads and detaches an in-flight render child immediately when cancelled', async () => {
+    const app = {
+      workspace: { getActiveFile: () => ({ path: 'note.md' }) },
+    } as unknown as App
+    const chatView = new TrackingComponent()
+    chatView.load()
+    const container = createFakeContainer()
+    const nestedRenderChild = new TrackingComponent()
+
+    let resolveRender!: () => void
+    renderSpy.mockImplementationOnce(
+      (_app, _content, _target, _sourcePath, component: Component) => {
+        component.addChild(nestedRenderChild)
+        return new Promise<void>((resolve) => {
+          resolveRender = resolve
+        })
+      },
+    )
+
+    let cancelled = false
+    const renderPromise = renderMarkdownContent({
+      app,
+      chatView,
+      content: 'in-flight',
+      containerEl: container as unknown as HTMLElement,
+      isCancelled: () => cancelled,
+    })
+
+    expect(chatView.activeChildren.size).toBe(1)
+    expect(nestedRenderChild.loadCount).toBe(1)
+    expect(nestedRenderChild.unloadCount).toBe(0)
+
+    cancelled = true
+    resolveRender()
+    const committed = await renderPromise
+
+    expect(committed).toBeNull()
+    expect(chatView.activeChildren.size).toBe(0)
+    expect(nestedRenderChild.unloadCount).toBe(1)
+    expect(container.replaceChildren).not.toHaveBeenCalled()
+  })
+
+  it('unloads and detaches the render child when MarkdownRenderer.render rejects', async () => {
+    const app = {
+      workspace: { getActiveFile: () => ({ path: 'note.md' }) },
+    } as unknown as App
+    const chatView = new TrackingComponent()
+    chatView.load()
+    const container = createFakeContainer()
+    const nestedRenderChild = new TrackingComponent()
+
+    renderSpy.mockImplementationOnce(
+      (_app, _content, _target, _sourcePath, component: Component) => {
+        component.addChild(nestedRenderChild)
+        return Promise.reject(new Error('render failed'))
+      },
+    )
+
+    await expect(
+      renderMarkdownContent({
+        app,
+        chatView,
+        content: 'broken',
+        containerEl: container as unknown as HTMLElement,
+        isCancelled: () => false,
+      }),
+    ).rejects.toThrow('render failed')
+
+    expect(chatView.activeChildren.size).toBe(0)
+    expect(nestedRenderChild.loadCount).toBe(1)
+    expect(nestedRenderChild.unloadCount).toBe(1)
+  })
+})
+
+class TrackingComponent extends Component {
+  activeChildren = new Set<Component>()
+  addedCount = 0
+  removedCount = 0
+  loadCount = 0
+  unloadCount = 0
+
+  override onload(): void {
+    this.loadCount += 1
+  }
+
+  override onunload(): void {
+    this.unloadCount += 1
+  }
+
+  override addChild<T extends Component>(component: T): T {
+    this.activeChildren.add(component)
+    this.addedCount += 1
+    return super.addChild(component)
+  }
+
+  override removeChild<T extends Component>(component: T): T {
+    this.activeChildren.delete(component)
+    this.removedCount += 1
+    return super.removeChild(component)
+  }
+}
+
+class NodeShim {
+  nodeType: number
+  nodeName: string
+  tagName?: string
+  nodeValue: string | null = null
+  childNodes: NodeShim[] = []
+  parentNode: NodeShim | null = null
+  ownerDocument: DocumentShim | null = null
+  style: Record<string, string> = {}
+  attributes = new Map<string, string>()
+  className = ''
+  innerHTML = ''
+  _listeners: Record<string, ((...args: unknown[]) => void)[]> = {}
+  _text = ''
+
+  constructor(nodeType: number, nodeName: string) {
+    this.nodeType = nodeType
+    this.nodeName = nodeName
+  }
+
+  get firstChild() {
+    return this.childNodes[0] ?? null
+  }
+
+  get nextSibling(): NodeShim | null {
+    if (!this.parentNode) return null
+    const index = this.parentNode.childNodes.indexOf(this)
+    return this.parentNode.childNodes[index + 1] ?? null
+  }
+
+  appendChild(child: NodeShim) {
+    if (child.parentNode) child.parentNode.removeChild(child)
+    child.parentNode = this
+    this.childNodes.push(child)
+    return child
+  }
+
+  insertBefore(child: NodeShim, before: NodeShim | null) {
+    if (child.parentNode) child.parentNode.removeChild(child)
+    child.parentNode = this
+    const index = before ? this.childNodes.indexOf(before) : -1
+    if (index === -1) this.childNodes.push(child)
+    else this.childNodes.splice(index, 0, child)
+    return child
+  }
+
+  removeChild(child: NodeShim) {
+    const index = this.childNodes.indexOf(child)
+    if (index !== -1) this.childNodes.splice(index, 1)
+    child.parentNode = null
+    return child
+  }
+
+  replaceChildren(...nodes: NodeShim[]) {
+    for (const existing of this.childNodes) {
+      existing.parentNode = null
+    }
+    this.childNodes = []
+    for (const node of nodes) {
+      this.appendChild(node)
+    }
+  }
+
+  setAttribute(key: string, value: string) {
+    this.attributes.set(key, String(value))
+  }
+
+  setAttributeNS(_ns: string | null, key: string, value: string) {
+    this.attributes.set(key, String(value))
+  }
+
+  removeAttribute(key: string) {
+    this.attributes.delete(key)
+  }
+
+  getAttribute(key: string) {
+    return this.attributes.get(key) ?? null
+  }
+
+  addEventListener(type: string, fn: (...args: unknown[]) => void) {
+    ;(this._listeners[type] ||= []).push(fn)
+  }
+
+  removeEventListener(type: string, fn: (...args: unknown[]) => void) {
+    if (!this._listeners[type]) return
+    this._listeners[type] = this._listeners[type].filter((f) => f !== fn)
+  }
+
+  querySelectorAll(): NodeShim[] {
+    return []
+  }
+
+  set textContent(value: string) {
+    this.childNodes = []
+    this._text = value
+  }
+
+  get textContent(): string {
+    return (
+      this._text ||
+      this.childNodes
+        .map((c) =>
+          c.textContent !== '' ? c.textContent : (c.nodeValue ?? ''),
+        )
+        .join('')
+    )
+  }
+}
+
+class DocumentShim extends NodeShim {
+  documentElement: NodeShim
+  body: NodeShim
+  activeElement: NodeShim
+  defaultView: typeof globalThis
+
+  constructor() {
+    super(9, '#document')
+    this.documentElement = new NodeShim(1, 'HTML')
+    this.body = new NodeShim(1, 'BODY')
+    this.documentElement.ownerDocument = this
+    this.body.ownerDocument = this
+    this.activeElement = this.body
+    this.defaultView = globalThis
+  }
+
+  createElement(tag: string) {
+    const el = new NodeShim(1, tag.toUpperCase())
+    el.ownerDocument = this
+    el.tagName = tag.toUpperCase()
+    return el
+  }
+
+  createElementNS(_ns: string, tag: string) {
+    return this.createElement(tag)
+  }
+
+  createTextNode(text: string) {
+    const node = new NodeShim(3, '#text')
+    node.nodeValue = String(text)
+    node.ownerDocument = this
+    return node
+  }
+
+  createComment(text: string) {
+    const node = new NodeShim(8, '#comment')
+    node.nodeValue = String(text)
+    node.ownerDocument = this
+    return node
+  }
+}
+
+function installDomShim() {
+  const doc = new DocumentShim()
+  const g = globalThis as Record<string, unknown>
+  g.window = globalThis
+  g.document = doc
+  g.HTMLElement = NodeShim
+  g.Element = NodeShim
+  g.Node = NodeShim
+  g.HTMLIFrameElement = class HTMLIFrameElement extends NodeShim {}
+  g.IS_REACT_ACT_ENVIRONMENT = true
+  return doc
+}
+
+describe('ObsidianMarkdown component lifecycle', () => {
+  let doc: DocumentShim
+  let renderSpy: jest.SpyInstance
+  let chatView: TrackingComponent
+
+  beforeEach(() => {
+    doc = installDomShim()
+    chatView = new TrackingComponent()
+    chatView.load()
+
+    const mockApp = {
+      workspace: {
+        getActiveFile: () => ({ path: 'note.md' }),
+        openLinkText: jest.fn(),
+        trigger: jest.fn(),
+      },
+    } as unknown as App
+
+    ;(useApp as jest.Mock).mockReturnValue(mockApp)
+    ;(useChatView as jest.Mock).mockReturnValue(chatView)
+
+    renderSpy = jest.spyOn(MarkdownRenderer, 'render')
+  })
+
+  afterEach(() => {
+    renderSpy.mockRestore()
+  })
+
+  it('retains at most 1 active child across 150 streamed updates and unloads prior 149 children', async () => {
+    const nestedChildren: TrackingComponent[] = []
+    renderSpy.mockImplementation(
+      (
+        _app: App,
+        markdown: string,
+        el: NodeShim,
+        _sourcePath: string,
+        component: Component,
+      ) => {
+        expect(component).not.toBe(chatView)
+        const child = new TrackingComponent()
+        nestedChildren.push(child)
+        component.addChild(child)
+        const p = doc.createElement('p')
+        p.appendChild(doc.createTextNode(markdown))
+        el.appendChild(p)
+        return Promise.resolve()
+      },
+    )
+
+    const host = doc.createElement('div')
+    const root = createRoot(host as unknown as Element)
+
+    for (let i = 0; i < 150; i += 1) {
+      await act(async () => {
+        root.render(
+          createElement(ObsidianMarkdown, { content: `stream-frame-${i}` }),
+        )
+      })
+      expect(chatView.activeChildren.size).toBe(1)
+    }
+
+    expect(nestedChildren).toHaveLength(150)
+    expect(
+      nestedChildren.slice(0, 149).every((child) => child.unloadCount === 1),
+    ).toBe(true)
+    expect(nestedChildren[149].loadCount).toBe(1)
+    expect(nestedChildren[149].unloadCount).toBe(0)
+    expect(host.textContent).toBe('stream-frame-149')
+
+    await act(async () => {
+      root.unmount()
+    })
+
+    expect(chatView.activeChildren.size).toBe(0)
+    expect(nestedChildren[149].unloadCount).toBe(1)
+  })
+
+  it('keeps the previously committed render child loaded until the replacement render commits to the DOM', async () => {
+    const nestedChildren: TrackingComponent[] = []
+    const resolvers: (() => void)[] = []
+
+    renderSpy.mockImplementation(
+      (
+        _app: App,
+        markdown: string,
+        el: NodeShim,
+        _sourcePath: string,
+        component: Component,
+      ) => {
+        const child = new TrackingComponent()
+        nestedChildren.push(child)
+        component.addChild(child)
+        return new Promise<void>((resolve) => {
+          resolvers.push(() => {
+            const p = doc.createElement('p')
+            p.appendChild(doc.createTextNode(markdown))
+            el.appendChild(p)
+            resolve()
+          })
+        })
+      },
+    )
+
+    const host = doc.createElement('div')
+    const root = createRoot(host as unknown as Element)
+
+    await act(async () => {
+      root.render(createElement(ObsidianMarkdown, { content: 'first-frame' }))
+    })
+    await act(async () => {
+      resolvers[0]()
+    })
+
+    expect(host.textContent).toBe('first-frame')
+    expect(nestedChildren[0].loadCount).toBe(1)
+    expect(nestedChildren[0].unloadCount).toBe(0)
+
+    await act(async () => {
+      root.render(createElement(ObsidianMarkdown, { content: 'second-frame' }))
+    })
+
+    // While the second render is still in flight, the first render child must remain loaded.
+    expect(host.textContent).toBe('first-frame')
+    expect(nestedChildren[0].unloadCount).toBe(0)
+    expect(nestedChildren[1].loadCount).toBe(1)
+
+    await act(async () => {
+      resolvers[1]()
+    })
+
+    expect(host.textContent).toBe('second-frame')
+    expect(nestedChildren[0].unloadCount).toBe(1)
+    expect(nestedChildren[1].unloadCount).toBe(0)
+    expect(chatView.activeChildren.size).toBe(1)
+
+    await act(async () => {
+      root.unmount()
+    })
+
+    expect(chatView.activeChildren.size).toBe(0)
+    expect(nestedChildren[1].unloadCount).toBe(1)
+  })
+
+  it('unloads and removes the active child on unmount including under React.StrictMode', async () => {
+    const nestedChildren: TrackingComponent[] = []
+    renderSpy.mockImplementation(
+      (
+        _app: App,
+        markdown: string,
+        el: NodeShim,
+        _sourcePath: string,
+        component: Component,
+      ) => {
+        const child = new TrackingComponent()
+        nestedChildren.push(child)
+        component.addChild(child)
+        const p = doc.createElement('p')
+        p.appendChild(doc.createTextNode(markdown))
+        el.appendChild(p)
+        return Promise.resolve()
+      },
+    )
+
+    const host = doc.createElement('div')
+    const root = createRoot(host as unknown as Element)
+
+    await act(async () => {
+      root.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(ObsidianMarkdown, { content: 'strict-mode-content' }),
+        ),
+      )
+    })
+
+    expect(host.textContent).toBe('strict-mode-content')
+    expect(chatView.activeChildren.size).toBe(1)
+    expect(nestedChildren.length).toBeGreaterThanOrEqual(2)
+    expect(
+      nestedChildren.slice(0, -1).every((child) => child.unloadCount === 1),
+    ).toBe(true)
+    expect(nestedChildren[nestedChildren.length - 1].unloadCount).toBe(0)
+
+    await act(async () => {
+      root.unmount()
+    })
+
+    expect(chatView.activeChildren.size).toBe(0)
+    expect(nestedChildren.every((child) => child.unloadCount === 1)).toBe(true)
+  })
+
+  it('unloads both active and in-flight render children when unmounted mid-render', async () => {
+    const nestedChildren: TrackingComponent[] = []
+    const resolvers: (() => void)[] = []
+
+    renderSpy.mockImplementation(
+      (
+        _app: App,
+        markdown: string,
+        el: NodeShim,
+        _sourcePath: string,
+        component: Component,
+      ) => {
+        const child = new TrackingComponent()
+        nestedChildren.push(child)
+        component.addChild(child)
+        return new Promise<void>((resolve) => {
+          resolvers.push(() => {
+            const p = doc.createElement('p')
+            p.appendChild(doc.createTextNode(markdown))
+            el.appendChild(p)
+            resolve()
+          })
+        })
+      },
+    )
+
+    const host = doc.createElement('div')
+    const root = createRoot(host as unknown as Element)
+
+    await act(async () => {
+      root.render(createElement(ObsidianMarkdown, { content: 'frame-1' }))
+    })
+    await act(async () => {
+      resolvers[0]()
+    })
+
+    await act(async () => {
+      root.render(createElement(ObsidianMarkdown, { content: 'frame-2' }))
+    })
+
+    await act(async () => {
+      root.unmount()
+    })
+
+    // Committed child is unloaded immediately upon unmount.
+    expect(nestedChildren[0].unloadCount).toBe(1)
+
+    await act(async () => {
+      resolvers[1]()
+    })
+
+    // In-flight child is unloaded once its promise settles, leaving 0 leaked children.
+    expect(nestedChildren[1].unloadCount).toBe(1)
+    expect(chatView.activeChildren.size).toBe(0)
   })
 })

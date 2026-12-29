@@ -14,19 +14,37 @@ type ObsidianMarkdownProps = {
   scale?: 'xs' | 'sm' | 'base'
 }
 
+function attachRenderComponent(parent: Component, child: Component): void {
+  if (typeof parent.addChild === 'function') {
+    parent.addChild(child)
+  } else {
+    child.load()
+  }
+}
+
+function detachRenderComponent(parent: Component, child: Component): void {
+  if (typeof parent.removeChild === 'function') {
+    parent.removeChild(child)
+  } else {
+    child.unload()
+  }
+}
+
 async function renderMarkdownContent({
   app,
   chatView,
   content,
   containerEl,
   isCancelled,
+  onCommitComponent,
 }: {
   app: App
   chatView: Component
   content: string
   containerEl: HTMLElement
   isCancelled: () => boolean
-}) {
+  onCommitComponent?: (component: Component) => void
+}): Promise<Component | null> {
   const sourcePath = app.workspace.getActiveFile()?.path ?? ''
   const renderTarget =
     containerEl.ownerDocument?.createElement('div') ?? containerEl
@@ -35,31 +53,43 @@ async function renderMarkdownContent({
     containerEl.innerHTML = ''
   }
 
-  await MarkdownRenderer.render(
-    app,
-    neutralizeExecutableMarkdown(content),
-    renderTarget,
-    sourcePath,
-    chatView,
-  )
+  const renderComponent = new Component()
+  attachRenderComponent(chatView, renderComponent)
 
-  if (isCancelled()) {
-    return
-  }
+  try {
+    await MarkdownRenderer.render(
+      app,
+      neutralizeExecutableMarkdown(content),
+      renderTarget,
+      sourcePath,
+      renderComponent,
+    )
 
-  if (renderTarget !== containerEl) {
-    const childNodes = Array.from(renderTarget.childNodes)
-    if (typeof containerEl.replaceChildren === 'function') {
-      containerEl.replaceChildren(...childNodes)
-    } else {
-      containerEl.innerHTML = ''
-      for (const child of childNodes) {
-        containerEl.appendChild(child)
+    if (isCancelled()) {
+      detachRenderComponent(chatView, renderComponent)
+      return null
+    }
+
+    if (renderTarget !== containerEl) {
+      const childNodes = Array.from(renderTarget.childNodes)
+      if (typeof containerEl.replaceChildren === 'function') {
+        containerEl.replaceChildren(...childNodes)
+      } else {
+        containerEl.innerHTML = ''
+        for (const child of childNodes) {
+          containerEl.appendChild(child)
+        }
       }
     }
+
+    setupMarkdownLinks(app, containerEl, sourcePath, chatView)
+  } catch (error) {
+    detachRenderComponent(chatView, renderComponent)
+    throw error
   }
 
-  setupMarkdownLinks(app, containerEl, sourcePath, chatView)
+  onCommitComponent?.(renderComponent)
+  return renderComponent
 }
 
 /**
@@ -76,6 +106,20 @@ const ObsidianMarkdown = memo(function ObsidianMarkdown({
   const app = useApp()
   const chatView = useChatView()
   const containerRef = useRef<HTMLDivElement>(null)
+  const activeRenderRef = useRef<{
+    parent: Component
+    child: Component
+  } | null>(null)
+
+  useEffect(() => {
+    return () => {
+      const active = activeRenderRef.current
+      activeRenderRef.current = null
+      if (active) {
+        detachRenderComponent(active.parent, active.child)
+      }
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -90,6 +134,13 @@ const ObsidianMarkdown = memo(function ObsidianMarkdown({
       content,
       containerEl,
       isCancelled: () => cancelled || containerRef.current !== containerEl,
+      onCommitComponent: (nextComponent) => {
+        const previous = activeRenderRef.current
+        activeRenderRef.current = { parent: chatView, child: nextComponent }
+        if (previous) {
+          detachRenderComponent(previous.parent, previous.child)
+        }
+      },
     }).catch((err) => {
       if (!cancelled) {
         console.error('Failed to render markdown:', err)
