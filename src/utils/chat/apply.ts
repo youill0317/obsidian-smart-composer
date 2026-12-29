@@ -12,6 +12,7 @@ import { ChatModel } from '../../types/chat-model.types'
 import { RequestMessage } from '../../types/llm/request'
 import { MentionableBlock, MentionableFile } from '../../types/mentionable'
 import { LLMProvider } from '../../types/provider.types'
+import { createAbortError, isAbortError } from '../common/abort'
 
 const MAX_CHAT_HISTORY_MESSAGES = 10
 
@@ -44,10 +45,7 @@ export type ConfirmFallbackFn = (options: {
   ctaText?: string
 }) => Promise<boolean>
 
-export const isAbortError = (error: unknown): boolean => {
-  if (!(error instanceof Error)) return false
-  return error.name === 'AbortError' || error.name === 'APIUserAbortError'
-}
+export { isAbortError }
 
 export const isSupportedApplyTargetFile = (file: TFile): boolean => {
   return file.extension.toLowerCase() === 'md'
@@ -280,9 +278,7 @@ export const applyChangesToFile = async ({
 
   if (typeof providerClient.streamResponse === 'function') {
     if (signal?.aborted) {
-      const abortError = new Error('Apply aborted')
-      abortError.name = 'AbortError'
-      throw abortError
+      throw createAbortError('Apply aborted')
     }
 
     const stream = await providerClient.streamResponse(
@@ -297,9 +293,7 @@ export const applyChangesToFile = async ({
 
     for await (const chunk of stream) {
       if (signal?.aborted) {
-        const abortError = new Error('Apply aborted')
-        abortError.name = 'AbortError'
-        throw abortError
+        throw createAbortError('Apply aborted')
       }
       const choice = chunk.choices[0]
       const deltaContent = choice?.delta?.content

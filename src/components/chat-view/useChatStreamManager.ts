@@ -29,6 +29,7 @@ import {
   getToolCallExecutionId,
   getToolMessageState,
 } from '../../utils/chat/tool-calls'
+import { isAbortError } from '../../utils/common/abort'
 import { ClassifiedError } from '../../utils/diagnostics/error-classifier'
 
 import { reportChatError } from './chatErrorReporting'
@@ -328,8 +329,8 @@ export function useChatStreamManager({
           messages = continuation
         }
       } catch (error) {
-        // Ignore AbortError
-        if (error instanceof Error && error.name === 'AbortError') {
+        // Ignore abort errors
+        if (isAbortError(error, abortController.signal)) {
           reportStreamStopped()
           return []
         }

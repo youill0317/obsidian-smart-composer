@@ -1,4 +1,6 @@
+import { APIUserAbortError as AnthropicAPIUserAbortError } from '@anthropic-ai/sdk'
 import { App, TFile, TFolder } from 'obsidian'
+import { APIUserAbortError as OpenAIAPIUserAbortError } from 'openai'
 
 import { BaseLLMProvider } from '../../core/llm/base'
 import { ChatModel } from '../../types/chat-model.types'
@@ -596,14 +598,26 @@ describe('applyChangesToFile', () => {
 })
 
 describe('isAbortError', () => {
-  it('identifies AbortError and APIUserAbortError', () => {
+  it('identifies AbortError, DOMException AbortError, real SDK APIUserAbortError, and aborted signals', () => {
     const abortErr = new Error('aborted')
     abortErr.name = 'AbortError'
     const sdkAbortErr = new Error('user aborted')
     sdkAbortErr.name = 'APIUserAbortError'
+    const activeController = new AbortController()
+    const abortedController = new AbortController()
+    abortedController.abort()
 
     expect(isAbortError(abortErr)).toBe(true)
     expect(isAbortError(sdkAbortErr)).toBe(true)
+    expect(isAbortError(new DOMException('Aborted', 'AbortError'))).toBe(true)
+    expect(isAbortError(new OpenAIAPIUserAbortError())).toBe(true)
+    expect(isAbortError(new AnthropicAPIUserAbortError())).toBe(true)
+    expect(isAbortError(new Error('network'), abortedController.signal)).toBe(
+      true,
+    )
+    expect(isAbortError(new Error('network'), activeController.signal)).toBe(
+      false,
+    )
     expect(isAbortError(new Error('network'))).toBe(false)
     expect(isAbortError('AbortError')).toBe(false)
   })

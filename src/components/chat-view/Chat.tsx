@@ -840,7 +840,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           autoScrollToBottom()
         })
       } catch (error) {
-        if (!isCurrent() || isAbortError(error)) {
+        if (!isCurrent() || isAbortError(error, controller.signal)) {
           return
         }
         reportChatError({
@@ -961,7 +961,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           } satisfies ApplyViewState,
         })
       } catch (error) {
-        if (!isCurrent() || isAbortError(error)) {
+        if (!isCurrent() || isAbortError(error, controller.signal)) {
           return
         }
         reportChatError({

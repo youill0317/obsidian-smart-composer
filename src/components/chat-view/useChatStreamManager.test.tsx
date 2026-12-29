@@ -1,4 +1,9 @@
+import * as http from 'http'
+import type { AddressInfo } from 'net'
+
+import { APIUserAbortError as AnthropicAPIUserAbortError } from '@anthropic-ai/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { APIUserAbortError as OpenAIAPIUserAbortError } from 'openai'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 
@@ -6,7 +11,9 @@ import { ChatMessage } from '../../types/chat'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
 import { ResponseGenerator } from '../../utils/chat/responseGenerator'
+import { postStream } from '../../utils/llm/httpTransport'
 
+import { reportChatError } from './chatErrorReporting'
 import {
   StoppedStreamInfo,
   UseChatStreamManager,
@@ -159,6 +166,7 @@ jest.mock('./chatErrorReporting', () => ({
 }))
 
 const MockedResponseGenerator = ResponseGenerator as unknown as jest.Mock
+const mockedReportChatError = reportChatError as unknown as jest.Mock
 
 describe('useChatStreamManager onStreamStopped reporting', () => {
   afterEach(() => {
@@ -174,6 +182,7 @@ describe('useChatStreamManager onStreamStopped reporting', () => {
     })
 
     const onStreamStopped = jest.fn((_info: StoppedStreamInfo) => {})
+    const onStreamError = jest.fn()
     const latestMessages = { current: [...initialMessages] }
     const autoScrollToBottom = jest.fn()
     const promptGenerator = {} as PromptGenerator
@@ -190,6 +199,7 @@ describe('useChatStreamManager onStreamStopped reporting', () => {
         latestChatMessagesRef: latestMessages,
         autoScrollToBottom,
         promptGenerator,
+        onStreamError,
         onStreamStopped,
       })
       return null
@@ -211,6 +221,7 @@ describe('useChatStreamManager onStreamStopped reporting', () => {
         return manager
       },
       latestMessages,
+      onStreamError,
       onStreamStopped,
       unmount: () => {
         act(() => {
@@ -424,5 +435,201 @@ describe('useChatStreamManager onStreamStopped reporting', () => {
     })
     expect(harness2.onStreamStopped).not.toHaveBeenCalled()
     harness2.unmount()
+  })
+
+  it.each([
+    {
+      label: 'openai APIUserAbortError',
+      createError: () => new OpenAIAPIUserAbortError(),
+    },
+    {
+      label: '@anthropic-ai/sdk APIUserAbortError',
+      createError: () => new AnthropicAPIUserAbortError(),
+    },
+  ])(
+    'reports stream stopped without calling onStreamError or reportChatError on $label',
+    async ({ createError }) => {
+      const userMessage: ChatMessage = {
+        role: 'user',
+        id: 'u-1',
+        content: null,
+        promptContent: 'Hello',
+        mentionables: [],
+      }
+
+      let capturedSignal: AbortSignal | undefined
+      MockedResponseGenerator.mockImplementation(
+        (params: { abortSignal?: AbortSignal }) => {
+          capturedSignal = params.abortSignal
+          return {
+            subscribe: () => () => {},
+            run: () =>
+              new Promise<void>((_resolve, reject) => {
+                capturedSignal?.addEventListener('abort', () => {
+                  reject(createError())
+                })
+              }),
+          }
+        },
+      )
+
+      const { getManager, onStreamError, onStreamStopped, unmount } = mountHook(
+        [userMessage],
+      )
+
+      let mutationPromise: Promise<ChatMessage[]> | null = null
+      await act(async () => {
+        mutationPromise = getManager().submitChatMutation.mutateAsync({
+          chatMessages: [userMessage],
+          conversationId: 'conv-sdk-abort',
+        })
+        await Promise.resolve()
+      })
+
+      act(() => {
+        getManager().stopActiveStreams()
+      })
+
+      await act(async () => {
+        await mutationPromise
+      })
+
+      expect(onStreamStopped).toHaveBeenCalledTimes(1)
+      expect(onStreamStopped).toHaveBeenCalledWith({
+        conversationId: 'conv-sdk-abort',
+        lastMessageId: 'u-1',
+        kind: 'before-response',
+      })
+      expect(onStreamError).not.toHaveBeenCalled()
+      expect(mockedReportChatError).not.toHaveBeenCalled()
+
+      unmount()
+    },
+  )
+
+  it('reports stream stopped without calling onStreamError or reportChatError on aborted httpTransport nodeRequest', async () => {
+    const userMessage: ChatMessage = {
+      role: 'user',
+      id: 'u-1',
+      content: null,
+      promptContent: 'Hello',
+      mentionables: [],
+    }
+
+    let notifyRequestReceived: (() => void) | null = null
+    const requestReceived = new Promise<void>((resolve) => {
+      notifyRequestReceived = resolve
+    })
+
+    const server = http.createServer((req, res) => {
+      req.resume()
+      req.on('close', () => {
+        res.destroy()
+      })
+      notifyRequestReceived?.()
+    })
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve())
+    })
+    const address = server.address() as AddressInfo
+    const endpoint = `http://127.0.0.1:${address.port}/v1/stream`
+
+    try {
+      MockedResponseGenerator.mockImplementation(
+        (params: { abortSignal?: AbortSignal }) => ({
+          subscribe: () => () => {},
+          run: async () => {
+            await postStream(
+              endpoint,
+              { stream: true },
+              { signal: params.abortSignal },
+            )
+          },
+        }),
+      )
+
+      const { getManager, onStreamError, onStreamStopped, unmount } = mountHook(
+        [userMessage],
+      )
+
+      let mutationPromise: Promise<ChatMessage[]> | null = null
+      await act(async () => {
+        mutationPromise = getManager().submitChatMutation.mutateAsync({
+          chatMessages: [userMessage],
+          conversationId: 'conv-http-abort',
+        })
+        await requestReceived
+      })
+
+      act(() => {
+        getManager().stopActiveStreams()
+      })
+
+      await act(async () => {
+        await mutationPromise
+      })
+
+      expect(onStreamStopped).toHaveBeenCalledTimes(1)
+      expect(onStreamStopped).toHaveBeenCalledWith({
+        conversationId: 'conv-http-abort',
+        lastMessageId: 'u-1',
+        kind: 'before-response',
+      })
+      expect(onStreamError).not.toHaveBeenCalled()
+      expect(mockedReportChatError).not.toHaveBeenCalled()
+
+      unmount()
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => {
+          if (err) {
+            reject(err)
+            return
+          }
+          resolve()
+        })
+      })
+    }
+  })
+
+  it('reports non-abort errors via reportChatError and does not invoke onStreamStopped', async () => {
+    const userMessage: ChatMessage = {
+      role: 'user',
+      id: 'u-1',
+      content: null,
+      promptContent: 'Hello',
+      mentionables: [],
+    }
+    const networkError = new Error('network failure')
+
+    MockedResponseGenerator.mockImplementation(() => ({
+      subscribe: () => () => {},
+      run: async () => {
+        throw networkError
+      },
+    }))
+
+    const { getManager, onStreamStopped, unmount } = mountHook([userMessage])
+
+    await act(async () => {
+      await expect(
+        getManager().submitChatMutation.mutateAsync({
+          chatMessages: [userMessage],
+          conversationId: 'conv-error',
+        }),
+      ).rejects.toThrow('network failure')
+    })
+
+    expect(onStreamStopped).not.toHaveBeenCalled()
+    expect(mockedReportChatError).toHaveBeenCalledTimes(1)
+    expect(mockedReportChatError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error: networkError,
+        source: 'chat',
+      }),
+    )
+
+    unmount()
   })
 })
