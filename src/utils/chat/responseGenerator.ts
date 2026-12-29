@@ -378,6 +378,10 @@ export class ResponseGenerator {
         if (partialAssistantToExtend) {
           this.responseMessages.push({
             ...partialAssistantToExtend,
+            toolCallRequests: undefined,
+            providerMetadata: retainCompactionProviderMetadata(
+              partialAssistantToExtend.providerMetadata,
+            ),
             metadata: {
               ...partialAssistantToExtend.metadata,
               model: this.model,
@@ -450,10 +454,8 @@ export class ResponseGenerator {
           message.id === responseMessageId && message.role === 'assistant'
             ? {
                 ...message,
-                toolCallRequests: mergeToolCallRequests(
-                  message.toolCallRequests,
-                  toolCallRequests,
-                ),
+                toolCallRequests:
+                  toolCallRequests.length > 0 ? toolCallRequests : undefined,
               }
             : message,
         ),
@@ -808,25 +810,30 @@ function hasChunkPayload(chunk: LLMResponseStreaming): boolean {
   )
 }
 
-function mergeToolCallRequests(
-  prev?: ToolCallRequest[],
-  incoming?: ToolCallRequest[],
-): ToolCallRequest[] | undefined {
-  if (!incoming || incoming.length === 0) {
-    return prev && prev.length > 0 ? prev : undefined
+// Retain only history-level compaction anchors when extending a partial
+// assistant message so turn-specific metadata (e.g. Gemini thoughtSignature,
+// DeepSeek reasoningContent) from the previous response cannot leak onto a
+// continuation's new tool calls or response.
+function retainCompactionProviderMetadata(
+  providerMetadata: ResponseProviderMetadata | undefined,
+): ResponseProviderMetadata | undefined {
+  if (!providerMetadata) return undefined
+  const retained: ResponseProviderMetadata = {}
+  if (providerMetadata.anthropic?.compaction) {
+    retained.anthropic = { compaction: providerMetadata.anthropic.compaction }
   }
-  if (!prev || prev.length === 0) {
-    return incoming
+  if (providerMetadata.openai?.compaction) {
+    retained.openai = providerMetadata.openai
   }
-  const merged = [...prev]
-  const existingIds = new Set(prev.map((toolCall) => toolCall.id))
-  for (const toolCall of incoming) {
-    if (!existingIds.has(toolCall.id)) {
-      merged.push(toolCall)
-      existingIds.add(toolCall.id)
+  if (providerMetadata.xai?.compaction) {
+    retained.xai = {
+      compaction: providerMetadata.xai.compaction,
+      ...(providerMetadata.xai.tailLength !== undefined && {
+        tailLength: providerMetadata.xai.tailLength,
+      }),
     }
   }
-  return merged
+  return Object.keys(retained).length > 0 ? retained : undefined
 }
 
 // Keep the first entry received per provider (signatures are sent once), but
@@ -841,5 +848,11 @@ function mergeProviderMetadata(
     ...current,
     ...(incoming.anthropic && { anthropic: incoming.anthropic }),
     ...(incoming.openai && { openai: incoming.openai }),
+    ...(incoming.xai && {
+      xai: {
+        ...current.xai,
+        ...incoming.xai,
+      },
+    }),
   }
 }

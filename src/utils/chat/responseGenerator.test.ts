@@ -1,7 +1,9 @@
 import { BaseLLMProvider } from '../../core/llm/base'
+import { GeminiProvider } from '../../core/llm/gemini'
 import { ToolManager } from '../../core/tools/toolManager'
 import { ChatMessage } from '../../types/chat'
 import { ChatModel } from '../../types/chat-model.types'
+import { RequestMessage } from '../../types/llm/request'
 import { LLMResponseStreaming } from '../../types/llm/response'
 import { LLMProvider } from '../../types/provider.types'
 import { ToolCallResponseStatus } from '../../types/tool-call.types'
@@ -1559,6 +1561,17 @@ describe('ResponseGenerator partial assistant continuation', () => {
         ],
         providerMetadata: {
           gemini: { thoughtSignature: 'sig-1' },
+          anthropic: {
+            compaction: { type: 'compaction', content: 'compacted-summary' },
+          },
+          xai: {
+            compaction: {
+              type: 'compaction',
+              encrypted_content: 'enc-xai',
+            },
+            tailLength: 2,
+            contextTokens: 4000,
+          },
         },
         metadata: {
           model,
@@ -1610,7 +1623,16 @@ describe('ResponseGenerator partial assistant continuation', () => {
         },
       ])
       expect(chatMessages[1].providerMetadata).toEqual({
-        gemini: { thoughtSignature: 'sig-1' },
+        anthropic: {
+          compaction: { type: 'compaction', content: 'compacted-summary' },
+        },
+        xai: {
+          compaction: {
+            type: 'compaction',
+            encrypted_content: 'enc-xai',
+          },
+          tailLength: 2,
+        },
         deepseek: { reasoningContent: 'ds-thought' },
       })
     }
@@ -1656,7 +1678,7 @@ describe('ResponseGenerator partial assistant continuation', () => {
     }
   })
 
-  it('preserves existing toolCallRequests and merges incoming tool calls without duplicates', async () => {
+  it('replaces unexecuted partial toolCallRequests with the continuation tool calls', async () => {
     const streamResponse = jest
       .fn()
       .mockResolvedValueOnce(
@@ -1666,7 +1688,10 @@ describe('ResponseGenerator partial assistant continuation', () => {
               index: 0,
               id: 'call-1',
               type: 'function',
-              function: { name: 'vault__read', arguments: '{"path":"a.md"}' },
+              function: {
+                name: 'vault__read',
+                arguments: '{"path":"updated.md"}',
+              },
             },
             {
               index: 1,
@@ -1732,14 +1757,19 @@ describe('ResponseGenerator partial assistant continuation', () => {
           content: 'Reading',
           toolCallRequests: [
             {
+              id: 'call-stale',
+              name: 'vault__read',
+              arguments: '{"path":"stale.md"}',
+            },
+            {
               id: 'call-1',
               name: 'vault__read',
-              arguments: '{"path":"a.md"}',
+              arguments: '{"path":"old.md"}',
             },
           ],
         },
       ],
-      conversationId: 'conv-merge-tc',
+      conversationId: 'conv-replace-tc',
       enableTools: true,
       continueFromPartialAssistant: true,
       maxAutoIterations: 2,
@@ -1756,10 +1786,279 @@ describe('ResponseGenerator partial assistant continuation', () => {
     expect(emittedResponses[0].id).toBe('a1')
     if (emittedResponses[0].role === 'assistant') {
       expect(emittedResponses[0].toolCallRequests).toEqual([
-        { id: 'call-1', name: 'vault__read', arguments: '{"path":"a.md"}' },
+        {
+          id: 'call-1',
+          name: 'vault__read',
+          arguments: '{"path":"updated.md"}',
+        },
         { id: 'call-2', name: 'vault__read', arguments: '{"path":"b.md"}' },
       ])
     }
+  })
+
+  it('attaches the new response thoughtSignature to new tool calls in mock Gemini requests (same model and model change)', async () => {
+    const geminiModelA: ChatModel = {
+      providerType: 'gemini',
+      providerId: 'gemini',
+      id: 'gemini-a',
+      model: 'gemini-2.5-pro',
+    }
+    const geminiModelB: ChatModel = {
+      providerType: 'gemini',
+      providerId: 'gemini',
+      id: 'gemini-b',
+      model: 'gemini-2.5-flash',
+    }
+    const openaiModel: ChatModel = {
+      providerType: 'openai',
+      providerId: 'openai',
+      id: 'openai-b',
+      model: 'gpt-4o-mini',
+    }
+
+    const createGeminiToolChunk = (
+      text: string,
+      toolCallId: string,
+      thoughtSignature?: string,
+    ): LLMResponseStreaming => ({
+      id: `chunk-${toolCallId}`,
+      model: 'gemini-2.5-pro',
+      object: 'chat.completion.chunk',
+      choices: [
+        {
+          finish_reason: null,
+          delta: {
+            content: text,
+            tool_calls: [
+              {
+                index: 0,
+                id: toolCallId,
+                type: 'function',
+                function: {
+                  name: 'vault__read',
+                  arguments: '{"path":"note.md"}',
+                },
+              },
+            ],
+            ...(thoughtSignature && {
+              providerMetadata: { gemini: { thoughtSignature } },
+            }),
+          },
+        },
+      ],
+    })
+
+    const runContinuation = async ({
+      continueModel,
+      continuationThoughtSignature,
+    }: {
+      continueModel: ChatModel
+      continuationThoughtSignature?: string
+    }) => {
+      const capturedRequests: RequestMessage[][] = []
+
+      const streamResponse = jest
+        .fn()
+        .mockImplementationOnce((_m, req: { messages: RequestMessage[] }) => {
+          capturedRequests.push(req.messages)
+          return Promise.resolve(
+            (async function* () {
+              yield createGeminiToolChunk(
+                ' checking note.',
+                'call-new',
+                continuationThoughtSignature,
+              )
+            })(),
+          )
+        })
+        .mockImplementationOnce((_m, req: { messages: RequestMessage[] }) => {
+          capturedRequests.push(req.messages)
+          return Promise.resolve(
+            (async function* () {
+              yield createChunk('Finished.')
+            })(),
+          )
+        })
+
+      const providerClient = {
+        streamResponse,
+        getContextWindow: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BaseLLMProvider<LLMProvider>
+
+      const generateRequestMessages = jest
+        .fn()
+        .mockImplementation(({ messages }: { messages: ChatMessage[] }) =>
+          Promise.resolve({
+            requestMessages: messages.flatMap((msg): RequestMessage[] => {
+              if (msg.role === 'user') {
+                return [
+                  {
+                    role: 'user',
+                    content:
+                      typeof msg.promptContent === 'string'
+                        ? msg.promptContent
+                        : '',
+                  },
+                ]
+              }
+              if (msg.role === 'assistant') {
+                return [
+                  {
+                    role: 'assistant',
+                    content: msg.content,
+                    tool_calls: msg.toolCallRequests,
+                    providerMetadata: msg.providerMetadata,
+                  },
+                ]
+              }
+              return msg.toolCalls.map((tc) => ({
+                role: 'tool',
+                tool_call: tc.request,
+                content:
+                  tc.response.status === ToolCallResponseStatus.Success
+                    ? tc.response.data.text
+                    : '',
+              }))
+            }),
+            requestChars: 100,
+            didAdvanceHistoryStart: false,
+          }),
+        )
+
+      const promptGenerator = {
+        generateRequestMessages,
+      } as unknown as PromptGenerator
+
+      const toolManager = {
+        listAvailableTools: jest.fn().mockResolvedValue([
+          {
+            name: 'vault__read',
+            description: 'Read a note',
+            inputSchema: { type: 'object', properties: {} },
+          },
+        ]),
+        prepareCall: jest.fn().mockResolvedValue({
+          status: ToolCallResponseStatus.Running,
+        }),
+        callTool: jest.fn().mockResolvedValue({
+          status: ToolCallResponseStatus.Success,
+          data: { type: 'text', text: 'note body' },
+        }),
+      } as unknown as ToolManager
+
+      let chatMessages: ChatMessage[] = [
+        {
+          role: 'user',
+          id: 'u1',
+          content: null,
+          promptContent: 'Read note.md',
+          mentionables: [],
+        },
+        {
+          role: 'assistant',
+          id: 'a1',
+          content: 'Partial answer',
+          providerMetadata: {
+            gemini: { thoughtSignature: 'sig-old' },
+          },
+          metadata: { model: geminiModelA },
+        },
+      ]
+
+      const generator = new ResponseGenerator({
+        providerClient,
+        model: continueModel,
+        messages: chatMessages,
+        conversationId: 'conv-gemini-meta',
+        enableTools: true,
+        continueFromPartialAssistant: true,
+        maxAutoIterations: 2,
+        promptGenerator,
+        toolManager,
+      })
+      generator.subscribe((responseMessages) => {
+        const merged = mergeResponseMessages(
+          chatMessages,
+          'a1',
+          responseMessages,
+        )
+        if (merged) chatMessages = merged
+      })
+      await generator.run()
+
+      return { capturedRequests, chatMessages }
+    }
+
+    // 1. Same model (Gemini -> Gemini): new tool call gets sig-new, not sig-old
+    const sameModel = await runContinuation({
+      continueModel: geminiModelA,
+      continuationThoughtSignature: 'sig-new',
+    })
+    // Initial continuation request still carried the previous answer's signature
+    const firstReqAssistant = sameModel.capturedRequests[0][1]
+    expect(firstReqAssistant.role).toBe('assistant')
+    if (firstReqAssistant.role === 'assistant') {
+      expect(firstReqAssistant.providerMetadata).toEqual({
+        gemini: { thoughtSignature: 'sig-old' },
+      })
+    }
+    // Follow-up request after tool execution attaches sig-new to the new tool call
+    expect(
+      GeminiProvider.parseRequestMessage(sameModel.capturedRequests[1][1]),
+    ).toEqual({
+      role: 'model',
+      parts: [
+        { text: 'Partial answer checking note.' },
+        {
+          functionCall: {
+            name: 'vault__read',
+            args: { path: 'note.md' },
+          },
+          thoughtSignature: 'sig-new',
+        },
+      ],
+    })
+
+    // 2. Model change (Gemini A -> Gemini B with new signature)
+    const switchedGemini = await runContinuation({
+      continueModel: geminiModelB,
+      continuationThoughtSignature: 'sig-model-b',
+    })
+    expect(
+      GeminiProvider.parseRequestMessage(switchedGemini.capturedRequests[1][1]),
+    ).toEqual({
+      role: 'model',
+      parts: [
+        { text: 'Partial answer checking note.' },
+        {
+          functionCall: {
+            name: 'vault__read',
+            args: { path: 'note.md' },
+          },
+          thoughtSignature: 'sig-model-b',
+        },
+      ],
+    })
+
+    // 3. Model change (Gemini A -> OpenAI with no Gemini signature): stale sig-old must NOT attach
+    const switchedOpenAI = await runContinuation({
+      continueModel: openaiModel,
+      continuationThoughtSignature: undefined,
+    })
+    expect(
+      GeminiProvider.parseRequestMessage(switchedOpenAI.capturedRequests[1][1]),
+    ).toEqual({
+      role: 'model',
+      parts: [
+        { text: 'Partial answer checking note.' },
+        {
+          functionCall: {
+            name: 'vault__read',
+            args: { path: 'note.md' },
+          },
+        },
+      ],
+    })
   })
 
   it('heals split <think> tags in place across continuation', async () => {
