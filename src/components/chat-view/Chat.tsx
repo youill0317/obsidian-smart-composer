@@ -139,18 +139,24 @@ const notifySaveError = (error: unknown) => {
 }
 
 // Add an empty line here
-const getNewInputMessage = (app: App): ChatUserMessage => {
+const getNewInputMessage = (
+  app: App,
+  options?: { includeCurrentFile?: boolean },
+): ChatUserMessage => {
+  const includeCurrentFile = options?.includeCurrentFile ?? true
   return {
     role: 'user',
     content: null,
     promptContent: null,
     id: uuidv4(),
-    mentionables: [
-      {
-        type: 'current-file',
-        file: app.workspace.getActiveFile(),
-      },
-    ],
+    mentionables: includeCurrentFile
+      ? [
+          {
+            type: 'current-file',
+            file: app.workspace.getActiveFile(),
+          },
+        ]
+      : [],
   }
 }
 
@@ -247,6 +253,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const draftsByConversationIdRef = useRef<Map<string, ChatUserMessage>>(
     new Map(),
   )
+  const currentFileOptOutByConversationIdRef = useRef<Set<string>>(new Set())
   // Set while a conversation loads, so it also tells whether a load is in
   // progress. Each load sets its own object, and an older load is dropped.
   const conversationLoadRef = useRef<object | null>(null)
@@ -320,16 +327,71 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const handleSetMentionables: Dispatch<SetStateAction<Mentionable[]>> =
     useCallback(
       (mentionablesOrUpdater) => {
-        updateInputMessage((prevInputMessage) => ({
-          ...prevInputMessage,
-          mentionables:
+        updateInputMessage((prevInputMessage) => {
+          const nextMentionables =
             typeof mentionablesOrUpdater === 'function'
               ? mentionablesOrUpdater(prevInputMessage.mentionables)
-              : mentionablesOrUpdater,
-        }))
+              : mentionablesOrUpdater
+          const hadCurrentFile = prevInputMessage.mentionables.some(
+            (m) => m.type === 'current-file',
+          )
+          const hasCurrentFile = nextMentionables.some(
+            (m) => m.type === 'current-file',
+          )
+          if (hadCurrentFile && !hasCurrentFile) {
+            currentFileOptOutByConversationIdRef.current.add(
+              currentConversationIdRef.current,
+            )
+          } else if (!hadCurrentFile && hasCurrentFile) {
+            currentFileOptOutByConversationIdRef.current.delete(
+              currentConversationIdRef.current,
+            )
+          }
+          return {
+            ...prevInputMessage,
+            mentionables: nextMentionables,
+          }
+        })
       },
       [updateInputMessage],
     )
+
+  const handlePinCurrentFile = useCallback(() => {
+    updateInputMessage((prevInputMessage) => {
+      const currentFileMentionable = prevInputMessage.mentionables.find(
+        (m): m is MentionableCurrentFile => m.type === 'current-file',
+      )
+      if (!currentFileMentionable?.file) {
+        return prevInputMessage
+      }
+
+      currentFileOptOutByConversationIdRef.current.add(
+        currentConversationIdRef.current,
+      )
+
+      const pinnedMentionable: MentionableFile = {
+        type: 'file',
+        file: currentFileMentionable.file,
+      }
+      const pinnedKey = getMentionableKey(
+        serializeMentionable(pinnedMentionable),
+      )
+      const alreadyPinned = prevInputMessage.mentionables.some(
+        (m) => getMentionableKey(serializeMentionable(m)) === pinnedKey,
+      )
+
+      const nextMentionables = alreadyPinned
+        ? prevInputMessage.mentionables.filter((m) => m.type !== 'current-file')
+        : prevInputMessage.mentionables.map((m) =>
+            m.type === 'current-file' ? pinnedMentionable : m,
+          )
+
+      return {
+        ...prevInputMessage,
+        mentionables: nextMentionables,
+      }
+    })
+  }, [updateInputMessage])
 
   const sanitizeClassifiedError = useCallback(
     (classified: ClassifiedError): ClassifiedError => {
@@ -549,7 +611,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       const restoredInputMessage = restoreConversationDraft(
         draftsByConversationIdRef.current,
         conversationId,
-        () => getNewInputMessage(app),
+        () =>
+          getNewInputMessage(app, {
+            includeCurrentFile:
+              !currentFileOptOutByConversationIdRef.current.has(conversationId),
+          }),
       )
       updateInputMessage(restoredInputMessage)
       setQueryProgress({
@@ -779,7 +845,14 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           draftsByConversationIdRef.current,
           currentConversationIdRef.current,
         )
-        updateInputMessage(getNewInputMessage(app))
+        updateInputMessage(
+          getNewInputMessage(app, {
+            includeCurrentFile:
+              !currentFileOptOutByConversationIdRef.current.has(
+                currentConversationIdRef.current,
+              ),
+          }),
+        )
       }
 
       const controller = new AbortController()
@@ -887,9 +960,26 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         activeApplyRef.current?.id === requestId && !controller.signal.aborted
 
       try {
+        const contextMessages = getContextMessagesForMessage(
+          latestChatMessagesRef.current,
+          messageId,
+        )
+        let originatingFilePath: string | undefined
+        for (let i = contextMessages.length - 1; i >= 0; i--) {
+          const candidate = contextMessages[i]
+          if (candidate.role === 'user') {
+            const currentFileMentionable = candidate.mentionables.find(
+              (m): m is MentionableCurrentFile => m.type === 'current-file',
+            )
+            originatingFilePath = currentFileMentionable?.file?.path
+            break
+          }
+        }
+
         const targetFile = await resolveApplyTargetFile({
           app,
           filename,
+          originatingFilePath,
           confirmFallback: (options) => confirmAsync(app, options),
         })
         if (!targetFile || !isCurrent()) {
@@ -907,11 +997,6 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           settings,
           setSettings,
         })
-
-        const contextMessages = getContextMessagesForMessage(
-          latestChatMessagesRef.current,
-          messageId,
-        )
 
         const applyResult = await applyChangesToFile({
           blockToApply,
@@ -1060,6 +1145,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
       await deleteConversation(conversationId)
       clearConversationDraft(draftsByConversationIdRef.current, conversationId)
+      currentFileOptOutByConversationIdRef.current.delete(conversationId)
       if (conversationId === currentConversationIdRef.current) {
         const nextConversation = chatList.find(
           (chat) => chat.id !== conversationId,
@@ -1119,7 +1205,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         { ...latestInputMessageRef.current, content },
         useVaultSearch,
       )
-      updateInputMessage(getNewInputMessage(app))
+      updateInputMessage(
+        getNewInputMessage(app, {
+          includeCurrentFile: !currentFileOptOutByConversationIdRef.current.has(
+            currentConversationIdRef.current,
+          ),
+        }),
+      )
     },
     [app, updateInputMessage],
   )
@@ -1301,6 +1393,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   // Updates the currentFile of the bottom composer when the active file changes
   const handleActiveFileChange = useCallback(() => {
+    if (
+      currentFileOptOutByConversationIdRef.current.has(
+        currentConversationIdRef.current,
+      )
+    ) {
+      return
+    }
     const activeFile = app.workspace.getActiveFile()
     if (!activeFile) return
 
@@ -1750,6 +1849,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           onSubmit={handleComposerSubmit}
           mentionables={inputMessage.mentionables}
           setMentionables={handleSetMentionables}
+          onPinCurrentFile={handlePinCurrentFile}
           autoFocus
           addedBlockKey={addedBlockKey}
           onToggleLiveVoice={handleToggleLiveVoice}

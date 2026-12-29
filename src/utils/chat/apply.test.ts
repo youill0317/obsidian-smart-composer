@@ -178,6 +178,84 @@ describe('resolveApplyTargetFile', () => {
     ).rejects.toThrow('notes/missing.md')
     expect(confirmFallback).not.toHaveBeenCalled()
   })
+
+  it('prompts with both paths when filename is omitted and active note differs from originatingFilePath', async () => {
+    const activeFile = makeTFile('notes/reference.md')
+    const app = makeMockApp({ activeFile })
+    const confirmFallback = jest.fn().mockResolvedValue(true)
+
+    const result = await resolveApplyTargetFile({
+      app,
+      filename: undefined,
+      originatingFilePath: 'notes/working.md',
+      confirmFallback,
+    })
+
+    expect(confirmFallback).toHaveBeenCalledTimes(1)
+    expect(confirmFallback).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Apply to different note?',
+        message: expect.stringContaining('notes/working.md'),
+        ctaText: 'Apply to active note',
+      }),
+    )
+    expect(confirmFallback.mock.calls[0][0].message).toContain(
+      'notes/reference.md',
+    )
+    expect(result).toBe(activeFile)
+  })
+
+  it('returns null when filename is omitted, active note differs, and user cancels confirmation', async () => {
+    const activeFile = makeTFile('notes/reference.md')
+    const app = makeMockApp({ activeFile })
+    const confirmFallback = jest.fn().mockResolvedValue(false)
+
+    const result = await resolveApplyTargetFile({
+      app,
+      filename: '   ',
+      originatingFilePath: 'notes/working.md',
+      confirmFallback,
+    })
+
+    expect(confirmFallback).toHaveBeenCalledTimes(1)
+    expect(result).toBeNull()
+  })
+
+  it('skips confirmation when filename is omitted and active note matches originatingFilePath', async () => {
+    const activeFile = makeTFile('notes/working.md')
+    const app = makeMockApp({ activeFile })
+    const confirmFallback = jest.fn()
+
+    const result = await resolveApplyTargetFile({
+      app,
+      filename: undefined,
+      originatingFilePath: 'notes/working.md',
+      confirmFallback,
+    })
+
+    expect(result).toBe(activeFile)
+    expect(confirmFallback).not.toHaveBeenCalled()
+  })
+
+  it('resolves explicit filename directly without confirmation even when originatingFilePath differs', async () => {
+    const targetFile = makeTFile('notes/target.md')
+    const activeFile = makeTFile('notes/reference.md')
+    const app = makeMockApp({
+      activeFile,
+      vaultFiles: { 'notes/target.md': targetFile },
+    })
+    const confirmFallback = jest.fn()
+
+    const result = await resolveApplyTargetFile({
+      app,
+      filename: 'notes/target.md',
+      originatingFilePath: 'notes/working.md',
+      confirmFallback,
+    })
+
+    expect(result).toBe(targetFile)
+    expect(confirmFallback).not.toHaveBeenCalled()
+  })
 })
 
 describe('extractApplyResponseContent', () => {

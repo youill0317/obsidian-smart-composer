@@ -285,4 +285,50 @@ describe('MentionableBadge static variants', () => {
     )
     expect(vaultHtml).not.toContain(' title="')
   })
+
+  it('renders a pin button on CurrentFileBadge only when onPin is provided and not readOnly or hidden', () => {
+    mockUseSettings.mockReturnValue({
+      settings: {
+        chatOptions: {
+          includeCurrentFileContent: true,
+        },
+      },
+      setSettings: jest.fn(),
+    })
+
+    const withPinHtml = renderToStaticMarkup(
+      createElement(MentionableBadge, {
+        mentionable: { type: 'current-file', file: mockFile },
+        onClick: () => {},
+        onDelete: () => {},
+        onPin: () => {},
+      }),
+    )
+    expect(withPinHtml).toContain('smtcmp-chat-user-input-file-badge-pin')
+    expect(withPinHtml).toContain('aria-label="Pin notes.md"')
+
+    const readOnlyHtml = renderToStaticMarkup(
+      createElement(MentionableBadge, {
+        mentionable: { type: 'current-file', file: mockFile },
+        onClick: () => {},
+        onDelete: () => {},
+        onPin: () => {},
+        readOnly: true,
+      }),
+    )
+    expect(readOnlyHtml).not.toContain('smtcmp-chat-user-input-file-badge-pin')
+
+    const hiddenToggleHtml = renderToStaticMarkup(
+      createElement(MentionableBadge, {
+        mentionable: { type: 'current-file', file: mockFile },
+        onClick: () => {},
+        onDelete: () => {},
+        onPin: () => {},
+        hideCurrentFileToggle: true,
+      }),
+    )
+    expect(hiddenToggleHtml).not.toContain(
+      'smtcmp-chat-user-input-file-badge-pin',
+    )
+  })
 })

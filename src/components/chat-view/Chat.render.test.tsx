@@ -28,6 +28,7 @@ import {
 } from '../../utils/chat/apply'
 import { PromptGenerator } from '../../utils/chat/promptGenerator'
 import { readTFileContent } from '../../utils/obsidian'
+import { confirmAsync } from '../modals/ConfirmModal'
 
 import { ApplyProgressContext } from './applyProgressStore'
 import Chat, { ChatRef } from './Chat'
@@ -220,6 +221,24 @@ let composerOnSubmit:
   | null = null
 let composerSetMentionables: Dispatch<SetStateAction<Mentionable[]>> | null =
   null
+let composerOnPinCurrentFile: (() => void) | null = null
+let mockActiveFile: TFile | null = null
+const workspaceListeners = new Map<string, Set<() => void>>()
+function emitWorkspaceEvent(event: 'active-leaf-change' | 'file-open') {
+  for (const listener of workspaceListeners.get(event) ?? []) {
+    listener()
+  }
+}
+function makeMockTFile(path: string): TFile {
+  const file = Object.create(TFile.prototype) as TFile
+  Object.assign(file, {
+    path,
+    name: path.split('/').pop() ?? path,
+    extension: 'md',
+    stat: { mtime: 123, ctime: 123, size: 10 },
+  })
+  return file
+}
 let isStreamPending = false
 type CapturedErrorCardProps = {
   kind: 'chat' | 'apply'
@@ -263,9 +282,18 @@ const mockSetViewState = jest.fn().mockResolvedValue(undefined)
 jest.mock('../../contexts/app-context', () => {
   const app = {
     workspace: {
-      getActiveFile: () => null,
-      on: jest.fn(),
-      off: jest.fn(),
+      getActiveFile: () => mockActiveFile,
+      on: jest.fn((event: string, cb: () => void) => {
+        let listeners = workspaceListeners.get(event)
+        if (!listeners) {
+          listeners = new Set()
+          workspaceListeners.set(event, listeners)
+        }
+        listeners.add(cb)
+      }),
+      off: jest.fn((event: string, cb: () => void) => {
+        workspaceListeners.get(event)?.delete(cb)
+      }),
       getLeaf: () => ({ setViewState: mockSetViewState }),
     },
   }
@@ -489,6 +517,7 @@ jest.mock('./chat-input/ChatUserInput', () => {
           ) => void
           mentionables: Mentionable[]
           setMentionables: Dispatch<SetStateAction<Mentionable[]>>
+          onPinCurrentFile?: () => void
         },
         _ref: Ref<unknown>,
       ) => {
@@ -498,6 +527,7 @@ jest.mock('./chat-input/ChatUserInput', () => {
         composerOnChange = props.onChange
         composerOnSubmit = props.onSubmit
         composerSetMentionables = props.setMentionables
+        composerOnPinCurrentFile = props.onPinCurrentFile ?? null
         return <div />
       },
     ),
@@ -777,6 +807,9 @@ describe('Chat memoization and callback stability', () => {
     jest.clearAllMocks()
     applyHandlersByCode.clear()
     toolCallUpdateHandlersByMessageId.clear()
+    mockActiveFile = null
+    workspaceListeners.clear()
+    composerOnPinCurrentFile = null
     resetRenderCounts()
   })
 
@@ -2545,5 +2578,293 @@ describe('Vault Search persistence on submit, edit, regenerate, and fallback ret
       globalThis.requestAnimationFrame = originalRaf
       globalThis.cancelAnimationFrame = originalCancelRaf
     }
+  })
+})
+
+describe('Current File opt-out, pinning, and Apply retarget confirmation', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    applyHandlersByCode.clear()
+    toolCallUpdateHandlersByMessageId.clear()
+    mockActiveFile = null
+    workspaceListeners.clear()
+    composerOnPinCurrentFile = null
+    resetRenderCounts()
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    ;(resolveApplyTargetFile as jest.Mock).mockResolvedValue({
+      path: 'note.md',
+      stat: { mtime: 123 },
+    })
+  })
+
+  it('persists Current File removal across note switches, message submits, and conversation switches while restoring default tracking on new chat', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const chatRef = createRef<ChatRef>()
+
+    const noteA = makeMockTFile('notes/alpha.md')
+    const noteB = makeMockTFile('notes/beta.md')
+    const noteC = makeMockTFile('notes/gamma.md')
+    mockActiveFile = noteA
+
+    jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'compiled',
+        similaritySearchResults: undefined,
+      })
+
+    const savedConversationMessages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u-saved',
+        content: plainTextToEditorState('Saved question'),
+        promptContent: 'Saved question',
+        mentionables: [],
+      },
+    ]
+    mockGetChatMessagesById.mockImplementation(async (id: string) => {
+      if (id === 'conv-saved') return savedConversationMessages
+      return []
+    })
+
+    act(() => {
+      root.render(<Chat ref={chatRef} />)
+    })
+
+    // Initially tracks active file noteA
+    expect(composerMentionables).toEqual([
+      { type: 'current-file', file: noteA },
+    ])
+
+    // Switch to conv-saved so we have a known conversationId we can revisit
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-saved')
+    })
+    expect(composerMentionables).toEqual([
+      { type: 'current-file', file: noteA },
+    ])
+
+    // Remove the Current File chip
+    act(() => {
+      composerSetMentionables?.((prev) =>
+        prev.filter((m) => m.type !== 'current-file'),
+      )
+    })
+    expect(composerMentionables).toEqual([])
+
+    // Switching notes via active-leaf-change and file-open does not re-add current-file
+    mockActiveFile = noteB
+    act(() => {
+      emitWorkspaceEvent('active-leaf-change')
+      emitWorkspaceEvent('file-open')
+    })
+    expect(composerMentionables).toEqual([])
+
+    // Sending a message does not re-add current-file on post-submit composer reset
+    await act(async () => {
+      composerOnSubmit?.(plainTextToEditorState('General question'), false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(composerMentionables).toEqual([])
+
+    // Further note switches still respect the opt-out
+    mockActiveFile = noteC
+    act(() => {
+      emitWorkspaceEvent('active-leaf-change')
+    })
+    expect(composerMentionables).toEqual([])
+
+    // Starting a new chat restores default Current File tracking
+    act(() => {
+      chatRef.current?.openNewChat()
+    })
+    expect(composerMentionables).toEqual([
+      { type: 'current-file', file: noteC },
+    ])
+
+    mockActiveFile = noteA
+    act(() => {
+      emitWorkspaceEvent('file-open')
+    })
+    expect(composerMentionables).toEqual([
+      { type: 'current-file', file: noteA },
+    ])
+
+    // Loading back into conv-saved preserves its opt-out state
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-saved')
+    })
+    expect(composerMentionables).toEqual([])
+
+    mockActiveFile = noteB
+    act(() => {
+      emitWorkspaceEvent('active-leaf-change')
+    })
+    expect(composerMentionables).toEqual([])
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('pins Current File into a deduplicated static MentionableFile and preserves it across note switches', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const workingNote = makeMockTFile('notes/working.md')
+    const referenceNote = makeMockTFile('notes/reference.md')
+    mockActiveFile = workingNote
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    expect(composerMentionables).toEqual([
+      { type: 'current-file', file: workingNote },
+    ])
+    expect(composerOnPinCurrentFile).not.toBeNull()
+
+    // Click pin -> converts current-file to static MentionableFile
+    act(() => {
+      composerOnPinCurrentFile?.()
+    })
+    expect(composerMentionables).toEqual([{ type: 'file', file: workingNote }])
+
+    // Switching to referenceNote does not overwrite or re-add current-file
+    mockActiveFile = referenceNote
+    act(() => {
+      emitWorkspaceEvent('active-leaf-change')
+      emitWorkspaceEvent('file-open')
+    })
+    expect(composerMentionables).toEqual([{ type: 'file', file: workingNote }])
+
+    // Deduplication: if static MentionableFile already exists alongside current-file, pinning removes current-file without duplicating
+    const chatRef = createRef<ChatRef>()
+    act(() => {
+      root.render(<Chat ref={chatRef} />)
+    })
+    act(() => {
+      chatRef.current?.openNewChat()
+    })
+    expect(composerMentionables).toEqual([
+      { type: 'current-file', file: referenceNote },
+    ])
+    act(() => {
+      composerSetMentionables?.((prev) => [
+        ...prev,
+        { type: 'file', file: referenceNote },
+      ])
+    })
+    act(() => {
+      composerOnPinCurrentFile?.()
+    })
+    expect(composerMentionables).toEqual([
+      { type: 'file', file: referenceNote },
+    ])
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('confirms with both paths before applying a filename-less block to a different active note', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const workingNote = makeMockTFile('notes/working.md')
+    const referenceNote = makeMockTFile('notes/reference.md')
+    mockActiveFile = referenceNote
+
+    const actualApply = jest.requireActual<
+      typeof import('../../utils/chat/apply')
+    >('../../utils/chat/apply')
+    ;(resolveApplyTargetFile as jest.Mock).mockImplementation(
+      actualApply.resolveApplyTargetFile,
+    )
+
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u-origin',
+        content: plainTextToEditorState('Draft a summary section'),
+        promptContent: 'Draft a summary section',
+        mentionables: [{ type: 'current-file', file: workingNote }],
+      },
+      {
+        role: 'assistant',
+        id: 'a-origin',
+        content:
+          '<smtcmp_block language="markdown">## Summary\nNew text</smtcmp_block>',
+      },
+    ]
+
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => messages)
+    })
+
+    const applyBlock = applyHandlersByCode.get('## Summary\nNew text')
+    expect(applyBlock).toBeDefined()
+
+    // 1. User dismisses/cancels confirmation -> ApplyView does not open
+    ;(confirmAsync as jest.Mock).mockResolvedValueOnce(false)
+    await act(async () => {
+      applyBlock?.('## Summary\nNew text', undefined)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(confirmAsync).toHaveBeenCalledTimes(1)
+    expect(confirmAsync).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        title: 'Apply to different note?',
+        message: expect.stringContaining('notes/working.md'),
+      }),
+    )
+    expect((confirmAsync as jest.Mock).mock.calls[0][1].message).toContain(
+      'notes/reference.md',
+    )
+    expect(applyChangesToFile).not.toHaveBeenCalled()
+    expect(mockSetViewState).not.toHaveBeenCalled()
+
+    // 2. User confirms -> ApplyView opens targeting the active referenceNote
+    ;(confirmAsync as jest.Mock).mockResolvedValueOnce(true)
+    await act(async () => {
+      applyBlock?.('## Summary\nNew text', undefined)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(confirmAsync).toHaveBeenCalledTimes(2)
+    expect(applyChangesToFile).toHaveBeenCalledTimes(1)
+    expect(mockSetViewState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        state: expect.objectContaining({
+          file: referenceNote,
+        }),
+      }),
+    )
+
+    // Restore default mock implementation for subsequent tests
+    ;(resolveApplyTargetFile as jest.Mock).mockResolvedValue({
+      path: 'note.md',
+      stat: { mtime: 123 },
+    })
+
+    act(() => {
+      root.unmount()
+    })
   })
 })

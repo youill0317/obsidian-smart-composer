@@ -714,6 +714,7 @@ button.smtcmp-chat-user-input-file-badge-main {
   }
 }
 
+button.smtcmp-chat-user-input-file-badge-action,
 button.smtcmp-chat-user-input-file-badge-delete {
   height: auto;
   display: flex;

@@ -127,4 +127,38 @@ describe('Composer accessible primitives', () => {
       'class="smtcmp-chat-user-input-file-badge-main" title="projects/alpha/README.md"',
     )
   })
+
+  it('renders optional ComposerBadge action button as a sibling native button with accessible label', () => {
+    const html = renderToStaticMarkup(
+      <ComposerBadge
+        onClick={() => {}}
+        visibilityToggle={{
+          isVisible: true,
+          onToggle: () => {},
+          ariaLabel: 'Include current file notes.md',
+        }}
+        action={{
+          onClick: () => {},
+          ariaLabel: 'Pin notes.md',
+          title: 'Pin notes.md to chat',
+          icon: <svg data-testid="pin-icon" aria-hidden="true" />,
+          className: 'smtcmp-chat-user-input-file-badge-pin',
+        }}
+        onDelete={() => {}}
+        deleteAriaLabel="Remove notes.md (Current File)"
+      >
+        <span>notes.md</span>
+      </ComposerBadge>,
+    )
+
+    expect(html).toContain(
+      'class="smtcmp-chat-user-input-file-badge-action smtcmp-chat-user-input-file-badge-pin" aria-label="Pin notes.md" title="Pin notes.md to chat"',
+    )
+
+    const buttonOpenings = html.match(/<button\b/g) ?? []
+    const buttonClosings = html.match(/<\/button>/g) ?? []
+    expect(buttonOpenings).toHaveLength(4)
+    expect(buttonClosings).toHaveLength(4)
+    expect(html).not.toMatch(/<button\b[^>]*>(?:(?!<\/button>).)*<button\b/)
+  })
 })

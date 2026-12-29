@@ -15,7 +15,7 @@ import {
 
 import { useApp } from '../../../contexts/app-context'
 import { SendShortcut } from '../../../settings/schema/setting.types'
-import { Mentionable } from '../../../types/mentionable'
+import { Mentionable, MentionableCurrentFile } from '../../../types/mentionable'
 import {
   hasDraggableVaultItems,
   isPotentialVaultDrag,
@@ -51,6 +51,7 @@ type ChatUserInputProps = {
   onFocus?: () => void
   mentionables: Mentionable[]
   setMentionables: Dispatch<SetStateAction<Mentionable[]>>
+  onPinCurrentFile?: () => void
   autoFocus?: boolean
   addedBlockKey?: string | null
   onToggleLiveVoice?: () => void
@@ -68,6 +69,7 @@ const ChatUserInput = memo(
         onFocus,
         mentionables,
         setMentionables,
+        onPinCurrentFile,
         autoFocus = false,
         addedBlockKey,
         onToggleLiveVoice,
@@ -90,6 +92,7 @@ const ChatUserInput = memo(
       )
       const {
         displayedMentionableKey,
+        setDisplayedMentionableKey,
         handleMentionNodeMutation,
         addMentionables,
         handleCreateImageMentionables,
@@ -104,6 +107,23 @@ const ChatUserInput = memo(
         setMentionables,
         addedBlockKey,
       })
+
+      const handlePinCurrentFile = useCallback(
+        (mentionable: MentionableCurrentFile) => {
+          if (!mentionable.file || !onPinCurrentFile) return
+          const currentFileKey = getMentionableKey(
+            serializeMentionable(mentionable),
+          )
+          const pinnedFileKey = getMentionableKey(
+            serializeMentionable({ type: 'file', file: mentionable.file }),
+          )
+          setDisplayedMentionableKey((prev) =>
+            prev === currentFileKey ? pinnedFileKey : prev,
+          )
+          onPinCurrentFile()
+        },
+        [onPinCurrentFile, setDisplayedMentionableKey],
+      )
 
       useImperativeHandle(
         ref,
@@ -209,6 +229,11 @@ const ChatUserInput = memo(
                   mentionable={m}
                   disambiguator={mentionableDisambiguators.get(key)}
                   onDelete={() => handleMentionableDelete(m)}
+                  onPin={
+                    m.type === 'current-file' && onPinCurrentFile
+                      ? () => handlePinCurrentFile(m)
+                      : undefined
+                  }
                   onClick={() => handleMentionableClick(m)}
                   isFocused={key === displayedMentionableKey}
                 />

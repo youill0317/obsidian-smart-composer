@@ -52,10 +52,12 @@ export const isAbortError = (error: unknown): boolean => {
 export const resolveApplyTargetFile = async ({
   app,
   filename,
+  originatingFilePath,
   confirmFallback,
 }: {
   app: App
   filename?: string
+  originatingFilePath?: string
   confirmFallback: ConfirmFallbackFn
 }): Promise<TFile | null> => {
   const trimmedFilename = filename?.trim()
@@ -65,6 +67,21 @@ export const resolveApplyTargetFile = async ({
       throw new Error(
         'No file is currently open to apply changes. Please open a file and try again.',
       )
+    }
+    const trimmedOriginatingPath = originatingFilePath?.trim()
+    const normalizedOriginatingPath = trimmedOriginatingPath
+      ? normalizePath(trimmedOriginatingPath)
+      : undefined
+    if (
+      normalizedOriginatingPath &&
+      normalizePath(activeFile.path) !== normalizedOriginatingPath
+    ) {
+      const confirmed = await confirmFallback({
+        title: 'Apply to different note?',
+        message: `This response was generated for "${normalizedOriginatingPath}", but "${activeFile.path}" is currently open.\nApply changes to "${activeFile.path}" instead?`,
+        ctaText: 'Apply to active note',
+      })
+      return confirmed ? activeFile : null
     }
     return activeFile
   }

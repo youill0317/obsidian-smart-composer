@@ -1,4 +1,5 @@
 import { clsx } from 'clsx'
+import { Pin } from 'lucide-react'
 import { Platform } from 'obsidian'
 import { PropsWithChildren, useCallback } from 'react'
 
@@ -6,7 +7,11 @@ import { useSettings } from '../../../contexts/settings-context'
 import { Mentionable, MentionableCurrentFile } from '../../../types/mentionable'
 import { getMentionableFullPath } from '../../../utils/chat/mentionable-path'
 
-import { ComposerBadge, ComposerBadgeVisibilityToggle } from './ComposerBadge'
+import {
+  ComposerBadge,
+  ComposerBadgeAction,
+  ComposerBadgeVisibilityToggle,
+} from './ComposerBadge'
 import { getMentionableIcon } from './utils/get-metionable-icon'
 
 function BadgeBase({
@@ -18,6 +23,7 @@ function BadgeBase({
   primaryAriaLabel,
   isFocused,
   visibilityToggle,
+  action,
 }: PropsWithChildren<{
   onDelete?: () => void
   deleteAriaLabel?: string
@@ -26,6 +32,7 @@ function BadgeBase({
   primaryAriaLabel?: string
   isFocused: boolean
   visibilityToggle?: ComposerBadgeVisibilityToggle
+  action?: ComposerBadgeAction
 }>) {
   return (
     <ComposerBadge
@@ -35,6 +42,7 @@ function BadgeBase({
       primaryAriaPressed={isFocused}
       isFocused={isFocused}
       visibilityToggle={visibilityToggle}
+      action={action}
       onDelete={onDelete}
       deleteAriaLabel={deleteAriaLabel}
     >
@@ -134,6 +142,7 @@ function CurrentFileBadge({
   mentionable,
   disambiguator,
   onDelete,
+  onPin,
   onClick,
   isFocused,
   hideCurrentFileToggle = false,
@@ -141,6 +150,7 @@ function CurrentFileBadge({
   mentionable: MentionableCurrentFile
   disambiguator?: string
   onDelete?: () => void
+  onPin?: () => void
   onClick: () => void
   isFocused: boolean
   hideCurrentFileToggle?: boolean
@@ -176,6 +186,17 @@ function CurrentFileBadge({
               isVisible: settings.chatOptions.includeCurrentFileContent,
               onToggle: handleCurrentFileToggle,
               ariaLabel: `Include current file ${mentionable.file.name}`,
+            }
+      }
+      action={
+        hideCurrentFileToggle || !onPin
+          ? undefined
+          : {
+              onClick: onPin,
+              ariaLabel: `Pin ${mentionable.file.name}`,
+              title: `Pin ${mentionable.file.name} to chat`,
+              icon: <Pin size={12} aria-hidden="true" />,
+              className: 'smtcmp-chat-user-input-file-badge-pin',
             }
       }
     >
@@ -219,6 +240,7 @@ export default function MentionableBadge({
   mentionable,
   disambiguator,
   onDelete,
+  onPin,
   onClick,
   isFocused = false,
   readOnly = false,
@@ -227,18 +249,21 @@ export default function MentionableBadge({
   mentionable: Mentionable
   disambiguator?: string
   onDelete?: () => void
+  onPin?: () => void
   onClick: () => void
   isFocused?: boolean
   readOnly?: boolean
   hideCurrentFileToggle?: boolean
 }) {
   const effectiveOnDelete = readOnly ? undefined : onDelete
+  const effectiveOnPin = readOnly ? undefined : onPin
   if (mentionable.type === 'current-file') {
     return (
       <CurrentFileBadge
         mentionable={mentionable}
         disambiguator={disambiguator}
         onDelete={effectiveOnDelete}
+        onPin={effectiveOnPin}
         onClick={onClick}
         isFocused={isFocused}
         hideCurrentFileToggle={readOnly || hideCurrentFileToggle}
