@@ -1,5 +1,6 @@
 import { App, TFile } from 'obsidian'
 
+import { isSupportedApplyTargetFile } from '../../utils/chat/apply'
 import { DiffBlock } from '../../utils/chat/diff'
 import { readTFileContent } from '../../utils/obsidian'
 
@@ -65,6 +66,15 @@ export const executeGuardedApplyWrite = async ({
     const existing = app.vault.getAbstractFileByPath(file.path)
     if (!(existing instanceof TFile)) {
       return { status: 'deleted' }
+    }
+
+    if (!isSupportedApplyTargetFile(existing)) {
+      return {
+        status: 'error',
+        error: new Error(
+          `Cannot apply changes to "${existing.path}". Apply is only supported for markdown (.md) files.`,
+        ),
+      }
     }
 
     if (!forceOverwrite) {

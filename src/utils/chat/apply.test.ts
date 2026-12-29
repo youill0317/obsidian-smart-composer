@@ -9,14 +9,19 @@ import {
   detectApplyTruncation,
   extractApplyResponseContent,
   isAbortError,
+  isSupportedApplyTargetFile,
   resolveApplyTargetFile,
 } from './apply'
 
 function makeTFile(path: string, mtime = 1000): TFile {
   const file = Object.create(TFile.prototype) as TFile
+  const name = path.split('/').pop() ?? path
+  const lastDot = name.lastIndexOf('.')
+  const extension = lastDot > 0 ? name.slice(lastDot + 1) : ''
   Object.assign(file, {
     path,
-    name: path.split('/').pop() ?? path,
+    name,
+    extension,
     stat: { mtime, ctime: mtime, size: 10 },
   })
   return file
@@ -177,6 +182,89 @@ describe('resolveApplyTargetFile', () => {
       }),
     ).rejects.toThrow('notes/missing.md')
     expect(confirmFallback).not.toHaveBeenCalled()
+  })
+
+  it('accepts uppercase .MD markdown targets case-insensitively', async () => {
+    const targetFile = makeTFile('notes/README.MD')
+    const app = makeMockApp({
+      activeFile: null,
+      vaultFiles: { 'notes/README.MD': targetFile },
+    })
+    const confirmFallback = jest.fn()
+
+    const result = await resolveApplyTargetFile({
+      app,
+      filename: 'notes/README.MD',
+      confirmFallback,
+    })
+
+    expect(result).toBe(targetFile)
+    expect(confirmFallback).not.toHaveBeenCalled()
+  })
+
+  it('rejects non-markdown active files when filename is omitted', async () => {
+    const activePdf = makeTFile('docs/manual.pdf')
+    const app = makeMockApp({ activeFile: activePdf })
+    const confirmFallback = jest.fn()
+
+    await expect(
+      resolveApplyTargetFile({
+        app,
+        filename: undefined,
+        confirmFallback,
+      }),
+    ).rejects.toThrow('markdown (.md) files')
+    expect(confirmFallback).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    'docs/report.pdf',
+    'images/diagram.png',
+    'notes/README',
+    'scripts/config.json',
+  ])('rejects explicitly named non-markdown target "%s"', async (path) => {
+    const targetFile = makeTFile(path)
+    const app = makeMockApp({
+      activeFile: makeTFile('notes/active.md'),
+      vaultFiles: { [path]: targetFile },
+    })
+    const confirmFallback = jest.fn()
+
+    await expect(
+      resolveApplyTargetFile({
+        app,
+        filename: path,
+        confirmFallback,
+      }),
+    ).rejects.toThrow('markdown (.md) files')
+    expect(confirmFallback).not.toHaveBeenCalled()
+  })
+
+  it('rejects fallback confirmation when named target is missing and active file is non-markdown', async () => {
+    const activeImage = makeTFile('images/photo.png')
+    const app = makeMockApp({ activeFile: activeImage })
+    const confirmFallback = jest.fn()
+
+    await expect(
+      resolveApplyTargetFile({
+        app,
+        filename: 'notes/missing.md',
+        confirmFallback,
+      }),
+    ).rejects.toThrow('not a markdown (.md) file')
+    expect(confirmFallback).not.toHaveBeenCalled()
+  })
+})
+
+describe('isSupportedApplyTargetFile', () => {
+  it('returns true for .md and .MD files and false for other or missing extensions', () => {
+    expect(isSupportedApplyTargetFile(makeTFile('notes/a.md'))).toBe(true)
+    expect(isSupportedApplyTargetFile(makeTFile('notes/UPPER.MD'))).toBe(true)
+    expect(isSupportedApplyTargetFile(makeTFile('docs/file.pdf'))).toBe(false)
+    expect(isSupportedApplyTargetFile(makeTFile('images/pic.png'))).toBe(false)
+    expect(isSupportedApplyTargetFile(makeTFile('notes/extensionless'))).toBe(
+      false,
+    )
   })
 })
 
