@@ -279,7 +279,7 @@ function decodeShard(
   }
   let offset = 0
   return parsed.header.files.map((file) => {
-    const vectors = parsed.floats.subarray(
+    const vectors = parsed.floats.slice(
       offset,
       offset + file.chunks.length * dimension,
     )

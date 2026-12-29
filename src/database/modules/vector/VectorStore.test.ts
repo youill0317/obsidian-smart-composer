@@ -329,3 +329,154 @@ describe('ModelVectorIndex.flush', () => {
     expect(reloaded.chunkCount).toBe(20)
   })
 })
+
+type InternalIndexedFile = {
+  shard: number
+  vectors: Float32Array
+}
+
+function getInternalFiles(
+  index: Awaited<ReturnType<VectorStore['getIndex']>>,
+): Map<string, InternalIndexedFile> {
+  return (index as unknown as { files: Map<string, InternalIndexedFile> }).files
+}
+
+async function findPathsInSameShard(count: number): Promise<string[]> {
+  const { adapter } = memoryAdapter()
+  const probe = await new VectorStore(adapter).getIndex(model)
+  const internalFiles = getInternalFiles(probe)
+  const byShard = new Map<number, string[]>()
+
+  for (let i = 0; i < 1000; i++) {
+    const path = `notes/shared-${i}.md`
+    probe.setFile(path, i + 1, [chunk(`probe-${i}`, [1, 0, 0])])
+    const entry = internalFiles.get(path)
+    if (!entry) continue
+    const group = byShard.get(entry.shard) ?? []
+    group.push(path)
+    byShard.set(entry.shard, group)
+    if (group.length === count) {
+      return group
+    }
+  }
+  throw new Error(`Could not find ${count} paths sharing a shard`)
+}
+
+describe('shard decode buffer isolation', () => {
+  it('copies each decoded file into an isolated compact Float32Array buffer', async () => {
+    const [pathA, pathB, pathC] = await findPathsInSameShard(3)
+    const { adapter, files } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+
+    index.setFile(pathA, 10, [
+      chunk('a-1', [1, 0, 0], 1),
+      chunk('a-2', [0, 1, 0], 2),
+    ])
+    index.setFile(pathB, 20, [chunk('b-1', [0, 0, 1], 1)])
+    index.setFile(pathC, 30, [
+      chunk('c-1', [0.5, 0.5, 0], 1),
+      chunk('c-2', [0, 0.5, 0.5], 2),
+      chunk('c-3', [0.5, 0, 0.5], 3),
+    ])
+    await index.flush()
+    expect(files.size).toBe(1)
+
+    const reloaded = await new VectorStore(adapter).getIndex(model)
+    const internalFiles = getInternalFiles(reloaded)
+    const expectedLengths = new Map<string, number>([
+      [pathA, 2 * model.dimension * Float32Array.BYTES_PER_ELEMENT],
+      [pathB, 1 * model.dimension * Float32Array.BYTES_PER_ELEMENT],
+      [pathC, 3 * model.dimension * Float32Array.BYTES_PER_ELEMENT],
+    ])
+    const seenBuffers = new Set<ArrayBufferLike>()
+
+    for (const [path, expectedByteLength] of expectedLengths.entries()) {
+      const entry = internalFiles.get(path)
+      expect(entry).toBeDefined()
+      if (!entry) continue
+      expect(entry.vectors.byteOffset).toBe(0)
+      expect(entry.vectors.byteLength).toBe(expectedByteLength)
+      expect(entry.vectors.buffer.byteLength).toBe(entry.vectors.byteLength)
+      seenBuffers.add(entry.vectors.buffer)
+    }
+
+    expect(seenBuffers.size).toBe(3)
+  })
+
+  it('preserves identical search results after reopening and after deleting or replacing notes in a shared shard', async () => {
+    const [pathA, pathB, pathC] = await findPathsInSameShard(3)
+    const { adapter, files } = memoryAdapter()
+    const index = await new VectorStore(adapter).getIndex(model)
+
+    index.setFile(pathA, 10, [
+      chunk('a-1', [1, 0, 0], 1),
+      chunk('a-2', [0.8, 0.6, 0], 5),
+    ])
+    index.setFile(pathB, 20, [chunk('b-1', [0.9, 0.43589, 0], 2)])
+    index.setFile(pathC, 30, [chunk('c-1', [0.5, 0.866025, 0], 3)])
+    await index.flush()
+    expect(files.size).toBe(1)
+
+    const stripId = ({
+      id: _id,
+      ...rest
+    }: ReturnType<typeof index.search>[number]) => rest
+
+    const query = [1, 0, 0]
+    const beforeReopen = index
+      .search(query, { minSimilarity: 0, limit: 10 })
+      .map(stripId)
+
+    const reloaded = await new VectorStore(adapter).getIndex(model)
+    const afterReopen = reloaded
+      .search(query, { minSimilarity: 0, limit: 10 })
+      .map(stripId)
+    expect(afterReopen).toEqual(beforeReopen)
+
+    const internalFiles = getInternalFiles(reloaded)
+    const previousBufferB = internalFiles.get(pathB)?.vectors.buffer
+    const bufferC = internalFiles.get(pathC)?.vectors.buffer
+    expect(previousBufferB).toBeDefined()
+    expect(bufferC).toBeDefined()
+
+    reloaded.deleteFiles([pathA])
+    expect(internalFiles.has(pathA)).toBe(false)
+    const afterDelete = reloaded
+      .search(query, { minSimilarity: 0, limit: 10 })
+      .map(stripId)
+    expect(afterDelete).toEqual(
+      beforeReopen.filter((result) => result.path !== pathA),
+    )
+
+    reloaded.setFile(pathB, 200, [chunk('b-updated', [0, 1, 0], 10)])
+    const updatedEntryB = internalFiles.get(pathB)
+    expect(updatedEntryB).toBeDefined()
+    if (updatedEntryB) {
+      expect(updatedEntryB.vectors.byteOffset).toBe(0)
+      expect(updatedEntryB.vectors.buffer.byteLength).toBe(
+        updatedEntryB.vectors.byteLength,
+      )
+      expect(updatedEntryB.vectors.buffer).not.toBe(previousBufferB)
+      expect(updatedEntryB.vectors.buffer).not.toBe(bufferC)
+    }
+
+    const afterReplaceX = reloaded
+      .search(query, { minSimilarity: 0, limit: 10 })
+      .map(stripId)
+    expect(afterReplaceX).toEqual(
+      beforeReopen.filter((result) => result.path === pathC),
+    )
+
+    const afterReplaceY = reloaded.search([0, 1, 0], {
+      minSimilarity: 0,
+      limit: 10,
+    })
+    expect(
+      afterReplaceY.map((r) => ({ path: r.path, content: r.content })),
+    ).toEqual([
+      { path: pathB, content: 'b-updated' },
+      { path: pathC, content: 'c-1' },
+    ])
+    expect(afterReplaceY[0].similarity).toBeCloseTo(1, 6)
+  })
+})
