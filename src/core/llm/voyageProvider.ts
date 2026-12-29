@@ -1,5 +1,3 @@
-import * as z from 'zod/v4'
-
 import { ChatModel } from '../../types/chat-model.types'
 import {
   LLMOptions,
@@ -19,14 +17,79 @@ import {
   LLMRateLimitExceededException,
 } from './exception'
 
-const voyageEmbeddingResponseSchema = z.object({
-  data: z.array(
-    z.object({
-      index: z.number().optional(),
-      embedding: z.array(z.number()),
-    }),
-  ),
-})
+type VoyageEmbeddingItem = {
+  index?: number
+  embedding: number[]
+}
+
+type VoyageEmbeddingResponse = {
+  data: VoyageEmbeddingItem[]
+}
+
+function parseVoyageEmbeddingResponse(
+  payload: unknown,
+): VoyageEmbeddingResponse {
+  if (
+    typeof payload !== 'object' ||
+    payload === null ||
+    Array.isArray(payload)
+  ) {
+    throw new Error('Invalid Voyage AI embedding response: expected an object.')
+  }
+
+  const { data } = payload as { data?: unknown }
+  if (!Array.isArray(data)) {
+    throw new Error(
+      'Invalid Voyage AI embedding response: expected "data" to be an array.',
+    )
+  }
+
+  const items: VoyageEmbeddingItem[] = new Array(data.length)
+  for (let i = 0; i < data.length; i += 1) {
+    const entry: unknown = data[i]
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new Error(
+        `Invalid Voyage AI embedding response: expected data[${i}] to be an object.`,
+      )
+    }
+
+    const { index, embedding } = entry as {
+      index?: unknown
+      embedding?: unknown
+    }
+
+    if (
+      index !== undefined &&
+      (typeof index !== 'number' || !Number.isFinite(index))
+    ) {
+      throw new Error(
+        `Invalid Voyage AI embedding response: expected data[${i}].index to be a finite number.`,
+      )
+    }
+
+    if (!Array.isArray(embedding)) {
+      throw new Error(
+        `Invalid Voyage AI embedding response: expected data[${i}].embedding to be an array.`,
+      )
+    }
+
+    for (let j = 0; j < embedding.length; j += 1) {
+      const value: unknown = embedding[j]
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw new Error(
+          `Invalid Voyage AI embedding response: expected data[${i}].embedding[${j}] to be a finite number.`,
+        )
+      }
+    }
+
+    items[i] =
+      index === undefined
+        ? { embedding: embedding as number[] }
+        : { index, embedding: embedding as number[] }
+  }
+
+  return { data: items }
+}
 
 export class VoyageProvider extends BaseLLMProvider<
   Extract<LLMProvider, { type: 'voyage' }>
@@ -108,7 +171,7 @@ export class VoyageProvider extends BaseLLMProvider<
       )
     }
 
-    const parsed = voyageEmbeddingResponseSchema.parse(await response.json())
+    const parsed = parseVoyageEmbeddingResponse(await response.json())
 
     let embeddings: number[][]
     if (Array.isArray(input)) {
