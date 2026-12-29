@@ -295,4 +295,338 @@ describe('MarkdownTextSplitter', () => {
       },
     ])
   })
+
+  it('preserves exact splitting on self-overlapping separators like \\n\\n\\n and consecutive spaces', () => {
+    const tripleNewline = [
+      'First paragraph text.',
+      '',
+      '',
+      'Second paragraph text.',
+      '',
+      '',
+      '',
+      'Third paragraph text.',
+    ].join('\n')
+
+    const splitter = new MarkdownTextSplitter({
+      chunkSize: 32,
+      chunkOverlap: 6,
+    })
+
+    expect(splitter.splitWithLines(tripleNewline)).toEqual(
+      baselineSplitWithLines(tripleNewline, {
+        chunkSize: 32,
+        chunkOverlap: 6,
+      }),
+    )
+
+    const consecutiveSpaces = 'alpha     beta     gamma     delta     epsilon'
+    const spaceSplitter = new MarkdownTextSplitter({
+      chunkSize: 18,
+      chunkOverlap: 5,
+    })
+
+    expect(spaceSplitter.splitWithLines(consecutiveSpaces)).toEqual(
+      baselineSplitWithLines(consecutiveSpaces, {
+        chunkSize: 18,
+        chunkOverlap: 5,
+      }),
+    )
+  })
+
+  it('trims non-ASCII whitespace accurately while preserving line numbers', () => {
+    const markdown = [
+      '\uFEFF\u3000',
+      '\u3000# Heading with BOM and ideographic spaces\u3000',
+      '\u00A0First line of body.\u00A0',
+      '',
+      '\u3000Second paragraph with full-width spaces.\uFEFF',
+    ].join('\n')
+
+    const splitter = new MarkdownTextSplitter({
+      chunkSize: 60,
+      chunkOverlap: 10,
+    })
+
+    expect(splitter.splitWithLines(markdown)).toEqual(
+      baselineSplitWithLines(markdown, {
+        chunkSize: 60,
+        chunkOverlap: 10,
+      }),
+    )
+    expect(splitter.splitWithLines('\u3000\uFEFF\u00A0\n\u3000')).toEqual([])
+  })
+
+  it('keeps splitText consistent with splitWithLines for both keepSeparator modes', () => {
+    const markdown = [
+      '# Title',
+      'First paragraph.',
+      '',
+      '## Section',
+      'Second paragraph with more words to trigger splitting.',
+      '',
+      'Third paragraph.',
+    ].join('\n')
+
+    for (const keepSeparator of [true, false]) {
+      const splitter = new MarkdownTextSplitter({
+        chunkSize: 45,
+        chunkOverlap: 10,
+        keepSeparator,
+      })
+      const withLines = splitter.splitWithLines(markdown)
+      expect(splitter.splitText(markdown)).toEqual(
+        withLines.map((chunk) => chunk.content),
+      )
+      expect(withLines).toEqual(
+        baselineSplitWithLines(markdown, {
+          chunkSize: 45,
+          chunkOverlap: 10,
+          keepSeparator,
+        }),
+      )
+    }
+  })
+
+  it('matches baseline output byte-identically on prose, daily log, 125 KB single-line, and CJK fixtures', () => {
+    const prose = Array.from({ length: 12 }, (_, idx) =>
+      [
+        `## Section ${idx + 1}`,
+        `Paragraph A in section ${idx + 1} with realistic prose about Obsidian vault indexing, vector search, and chunk overlap.`,
+        '',
+        '```ts',
+        `export const value${idx} = ${idx}`,
+        '```',
+        '',
+        `Paragraph B in section ${idx + 1} concluding the section.`,
+      ].join('\n'),
+    ).join('\n\n')
+
+    const dailyLog = Array.from({ length: 60 }, (_, idx) => {
+      const hour = String(8 + (idx % 12)).padStart(2, '0')
+      const min = String((idx * 7) % 60).padStart(2, '0')
+      return `- ${hour}:${min} Worked on task #${idx + 1} with notes and follow-ups.`
+    }).join('\n')
+
+    const singleLine125KB =
+      'word '.repeat(25_000) + 'tail_token_without_spaces_1234567890'
+
+    const largeCjk =
+      '天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏闰余成岁律吕调阳'.repeat(
+        180,
+      )
+
+    const fixtures = [
+      { name: 'prose', text: prose, chunkSize: 300, chunkOverlap: 60 },
+      { name: 'dailyLog', text: dailyLog, chunkSize: 250, chunkOverlap: 50 },
+      {
+        name: 'singleLine125KB',
+        text: singleLine125KB,
+        chunkSize: 1000,
+        chunkOverlap: 200,
+      },
+      { name: 'largeCjk', text: largeCjk, chunkSize: 500, chunkOverlap: 100 },
+    ]
+
+    for (const fixture of fixtures) {
+      const splitter = new MarkdownTextSplitter({
+        chunkSize: fixture.chunkSize,
+        chunkOverlap: fixture.chunkOverlap,
+      })
+      const actual = splitter.splitWithLines(fixture.text)
+      const expected = baselineSplitWithLines(fixture.text, {
+        chunkSize: fixture.chunkSize,
+        chunkOverlap: fixture.chunkOverlap,
+      })
+      expect(actual).toEqual(expected)
+      expect(splitter.splitText(fixture.text)).toEqual(
+        expected.map((c) => c.content),
+      )
+    }
+  })
 })
+
+const BASELINE_SEPARATORS = [
+  '\n## ',
+  '\n### ',
+  '\n#### ',
+  '\n##### ',
+  '\n###### ',
+  '```\n\n',
+  '\n\n***\n\n',
+  '\n\n---\n\n',
+  '\n\n___\n\n',
+  '\n\n',
+  '\n',
+  ' ',
+  '',
+]
+
+function baselineCountNewLines(
+  text: string,
+  start?: number,
+  end?: number,
+): number {
+  const from = start ?? 0
+  const to = end ?? text.length
+  if (from >= to) return 0
+  let count = 0
+  let pos = text.indexOf('\n', from)
+  while (pos !== -1 && pos < to) {
+    count += 1
+    pos = text.indexOf('\n', pos + 1)
+  }
+  return count
+}
+
+function baselineSplitText(
+  text: string,
+  options: { chunkSize: number; chunkOverlap: number; keepSeparator?: boolean },
+): string[] {
+  const { chunkSize, chunkOverlap, keepSeparator = true } = options
+
+  const mergeSplits = (splits: string[], separator: string): string[] => {
+    const docs: string[] = []
+    const currentDoc: string[] = []
+    let headIdx = 0
+    let total = 0
+
+    for (const d of splits) {
+      const len = d.length
+      const activeCount = currentDoc.length - headIdx
+      if (total + len + activeCount * separator.length > chunkSize) {
+        if (activeCount > 0) {
+          const doc = (headIdx === 0 ? currentDoc : currentDoc.slice(headIdx))
+            .join(separator)
+            .trim()
+          if (doc !== '') {
+            docs.push(doc)
+          }
+          while (
+            headIdx < currentDoc.length &&
+            (total > chunkOverlap ||
+              (total + len + (currentDoc.length - headIdx) * separator.length >
+                chunkSize &&
+                total > 0))
+          ) {
+            total -= currentDoc[headIdx].length
+            headIdx += 1
+          }
+        }
+      }
+      currentDoc.push(d)
+      total += len
+    }
+
+    if (headIdx < currentDoc.length) {
+      const doc = (headIdx === 0 ? currentDoc : currentDoc.slice(headIdx))
+        .join(separator)
+        .trim()
+      if (doc !== '') {
+        docs.push(doc)
+      }
+    }
+    return docs
+  }
+
+  const splitRecursive = (input: string, separators: string[]): string[] => {
+    const finalChunks: string[] = []
+    let separator = separators[separators.length - 1]
+    let newSeparators: string[] | undefined
+
+    for (let i = 0; i < separators.length; i += 1) {
+      const s = separators[i]
+      if (s === '') {
+        separator = s
+        break
+      }
+      if (input.includes(s)) {
+        separator = s
+        newSeparators = separators.slice(i + 1)
+        break
+      }
+    }
+
+    let splits: string[]
+    if (separator) {
+      if (keepSeparator) {
+        const escaped = separator.replace(/[/\-\\^$*+?.()|[\]{}]/g, '\\$&')
+        splits = input.split(new RegExp(`(?=${escaped})`))
+      } else {
+        splits = input.split(separator)
+      }
+    } else {
+      splits = input.split('')
+    }
+    splits = splits.filter((s) => s !== '')
+
+    let goodSplits: string[] = []
+    const joinSeparator = keepSeparator ? '' : separator
+
+    for (const s of splits) {
+      if (s.length < chunkSize) {
+        goodSplits.push(s)
+      } else {
+        if (goodSplits.length > 0) {
+          finalChunks.push(...mergeSplits(goodSplits, joinSeparator))
+          goodSplits = []
+        }
+        if (!newSeparators) {
+          finalChunks.push(s)
+        } else {
+          finalChunks.push(...splitRecursive(s, newSeparators))
+        }
+      }
+    }
+    if (goodSplits.length > 0) {
+      finalChunks.push(...mergeSplits(goodSplits, joinSeparator))
+    }
+    return finalChunks
+  }
+
+  return splitRecursive(text, BASELINE_SEPARATORS)
+}
+
+function baselineSplitWithLines(
+  text: string,
+  options: { chunkSize: number; chunkOverlap: number; keepSeparator?: boolean },
+): Array<{ content: string; startLine: number; endLine: number }> {
+  const chunks: Array<{ content: string; startLine: number; endLine: number }> =
+    []
+  let lineCounterIndex = 1
+  let prevChunk: string | null = null
+  let indexPrevChunk = -1
+
+  for (const chunk of baselineSplitText(text, options)) {
+    const indexChunk = text.indexOf(chunk, indexPrevChunk + 1)
+    if (prevChunk === null) {
+      lineCounterIndex += baselineCountNewLines(text, 0, indexChunk)
+    } else {
+      const indexEndPrevChunk = indexPrevChunk + prevChunk.length
+      if (indexEndPrevChunk < indexChunk) {
+        lineCounterIndex += baselineCountNewLines(
+          text,
+          indexEndPrevChunk,
+          indexChunk,
+        )
+      } else if (indexEndPrevChunk > indexChunk) {
+        lineCounterIndex -= baselineCountNewLines(
+          text,
+          indexChunk,
+          indexEndPrevChunk,
+        )
+      }
+    }
+    const newLinesCount = baselineCountNewLines(chunk)
+    chunks.push({
+      content: chunk,
+      startLine: lineCounterIndex,
+      endLine: lineCounterIndex + newLinesCount,
+    })
+    lineCounterIndex += newLinesCount
+    prevChunk = chunk
+    indexPrevChunk = indexChunk
+  }
+
+  return chunks
+}

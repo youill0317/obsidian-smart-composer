@@ -26,20 +26,53 @@ export type MarkdownChunk = {
   endLine: number
 }
 
-function compileLookaheadSeparator(separator: string): RegExp {
-  const regexEscapedSeparator = separator.replace(
-    /[/\-\\^$*+?.()|[\]{}]/g,
-    '\\$&',
-  )
-  return new RegExp(`(?=${regexEscapedSeparator})`)
+function isAsciiWhitespace(code: number): boolean {
+  return code === 0x20 || (code >= 0x09 && code <= 0x0d)
 }
 
-const KEEP_SEPARATOR_REGEXES = new Map<string, RegExp>(
-  MARKDOWN_SEPARATORS.filter((s) => s !== '').map((s) => [
-    s,
-    compileLookaheadSeparator(s),
-  ]),
-)
+function pushTrimmedSpan(
+  text: string,
+  start: number,
+  end: number,
+  outStarts: number[],
+  outEnds: number[],
+): void {
+  let s = start
+  let e = end
+
+  while (s < e) {
+    const code = text.charCodeAt(s)
+    if (code <= 0x7f) {
+      if (!isAsciiWhitespace(code)) {
+        break
+      }
+      s += 1
+    } else if (text[s].trim() === '') {
+      s += 1
+    } else {
+      break
+    }
+  }
+
+  while (e > s) {
+    const code = text.charCodeAt(e - 1)
+    if (code <= 0x7f) {
+      if (!isAsciiWhitespace(code)) {
+        break
+      }
+      e -= 1
+    } else if (text[e - 1].trim() === '') {
+      e -= 1
+    } else {
+      break
+    }
+  }
+
+  if (s < e) {
+    outStarts.push(s)
+    outEnds.push(e)
+  }
+}
 
 function countNewLines(text: string, start?: number, end?: number): number {
   const len = text.length
@@ -69,24 +102,8 @@ function countNewLines(text: string, start?: number, end?: number): number {
   return count
 }
 
-function splitOnSeparator(
-  text: string,
-  separator: string,
-  keepSeparator: boolean,
-): string[] {
-  let splits: string[]
-  if (separator) {
-    if (keepSeparator) {
-      const regex =
-        KEEP_SEPARATOR_REGEXES.get(separator) ??
-        compileLookaheadSeparator(separator)
-      splits = text.split(regex)
-    } else {
-      splits = text.split(separator)
-    }
-  } else {
-    splits = text.split('')
-  }
+function splitOnSeparator(text: string, separator: string): string[] {
+  const splits = separator ? text.split(separator) : text.split('')
   return splits.filter((s) => s !== '')
 }
 
@@ -111,10 +128,207 @@ export class MarkdownTextSplitter {
   }
 
   splitText(text: string): string[] {
-    return this.splitRecursive(text, MARKDOWN_SEPARATORS)
+    if (!this.keepSeparator) {
+      return this.splitRecursive(text, MARKDOWN_SEPARATORS)
+    }
+
+    const { starts, ends } = this.splitSpans(text)
+    const chunks: string[] = new Array<string>(starts.length)
+    for (let i = 0; i < starts.length; i += 1) {
+      chunks[i] = text.slice(starts[i], ends[i])
+    }
+    return chunks
   }
 
   splitWithLines(text: string): MarkdownChunk[] {
+    if (!this.keepSeparator) {
+      return this.splitWithLinesFallback(text)
+    }
+
+    const { starts, ends } = this.splitSpans(text)
+    const chunks: MarkdownChunk[] = new Array<MarkdownChunk>(starts.length)
+    let lineCounterIndex = 1
+
+    for (let i = 0; i < starts.length; i += 1) {
+      const start = starts[i]
+      const end = ends[i]
+
+      if (i === 0) {
+        lineCounterIndex += countNewLines(text, 0, start)
+      } else {
+        const prevEnd = ends[i - 1]
+        if (prevEnd < start) {
+          lineCounterIndex += countNewLines(text, prevEnd, start)
+        } else if (prevEnd > start) {
+          lineCounterIndex -= countNewLines(text, start, prevEnd)
+        }
+      }
+
+      const newLinesCount = countNewLines(text, start, end)
+      chunks[i] = {
+        content: text.slice(start, end),
+        startLine: lineCounterIndex,
+        endLine: lineCounterIndex + newLinesCount,
+      }
+      lineCounterIndex += newLinesCount
+    }
+
+    return chunks
+  }
+
+  private splitSpans(text: string): { starts: number[]; ends: number[] } {
+    const starts: number[] = []
+    const ends: number[] = []
+    if (text.length > 0) {
+      this.splitRecursiveSpans(text, 0, text.length, 0, starts, ends)
+    }
+    return { starts, ends }
+  }
+
+  private splitRecursiveSpans(
+    text: string,
+    start: number,
+    end: number,
+    sepIndex: number,
+    outStarts: number[],
+    outEnds: number[],
+  ): void {
+    if (start >= end) {
+      return
+    }
+
+    if (this.chunkSize > 1 && end - start <= this.chunkSize) {
+      pushTrimmedSpan(text, start, end, outStarts, outEnds)
+      return
+    }
+
+    let separator = ''
+    let nextSepIndex = -1
+    let firstMatch = -1
+
+    for (let i = sepIndex; i < MARKDOWN_SEPARATORS.length; i += 1) {
+      const s = MARKDOWN_SEPARATORS[i]
+      if (s === '') {
+        separator = ''
+        nextSepIndex = -1
+        break
+      }
+      const match = text.indexOf(s, start)
+      if (match !== -1 && match + s.length <= end) {
+        separator = s
+        nextSepIndex = i + 1
+        firstMatch = match
+        break
+      }
+    }
+
+    if (separator === '') {
+      if (this.chunkSize <= 1) {
+        for (let i = start; i < end; i += 1) {
+          outStarts.push(i)
+          outEnds.push(i + 1)
+        }
+        return
+      }
+
+      const step = this.chunkSize - Math.max(0, this.chunkOverlap)
+      let pos = start
+      while (pos < end) {
+        const chunkEnd = Math.min(pos + this.chunkSize, end)
+        pushTrimmedSpan(text, pos, chunkEnd, outStarts, outEnds)
+        if (chunkEnd === end) {
+          break
+        }
+        pos += step
+      }
+      return
+    }
+
+    const sepLen = separator.length
+    const goodBoundaries: number[] = []
+    let partStart = start
+    let pos =
+      firstMatch === start ? text.indexOf(separator, start + 1) : firstMatch
+
+    while (true) {
+      const hasNext = pos !== -1 && pos + sepLen <= end
+      const partEnd = hasNext ? pos : end
+
+      if (partEnd - partStart < this.chunkSize) {
+        if (goodBoundaries.length === 0) {
+          goodBoundaries.push(partStart, partEnd)
+        } else {
+          goodBoundaries.push(partEnd)
+        }
+      } else {
+        if (goodBoundaries.length > 0) {
+          this.mergeSplitSpans(text, goodBoundaries, outStarts, outEnds)
+          goodBoundaries.length = 0
+        }
+        this.splitRecursiveSpans(
+          text,
+          partStart,
+          partEnd,
+          nextSepIndex,
+          outStarts,
+          outEnds,
+        )
+      }
+
+      if (!hasNext) {
+        break
+      }
+      partStart = pos
+      pos = text.indexOf(separator, pos + 1)
+    }
+
+    if (goodBoundaries.length > 0) {
+      this.mergeSplitSpans(text, goodBoundaries, outStarts, outEnds)
+    }
+  }
+
+  private mergeSplitSpans(
+    text: string,
+    boundaries: number[],
+    outStarts: number[],
+    outEnds: number[],
+  ): void {
+    const count = boundaries.length - 1
+    let headIdx = 0
+
+    for (let i = 0; i < count; i += 1) {
+      if (boundaries[i + 1] - boundaries[headIdx] > this.chunkSize) {
+        if (headIdx < i) {
+          pushTrimmedSpan(
+            text,
+            boundaries[headIdx],
+            boundaries[i],
+            outStarts,
+            outEnds,
+          )
+          while (
+            headIdx < i &&
+            (boundaries[i] - boundaries[headIdx] > this.chunkOverlap ||
+              boundaries[i + 1] - boundaries[headIdx] > this.chunkSize)
+          ) {
+            headIdx += 1
+          }
+        }
+      }
+    }
+
+    if (headIdx < count) {
+      pushTrimmedSpan(
+        text,
+        boundaries[headIdx],
+        boundaries[count],
+        outStarts,
+        outEnds,
+      )
+    }
+  }
+
+  private splitWithLinesFallback(text: string): MarkdownChunk[] {
     const chunks: MarkdownChunk[] = []
     let lineCounterIndex = 1
     let prevChunk: string | null = null
@@ -232,16 +446,15 @@ export class MarkdownTextSplitter {
       }
     }
 
-    const splits = splitOnSeparator(text, separator, this.keepSeparator)
+    const splits = splitOnSeparator(text, separator)
     let goodSplits: string[] = []
-    const joinSeparator = this.keepSeparator ? '' : separator
 
     for (const s of splits) {
       if (s.length < this.chunkSize) {
         goodSplits.push(s)
       } else {
         if (goodSplits.length > 0) {
-          finalChunks.push(...this.mergeSplits(goodSplits, joinSeparator))
+          finalChunks.push(...this.mergeSplits(goodSplits, separator))
           goodSplits = []
         }
         if (!newSeparators) {
@@ -253,7 +466,7 @@ export class MarkdownTextSplitter {
     }
 
     if (goodSplits.length > 0) {
-      finalChunks.push(...this.mergeSplits(goodSplits, joinSeparator))
+      finalChunks.push(...this.mergeSplits(goodSplits, separator))
     }
 
     return finalChunks
