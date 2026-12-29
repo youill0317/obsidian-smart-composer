@@ -31,7 +31,11 @@ import { readTFileContent } from '../../utils/obsidian'
 import { confirmAsync } from '../modals/ConfirmModal'
 
 import { ApplyProgressContext } from './applyProgressStore'
-import Chat, { ChatRef } from './Chat'
+import Chat, {
+  ChatRef,
+  INITIAL_VISIBLE_MESSAGE_GROUPS,
+  OLDER_MESSAGE_GROUPS_BATCH_SIZE,
+} from './Chat'
 import { plainTextToEditorState } from './chat-input/utils/plain-text-to-editor-state'
 import { ToolCallUpdateHandler } from './ToolMessage'
 
@@ -204,6 +208,7 @@ const renderCounts = {
   markdownCodeComponents: 0,
   nonApplyingMarkdownCodeComponents: 0,
   applyProgressLeafRenders: 0,
+  tooltipProviders: 0,
 }
 
 let lastApplyProgressChars = 0
@@ -648,7 +653,10 @@ jest.mock('./AssistantMessageAnnotations', () => ({
 }))
 
 jest.mock('@radix-ui/react-tooltip', () => ({
-  Provider: ({ children }: { children: ReactNode }) => <>{children}</>,
+  Provider: ({ children }: { children: ReactNode }) => {
+    renderCounts.tooltipProviders++
+    return <>{children}</>
+  },
   Root: ({ children }: { children: ReactNode }) => <>{children}</>,
   Trigger: ({ children }: { children: ReactNode }) => <>{children}</>,
   Portal: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -689,6 +697,7 @@ function resetRenderCounts() {
   renderCounts.markdownCodeComponents = 0
   renderCounts.nonApplyingMarkdownCodeComponents = 0
   renderCounts.applyProgressLeafRenders = 0
+  renderCounts.tooltipProviders = 0
 }
 
 function makeEditorState(text: string): SerializedEditorState {
@@ -3218,6 +3227,198 @@ describe('Stopped response inline Retry and Continue controls', () => {
 
     expect(buttons).toHaveLength(1)
     expect(buttons[0].textContent).toBe('Continue Response')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+})
+
+describe('Chat history windowing, upward loading, and provider/memo isolation', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    resetRenderCounts()
+    isStreamPending = false
+  })
+
+  it('mounts only the initial tail window, one Tooltip.Provider, and zero MentionableContentPreview instances for a 100-turn conversation', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const longConversation = buildConversation(100)
+    mockGetChatMessagesById.mockResolvedValueOnce(longConversation)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    resetRenderCounts()
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-100')
+    })
+
+    const expectedTurns = INITIAL_VISIBLE_MESSAGE_GROUPS / 2
+    expect(renderCounts.assistantGroups).toBe(expectedTurns)
+    expect(renderCounts.assistantTextRenderers).toBe(expectedTurns)
+    expect(renderCounts.userMessageItems).toBe(0)
+    expect(renderCounts.tooltipProviders).toBe(1)
+
+    const loadOlderBtn = findNode(
+      container,
+      (node) =>
+        node.tagName === 'BUTTON' &&
+        getClassName(node).includes('smtcmp-chat-load-older-btn'),
+    )
+    expect(loadOlderBtn).not.toBeNull()
+    expect(loadOlderBtn?.textContent).toBe('Load earlier messages')
+
+    // Latest turn is rendered; earliest turn is not mounted yet
+    expect(container.textContent).toContain('active-turn-99-chunk-0')
+    expect(container.textContent).not.toContain('historical-turn-0')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('prepends older messages on click, preserves CompactionDivider labels and edit-mode dimming, and resets window on conversation switch', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const longConversation = buildConversation(60)
+    // Add a manual compaction marker on an older turn (turn 35, index 71 in flat messages)
+    const olderAssistant = longConversation[71] as ChatAssistantMessage
+    longConversation[71] = {
+      ...olderAssistant,
+      clientCompaction: {
+        summary: 'Summary of turns 0-35',
+        mode: 'manual',
+      },
+    }
+    mockGetChatMessagesById.mockResolvedValue(longConversation)
+
+    const chatRef = createRef<ChatRef>()
+    act(() => {
+      root.render(<Chat ref={chatRef} />)
+    })
+
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-60')
+    })
+
+    // Turn 35 is initially outside the trailing 40 groups (turns 40..59)
+    expect(container.textContent).not.toContain('Conversation compacted')
+
+    // Click Edit on the first currently visible user message (turn 40)
+    const editButtons: NodeShim[] = []
+    const collectEditButtons = (node: NodeShim) => {
+      if (
+        node.tagName === 'BUTTON' &&
+        node.attributes.get('aria-label') === 'Edit message'
+      ) {
+        editButtons.push(node)
+      }
+      for (const child of node.childNodes) collectEditButtons(child)
+    }
+    collectEditButtons(container)
+    expect(editButtons.length).toBe(INITIAL_VISIBLE_MESSAGE_GROUPS / 2)
+
+    act(() => {
+      triggerReactClick(editButtons[0])
+    })
+
+    const countDimmedNodes = () => {
+      let count = 0
+      const walk = (node: NodeShim) => {
+        if (getClassName(node).includes('smtcmp-chat-message-dimmed')) {
+          count++
+        }
+        for (const child of node.childNodes) walk(child)
+      }
+      walk(container)
+      return count
+    }
+    // Editing turn 40's user message dims all 39 later groups in the 40-group tail
+    expect(countDimmedNodes()).toBe(INITIAL_VISIBLE_MESSAGE_GROUPS - 1)
+
+    // Load earlier messages (prepends 40 older groups, including turn 35)
+    const loadOlderBtn = findNode(
+      container,
+      (node) =>
+        node.tagName === 'BUTTON' &&
+        getClassName(node).includes('smtcmp-chat-load-older-btn'),
+    )
+    expect(loadOlderBtn).not.toBeNull()
+    if (!loadOlderBtn) throw new Error('Expected load older button')
+
+    act(() => {
+      triggerReactClick(loadOlderBtn)
+    })
+
+    // Older compaction divider is now visible and dimming still applies ONLY to groups after turn 40
+    expect(container.textContent).toContain('Conversation compacted')
+    expect(countDimmedNodes()).toBe(INITIAL_VISIBLE_MESSAGE_GROUPS - 1)
+    expect(
+      container.textContent.includes(
+        `historical-turn-${60 - (INITIAL_VISIBLE_MESSAGE_GROUPS + OLDER_MESSAGE_GROUPS_BATCH_SIZE) / 2}`,
+      ),
+    ).toBe(true)
+
+    // Starting a new chat and loading another long conversation resets the window
+    act(() => {
+      chatRef.current?.openNewChat()
+    })
+    resetRenderCounts()
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-60-again')
+    })
+
+    expect(renderCounts.assistantGroups).toBe(
+      INITIAL_VISIBLE_MESSAGE_GROUPS / 2,
+    )
+    expect(container.textContent).not.toContain('Conversation compacted')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('causes zero historical AssistantToolMessageGroupItem re-renders when submitChatMutation.isPending flips false -> true -> false', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const conversation = buildConversation(30)
+    activeAssistantId = 'assistant-29'
+    isStreamPending = false
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    act(() => {
+      streamSetChatMessages?.(() => conversation)
+    })
+
+    resetRenderCounts()
+
+    // Flip pending false -> true (stream start)
+    isStreamPending = true
+    act(() => {
+      streamSetChatMessages?.((prev) => prev.slice())
+    })
+    expect(renderCounts.historicalAssistantGroups).toBe(0)
+    expect(renderCounts.historicalAssistantTextRenderers).toBe(0)
+
+    // Flip pending true -> false (stream end)
+    isStreamPending = false
+    act(() => {
+      streamSetChatMessages?.((prev) => prev.slice())
+    })
+    expect(renderCounts.historicalAssistantGroups).toBe(0)
+    expect(renderCounts.historicalAssistantTextRenderers).toBe(0)
 
     act(() => {
       root.unmount()

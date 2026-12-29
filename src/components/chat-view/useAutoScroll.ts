@@ -240,10 +240,39 @@ export function useAutoScroll({ scrollContainerRef }: UseAutoScrollProps) {
     updateIsScrolledAway(false)
   }, [cancelScheduledScroll, updateIsScrolledAway])
 
+  // Adjusts scrollTop after older messages are prepended above the viewport
+  // so the visible message stays anchored without hijacking scroll to the bottom.
+  const preserveScrollPositionOnPrepend = useCallback(
+    (prevScrollTop: number, heightDelta: number) => {
+      const scrollContainer = scrollContainerRef.current
+      if (!scrollContainer || heightDelta <= 0) return
+
+      cancelScheduledScroll()
+      const nextScrollTop = Math.min(
+        getMaxScrollTop(scrollContainer),
+        prevScrollTop + heightDelta,
+      )
+      if (scrollContainer.scrollTop !== nextScrollTop) {
+        programmaticScrollTargetRef.current = nextScrollTop
+        scrollContainer.scrollTop = nextScrollTop
+        lastScrollTopRef.current = scrollContainer.scrollTop
+      }
+      const isAway =
+        getDistanceFromBottom(scrollContainer) >
+        SCROLL_AWAY_FROM_BOTTOM_THRESHOLD
+      if (isAway) {
+        preventAutoScrollRef.current = true
+      }
+      updateIsScrolledAway(isAway)
+    },
+    [cancelScheduledScroll, scrollContainerRef, updateIsScrolledAway],
+  )
+
   return {
     autoScrollToBottom,
     forceScrollToBottom,
     resetAutoScroll,
+    preserveScrollPositionOnPrepend,
     isScrolledAway,
   }
 }

@@ -565,4 +565,72 @@ describe('useAutoScroll', () => {
 
     unmount()
   })
+
+  it('anchors scrollTop on upward prepend without hijacking scroll back to bottom', () => {
+    const { raf, scrollEl, getHook, unmount } = setupUseAutoScrollTest()
+
+    scrollEl.clientHeight = 400
+    scrollEl.scrollHeight = 1200
+    act(() => {
+      getHook().forceScrollToBottom()
+    })
+    expect(scrollEl.scrollTop).toBe(800)
+
+    // User scrolls up near the top of the current window
+    act(() => {
+      scrollEl.scrollTop = 40
+      scrollEl.dispatch('scroll')
+    })
+    expect(getHook().isScrolledAway).toBe(true)
+
+    // Older history prepends 600px of content above the viewport
+    const prevScrollTop = scrollEl.scrollTop
+    scrollEl.scrollHeight = 1800
+    act(() => {
+      getHook().preserveScrollPositionOnPrepend(prevScrollTop, 600)
+      scrollEl.dispatch('scroll')
+    })
+
+    // Viewport remains anchored to the same message (40 + 600 = 640)
+    expect(scrollEl.scrollTop).toBe(640)
+    expect(getHook().isScrolledAway).toBe(true)
+
+    // Streaming chunks arriving afterward must not hijack scroll to bottom
+    scrollEl.scrollHeight = 1900
+    act(() => {
+      getHook().autoScrollToBottom()
+      raf.flushFrame()
+    })
+    expect(scrollEl.scrollTop).toBe(640)
+    expect(getHook().isScrolledAway).toBe(true)
+
+    unmount()
+  })
+
+  it('cancels a scheduled auto-scroll rAF when upward prepend anchors the viewport', () => {
+    const { raf, scrollEl, getHook, unmount } = setupUseAutoScrollTest()
+
+    scrollEl.clientHeight = 400
+    scrollEl.scrollHeight = 1000
+    scrollEl._scrollTop = 100
+    scrollEl.scrollTopWrites = 0
+
+    // Schedule an autoScrollToBottom frame, then prepend older content before it runs
+    act(() => {
+      getHook().autoScrollToBottom()
+    })
+    expect(raf.pendingCount()).toBe(1)
+
+    scrollEl.scrollHeight = 1500
+    act(() => {
+      getHook().preserveScrollPositionOnPrepend(100, 500)
+      raf.flushFrame()
+    })
+
+    expect(raf.pendingCount()).toBe(0)
+    expect(scrollEl.scrollTop).toBe(600)
+    expect(getHook().isScrolledAway).toBe(true)
+
+    unmount()
+  })
 })

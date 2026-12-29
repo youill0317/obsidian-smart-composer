@@ -24,7 +24,7 @@ type AssistantToolMessageGroupItemProps = {
   onCancelApply: () => void
   onToolCallUpdate: ToolCallUpdateHandler
   onRegenerate?: (group: AssistantToolMessageGroup) => void
-  isRegenerateDisabled?: boolean
+  canRegenerate?: boolean
   // Set while this group is being generated
   streamStartedAt?: number
 }
@@ -33,7 +33,7 @@ type Item =
   | { type: 'text'; message: ChatAssistantMessage }
   | { type: 'work'; entries: WorkEntry[] }
 
-function areAssistantToolMessageGroupItemPropsEqual(
+export function areAssistantToolMessageGroupItemPropsEqual(
   prev: AssistantToolMessageGroupItemProps,
   next: AssistantToolMessageGroupItemProps,
 ): boolean {
@@ -45,7 +45,7 @@ function areAssistantToolMessageGroupItemPropsEqual(
     prev.onCancelApply === next.onCancelApply &&
     prev.onToolCallUpdate === next.onToolCallUpdate &&
     prev.onRegenerate === next.onRegenerate &&
-    prev.isRegenerateDisabled === next.isRegenerateDisabled &&
+    prev.canRegenerate === next.canRegenerate &&
     prev.streamStartedAt === next.streamStartedAt
   )
 }
@@ -59,7 +59,7 @@ const AssistantToolMessageGroupItem = memo(
     onCancelApply,
     onToolCallUpdate,
     onRegenerate,
-    isRegenerateDisabled,
+    canRegenerate,
     streamStartedAt,
   }: AssistantToolMessageGroupItemProps) {
     const handleRegenerate = useMemo(
@@ -205,7 +205,7 @@ const AssistantToolMessageGroupItem = memo(
           <AssistantToolMessageGroupActions
             messages={messages}
             onRegenerate={handleRegenerate}
-            isRegenerateDisabled={isRegenerateDisabled}
+            canRegenerate={canRegenerate}
           />
         )}
       </div>

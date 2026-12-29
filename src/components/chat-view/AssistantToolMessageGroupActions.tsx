@@ -12,6 +12,7 @@ import { ResponseUsage } from '../../types/llm/response'
 import { formatAssistantContentsToMarkdown } from '../../utils/chat/export-markdown'
 import { calculateMessageGroupCost } from '../../utils/llm/price-calculator'
 
+import { useChatBusy } from './chatBusyContext'
 import LLMResponseInfoPopover from './LLMResponseInfoPopover'
 import { getToolMessageContent } from './ToolMessage'
 
@@ -60,23 +61,21 @@ function CopyButton({ messages }: { messages: AssistantToolMessageGroup }) {
   }
 
   return (
-    <Tooltip.Provider delayDuration={0}>
-      <Tooltip.Root>
-        <Tooltip.Trigger asChild>
-          <button
-            onClick={copied ? undefined : handleCopy}
-            className="clickable-icon"
-          >
-            {copied ? <Check size={12} /> : <CopyIcon size={12} />}
-          </button>
-        </Tooltip.Trigger>
-        <Tooltip.Portal>
-          <Tooltip.Content className="smtcmp-tooltip-content">
-            Copy message
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip.Root>
-    </Tooltip.Provider>
+    <Tooltip.Root>
+      <Tooltip.Trigger asChild>
+        <button
+          onClick={copied ? undefined : handleCopy}
+          className="clickable-icon"
+        >
+          {copied ? <Check size={12} /> : <CopyIcon size={12} />}
+        </button>
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content className="smtcmp-tooltip-content">
+          Copy message
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
   )
 }
 
@@ -127,75 +126,72 @@ function LLMResponseInfoButton({
   )
 
   return (
-    <Tooltip.Provider delayDuration={0}>
-      <Tooltip.Root>
-        <Tooltip.Trigger asChild>
-          <div>
-            <LLMResponseInfoPopover
-              usage={usage}
-              estimatedPrice={cost}
-              model={model?.model ?? null}
-            />
-          </div>
-        </Tooltip.Trigger>
-        <Tooltip.Portal>
-          <Tooltip.Content className="smtcmp-tooltip-content">
-            View details
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip.Root>
-    </Tooltip.Provider>
+    <Tooltip.Root>
+      <Tooltip.Trigger asChild>
+        <div>
+          <LLMResponseInfoPopover
+            usage={usage}
+            estimatedPrice={cost}
+            model={model?.model ?? null}
+          />
+        </div>
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content className="smtcmp-tooltip-content">
+          View details
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
   )
 }
 
 function RegenerateButton({
   onRegenerate,
-  disabled,
+  canRegenerate = true,
 }: {
   onRegenerate?: () => void
-  disabled?: boolean
+  canRegenerate?: boolean
 }) {
-  const isDisabled = Boolean(disabled) || !onRegenerate
+  const isChatBusy = useChatBusy()
+  const isDisabled = !canRegenerate || isChatBusy || !onRegenerate
 
   return (
-    <Tooltip.Provider delayDuration={0}>
-      <Tooltip.Root>
-        <Tooltip.Trigger asChild>
-          <button
-            type="button"
-            onClick={isDisabled ? undefined : onRegenerate}
-            disabled={isDisabled}
-            className="clickable-icon"
-            aria-label="Regenerate"
-          >
-            <RotateCw size={12} />
-          </button>
-        </Tooltip.Trigger>
-        <Tooltip.Portal>
-          <Tooltip.Content className="smtcmp-tooltip-content">
-            Regenerate
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip.Root>
-    </Tooltip.Provider>
+    <Tooltip.Root>
+      <Tooltip.Trigger asChild>
+        <button
+          type="button"
+          onClick={isDisabled ? undefined : onRegenerate}
+          disabled={isDisabled}
+          className="clickable-icon"
+          aria-label="Regenerate"
+        >
+          <RotateCw size={12} />
+        </button>
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content className="smtcmp-tooltip-content">
+          Regenerate
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
   )
 }
 
 export default function AssistantToolMessageGroupActions({
   messages,
   onRegenerate,
-  isRegenerateDisabled,
+  canRegenerate = true,
 }: {
   messages: AssistantToolMessageGroup
   onRegenerate?: () => void
-  isRegenerateDisabled?: boolean
+  canRegenerate?: boolean
 }) {
   return (
     <div className="smtcmp-assistant-message-actions">
       <LLMResponseInfoButton messages={messages} />
       <RegenerateButton
         onRegenerate={onRegenerate}
-        disabled={isRegenerateDisabled}
+        canRegenerate={canRegenerate}
       />
       <CopyButton messages={messages} />
     </div>

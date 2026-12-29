@@ -101,42 +101,40 @@ function UserMessageReadOnlyBubble({
         copied && 'smtcmp-user-message-actions--visible',
       )}
     >
-      <Tooltip.Provider delayDuration={0}>
-        <Tooltip.Root>
-          <Tooltip.Trigger asChild>
-            <button
-              type="button"
-              onClick={copied ? undefined : handleCopy}
-              className="clickable-icon"
-              aria-label="Copy message"
-            >
-              {copied ? <Check size={12} /> : <CopyIcon size={12} />}
-            </button>
-          </Tooltip.Trigger>
-          <Tooltip.Portal>
-            <Tooltip.Content className="smtcmp-tooltip-content">
-              Copy message
-            </Tooltip.Content>
-          </Tooltip.Portal>
-        </Tooltip.Root>
-        <Tooltip.Root>
-          <Tooltip.Trigger asChild>
-            <button
-              type="button"
-              onClick={onEditStart}
-              className="clickable-icon"
-              aria-label="Edit message"
-            >
-              <Pencil size={12} />
-            </button>
-          </Tooltip.Trigger>
-          <Tooltip.Portal>
-            <Tooltip.Content className="smtcmp-tooltip-content">
-              Edit message
-            </Tooltip.Content>
-          </Tooltip.Portal>
-        </Tooltip.Root>
-      </Tooltip.Provider>
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <button
+            type="button"
+            onClick={copied ? undefined : handleCopy}
+            className="clickable-icon"
+            aria-label="Copy message"
+          >
+            {copied ? <Check size={12} /> : <CopyIcon size={12} />}
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content className="smtcmp-tooltip-content">
+            Copy message
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <button
+            type="button"
+            onClick={onEditStart}
+            className="clickable-icon"
+            aria-label="Edit message"
+          >
+            <Pencil size={12} />
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content className="smtcmp-tooltip-content">
+            Edit message
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
     </div>
   )
 
@@ -163,10 +161,12 @@ function UserMessageReadOnlyBubble({
         </div>
       )}
 
-      <MentionableContentPreview
-        displayedMentionableKey={displayedMentionableKey}
-        mentionables={message.mentionables}
-      />
+      {displayedMentionableKey !== null && (
+        <MentionableContentPreview
+          displayedMentionableKey={displayedMentionableKey}
+          mentionables={message.mentionables}
+        />
+      )}
 
       <div className="smtcmp-user-message-bubble-body">
         <div className="smtcmp-user-message-bubble-text">
@@ -292,12 +292,14 @@ function UserMessageInlineEditor({
         </div>
       )}
 
-      <MentionableContentPreview
-        displayedMentionableKey={displayedMentionableKey}
-        mentionables={draftMentionables}
-        onConvertUrlToPlainText={handleConvertUrlToPlainText}
-        onRemoveMentionable={handleMentionableDelete}
-      />
+      {displayedMentionableKey !== null && (
+        <MentionableContentPreview
+          displayedMentionableKey={displayedMentionableKey}
+          mentionables={draftMentionables}
+          onConvertUrlToPlainText={handleConvertUrlToPlainText}
+          onRemoveMentionable={handleMentionableDelete}
+        />
+      )}
 
       <LexicalContentEditable
         initialEditorState={(editor) => {
