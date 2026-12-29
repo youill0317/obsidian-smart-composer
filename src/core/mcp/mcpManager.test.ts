@@ -575,7 +575,7 @@ describe('McpManager.callTool result normalization', () => {
     manager.cleanup()
   })
 
-  it('emits omitted-binary notice for embedded blob resources without inlining base64 data', async () => {
+  it('returns error with omitted-binary notices when only embedded blob resources are returned', async () => {
     const { manager, client } = await setupConnectedManager()
     const secretBase64 = 'JVBERi0xLjQKMSAwIG9iaiA8PC9UeXBlL0NhdGFsb2c+Pg=='
     client.callTool.mockResolvedValue({
@@ -602,17 +602,14 @@ describe('McpManager.callTool result normalization', () => {
     const response = await manager.callTool({ name: 'srv__ping', args: {} })
 
     expect(response).toEqual({
-      status: ToolCallResponseStatus.Success,
-      data: {
-        type: 'text',
-        text: [
-          '[Omitted binary resource: file:///docs/report.pdf (application/pdf)]',
-          '[Omitted binary resource: file:///docs/raw.bin]',
-        ].join('\n\n'),
-      },
+      status: ToolCallResponseStatus.Error,
+      error: [
+        'Tool call returned no readable content:',
+        '[Omitted binary resource: file:///docs/report.pdf (application/pdf)]\n\n[Omitted binary resource: file:///docs/raw.bin]',
+      ].join('\n'),
     })
-    if (response.status === ToolCallResponseStatus.Success) {
-      expect(response.data.text).not.toContain(secretBase64)
+    if (response.status === ToolCallResponseStatus.Error) {
+      expect(response.error).not.toContain(secretBase64)
     }
     manager.cleanup()
   })
@@ -653,7 +650,7 @@ describe('McpManager.callTool result normalization', () => {
     manager.cleanup()
   })
 
-  it('emits omitted-media notices for image and audio blocks without inlining base64 data', async () => {
+  it('returns error with omitted-media notices when only image and audio blocks are returned', async () => {
     const { manager, client } = await setupConnectedManager()
     const imageBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'
     const audioBase64 = 'UklGRiQAAABXQVZFZm10IBAAAAABAAEA'
@@ -676,23 +673,50 @@ describe('McpManager.callTool result normalization', () => {
     const response = await manager.callTool({ name: 'srv__ping', args: {} })
 
     expect(response).toEqual({
-      status: ToolCallResponseStatus.Success,
-      data: {
-        type: 'text',
-        text: [
-          '[Omitted image content (image/png)]',
-          '[Omitted audio content (audio/wav)]',
-        ].join('\n\n'),
-      },
+      status: ToolCallResponseStatus.Error,
+      error: [
+        'Tool call returned no readable content:',
+        '[Omitted image content (image/png)]\n\n[Omitted audio content (audio/wav)]',
+      ].join('\n'),
     })
-    if (response.status === ToolCallResponseStatus.Success) {
-      expect(response.data.text).not.toContain(imageBase64)
-      expect(response.data.text).not.toContain(audioBase64)
+    if (response.status === ToolCallResponseStatus.Error) {
+      expect(response.error).not.toContain(imageBase64)
+      expect(response.error).not.toContain(audioBase64)
     }
     manager.cleanup()
   })
 
-  it('emits unsupported-type notice for unrecognized content blocks instead of throwing', async () => {
+  it('returns success when image or binary blocks are accompanied by readable text', async () => {
+    const { manager, client } = await setupConnectedManager()
+    const imageBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'
+    client.callTool.mockResolvedValue({
+      content: [
+        { type: 'text', text: 'Generated preview chart' },
+        {
+          type: 'image',
+          mimeType: 'image/png',
+          data: imageBase64,
+        },
+      ],
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Success,
+      data: {
+        type: 'text',
+        text: 'Generated preview chart\n\n[Omitted image content (image/png)]',
+      },
+    })
+    if (response.status === ToolCallResponseStatus.Success) {
+      expect(response.data.text).not.toContain(imageBase64)
+    }
+    manager.cleanup()
+  })
+
+  it('emits unsupported-type notice alongside readable text and succeeds', async () => {
     const { manager, client } = await setupConnectedManager()
     client.callTool.mockResolvedValue({
       content: [
@@ -710,6 +734,23 @@ describe('McpManager.callTool result normalization', () => {
         type: 'text',
         text: '[Unsupported MCP content block type: custom_widget]\n\nFallback text',
       },
+    })
+    manager.cleanup()
+  })
+
+  it('returns error when only unrecognized content blocks are returned', async () => {
+    const { manager, client } = await setupConnectedManager()
+    client.callTool.mockResolvedValue({
+      content: [{ type: 'custom_widget', payload: { id: 1 } }],
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Error,
+      error:
+        'Tool call returned no readable content:\n[Unsupported MCP content block type: custom_widget]',
     })
     manager.cleanup()
   })
@@ -733,6 +774,95 @@ describe('McpManager.callTool result normalization', () => {
       data: {
         type: 'text',
         text: JSON.stringify(structuredContent, null, 2),
+      },
+    })
+    manager.cleanup()
+  })
+
+  it('preserves structuredContent alongside non-empty image-only content and succeeds', async () => {
+    const { manager, client } = await setupConnectedManager()
+    const structuredContent = {
+      width: 640,
+      height: 480,
+      format: 'png',
+    }
+    client.callTool.mockResolvedValue({
+      content: [
+        {
+          type: 'image',
+          mimeType: 'image/png',
+          data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+        },
+      ],
+      structuredContent,
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Success,
+      data: {
+        type: 'text',
+        text: [
+          '[Omitted image content (image/png)]',
+          `[Structured content]\n${JSON.stringify(structuredContent, null, 2)}`,
+        ].join('\n\n'),
+      },
+    })
+    manager.cleanup()
+  })
+
+  it('preserves structuredContent alongside non-empty summary text blocks', async () => {
+    const { manager, client } = await setupConnectedManager()
+    const structuredContent = {
+      total: 2,
+      items: ['a', 'b'],
+    }
+    client.callTool.mockResolvedValue({
+      content: [{ type: 'text', text: 'Found 2 matching notes' }],
+      structuredContent,
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Success,
+      data: {
+        type: 'text',
+        text: [
+          'Found 2 matching notes',
+          `[Structured content]\n${JSON.stringify(structuredContent, null, 2)}`,
+        ].join('\n\n'),
+      },
+    })
+    manager.cleanup()
+  })
+
+  it('avoids duplicating structuredContent when an equivalent JSON text block is already present', async () => {
+    const { manager, client } = await setupConnectedManager()
+    const structuredContent = {
+      total: 1,
+      matches: [{ path: 'notes/a.md' }],
+    }
+    const rawJsonText = JSON.stringify({
+      matches: [{ path: 'notes/a.md' }],
+      total: 1,
+    })
+    client.callTool.mockResolvedValue({
+      content: [{ type: 'text', text: rawJsonText }],
+      structuredContent,
+      isError: false,
+    })
+
+    const response = await manager.callTool({ name: 'srv__ping', args: {} })
+
+    expect(response).toEqual({
+      status: ToolCallResponseStatus.Success,
+      data: {
+        type: 'text',
+        text: rawJsonText,
       },
     })
     manager.cleanup()

@@ -581,18 +581,24 @@ export class McpManager {
         },
       )) as McpToolCallResult
 
-      const text = formatMcpToolCallResult(result)
+      const formatted = formatMcpToolCallResult(result)
       if (result.isError) {
         return {
           status: ToolCallResponseStatus.Error,
-          error: text,
+          error: formatted.text,
+        }
+      }
+      if (!formatted.hasReadableContent) {
+        return {
+          status: ToolCallResponseStatus.Error,
+          error: `Tool call returned no readable content:\n${formatted.text}`,
         }
       }
       return {
         status: ToolCallResponseStatus.Success,
         data: {
           type: 'text',
-          text,
+          text: formatted.text,
         },
       }
     } catch (error) {

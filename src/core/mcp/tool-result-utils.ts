@@ -2,29 +2,55 @@ import { McpToolCallResult } from '../../types/mcp.types'
 
 type McpContentBlock = McpToolCallResult['content'][number]
 
-/**
- * Formats a single MCP CallToolResult content block into deterministic plain text.
- * Never decodes or inlines raw base64 bytes from image, audio, or binary blob blocks.
- */
-export function formatMcpContentBlock(block: McpContentBlock): string {
+export type FormattedMcpToolCallResult = {
+  text: string
+  hasReadableContent: boolean
+}
+
+type FormattedMcpContentBlock = {
+  text: string
+  isReadable: boolean
+}
+
+function formatMcpContentBlockWithMeta(
+  block: McpContentBlock,
+): FormattedMcpContentBlock {
   if (!block || typeof block !== 'object') {
-    return '[Unsupported MCP content block type: unknown]'
+    return {
+      text: '[Unsupported MCP content block type: unknown]',
+      isReadable: false,
+    }
   }
 
   switch (block.type) {
     case 'text':
-      return block.text
+      if (typeof block.text === 'string') {
+        return {
+          text: block.text,
+          isReadable: true,
+        }
+      }
+      return {
+        text: '[Unsupported MCP content block type: text]',
+        isReadable: false,
+      }
 
     case 'resource': {
       const resource = block.resource
       if (resource && 'text' in resource && typeof resource.text === 'string') {
         const mimeSuffix = resource.mimeType ? ` (${resource.mimeType})` : ''
         const header = `[Resource: ${resource.uri}${mimeSuffix}]`
-        return resource.text ? `${header}\n${resource.text}` : header
+        return {
+          text: resource.text ? `${header}\n${resource.text}` : header,
+          isReadable: true,
+        }
       }
       if (resource && 'blob' in resource) {
         const mimeSuffix = resource.mimeType ? ` (${resource.mimeType})` : ''
-        return `[Omitted binary resource: ${resource.uri}${mimeSuffix}]`
+        return {
+          text: `[Omitted binary resource: ${resource.uri}${mimeSuffix}]`,
+          isReadable: false,
+        }
       }
       const uri =
         resource &&
@@ -32,20 +58,29 @@ export function formatMcpContentBlock(block: McpContentBlock): string {
         (resource as { uri: string }).uri
           ? (resource as { uri: string }).uri
           : 'unknown'
-      return `[Unsupported resource block: ${uri}]`
+      return {
+        text: `[Unsupported resource block: ${uri}]`,
+        isReadable: false,
+      }
     }
 
     case 'resource_link': {
       const label = block.title || block.name
       const mimeSuffix = block.mimeType ? ` (${block.mimeType})` : ''
       const header = `[Resource link: ${label} - ${block.uri}${mimeSuffix}]`
-      return block.description ? `${header}\n${block.description}` : header
+      return {
+        text: block.description ? `${header}\n${block.description}` : header,
+        isReadable: true,
+      }
     }
 
     case 'image':
     case 'audio': {
       const mimeSuffix = block.mimeType ? ` (${block.mimeType})` : ''
-      return `[Omitted ${block.type} content${mimeSuffix}]`
+      return {
+        text: `[Omitted ${block.type} content${mimeSuffix}]`,
+        isReadable: false,
+      }
     }
 
     default: {
@@ -53,34 +88,114 @@ export function formatMcpContentBlock(block: McpContentBlock): string {
         typeof (block as { type?: unknown }).type === 'string'
           ? (block as { type: string }).type
           : 'unknown'
-      return `[Unsupported MCP content block type: ${unknownType}]`
+      return {
+        text: `[Unsupported MCP content block type: ${unknownType}]`,
+        isReadable: false,
+      }
     }
   }
 }
 
+function normalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(normalizeJsonValue)
+  }
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    return Object.fromEntries(
+      Object.keys(record)
+        .sort()
+        .map((key) => [key, normalizeJsonValue(record[key])]),
+    )
+  }
+  return value
+}
+
+function hasEquivalentStructuredJsonText(
+  content: McpContentBlock[],
+  structuredContent: unknown,
+): boolean {
+  const canonicalStructured = JSON.stringify(
+    normalizeJsonValue(structuredContent),
+  )
+  return content.some((block) => {
+    if (
+      !block ||
+      typeof block !== 'object' ||
+      block.type !== 'text' ||
+      typeof block.text !== 'string'
+    ) {
+      return false
+    }
+    const trimmed = block.text.trim()
+    if (!trimmed) {
+      return false
+    }
+    try {
+      return (
+        JSON.stringify(normalizeJsonValue(JSON.parse(trimmed))) ===
+        canonicalStructured
+      )
+    } catch {
+      return false
+    }
+  })
+}
+
 /**
- * Normalizes all blocks in an MCP CallToolResult into a single plain-text string.
- * - Single text block is returned unchanged.
+ * Formats a single MCP CallToolResult content block into deterministic plain text.
+ * Never decodes or inlines raw base64 bytes from image, audio, or binary blob blocks.
+ */
+export function formatMcpContentBlock(block: McpContentBlock): string {
+  return formatMcpContentBlockWithMeta(block).text
+}
+
+/**
+ * Normalizes all blocks in an MCP CallToolResult into a single plain-text string
+ * along with whether any readable content (text, embedded text resource,
+ * resource_link, or structuredContent) was present.
+ * - Single text block without additional structuredContent is returned unchanged.
  * - Multiple blocks are formatted in original order and joined by blank lines.
- * - Empty content falls back to formatted JSON of structuredContent when present.
+ * - structuredContent is serialized as formatted JSON when content is empty, and
+ *   appended alongside non-empty content unless an equivalent JSON text block is
+ *   already present.
  * - Throws if both content and structuredContent are absent/empty.
  */
-export function formatMcpToolCallResult(result: McpToolCallResult): string {
+export function formatMcpToolCallResult(
+  result: McpToolCallResult,
+): FormattedMcpToolCallResult {
   const content = Array.isArray(result.content) ? result.content : []
+  const hasStructuredContent =
+    result.structuredContent !== undefined && result.structuredContent !== null
 
   if (content.length === 0) {
-    if (
-      result.structuredContent !== undefined &&
-      result.structuredContent !== null
-    ) {
-      return JSON.stringify(result.structuredContent, null, 2)
+    if (hasStructuredContent) {
+      return {
+        text: JSON.stringify(result.structuredContent, null, 2),
+        hasReadableContent: true,
+      }
     }
     throw new Error('Tool call returned no content')
   }
 
-  if (content.length === 1 && content[0]?.type === 'text') {
-    return content[0].text
+  const formattedBlocks = content.map((block) =>
+    formatMcpContentBlockWithMeta(block),
+  )
+  const sections = formattedBlocks.map((block) => block.text)
+  let hasReadableContent = formattedBlocks.some((block) => block.isReadable)
+
+  if (
+    hasStructuredContent &&
+    !hasEquivalentStructuredJsonText(content, result.structuredContent)
+  ) {
+    sections.push(
+      `[Structured content]\n${JSON.stringify(result.structuredContent, null, 2)}`,
+    )
+    hasReadableContent = true
   }
 
-  return content.map((block) => formatMcpContentBlock(block)).join('\n\n')
+  return {
+    text: sections.join('\n\n'),
+    hasReadableContent,
+  }
 }
