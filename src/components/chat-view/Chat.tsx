@@ -23,7 +23,7 @@ import {
 } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 
-import { ApplyViewState } from '../../ApplyView'
+import { ApplyView, ApplyViewState } from '../../ApplyView'
 import { APPLY_VIEW_TYPE } from '../../constants'
 import { useApp } from '../../contexts/app-context'
 import { usePlugin } from '../../contexts/plugin-context'
@@ -949,17 +949,36 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           throw new Error('Failed to apply changes')
         }
 
-        await app.workspace.getLeaf(true).setViewState({
-          type: APPLY_VIEW_TYPE,
-          active: true,
-          state: {
-            file: targetFile,
-            originalContent,
-            originalMtime,
-            newContent: applyResult.content,
-            truncationWarning: applyResult.truncationWarning,
-          } satisfies ApplyViewState,
-        })
+        const applyViewState: ApplyViewState = {
+          file: targetFile,
+          originalContent,
+          originalMtime,
+          newContent: applyResult.content,
+          truncationWarning: applyResult.truncationWarning,
+        }
+
+        const existingLeaf = app.workspace
+          .getLeavesOfType(APPLY_VIEW_TYPE)
+          .find(
+            (leaf) =>
+              leaf.view instanceof ApplyView &&
+              leaf.view.getFilePath() === targetFile.path,
+          )
+
+        if (existingLeaf) {
+          await existingLeaf.setViewState({
+            type: APPLY_VIEW_TYPE,
+            active: true,
+            state: applyViewState,
+          })
+          await app.workspace.revealLeaf(existingLeaf)
+        } else {
+          await app.workspace.getLeaf(true).setViewState({
+            type: APPLY_VIEW_TYPE,
+            active: true,
+            state: applyViewState,
+          })
+        }
       } catch (error) {
         if (!isCurrent() || isAbortError(error)) {
           return

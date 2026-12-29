@@ -17,6 +17,18 @@ export type ApplyViewState = {
   truncationWarning?: ApplyTruncationWarning
 }
 
+export function isValidApplyViewState(state: unknown): state is ApplyViewState {
+  if (!state || typeof state !== 'object') {
+    return false
+  }
+  const candidate = state as Partial<ApplyViewState>
+  return (
+    candidate.file instanceof TFile &&
+    typeof candidate.originalContent === 'string' &&
+    typeof candidate.newContent === 'string'
+  )
+}
+
 export class ApplyView extends View {
   private root: Root | null = null
 
@@ -64,8 +76,7 @@ export class ApplyView extends View {
       return false
     })
     scope.register([], 'Escape', () => {
-      if (!this.actionsRef.current) return
-      this.actionsRef.current.cancel()
+      this.cancel()
       return false
     })
   }
@@ -95,7 +106,11 @@ export class ApplyView extends View {
   }
 
   cancel() {
-    this.actionsRef.current?.cancel()
+    if (this.actionsRef.current) {
+      this.actionsRef.current.cancel()
+      return
+    }
+    this.leaf.detach()
   }
 
   getViewType() {
@@ -103,10 +118,22 @@ export class ApplyView extends View {
   }
 
   getDisplayText() {
-    return `Applying: ${this.state?.file?.name ?? ''}`
+    if (!this.state?.file?.name) {
+      return 'Apply review'
+    }
+    return `Applying: ${this.state.file.name}`
   }
 
-  async setState(state: ApplyViewState) {
+  getFilePath(): string | null {
+    return this.state?.file?.path ?? null
+  }
+
+  async setState(state: unknown) {
+    if (!isValidApplyViewState(state)) {
+      this.state = null
+      this.leaf.detach()
+      return
+    }
     this.state = state
     this.stateVersion += 1
     // Should render here because onOpen is called before setState
@@ -119,6 +146,7 @@ export class ApplyView extends View {
 
   async onClose() {
     this.root?.unmount()
+    this.root = null
   }
 
   private handleFileRenamed = (file: TFile) => {

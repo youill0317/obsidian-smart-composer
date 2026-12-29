@@ -14,6 +14,8 @@ import {
 } from 'react'
 import { createRoot } from 'react-dom/client'
 
+import { ApplyView } from '../../ApplyView'
+import { APPLY_VIEW_TYPE } from '../../constants'
 import {
   ChatAssistantMessage,
   ChatMessage,
@@ -273,6 +275,11 @@ const mockGetChatMessagesById = jest.fn<
 >()
 const mockHandleToolMessage = jest.fn(() => false)
 const mockSetViewState = jest.fn().mockResolvedValue(undefined)
+const mockGetLeaf = jest.fn((_newLeaf?: boolean) => ({
+  setViewState: mockSetViewState,
+}))
+const mockGetLeavesOfType = jest.fn((_type: string): unknown[] => [])
+const mockRevealLeaf = jest.fn((_leaf: unknown) => Promise.resolve())
 
 jest.mock('../../contexts/app-context', () => {
   const app = {
@@ -280,7 +287,9 @@ jest.mock('../../contexts/app-context', () => {
       getActiveFile: () => null,
       on: jest.fn(),
       off: jest.fn(),
-      getLeaf: () => ({ setViewState: mockSetViewState }),
+      getLeaf: (newLeaf?: boolean) => mockGetLeaf(newLeaf),
+      getLeavesOfType: (type: string) => mockGetLeavesOfType(type),
+      revealLeaf: (leaf: unknown) => mockRevealLeaf(leaf),
     },
   }
   return { useApp: () => app }
@@ -3218,6 +3227,203 @@ describe('Stopped response inline Retry and Continue controls', () => {
 
     expect(buttons).toHaveLength(1)
     expect(buttons[0].textContent).toBe('Continue Response')
+
+    act(() => {
+      root.unmount()
+    })
+  })
+})
+
+describe('Chat handleApply leaf reuse', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    applyHandlersByCode.clear()
+    toolCallUpdateHandlersByMessageId.clear()
+    mockGetLeavesOfType.mockReturnValue([])
+    mockGetLeaf.mockImplementation(() => ({ setViewState: mockSetViewState }))
+  })
+
+  function createMockApplyLeaf(filePath: string) {
+    const file = new (TFile as unknown as new () => TFile)()
+    Object.assign(file, {
+      path: filePath,
+      name: filePath.split('/').pop() ?? filePath,
+      stat: { mtime: 100 },
+    })
+    const leaf = {
+      setViewState: jest.fn().mockResolvedValue(undefined),
+      detach: jest.fn(),
+      view: null as unknown,
+    }
+    const view = new ApplyView(leaf as never)
+    jest.spyOn(view, 'getFilePath').mockReturnValue(filePath)
+    leaf.view = view
+    return { leaf, file, view }
+  }
+
+  it('reuses and reveals an existing ApplyView leaf when applying twice to the same note path', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const targetFile = new (TFile as unknown as new () => TFile)()
+    Object.assign(targetFile, {
+      path: 'notes/same.md',
+      name: 'same.md',
+      stat: { mtime: 123 },
+    })
+    ;(resolveApplyTargetFile as jest.Mock).mockResolvedValue(targetFile)
+
+    const openLeaves: unknown[] = []
+    mockGetLeavesOfType.mockImplementation((type: string) =>
+      type === APPLY_VIEW_TYPE ? openLeaves : [],
+    )
+
+    const createdLeaf = createMockApplyLeaf('notes/same.md').leaf
+    mockGetLeaf.mockImplementation(() => {
+      openLeaves.push(createdLeaf)
+      return createdLeaf
+    })
+
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: makeEditorState('Update same.md'),
+        promptContent: 'Update same.md',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content:
+          '<smtcmp_block filename="notes/same.md">apply-same-1</smtcmp_block>',
+      },
+    ]
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => messages)
+    })
+
+    const applyHandler = applyHandlersByCode.get('apply-same-1')
+    expect(applyHandler).toBeDefined()
+
+    await act(async () => {
+      applyHandler?.('apply-same-1', 'notes/same.md')
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockGetLeaf).toHaveBeenCalledTimes(1)
+    expect(mockGetLeaf).toHaveBeenCalledWith(true)
+    expect(createdLeaf.setViewState).toHaveBeenCalledTimes(1)
+    expect(mockRevealLeaf).not.toHaveBeenCalled()
+
+    await act(async () => {
+      applyHandler?.('apply-same-1', 'notes/same.md')
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockGetLeaf).toHaveBeenCalledTimes(1)
+    expect(createdLeaf.setViewState).toHaveBeenCalledTimes(2)
+    expect(mockRevealLeaf).toHaveBeenCalledTimes(1)
+    expect(mockRevealLeaf).toHaveBeenCalledWith(createdLeaf)
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('opens two separate ApplyView leaves when applying to two different note paths', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const fileA = new (TFile as unknown as new () => TFile)()
+    Object.assign(fileA, {
+      path: 'notes/a.md',
+      name: 'a.md',
+      stat: { mtime: 100 },
+    })
+    const fileB = new (TFile as unknown as new () => TFile)()
+    Object.assign(fileB, {
+      path: 'notes/b.md',
+      name: 'b.md',
+      stat: { mtime: 200 },
+    })
+    ;(resolveApplyTargetFile as jest.Mock)
+      .mockResolvedValueOnce(fileA)
+      .mockResolvedValueOnce(fileB)
+
+    const openLeaves: unknown[] = []
+    mockGetLeavesOfType.mockImplementation((type: string) =>
+      type === APPLY_VIEW_TYPE ? openLeaves : [],
+    )
+
+    const leafA = createMockApplyLeaf('notes/a.md').leaf
+    const leafB = createMockApplyLeaf('notes/b.md').leaf
+    mockGetLeaf
+      .mockImplementationOnce(() => {
+        openLeaves.push(leafA)
+        return leafA
+      })
+      .mockImplementationOnce(() => {
+        openLeaves.push(leafB)
+        return leafB
+      })
+
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: makeEditorState('Update two notes'),
+        promptContent: 'Update two notes',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content:
+          '<smtcmp_block filename="notes/a.md">apply-two-notes</smtcmp_block>',
+      },
+    ]
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => messages)
+    })
+
+    const applyHandler = applyHandlersByCode.get('apply-two-notes')
+    expect(applyHandler).toBeDefined()
+
+    await act(async () => {
+      applyHandler?.('apply-two-notes', 'notes/a.md')
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      applyHandler?.('apply-two-notes', 'notes/b.md')
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockGetLeaf).toHaveBeenCalledTimes(2)
+    expect(leafA.setViewState).toHaveBeenCalledTimes(1)
+    expect(leafB.setViewState).toHaveBeenCalledTimes(1)
+    expect(mockRevealLeaf).not.toHaveBeenCalled()
 
     act(() => {
       root.unmount()

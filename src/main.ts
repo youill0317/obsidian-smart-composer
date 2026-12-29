@@ -288,6 +288,11 @@ export default class SmartComposerPlugin extends Plugin {
   onunload() {
     this.isUnloaded = true
 
+    // Detach ephemeral ApplyView leaves so plugin reloads do not leave orphaned tabs
+    this.app?.workspace
+      ?.getLeavesOfType?.(APPLY_VIEW_TYPE)
+      .forEach((leaf) => leaf.detach())
+
     // clear all timers
     this.timeoutIds.forEach((id) => clearTimeout(id))
     this.timeoutIds = []

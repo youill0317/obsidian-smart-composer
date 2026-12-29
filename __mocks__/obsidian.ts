@@ -16,6 +16,22 @@ export const Platform = {
   isDesktop: true,
   isMobile: false,
 }
+export class Scope {
+  parent?: Scope
+  constructor(parent?: Scope) {
+    this.parent = parent
+  }
+  register = jest.fn()
+}
+export class View {
+  app: unknown
+  leaf: unknown
+  containerEl: unknown
+  scope: Scope | null = null
+  constructor(leaf: unknown) {
+    this.leaf = leaf
+  }
+}
 export const TFile = jest.fn()
 export const TFolder = jest.fn()
 export const Vault = jest.fn()
