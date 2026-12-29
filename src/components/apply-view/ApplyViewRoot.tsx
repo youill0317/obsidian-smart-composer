@@ -669,12 +669,14 @@ const ApplyViewRoot = forwardRef<ApplyViewActions, ApplyViewRootProps>(
     const activeModifiedBlockIndex =
       modifiedBlockIndices[currentDiffIndex] ?? -1
 
+    const headerTitle = `Applying: ${trackedFile?.name ?? ''}`
+
     return (
       <div id="smtcmp-apply-view">
         <div className="view-header">
           <div className="view-header-title-container mod-at-start">
-            <div className="view-header-title">
-              Applying: {trackedFile?.name ?? ''}
+            <div className="view-header-title" title={headerTitle}>
+              {headerTitle}
             </div>
             <div className="view-actions">
               <div className="smtcmp-diff-navigation">
