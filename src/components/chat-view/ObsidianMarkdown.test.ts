@@ -308,4 +308,174 @@ describe('renderMarkdownContent', () => {
     )
     isModEventSpy.mockRestore()
   })
+
+  it('forwards explicit sourcePath to MarkdownRenderer.render, openLinkText, and hover-link events', async () => {
+    const trigger = jest.fn()
+    const openLinkText = jest.fn()
+    const app = {
+      workspace: {
+        getActiveFile: () => ({ path: 'notes/active.md' }),
+        trigger,
+        openLinkText,
+      },
+    } as unknown as App
+    const chatView = { hoverPopover: null } as unknown as Component
+
+    const listeners: Record<string, ((event: MouseEvent) => void)[]> = {}
+    const linkEl = {
+      getAttribute: (name: string) =>
+        name === 'href' ? './relative-note.md' : null,
+      addEventListener: jest.fn(
+        (type: string, listener: (event: MouseEvent) => void) => {
+          ;(listeners[type] ||= []).push(listener)
+        },
+      ),
+    }
+
+    const container = createFakeContainer()
+    container.querySelectorAll.mockReturnValue([linkEl])
+    renderSpy.mockResolvedValueOnce(undefined)
+
+    await renderMarkdownContent({
+      app,
+      chatView,
+      content: '[[./relative-note.md]]',
+      containerEl: container as unknown as HTMLElement,
+      isCancelled: () => false,
+      sourcePath: 'projects/source.md',
+    })
+
+    expect(renderSpy).toHaveBeenCalledWith(
+      app,
+      '[[./relative-note.md]]',
+      expect.anything(),
+      'projects/source.md',
+      chatView,
+    )
+
+    const hoverEvent = {
+      preventDefault: jest.fn(),
+      currentTarget: linkEl,
+    } as unknown as MouseEvent
+    listeners.mouseover[0](hoverEvent)
+
+    expect(trigger).toHaveBeenCalledWith('hover-link', {
+      event: hoverEvent,
+      source: CHAT_VIEW_TYPE,
+      hoverParent: chatView,
+      targetEl: linkEl,
+      linktext: './relative-note.md',
+      sourcePath: 'projects/source.md',
+    })
+
+    const isModEventSpy = jest
+      .spyOn(Keymap, 'isModEvent')
+      .mockReturnValueOnce(false)
+    const clickEvent = {
+      preventDefault: jest.fn(),
+    } as unknown as MouseEvent
+    listeners.click[0](clickEvent)
+
+    expect(openLinkText).toHaveBeenCalledWith(
+      './relative-note.md',
+      'projects/source.md',
+      false,
+    )
+    isModEventSpy.mockRestore()
+  })
+
+  it('falls back to the active file path when sourcePath is omitted or empty, and empty string when no active file exists', async () => {
+    const trigger = jest.fn()
+    const openLinkText = jest.fn()
+    const getActiveFile = jest.fn(() => ({ path: 'notes/active.md' }))
+    const app = {
+      workspace: {
+        getActiveFile,
+        trigger,
+        openLinkText,
+      },
+    } as unknown as App
+    const chatView = { hoverPopover: null } as unknown as Component
+
+    const createLinkedContainer = () => {
+      const listeners: Record<string, ((event: MouseEvent) => void)[]> = {}
+      const linkEl = {
+        getAttribute: (name: string) =>
+          name === 'href' ? 'target-note' : null,
+        addEventListener: jest.fn(
+          (type: string, listener: (event: MouseEvent) => void) => {
+            ;(listeners[type] ||= []).push(listener)
+          },
+        ),
+      }
+      const container = createFakeContainer()
+      container.querySelectorAll.mockReturnValue([linkEl])
+      return { container, listeners, linkEl }
+    }
+
+    const isModEventSpy = jest
+      .spyOn(Keymap, 'isModEvent')
+      .mockReturnValue(false)
+
+    // Empty sourcePath falls back to active file
+    const emptyCase = createLinkedContainer()
+    renderSpy.mockResolvedValueOnce(undefined)
+    await renderMarkdownContent({
+      app,
+      chatView,
+      content: '[[target-note]]',
+      containerEl: emptyCase.container as unknown as HTMLElement,
+      isCancelled: () => false,
+      sourcePath: '',
+    })
+
+    expect(renderSpy).toHaveBeenLastCalledWith(
+      app,
+      '[[target-note]]',
+      expect.anything(),
+      'notes/active.md',
+      chatView,
+    )
+    emptyCase.listeners.click[0]({
+      preventDefault: jest.fn(),
+    } as unknown as MouseEvent)
+    expect(openLinkText).toHaveBeenLastCalledWith(
+      'target-note',
+      'notes/active.md',
+      false,
+    )
+
+    // No active file and omitted sourcePath falls back to ''
+    getActiveFile.mockReturnValueOnce(null as unknown as { path: string })
+    const noActiveCase = createLinkedContainer()
+    renderSpy.mockResolvedValueOnce(undefined)
+    await renderMarkdownContent({
+      app,
+      chatView,
+      content: '[[target-note]]',
+      containerEl: noActiveCase.container as unknown as HTMLElement,
+      isCancelled: () => false,
+    })
+
+    expect(renderSpy).toHaveBeenLastCalledWith(
+      app,
+      '[[target-note]]',
+      expect.anything(),
+      '',
+      chatView,
+    )
+    noActiveCase.listeners.mouseover[0]({
+      preventDefault: jest.fn(),
+      currentTarget: noActiveCase.linkEl,
+    } as unknown as MouseEvent)
+    expect(trigger).toHaveBeenLastCalledWith(
+      'hover-link',
+      expect.objectContaining({
+        linktext: 'target-note',
+        sourcePath: '',
+      }),
+    )
+
+    isModEventSpy.mockRestore()
+  })
 })

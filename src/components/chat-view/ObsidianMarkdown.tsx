@@ -12,6 +12,7 @@ import {
 type ObsidianMarkdownProps = {
   content: string
   scale?: 'xs' | 'sm' | 'base'
+  sourcePath?: string
 }
 
 async function renderMarkdownContent({
@@ -20,14 +21,17 @@ async function renderMarkdownContent({
   content,
   containerEl,
   isCancelled,
+  sourcePath,
 }: {
   app: App
   chatView: Component
   content: string
   containerEl: HTMLElement
   isCancelled: () => boolean
+  sourcePath?: string
 }) {
-  const sourcePath = app.workspace.getActiveFile()?.path ?? ''
+  const resolvedSourcePath =
+    sourcePath || app.workspace.getActiveFile()?.path || ''
   const renderTarget =
     containerEl.ownerDocument?.createElement('div') ?? containerEl
 
@@ -39,7 +43,7 @@ async function renderMarkdownContent({
     app,
     neutralizeExecutableMarkdown(content),
     renderTarget,
-    sourcePath,
+    resolvedSourcePath,
     chatView,
   )
 
@@ -59,7 +63,7 @@ async function renderMarkdownContent({
     }
   }
 
-  setupMarkdownLinks(app, containerEl, sourcePath, chatView)
+  setupMarkdownLinks(app, containerEl, resolvedSourcePath, chatView)
 }
 
 /**
@@ -67,11 +71,13 @@ async function renderMarkdownContent({
  *
  * @param content - The Obsidian Markdown content to render.
  * @param scale - The scale of the markdown content.
+ * @param sourcePath - Optional source note path used to resolve relative links and embeds.
  * @returns A React component that renders the Obsidian Markdown content.
  */
 const ObsidianMarkdown = memo(function ObsidianMarkdown({
   content,
   scale = 'base',
+  sourcePath,
 }: ObsidianMarkdownProps) {
   const app = useApp()
   const chatView = useChatView()
@@ -90,6 +96,7 @@ const ObsidianMarkdown = memo(function ObsidianMarkdown({
       content,
       containerEl,
       isCancelled: () => cancelled || containerRef.current !== containerEl,
+      sourcePath,
     }).catch((err) => {
       if (!cancelled) {
         console.error('Failed to render markdown:', err)
@@ -99,7 +106,7 @@ const ObsidianMarkdown = memo(function ObsidianMarkdown({
     return () => {
       cancelled = true
     }
-  }, [app, content, chatView])
+  }, [app, content, chatView, sourcePath])
 
   return (
     <div

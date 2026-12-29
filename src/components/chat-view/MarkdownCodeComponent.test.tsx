@@ -16,8 +16,16 @@ jest.mock('../common/FileLinkButton', () => ({
 }))
 
 jest.mock('./ObsidianMarkdown', () => ({
-  ObsidianMarkdown: ({ content }: { content: string }) => (
-    <div data-testid="obsidian-markdown">{content}</div>
+  ObsidianMarkdown: ({
+    content,
+    sourcePath,
+  }: {
+    content: string
+    sourcePath?: string
+  }) => (
+    <div data-testid="obsidian-markdown" data-source-path={sourcePath ?? ''}>
+      {content}
+    </div>
   ),
 }))
 
@@ -437,6 +445,36 @@ describe('MarkdownCodeComponent', () => {
       )
       expect(markdownNodes).toHaveLength(1)
       expect(markdownNodes[0].textContent).toBe('print(1)\nprint(2)')
+
+      await unmount()
+    })
+
+    it('passes filename as sourcePath to ObsidianMarkdown in formatted preview mode and omits it when absent', async () => {
+      const { container, rerender, unmount } = await mountComponent({
+        language: 'markdown',
+        filename: 'docs/spec.md',
+        children: 'See [[sibling-note]]',
+      })
+
+      const markdownWithFile = findNodes(
+        container,
+        (n) => n.getAttribute('data-testid') === 'obsidian-markdown',
+      )[0]
+      expect(markdownWithFile.getAttribute('data-source-path')).toBe(
+        'docs/spec.md',
+      )
+
+      await rerender({
+        language: 'markdown',
+        filename: undefined,
+        children: 'See [[sibling-note]]',
+      })
+
+      const markdownWithoutFile = findNodes(
+        container,
+        (n) => n.getAttribute('data-testid') === 'obsidian-markdown',
+      )[0]
+      expect(markdownWithoutFile.getAttribute('data-source-path')).toBe('')
 
       await unmount()
     })

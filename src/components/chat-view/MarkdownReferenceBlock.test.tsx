@@ -27,8 +27,16 @@ jest.mock('../../utils/obsidian', () => {
 })
 
 jest.mock('./ObsidianMarkdown', () => ({
-  ObsidianMarkdown: ({ content }: { content: string }) => (
-    <div data-testid="obsidian-markdown">{content}</div>
+  ObsidianMarkdown: ({
+    content,
+    sourcePath,
+  }: {
+    content: string
+    sourcePath?: string
+  }) => (
+    <div data-testid="obsidian-markdown" data-source-path={sourcePath ?? ''}>
+      {content}
+    </div>
   ),
 }))
 
@@ -331,6 +339,7 @@ describe('MarkdownReferenceBlock', () => {
       (n) => n.getAttribute('data-testid') === 'obsidian-markdown',
     )[0]
     expect(markdown.textContent).toBe('Line 2\nLine 3')
+    expect(markdown.getAttribute('data-source-path')).toBe('notes/guide.md')
 
     const toggleButton = findNodes(container, (n) =>
       hasClass(n, 'smtcmp-code-block-header-button'),
@@ -524,6 +533,7 @@ describe('MarkdownReferenceBlock', () => {
       (n) => n.getAttribute('data-testid') === 'obsidian-markdown',
     )[0]
     expect(markdown.textContent).toBe('Content from B')
+    expect(markdown.getAttribute('data-source-path')).toBe('notes/b.md')
 
     // Now test unmount cancellation with a pending read
     let resolveC!: (value: string) => void

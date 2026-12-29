@@ -193,7 +193,11 @@ const MarkdownCodeComponent = memo(function MarkdownCodeComponent({
       </div>
       {isPreviewMode ? (
         <div className="smtcmp-code-block-obsidian-markdown">
-          <ObsidianMarkdown content={String(children)} scale="sm" />
+          <ObsidianMarkdown
+            content={String(children)}
+            scale="sm"
+            sourcePath={filename}
+          />
         </div>
       ) : (
         <MemoizedSyntaxHighlighterWrapper

@@ -146,7 +146,11 @@ export default function MarkdownReferenceBlock({
       {blockState.status === 'ready' ? (
         isPreviewMode ? (
           <div className="smtcmp-code-block-obsidian-markdown">
-            <ObsidianMarkdown content={blockState.content} scale="sm" />
+            <ObsidianMarkdown
+              content={blockState.content}
+              scale="sm"
+              sourcePath={filename}
+            />
           </div>
         ) : (
           <MemoizedSyntaxHighlighterWrapper

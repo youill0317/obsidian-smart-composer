@@ -88,9 +88,21 @@ export function MentionableContentPreview({
       ? displayedMentionable
       : null
 
+  const displaySourcePath =
+    displayedMentionable &&
+    (displayedMentionable.type === 'file' ||
+      displayedMentionable.type === 'current-file' ||
+      displayedMentionable.type === 'block')
+      ? displayedMentionable.file?.path
+      : undefined
+
   return displayFileContent ? (
     <div className="smtcmp-chat-user-input-file-content-preview">
-      <ObsidianMarkdown content={displayFileContent} scale="xs" />
+      <ObsidianMarkdown
+        content={displayFileContent}
+        scale="xs"
+        sourcePath={displaySourcePath}
+      />
     </div>
   ) : displayImage ? (
     <div className="smtcmp-chat-user-input-file-content-preview">
