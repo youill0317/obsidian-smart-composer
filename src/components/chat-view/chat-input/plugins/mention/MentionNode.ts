@@ -112,8 +112,23 @@ export class MentionNode extends TextNode {
     return false
   }
 
+  getMentionName(): string {
+    return this.__mentionName
+  }
+
   getMentionable(): SerializedMentionable {
     return this.__mentionable
+  }
+
+  setMentionable(
+    mentionName: string,
+    mentionable: SerializedMentionable,
+  ): this {
+    const writable = this.getWritable()
+    writable.__mentionName = mentionName
+    writable.__mentionable = mentionable
+    writable.setTextContent(`@${mentionName}`)
+    return writable
   }
 }
 

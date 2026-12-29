@@ -842,3 +842,139 @@ describe('PromptGenerator Vault Search flag handling', () => {
     expect(result.similaritySearchResults).toBeUndefined()
   })
 })
+
+describe('PromptGenerator missing-file fallbacks', () => {
+  it('excludes closed or missing current-file mentionables in captureCurrentFile without throwing', async () => {
+    const cachedRead = jest.fn(async () => {
+      const error = new Error('ENOENT: no such file') as NodeJS.ErrnoException
+      error.code = 'ENOENT'
+      throw error
+    })
+    const app = {
+      vault: {
+        cachedRead,
+        getFileByPath: (path: string) =>
+          path === 'notes/race-deleted.md' ? ({ path } as TFile) : null,
+      },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    // Case 1: current-file cleared to null after closing last tab
+    const nullResult = await generator.captureCurrentFile({
+      message: {
+        role: 'user',
+        id: 'u-null',
+        content: plainTextToEditorState('General question'),
+        promptContent: null,
+        mentionables: [{ type: 'current-file', file: null }],
+      },
+      previousMessages: [],
+    })
+    expect(nullResult).toBeUndefined()
+    expect(cachedRead).not.toHaveBeenCalled()
+
+    // Case 2: current-file missing from vault index
+    const missingResult = await generator.captureCurrentFile({
+      message: {
+        role: 'user',
+        id: 'u-missing',
+        content: plainTextToEditorState('Question'),
+        promptContent: null,
+        mentionables: [
+          {
+            type: 'current-file',
+            file: { path: 'notes/deleted.md' } as TFile,
+          },
+        ],
+      },
+      previousMessages: [],
+    })
+    expect(missingResult).toBeUndefined()
+    expect(cachedRead).not.toHaveBeenCalled()
+
+    // Case 3: submit-time race condition where cachedRead throws ENOENT
+    const raceResult = await generator.captureCurrentFile({
+      message: {
+        role: 'user',
+        id: 'u-race',
+        content: plainTextToEditorState('Question'),
+        promptContent: null,
+        mentionables: [
+          {
+            type: 'current-file',
+            file: { path: 'notes/race-deleted.md' } as TFile,
+          },
+        ],
+      },
+      previousMessages: [],
+    })
+    expect(raceResult).toBeUndefined()
+    expect(cachedRead).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips missing and ENOENT files in compileUserMessagePrompt while preserving valid attachments', async () => {
+    const validFile = { path: 'notes/valid.md', name: 'valid.md' } as TFile
+    const missingFile = {
+      path: 'notes/missing.md',
+      name: 'missing.md',
+    } as TFile
+    const raceDeletedFile = {
+      path: 'notes/race.md',
+      name: 'race.md',
+    } as TFile
+
+    const app = {
+      vault: {
+        getFileByPath: (path: string) => {
+          if (path === validFile.path) return validFile
+          if (path === raceDeletedFile.path) return raceDeletedFile
+          return null
+        },
+        getFolderByPath: () => null,
+        cachedRead: jest.fn(async (file: TFile) => {
+          if (file.path === raceDeletedFile.path) {
+            const error = new Error(
+              'ENOENT: file vanished during submit',
+            ) as NodeJS.ErrnoException
+            error.code = 'ENOENT'
+            throw error
+          }
+          return 'Valid note content'
+        }),
+      },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+
+    const generator = new PromptGenerator(
+      jest.fn(),
+      app,
+      smartComposerSettingsSchema.parse({}),
+    )
+
+    const result = await generator.compileUserMessagePrompt({
+      message: {
+        role: 'user',
+        id: 'u-submit-race',
+        content: plainTextToEditorState('Summarize attached notes'),
+        promptContent: null,
+        mentionables: [
+          { type: 'file', file: validFile },
+          { type: 'file', file: missingFile },
+          { type: 'file', file: raceDeletedFile },
+        ],
+      },
+    })
+
+    const serialized = JSON.stringify(result.promptContent)
+    expect(serialized).toContain('Valid note content')
+    expect(serialized).toContain('Summarize attached notes')
+    expect(serialized).not.toContain('notes/missing.md')
+    expect(serialized).not.toContain('notes/race.md')
+  })
+})

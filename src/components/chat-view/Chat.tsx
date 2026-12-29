@@ -1302,29 +1302,43 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   // Updates the currentFile of the bottom composer when the active file changes
   const handleActiveFileChange = useCallback(() => {
     const activeFile = app.workspace.getActiveFile()
-    if (!activeFile) return
 
-    const mentionable: MentionableCurrentFile = {
-      type: 'current-file',
-      file: activeFile,
-    }
-    updateInputMessage((prevInputMessage) => ({
-      ...prevInputMessage,
-      mentionables: [
-        mentionable,
-        ...prevInputMessage.mentionables.filter(
-          (m) => m.type !== 'current-file',
-        ),
-      ],
-    }))
+    updateInputMessage((prevInputMessage) => {
+      const existingCurrentFile = prevInputMessage.mentionables.find(
+        (m): m is MentionableCurrentFile => m.type === 'current-file',
+      )
+      if (
+        existingCurrentFile &&
+        existingCurrentFile.file === activeFile &&
+        prevInputMessage.mentionables[0] === existingCurrentFile
+      ) {
+        return prevInputMessage
+      }
+
+      const mentionable: MentionableCurrentFile = {
+        type: 'current-file',
+        file: activeFile,
+      }
+      return {
+        ...prevInputMessage,
+        mentionables: [
+          mentionable,
+          ...prevInputMessage.mentionables.filter(
+            (m) => m.type !== 'current-file',
+          ),
+        ],
+      }
+    })
   }, [app.workspace, updateInputMessage])
 
   useEffect(() => {
     app.workspace.on('active-leaf-change', handleActiveFileChange)
     app.workspace.on('file-open', handleActiveFileChange)
+    app.workspace.on('layout-change', handleActiveFileChange)
     return () => {
       app.workspace.off('active-leaf-change', handleActiveFileChange)
       app.workspace.off('file-open', handleActiveFileChange)
+      app.workspace.off('layout-change', handleActiveFileChange)
     }
   }, [app.workspace, handleActiveFileChange])
 

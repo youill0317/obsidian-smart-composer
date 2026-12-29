@@ -2546,4 +2546,83 @@ describe('Vault Search persistence on submit, edit, regenerate, and fallback ret
       globalThis.cancelAnimationFrame = originalCancelRaf
     }
   })
+
+  it('clears current-file mentionable to file: null when the last tab closes and unregisters all workspace listeners on unmount', () => {
+    const { useApp } = jest.requireMock<{
+      useApp: () => {
+        workspace: {
+          getActiveFile: () => TFile | null
+          on: jest.Mock
+          off: jest.Mock
+        }
+      }
+    }>('../../contexts/app-context')
+    const workspace = useApp().workspace
+    const originalGetActiveFile = workspace.getActiveFile
+
+    const activeNote = {
+      name: 'active.md',
+      path: 'notes/active.md',
+    } as TFile
+    let currentActiveFile: TFile | null = activeNote
+    workspace.getActiveFile = () => currentActiveFile
+    workspace.on.mockClear()
+    workspace.off.mockClear()
+
+    try {
+      const doc = installDomShim()
+      const container = doc.createElement('div') as unknown as HTMLElement
+      const root = createRoot(container)
+      act(() => {
+        root.render(<Chat />)
+      })
+
+      expect(composerMentionables).toEqual([
+        { type: 'current-file', file: activeNote },
+      ])
+
+      const registeredEvents = workspace.on.mock.calls.map(
+        (call: unknown[]) => call[0],
+      )
+      expect(registeredEvents).toEqual(
+        expect.arrayContaining([
+          'active-leaf-change',
+          'file-open',
+          'layout-change',
+        ]),
+      )
+
+      const layoutChangeCall = workspace.on.mock.calls.find(
+        (call: unknown[]) => call[0] === 'layout-change',
+      ) as [string, () => void] | undefined
+      expect(layoutChangeCall).toBeDefined()
+
+      // Closing the last markdown tab makes getActiveFile() return null
+      currentActiveFile = null
+      act(() => {
+        layoutChangeCall?.[1]()
+      })
+
+      expect(composerMentionables).toEqual([
+        { type: 'current-file', file: null },
+      ])
+
+      act(() => {
+        root.unmount()
+      })
+
+      const unregisteredEvents = workspace.off.mock.calls.map(
+        (call: unknown[]) => call[0],
+      )
+      expect(unregisteredEvents).toEqual(
+        expect.arrayContaining([
+          'active-leaf-change',
+          'file-open',
+          'layout-change',
+        ]),
+      )
+    } finally {
+      workspace.getActiveFile = originalGetActiveFile
+    }
+  })
 })

@@ -1,4 +1,4 @@
-import { App, Platform, htmlToMarkdown } from 'obsidian'
+import { App, Platform, TFile, TFolder, htmlToMarkdown } from 'obsidian'
 
 import { editorStateToPlainText } from '../../components/chat-view/chat-input/utils/editor-state-to-plain-text'
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
@@ -32,11 +32,7 @@ import {
   requestPublicUrl,
 } from '../fetch-utils'
 import { tokenCount } from '../llm/token'
-import {
-  getNestedFiles,
-  readMultipleTFiles,
-  readTFileContent,
-} from '../obsidian'
+import { getNestedFiles, readTFileContent } from '../obsidian'
 
 import {
   formatClientCompactionSummary,
@@ -45,6 +41,14 @@ import {
 } from './compaction'
 import { filterValidToolPairs } from './tool-calls'
 import { YoutubeTranscript, isYoutubeUrl } from './youtube-transcript'
+
+function isMissingFileError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const code = (error as { code?: unknown }).code
+  if (code === 'ENOENT') return true
+  const message = (error as { message?: unknown }).message
+  return typeof message === 'string' && message.includes('ENOENT')
+}
 
 export class PromptGenerator {
   private getRagEngine: () => Promise<RAGEngine>
@@ -607,14 +611,36 @@ ${message.annotations
       const files = message.mentionables
         .filter((m): m is MentionableFile => m.type === 'file')
         .map((m) => m.file)
+        .filter((file) => this.fileExistsInVault(file))
       const folders = message.mentionables
         .filter((m): m is MentionableFolder => m.type === 'folder')
         .map((m) => m.folder)
-      const nestedFiles = folders.flatMap((folder) =>
-        getNestedFiles(folder, this.app.vault),
+        .filter((folder) => this.folderExistsInVault(folder))
+      const nestedFiles = folders
+        .flatMap((folder) => getNestedFiles(folder, this.app.vault))
+        .filter((file) => this.fileExistsInVault(file))
+      const candidateFiles = [...files, ...nestedFiles]
+      const readResults = await Promise.all(
+        candidateFiles.map(async (file) => {
+          try {
+            const content = await readTFileContent(file, this.app)
+            return { file, content }
+          } catch (error) {
+            if (!this.fileExistsInVault(file) || isMissingFileError(error)) {
+              return null
+            }
+            throw error
+          }
+        }),
       )
-      const allFiles = [...files, ...nestedFiles]
-      const fileContents = await readMultipleTFiles(allFiles, this.app)
+      const readableFiles = readResults.filter(
+        (result): result is { file: TFile; content: string } => result !== null,
+      )
+      const readableFilePaths = new Set(
+        readableFiles.map(({ file }) => file.path),
+      )
+      const allFiles = readableFiles.map(({ file }) => file)
+      const fileContents = readableFiles.map(({ content }) => content)
 
       // Count tokens incrementally to avoid long processing times on large content sets
       const exceedsTokenThreshold = async () => {
@@ -644,7 +670,9 @@ ${message.annotations
             ).processQuery({
               query,
               scope: {
-                files: files.map((f) => f.path),
+                files: files
+                  .filter((f) => readableFilePaths.has(f.path))
+                  .map((f) => f.path),
                 folders: folders.map((f) => f.path),
               },
               onQueryProgressChange: onQueryProgressChange,
@@ -802,6 +830,30 @@ ${customInstruction}
     }
   }
 
+  private fileExistsInVault(file: TFile): boolean {
+    const vault = this.app.vault
+    if (!vault) return true
+    if (typeof vault.getFileByPath === 'function') {
+      return vault.getFileByPath(file.path) !== null
+    }
+    if (typeof vault.getAbstractFileByPath === 'function') {
+      return vault.getAbstractFileByPath(file.path) !== null
+    }
+    return true
+  }
+
+  private folderExistsInVault(folder: TFolder): boolean {
+    const vault = this.app.vault
+    if (!vault) return true
+    if (typeof vault.getFolderByPath === 'function') {
+      return vault.getFolderByPath(folder.path) !== null
+    }
+    if (typeof vault.getAbstractFileByPath === 'function') {
+      return vault.getAbstractFileByPath(folder.path) !== null
+    }
+    return true
+  }
+
   public async captureCurrentFile({
     message,
     previousMessages,
@@ -812,10 +864,22 @@ ${customInstruction}
     const currentFile = message.mentionables.find(
       (m) => m.type === 'current-file',
     )?.file
-    if (!currentFile || !this.settings.chatOptions.includeCurrentFileContent) {
+    if (
+      !currentFile ||
+      !this.settings.chatOptions.includeCurrentFileContent ||
+      !this.fileExistsInVault(currentFile)
+    ) {
       return undefined
     }
-    const content = await readTFileContent(currentFile, this.app)
+    let content: string
+    try {
+      content = await readTFileContent(currentFile, this.app)
+    } catch (error) {
+      if (!this.fileExistsInVault(currentFile) || isMissingFileError(error)) {
+        return undefined
+      }
+      throw error
+    }
     const liveCapture = previousMessages
       .filter((m): m is ChatUserMessage => m.role === 'user' && !!m.currentFile)
       .pop()?.currentFile

@@ -1,5 +1,5 @@
 import { $createTextNode, $nodesOfType, LexicalEditor } from 'lexical'
-import { App, TFile, TFolder } from 'obsidian'
+import { App, EventRef, TFile, TFolder } from 'obsidian'
 import { StrictMode, act, useRef, useState } from 'react'
 import { Root, createRoot } from 'react-dom/client'
 
@@ -132,18 +132,27 @@ function installDomShim() {
 
 type FakeMentionNode = {
   getMentionable: () => SerializedMentionable
+  setMentionable: jest.Mock
   remove: jest.Mock
   replace: jest.Mock
 }
 
 function createFakeMentionNode(
-  mentionable: SerializedMentionable,
+  initialMentionable: SerializedMentionable,
 ): FakeMentionNode {
-  return {
-    getMentionable: () => mentionable,
+  let currentMentionable = initialMentionable
+  const node: FakeMentionNode = {
+    getMentionable: () => currentMentionable,
+    setMentionable: jest.fn(
+      (_mentionName: string, nextMentionable: SerializedMentionable) => {
+        currentMentionable = nextMentionable
+        return node
+      },
+    ),
     remove: jest.fn(),
     replace: jest.fn(),
   }
+  return node
 }
 
 function createMockEditor(nodes: FakeMentionNode[] = []): LexicalEditor {
@@ -633,5 +642,414 @@ describe('useMentionableHandlers', () => {
       __text: 'https://example.com/article',
     })
     expect(fileNode.replace).not.toHaveBeenCalled()
+  })
+
+  it('removes matching file, block, and current-file mentionables, clears previews, suppresses mutation feedback loops, and unregisters vault listeners on unmount', () => {
+    const vaultListeners = new Map<string, Set<(...args: unknown[]) => void>>()
+    const offref = jest.fn((ref: EventRef) => {
+      const { event, cb } = ref as unknown as {
+        event: string
+        cb: (...args: unknown[]) => void
+      }
+      vaultListeners.get(event)?.delete(cb)
+    })
+    const on = jest.fn(
+      (event: string, cb: (...args: unknown[]) => void): EventRef => {
+        if (!vaultListeners.has(event)) {
+          vaultListeners.set(event, new Set())
+        }
+        vaultListeners.get(event)?.add(cb)
+        return { event, cb }
+      },
+    )
+
+    const deletedFile = {
+      name: 'alpha.md',
+      path: 'notes/alpha.md',
+    } as TFile
+    const keptFile = {
+      name: 'beta.md',
+      path: 'notes/beta.md',
+    } as TFile
+
+    const app = {
+      vault: {
+        getFileByPath: (path: string) =>
+          path === keptFile.path ? keptFile : null,
+        getFolderByPath: () => null,
+        on,
+        offref,
+      },
+    } as unknown as App
+
+    const fileA: MentionableFile = { type: 'file', file: deletedFile }
+    const fileB: MentionableFile = { type: 'file', file: keptFile }
+    const blockA: MentionableBlock = {
+      type: 'block',
+      file: deletedFile,
+      content: 'excerpt',
+      startLine: 1,
+      endLine: 3,
+    }
+    const currentFileA: MentionableCurrentFile = {
+      type: 'current-file',
+      file: deletedFile,
+    }
+
+    const nodeA = createFakeMentionNode(serializeMentionable(fileA))
+    const nodeB = createFakeMentionNode(serializeMentionable(fileB))
+    let hookResult!: ReturnType<typeof useMentionableHandlers>
+
+    // Simulate Lexical firing handleMentionNodeMutation synchronously during editor.update
+    const nodes = [nodeA, nodeB]
+    mockNodesOfType.mockReturnValue(nodes)
+    nodeA.remove.mockImplementation(() => {
+      const destroyMutations = new Map([
+        ['1', { mutation: 'destroyed' as const, node: nodeA }],
+      ]) as unknown as NodeMutations<MentionNode>
+      hookResult.handleMentionNodeMutation(destroyMutations)
+    })
+    const editor = {
+      read: (cb: () => unknown) => cb(),
+      update: (cb: () => void) => cb(),
+    } as unknown as LexicalEditor
+
+    let currentMentionables: Mentionable[] = []
+    const setMentionablesSpy = jest.fn()
+
+    function Harness() {
+      const editorRef = useRef<LexicalEditor | null>(editor)
+      const [mentionables, setMentionablesState] = useState<Mentionable[]>([
+        currentFileA,
+        fileA,
+        blockA,
+        fileB,
+      ])
+      currentMentionables = mentionables
+      const trackedSetMentionables: typeof setMentionablesState = (action) => {
+        setMentionablesSpy(action)
+        setMentionablesState(action)
+      }
+      hookResult = useMentionableHandlers({
+        app,
+        editorRef,
+        mentionables,
+        setMentionables: trackedSetMentionables,
+      })
+      return null
+    }
+
+    act(() => {
+      root.render(<Harness />)
+    })
+
+    act(() => {
+      hookResult.handleMentionableClick(fileA)
+    })
+    expect(hookResult.displayedMentionableKey).toBe('file:notes/alpha.md')
+
+    setMentionablesSpy.mockClear()
+    act(() => {
+      vaultListeners.get('delete')?.forEach((cb) => cb(deletedFile))
+    })
+
+    expect(currentMentionables).toEqual([fileB])
+    expect(hookResult.displayedMentionableKey).toBeNull()
+    expect(nodeA.remove).toHaveBeenCalledTimes(1)
+    expect(nodeB.remove).not.toHaveBeenCalled()
+    // Suppressed mutation callback must not trigger a redundant setMentionables call
+    expect(setMentionablesSpy).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      root.unmount()
+    })
+    expect(offref).toHaveBeenCalledTimes(2)
+    expect(vaultListeners.get('delete')?.size).toBe(0)
+    expect(vaultListeners.get('rename')?.size).toBe(0)
+  })
+
+  it('removes folder mentionables and nested file/block mentionables on folder delete', () => {
+    const vaultListeners = new Map<string, Set<(...args: unknown[]) => void>>()
+    const app = {
+      vault: {
+        getFileByPath: () => null,
+        getFolderByPath: () => null,
+        on: jest.fn((event: string, cb: (...args: unknown[]) => void) => {
+          if (!vaultListeners.has(event)) {
+            vaultListeners.set(event, new Set())
+          }
+          vaultListeners.get(event)?.add(cb)
+          return { event, cb }
+        }),
+        offref: jest.fn((ref: EventRef) => {
+          const { event, cb } = ref as unknown as {
+            event: string
+            cb: (...args: unknown[]) => void
+          }
+          vaultListeners.get(event)?.delete(cb)
+        }),
+      },
+    } as unknown as App
+
+    const deletedFolder = {
+      name: 'docs',
+      path: 'docs',
+      children: [],
+    } as unknown as TFolder
+    const nestedFile = { name: 'guide.md', path: 'docs/guide.md' } as TFile
+    const outsideFile = { name: 'beta.md', path: 'notes/beta.md' } as TFile
+
+    const folderMentionable: Mentionable = {
+      type: 'folder',
+      folder: deletedFolder,
+    }
+    const nestedFileMentionable: MentionableFile = {
+      type: 'file',
+      file: nestedFile,
+    }
+    const outsideFileMentionable: MentionableFile = {
+      type: 'file',
+      file: outsideFile,
+    }
+
+    const folderNode = createFakeMentionNode(
+      serializeMentionable(folderMentionable),
+    )
+    const nestedNode = createFakeMentionNode(
+      serializeMentionable(nestedFileMentionable),
+    )
+    const outsideNode = createFakeMentionNode(
+      serializeMentionable(outsideFileMentionable),
+    )
+    const editor = createMockEditor([folderNode, nestedNode, outsideNode])
+
+    let currentMentionables: Mentionable[] = []
+    let hookResult!: ReturnType<typeof useMentionableHandlers>
+
+    function Harness() {
+      const editorRef = useRef<LexicalEditor | null>(editor)
+      const [mentionables, setMentionables] = useState<Mentionable[]>([
+        folderMentionable,
+        nestedFileMentionable,
+        outsideFileMentionable,
+      ])
+      currentMentionables = mentionables
+      hookResult = useMentionableHandlers({
+        app,
+        editorRef,
+        mentionables,
+        setMentionables,
+      })
+      return null
+    }
+
+    act(() => {
+      root.render(<Harness />)
+    })
+
+    act(() => {
+      hookResult.handleMentionableClick(nestedFileMentionable)
+    })
+    expect(hookResult.displayedMentionableKey).toBe('file:docs/guide.md')
+
+    act(() => {
+      vaultListeners.get('delete')?.forEach((cb) => cb(deletedFolder))
+    })
+
+    expect(currentMentionables).toEqual([outsideFileMentionable])
+    expect(hookResult.displayedMentionableKey).toBeNull()
+    expect(folderNode.remove).toHaveBeenCalledTimes(1)
+    expect(nestedNode.remove).toHaveBeenCalledTimes(1)
+    expect(outsideNode.remove).not.toHaveBeenCalled()
+  })
+
+  it('updates MentionNode and draft state on file rename so subsequent badge deletion removes the inline token cleanly', () => {
+    const vaultListeners = new Map<string, Set<(...args: unknown[]) => void>>()
+    const app = {
+      vault: {
+        getFileByPath: () => null,
+        getFolderByPath: () => null,
+        on: jest.fn((event: string, cb: (...args: unknown[]) => void) => {
+          if (!vaultListeners.has(event)) {
+            vaultListeners.set(event, new Set())
+          }
+          vaultListeners.get(event)?.add(cb)
+          return { event, cb }
+        }),
+        offref: jest.fn((ref: EventRef) => {
+          const { event, cb } = ref as unknown as {
+            event: string
+            cb: (...args: unknown[]) => void
+          }
+          vaultListeners.get(event)?.delete(cb)
+        }),
+      },
+    } as unknown as App
+
+    const renamedFile = {
+      name: 'old-name.md',
+      path: 'notes/old-name.md',
+    } as TFile
+    const fileMentionable: MentionableFile = {
+      type: 'file',
+      file: renamedFile,
+    }
+    const mentionNode = createFakeMentionNode(
+      serializeMentionable(fileMentionable),
+    )
+    const editor = createMockEditor([mentionNode])
+
+    let currentMentionables: Mentionable[] = []
+    let hookResult!: ReturnType<typeof useMentionableHandlers>
+
+    function Harness() {
+      const editorRef = useRef<LexicalEditor | null>(editor)
+      const [mentionables, setMentionables] = useState<Mentionable[]>([
+        fileMentionable,
+      ])
+      currentMentionables = mentionables
+      hookResult = useMentionableHandlers({
+        app,
+        editorRef,
+        mentionables,
+        setMentionables,
+      })
+      return null
+    }
+
+    act(() => {
+      root.render(<Harness />)
+    })
+
+    act(() => {
+      hookResult.handleMentionableClick(fileMentionable)
+    })
+    expect(hookResult.displayedMentionableKey).toBe('file:notes/old-name.md')
+
+    // Obsidian mutates TFile path/name in place before emitting 'rename'
+    renamedFile.name = 'new-name.md'
+    renamedFile.path = 'notes/new-name.md'
+
+    act(() => {
+      vaultListeners
+        .get('rename')
+        ?.forEach((cb) => cb(renamedFile, 'notes/old-name.md'))
+    })
+
+    expect(mentionNode.setMentionable).toHaveBeenCalledWith('new-name.md', {
+      type: 'file',
+      file: 'notes/new-name.md',
+    })
+    expect(hookResult.displayedMentionableKey).toBe('file:notes/new-name.md')
+    expect(currentMentionables).toHaveLength(1)
+    expect(
+      getMentionableKey(serializeMentionable(currentMentionables[0])),
+    ).toBe('file:notes/new-name.md')
+
+    // Deleting the renamed badge must remove both the badge and the updated MentionNode
+    act(() => {
+      hookResult.handleMentionableDelete(currentMentionables[0])
+    })
+
+    expect(currentMentionables).toEqual([])
+    expect(hookResult.displayedMentionableKey).toBeNull()
+    expect(mentionNode.remove).toHaveBeenCalledTimes(1)
+  })
+
+  it('updates folder and nested file MentionNodes on folder rename so badge deletion removes renamed tokens', () => {
+    const vaultListeners = new Map<string, Set<(...args: unknown[]) => void>>()
+    const app = {
+      vault: {
+        getFileByPath: () => null,
+        getFolderByPath: () => null,
+        on: jest.fn((event: string, cb: (...args: unknown[]) => void) => {
+          if (!vaultListeners.has(event)) {
+            vaultListeners.set(event, new Set())
+          }
+          vaultListeners.get(event)?.add(cb)
+          return { event, cb }
+        }),
+        offref: jest.fn((ref: EventRef) => {
+          const { event, cb } = ref as unknown as {
+            event: string
+            cb: (...args: unknown[]) => void
+          }
+          vaultListeners.get(event)?.delete(cb)
+        }),
+      },
+    } as unknown as App
+
+    const renamedFolder = {
+      name: 'docs',
+      path: 'docs',
+      children: [],
+    } as unknown as TFolder
+    const nestedFile = { name: 'guide.md', path: 'docs/guide.md' } as TFile
+
+    const folderMentionable: Mentionable = {
+      type: 'folder',
+      folder: renamedFolder,
+    }
+    const nestedFileMentionable: MentionableFile = {
+      type: 'file',
+      file: nestedFile,
+    }
+
+    const folderNode = createFakeMentionNode(
+      serializeMentionable(folderMentionable),
+    )
+    const nestedNode = createFakeMentionNode(
+      serializeMentionable(nestedFileMentionable),
+    )
+    const editor = createMockEditor([folderNode, nestedNode])
+
+    let currentMentionables: Mentionable[] = []
+    let hookResult!: ReturnType<typeof useMentionableHandlers>
+
+    function Harness() {
+      const editorRef = useRef<LexicalEditor | null>(editor)
+      const [mentionables, setMentionables] = useState<Mentionable[]>([
+        folderMentionable,
+        nestedFileMentionable,
+      ])
+      currentMentionables = mentionables
+      hookResult = useMentionableHandlers({
+        app,
+        editorRef,
+        mentionables,
+        setMentionables,
+      })
+      return null
+    }
+
+    act(() => {
+      root.render(<Harness />)
+    })
+
+    // Obsidian mutates folder and descendant paths in place before emitting 'rename'
+    renamedFolder.name = 'guides'
+    renamedFolder.path = 'guides'
+    nestedFile.path = 'guides/guide.md'
+
+    act(() => {
+      vaultListeners.get('rename')?.forEach((cb) => cb(renamedFolder, 'docs'))
+    })
+
+    expect(folderNode.setMentionable).toHaveBeenCalledWith('guides', {
+      type: 'folder',
+      folder: 'guides',
+    })
+    expect(nestedNode.setMentionable).toHaveBeenCalledWith('guide.md', {
+      type: 'file',
+      file: 'guides/guide.md',
+    })
+
+    act(() => {
+      hookResult.handleMentionableDelete(currentMentionables[0])
+    })
+
+    expect(folderNode.remove).toHaveBeenCalledTimes(1)
+    expect(nestedNode.remove).not.toHaveBeenCalled()
+    expect(currentMentionables).toHaveLength(1)
   })
 })
