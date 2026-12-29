@@ -1,5 +1,5 @@
 import { Notice } from 'obsidian'
-import type React from 'react'
+import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -584,6 +584,8 @@ class NodeShim {
       this.ownerDocument.activeElement = this
     }
   }
+
+  select() {}
 
   scrollIntoView() {}
 
@@ -1223,6 +1225,281 @@ describe('ChatListDropdown virtualization and single-pass open', () => {
         n.className.includes('selected'),
       )
       expect(selectedRow?.textContent).toContain('Conversation 498')
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+      restore()
+    }
+  })
+
+  it('uses the latest searchQuery on Enter even when useDeferredValue is still stale', () => {
+    const { doc, restore } = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const chats = makeLargeChatList(500)
+    const onSelect = jest.fn().mockResolvedValue(undefined)
+
+    // Hold deferredSearchQuery behind searchQuery to reproduce an in-flight deferred render
+    let laggedDeferredValue = ''
+    const useDeferredValueSpy = jest
+      .spyOn(React, 'useDeferredValue')
+      .mockImplementation((value) => {
+        if (typeof value === 'string') {
+          return laggedDeferredValue
+        }
+        return value
+      })
+
+    const searchTarget = {
+      closest: (selector: string) =>
+        selector.includes('.smtcmp-chat-list-dropdown-search-input')
+          ? {}
+          : null,
+    }
+
+    try {
+      act(() => {
+        root.render(
+          <ChatListDropdown
+            chatList={chats}
+            currentConversationId="chat-0"
+            onSelect={onSelect}
+            onDelete={jest.fn().mockResolvedValue(true)}
+            onUpdateTitle={jest.fn().mockResolvedValue(undefined)}
+          >
+            <span>History</span>
+          </ChatListDropdown>,
+        )
+      })
+
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+
+      const getSearchInput = () =>
+        findNodes(
+          container,
+          (n) =>
+            n.tagName === 'INPUT' &&
+            n.className.includes('smtcmp-chat-list-dropdown-search-input'),
+        )[0]
+
+      const typeSearch = (query: string) => {
+        const searchInput = getSearchInput()
+        const onChange = getReactProps(searchInput)?.onChange as
+          | ((e: { target: { value: string } }) => void)
+          | undefined
+        expect(onChange).toBeDefined()
+        onChange?.({ target: { value: query } })
+      }
+
+      // 1) Change search query to "Conversation 42" while deferredSearchQuery is still ""
+      act(() => {
+        typeSearch('Conversation 42')
+      })
+
+      const enterPreventDefault1 = jest.fn()
+      act(() => {
+        lastPopoverContentProps?.onKeyDown?.({
+          key: 'Enter',
+          preventDefault: enterPreventDefault1,
+          target: searchTarget,
+        } as unknown as React.KeyboardEvent)
+      })
+
+      expect(enterPreventDefault1).toHaveBeenCalledTimes(1)
+      expect(onSelect).toHaveBeenCalledTimes(1)
+      expect(onSelect).toHaveBeenLastCalledWith('chat-42')
+      expect(lastPopoverRootProps?.open).toBe(false)
+
+      // 2) Reopen, simulate deferredSearchQuery catching up to "Conversation 42", then change to a non-matching query
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+      onSelect.mockClear()
+      laggedDeferredValue = 'Conversation 42'
+      act(() => {
+        typeSearch('NoSuchConversationTitle')
+      })
+
+      const enterPreventDefault2 = jest.fn()
+      act(() => {
+        lastPopoverContentProps?.onKeyDown?.({
+          key: 'Enter',
+          preventDefault: enterPreventDefault2,
+          target: searchTarget,
+        } as unknown as React.KeyboardEvent)
+      })
+
+      expect(onSelect).not.toHaveBeenCalled()
+      expect(enterPreventDefault2).not.toHaveBeenCalled()
+      expect(lastPopoverRootProps?.open).toBe(true)
+
+      // 3) Deferred value catches up to empty result, then user types a matching query and presses Enter immediately
+      laggedDeferredValue = 'NoSuchConversationTitle'
+      act(() => {
+        typeSearch('Conversation 7')
+      })
+
+      const enterPreventDefault3 = jest.fn()
+      act(() => {
+        lastPopoverContentProps?.onKeyDown?.({
+          key: 'Enter',
+          preventDefault: enterPreventDefault3,
+          target: searchTarget,
+        } as unknown as React.KeyboardEvent)
+      })
+
+      expect(enterPreventDefault3).toHaveBeenCalledTimes(1)
+      expect(onSelect).toHaveBeenCalledTimes(1)
+      expect(onSelect).toHaveBeenLastCalledWith('chat-7')
+      expect(lastPopoverRootProps?.open).toBe(false)
+
+      // 4) Same-tick onChange + Enter before React commits the new searchQuery state
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+      onSelect.mockClear()
+      laggedDeferredValue = ''
+      act(() => {
+        typeSearch('Conversation 123')
+        lastPopoverContentProps?.onKeyDown?.({
+          key: 'Enter',
+          preventDefault: jest.fn(),
+          target: searchTarget,
+        } as unknown as React.KeyboardEvent)
+      })
+
+      expect(onSelect).toHaveBeenCalledTimes(1)
+      expect(onSelect).toHaveBeenLastCalledWith('chat-123')
+    } finally {
+      useDeferredValueSpy.mockRestore()
+      act(() => {
+        root.unmount()
+      })
+      restore()
+    }
+  })
+
+  it('preserves an in-progress title edit draft when scrolling the editing row out of the virtual window and back', async () => {
+    const { doc, restore } = installDomShim()
+    const container = doc.createElement('div')
+    doc.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    const chats = makeLargeChatList(500)
+    const onUpdateTitle = jest.fn().mockResolvedValue(undefined)
+
+    try {
+      act(() => {
+        root.render(
+          <ChatListDropdown
+            chatList={chats}
+            currentConversationId="chat-0"
+            onSelect={jest.fn().mockResolvedValue(undefined)}
+            onDelete={jest.fn().mockResolvedValue(true)}
+            onUpdateTitle={onUpdateTitle}
+          >
+            <span>History</span>
+          </ChatListDropdown>,
+        )
+      })
+
+      act(() => {
+        lastPopoverRootProps?.onOpenChange?.(true)
+      })
+
+      // Start editing Conversation 0
+      const renameButton = findNodes(
+        container,
+        (n) =>
+          n.tagName === 'BUTTON' &&
+          n.attributes.get('aria-label') === 'Rename Conversation 0',
+      )[0]
+      expect(renameButton).toBeDefined()
+      const onRenameClick = getReactProps(renameButton)?.onClick as
+        | ((e: { stopPropagation: () => void }) => void)
+        | undefined
+      act(() => {
+        onRenameClick?.({ stopPropagation: jest.fn() })
+      })
+
+      const findTitleInput = () =>
+        findNodes(
+          container,
+          (n) =>
+            n.tagName === 'INPUT' &&
+            n.attributes.get('aria-label') === 'Conversation title',
+        )[0]
+
+      const titleInput = findTitleInput()
+      expect(titleInput).toBeDefined()
+      expect(titleInput.value).toBe('Conversation 0')
+
+      // Type a draft title
+      const onTitleChange = getReactProps(titleInput)?.onChange as
+        | ((e: { target: { value: string } }) => void)
+        | undefined
+      expect(onTitleChange).toBeDefined()
+      act(() => {
+        onTitleChange?.({ target: { value: 'Unsaved draft title' } })
+      })
+      expect(findTitleInput()?.value).toBe('Unsaved draft title')
+
+      // Scroll far down so row 0 is unmounted from the virtual window
+      const listEl = findNodes(container, (n) => n.tagName === 'UL')[0]
+      const onScroll = getReactProps(listEl)?.onScroll as
+        | ((e: { currentTarget: { scrollTop: number } }) => void)
+        | undefined
+      expect(onScroll).toBeDefined()
+
+      act(() => {
+        listEl.scrollTop = 4000
+        onScroll?.({ currentTarget: listEl })
+      })
+
+      // Row 0 is outside the virtual window, so TitleInput is unmounted
+      expect(findTitleInput()).toBeUndefined()
+      expect(getRenderedRowItems(container).length).toBeLessThanOrEqual(20)
+
+      // Scroll back to the top so row 0 remounts
+      act(() => {
+        listEl.scrollTop = 0
+        onScroll?.({ currentTarget: listEl })
+      })
+
+      // Draft title must be preserved across unmount/remount
+      const remountedTitleInput = findTitleInput()
+      expect(remountedTitleInput).toBeDefined()
+      expect(remountedTitleInput.value).toBe('Unsaved draft title')
+
+      // Submit the preserved draft via Enter
+      const onTitleKeyDown = getReactProps(remountedTitleInput)?.onKeyDown as
+        | ((e: {
+            key: string
+            preventDefault: () => void
+            stopPropagation: () => void
+          }) => void)
+        | undefined
+      expect(onTitleKeyDown).toBeDefined()
+
+      await act(async () => {
+        onTitleKeyDown?.({
+          key: 'Enter',
+          preventDefault: jest.fn(),
+          stopPropagation: jest.fn(),
+        })
+      })
+
+      expect(onUpdateTitle).toHaveBeenCalledTimes(1)
+      expect(onUpdateTitle).toHaveBeenCalledWith(
+        'chat-0',
+        'Unsaved draft title',
+      )
+      expect(findTitleInput()).toBeUndefined()
     } finally {
       act(() => {
         root.unmount()

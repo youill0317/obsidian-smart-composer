@@ -140,24 +140,35 @@ export function handleTitleInputKeyDown(
 
 export function TitleInput({
   title,
+  value: controlledValue,
+  onChange,
   onSubmit,
   onCancel,
   onBlurCancel,
+  selectOnMount = true,
 }: {
   title: string
+  value?: string
+  onChange?: (value: string) => void
   onSubmit: (title: string) => Promise<void>
   onCancel: () => void
   onBlurCancel?: () => void
+  selectOnMount?: boolean
 }) {
-  const [value, setValue] = useState(title)
+  const [uncontrolledValue, setUncontrolledValue] = useState(title)
+  const isControlled = controlledValue !== undefined
+  const value = isControlled ? controlledValue : uncontrolledValue
   const inputRef = useRef<HTMLInputElement>(null)
   const finishedRef = useRef(false)
+  const selectOnMountRef = useRef(selectOnMount)
 
   useEffect(() => {
     if (inputRef.current) {
       inputRef.current.focus()
-      inputRef.current.select()
-      inputRef.current.scrollLeft = 0
+      if (selectOnMountRef.current) {
+        inputRef.current.select?.()
+        inputRef.current.scrollLeft = 0
+      }
     }
   }, [])
 
@@ -169,7 +180,13 @@ export function TitleInput({
       value={value}
       className="smtcmp-chat-list-dropdown-item-title-input"
       onClick={(e) => e.stopPropagation()}
-      onChange={(e) => setValue(e.target.value)}
+      onChange={(e) => {
+        const nextValue = e.target.value
+        if (!isControlled) {
+          setUncontrolledValue(nextValue)
+        }
+        onChange?.(nextValue)
+      }}
       onBlur={() => {
         if (finishedRef.current) return
         finishedRef.current = true
@@ -208,6 +225,8 @@ export const ChatListItem = memo(function ChatListItem({
   isCurrent,
   isFocused,
   isEditing,
+  editingTitle,
+  onEditingTitleChange,
   onTitleButtonRef,
   onMouseEnter,
   onFocus,
@@ -229,6 +248,8 @@ export const ChatListItem = memo(function ChatListItem({
   isCurrent: boolean
   isFocused: boolean
   isEditing: boolean
+  editingTitle?: string
+  onEditingTitleChange?: (value: string) => void
   onTitleButtonRef?: (id: string, el: HTMLButtonElement | null) => void
   onMouseEnter: (index: number) => void
   onFocus: (index: number) => void
@@ -292,6 +313,9 @@ export const ChatListItem = memo(function ChatListItem({
       {isEditing ? (
         <TitleInput
           title={title}
+          value={editingTitle}
+          onChange={onEditingTitleChange}
+          selectOnMount={editingTitle === undefined || editingTitle === title}
           onSubmit={async (newTitle) => {
             restoreFocusTargetRef.current = 'title'
             await onFinishEdit(id, newTitle)
@@ -555,6 +579,7 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   const [activeTab, setActiveTab] = useState<ChatListFilterTab>('all')
   const [focusedIndex, setFocusedIndex] = useState<number>(0)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [editingDraft, setEditingDraft] = useState<string>('')
   const [scrollTop, setScrollTop] = useState<number>(0)
   const [viewportHeight, setViewportHeight] = useState<number>(
     DEFAULT_VIEWPORT_HEIGHT,
@@ -568,6 +593,12 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   const pendingDeleteRef = useRef<{ id: string; index: number } | null>(null)
   const pendingFocusIdRef = useRef<string | null>(null)
   const pendingScrollTopRef = useRef<number | null>(null)
+  const chatListRef = useRef(chatList)
+  chatListRef.current = chatList
+  const searchQueryRef = useRef(searchQuery)
+  searchQueryRef.current = searchQuery
+  const editingIdRef = useRef<string | null>(editingId)
+  editingIdRef.current = editingId
   const scrollTopRef = useRef<number>(scrollTop)
   scrollTopRef.current = scrollTop
 
@@ -613,15 +644,19 @@ export const ChatListDropdown = memo(function ChatListDropdown({
               })
             : 0
         setOpenTimestamp(Date.now())
+        searchQueryRef.current = ''
         setSearchQuery('')
         setActiveTab('all')
         setFocusedIndex(initialIndex)
         setEditingId(null)
+        setEditingDraft('')
         setScrollTop(initialScrollTop)
         pendingScrollTopRef.current = initialScrollTop
         pendingDeleteRef.current = null
         pendingFocusIdRef.current = null
       } else if (!nextOpen) {
+        setEditingId(null)
+        setEditingDraft('')
         pendingDeleteRef.current = null
         pendingFocusIdRef.current = null
       }
@@ -748,25 +783,41 @@ export const ChatListDropdown = memo(function ChatListDropdown({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (filteredChatList.length === 0 || editingId !== null) return
+      if (editingId !== null) return
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'Enter') {
+        return
+      }
+
+      const latestQuery = searchQueryRef.current
+      const currentFilteredList =
+        latestQuery === deferredSearchQuery
+          ? filteredChatList
+          : filterChatList(chatList, { query: latestQuery, tab: activeTab })
+
+      if (currentFilteredList.length === 0) return
 
       const target = e.target as HTMLElement | null
       const isInSearchInput = Boolean(
         target?.closest?.('.smtcmp-chat-list-dropdown-search-input'),
       )
 
+      const effectiveFocusedIndex =
+        latestQuery !== searchQuery
+          ? 0
+          : Math.min(focusedIndex, currentFilteredList.length - 1)
+
       const nextIndex = getNextFocusedIndexAfterKey(
         e.key,
-        focusedIndex,
-        filteredChatList.length,
+        effectiveFocusedIndex,
+        currentFilteredList.length,
       )
       if (nextIndex !== null) {
         e.preventDefault()
         setFocusedIndex(nextIndex)
-        if (filteredChatList.length > VIRTUALIZATION_THRESHOLD) {
+        if (currentFilteredList.length > VIRTUALIZATION_THRESHOLD) {
           const nextScrollTop = getScrollTopForIndex({
             index: nextIndex,
-            totalCount: filteredChatList.length,
+            totalCount: currentFilteredList.length,
             scrollTop: scrollTopRef.current,
             viewportHeight,
             rowHeight,
@@ -778,7 +829,7 @@ export const ChatListDropdown = memo(function ChatListDropdown({
           }
         }
         if (!isInSearchInput) {
-          const nextChat = filteredChatList[nextIndex]
+          const nextChat = currentFilteredList[nextIndex]
           const targetButton = titleButtonRefs.current.get(nextChat.id)
           if (targetButton) {
             pendingFocusIdRef.current = null
@@ -794,7 +845,7 @@ export const ChatListDropdown = memo(function ChatListDropdown({
         if (!isInSearchInput && target?.closest?.('button, input')) {
           return
         }
-        const targetChat = filteredChatList[focusedIndex]
+        const targetChat = currentFilteredList[effectiveFocusedIndex]
         if (!targetChat) return
         e.preventDefault()
         void onSelect(targetChat.id)
@@ -802,6 +853,10 @@ export const ChatListDropdown = memo(function ChatListDropdown({
       }
     },
     [
+      chatList,
+      activeTab,
+      searchQuery,
+      deferredSearchQuery,
       filteredChatList,
       editingId,
       focusedIndex,
@@ -837,7 +892,10 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   const handleDeleteChat = useCallback(
     async (id: string, index: number) => {
       pendingDeleteRef.current = { id, index }
-      setEditingId((current) => (current === id ? null : current))
+      if (editingIdRef.current === id) {
+        setEditingId(null)
+        setEditingDraft('')
+      }
       try {
         const deleted = await onDelete(id)
         if (deleted === false) {
@@ -852,7 +910,13 @@ export const ChatListDropdown = memo(function ChatListDropdown({
   )
 
   const handleStartEdit = useCallback((id: string) => {
+    const targetChat = chatListRef.current.find((chat) => chat.id === id)
     setEditingId(id)
+    setEditingDraft(targetChat?.title ?? '')
+  }, [])
+
+  const handleChangeEditDraft = useCallback((nextDraft: string) => {
+    setEditingDraft(nextDraft)
   }, [])
 
   const handleFinishEdit = useCallback(
@@ -860,7 +924,10 @@ export const ChatListDropdown = memo(function ChatListDropdown({
       await finishConversationRename({
         title,
         onUpdateTitle: (trimmedTitle) => onUpdateTitle(id, trimmedTitle),
-        onCloseEdit: () => setEditingId(null),
+        onCloseEdit: () => {
+          setEditingId(null)
+          setEditingDraft('')
+        },
       })
     },
     [onUpdateTitle],
@@ -868,6 +935,7 @@ export const ChatListDropdown = memo(function ChatListDropdown({
 
   const handleCancelEdit = useCallback(() => {
     setEditingId(null)
+    setEditingDraft('')
   }, [])
 
   const emptyMessage =
@@ -933,7 +1001,9 @@ export const ChatListDropdown = memo(function ChatListDropdown({
                 value={searchQuery}
                 className="smtcmp-chat-list-dropdown-search-input"
                 onChange={(e) => {
-                  setSearchQuery(e.target.value)
+                  const nextQuery = e.target.value
+                  searchQueryRef.current = nextQuery
+                  setSearchQuery(nextQuery)
                   setFocusedIndex(0)
                   setScrollTop(0)
                   pendingScrollTopRef.current = 0
@@ -1004,6 +1074,10 @@ export const ChatListDropdown = memo(function ChatListDropdown({
                       isCurrent={chat.id === currentConversationId}
                       isFocused={focusedIndex === index}
                       isEditing={editingId === chat.id}
+                      editingTitle={
+                        editingId === chat.id ? editingDraft : undefined
+                      }
+                      onEditingTitleChange={handleChangeEditDraft}
                       onTitleButtonRef={handleTitleButtonRef}
                       onMouseEnter={handleFocusIndex}
                       onFocus={handleFocusIndex}
