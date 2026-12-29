@@ -457,11 +457,11 @@ export default class SmartComposerPlugin extends Plugin {
     const view = this.app.workspace.getActiveViewOfType(MarkdownView)
     const editor = view?.editor
     if (!view || !editor) {
-      this.activateChatView(undefined, openNewChat)
+      await this.activateChatView(undefined, openNewChat)
       return
     }
     const selectedBlockData = await getMentionableBlockData(editor, view)
-    this.activateChatView(
+    await this.activateChatView(
       {
         selectedBlock: selectedBlockData ?? undefined,
       },
@@ -470,24 +470,46 @@ export default class SmartComposerPlugin extends Plugin {
   }
 
   async activateChatView(chatProps?: ChatProps, openNewChat = false) {
-    // chatProps is consumed in ChatView.tsx
-    this.initialChatProps = chatProps
-
     const leaf = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0]
 
-    await (leaf ?? this.app.workspace.getRightLeaf(false))?.setViewState({
-      type: CHAT_VIEW_TYPE,
-      active: true,
-    })
+    if (leaf) {
+      await leaf.setViewState({
+        type: CHAT_VIEW_TYPE,
+        active: true,
+      })
 
-    if (openNewChat && leaf && leaf.view instanceof ChatView) {
-      leaf.view.openNewChat(chatProps?.selectedBlock)
+      if (leaf.view instanceof ChatView) {
+        if (openNewChat) {
+          leaf.view.openNewChat(chatProps?.selectedBlock)
+        } else {
+          if (chatProps?.selectedBlock) {
+            leaf.view.addSelectionToChat(chatProps.selectedBlock)
+          }
+          if (
+            chatProps?.initialMentionables &&
+            chatProps.initialMentionables.length > 0
+          ) {
+            leaf.view.addMentionablesToChat(chatProps.initialMentionables)
+          }
+        }
+      }
+    } else {
+      // chatProps is consumed in ChatView.tsx
+      this.initialChatProps = chatProps
+      try {
+        await this.app.workspace.getRightLeaf(false)?.setViewState({
+          type: CHAT_VIEW_TYPE,
+          active: true,
+        })
+      } finally {
+        this.initialChatProps = undefined
+      }
     }
 
     const targetLeaf = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0]
     if (targetLeaf) {
       await this.app.workspace.revealLeaf(targetLeaf)
-      if (!openNewChat && targetLeaf.view instanceof ChatView) {
+      if (targetLeaf.view instanceof ChatView) {
         targetLeaf.view.focusMessage()
       }
     }

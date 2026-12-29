@@ -30,6 +30,7 @@ export class ChatView extends ItemView implements HoverParent {
   ) {
     super(leaf)
     this.initialChatProps = plugin.initialChatProps
+    plugin.initialChatProps = undefined
   }
 
   getViewType() {

@@ -614,6 +614,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setFailedSubmission(null)
     setInlineError(null)
     resetAutoScroll()
+    bottomComposerRef.current?.focus()
   }
 
   // A message that is already in the chat replaces itself and all after it.

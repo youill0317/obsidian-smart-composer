@@ -10,6 +10,7 @@ import {
   forwardRef,
   memo,
   useContext,
+  useImperativeHandle,
   useSyncExternalStore,
 } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -252,6 +253,7 @@ const toolCallUpdateHandlersByMessageId = new Map<
 >()
 
 const mockMutate = jest.fn()
+const mockComposerFocus = jest.fn()
 const mockStopActiveStreams = jest.fn()
 const mockGetChatMessagesById = jest.fn<
   Promise<ChatMessage[] | null>,
@@ -490,8 +492,11 @@ jest.mock('./chat-input/ChatUserInput', () => {
           mentionables: Mentionable[]
           setMentionables: Dispatch<SetStateAction<Mentionable[]>>
         },
-        _ref: Ref<unknown>,
+        ref: Ref<unknown>,
       ) => {
+        useImperativeHandle(ref, () => ({
+          focus: mockComposerFocus,
+        }))
         renderCounts.chatUserInput++
         composerInitialState = props.initialSerializedEditorState
         composerMentionables = props.mentionables
@@ -2545,5 +2550,50 @@ describe('Vault Search persistence on submit, edit, regenerate, and fallback ret
       globalThis.requestAnimationFrame = originalRaf
       globalThis.cancelAnimationFrame = originalCancelRaf
     }
+  })
+
+  it('focuses bottomComposerRef when handleNewChat runs via imperative openNewChat and header New Chat button', () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+    const chatRef = createRef<ChatRef>()
+
+    mockComposerFocus.mockClear()
+
+    act(() => {
+      root.render(<Chat ref={chatRef} />)
+    })
+
+    expect(mockComposerFocus).not.toHaveBeenCalled()
+
+    // Trigger New Chat imperatively (as done by the New chat command on an open ChatView)
+    const file = new TFile()
+    act(() => {
+      chatRef.current?.openNewChat({
+        content: 'selected snippet',
+        file,
+        startLine: 1,
+        endLine: 2,
+      })
+    })
+
+    expect(mockComposerFocus).toHaveBeenCalledTimes(1)
+
+    // Trigger New Chat via the header New Chat button
+    const newChatBtn = findNode(
+      container,
+      (n) => n.attributes.get('aria-label') === 'New Chat',
+    )
+    expect(newChatBtn).not.toBeNull()
+
+    act(() => {
+      if (newChatBtn) triggerReactClick(newChatBtn)
+    })
+
+    expect(mockComposerFocus).toHaveBeenCalledTimes(2)
+
+    act(() => {
+      root.unmount()
+    })
   })
 })
