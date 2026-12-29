@@ -3235,12 +3235,17 @@ describe('Stopped response inline Retry and Continue controls', () => {
 })
 
 describe('Chat handleApply leaf reuse', () => {
+  const mockedConfirmAsync = confirmAsync as jest.MockedFunction<
+    typeof confirmAsync
+  >
+
   beforeEach(() => {
     jest.clearAllMocks()
     applyHandlersByCode.clear()
     toolCallUpdateHandlersByMessageId.clear()
     mockGetLeavesOfType.mockReturnValue([])
     mockGetLeaf.mockImplementation(() => ({ setViewState: mockSetViewState }))
+    mockedConfirmAsync.mockResolvedValue(true)
   })
 
   function createMockApplyLeaf(filePath: string) {
@@ -3261,7 +3266,7 @@ describe('Chat handleApply leaf reuse', () => {
     return { leaf, file, view }
   }
 
-  it('reuses and reveals an existing ApplyView leaf when applying twice to the same note path', async () => {
+  it('asks for confirmation before replacing and revealing an existing ApplyView leaf for the same note path', async () => {
     const doc = installDomShim()
     const container = doc.createElement('div')
     const root = createRoot(container as unknown as Element)
@@ -3319,6 +3324,7 @@ describe('Chat handleApply leaf reuse', () => {
       await Promise.resolve()
     })
 
+    expect(mockedConfirmAsync).not.toHaveBeenCalled()
     expect(mockGetLeaf).toHaveBeenCalledTimes(1)
     expect(mockGetLeaf).toHaveBeenCalledWith(true)
     expect(createdLeaf.setViewState).toHaveBeenCalledTimes(1)
@@ -3329,8 +3335,17 @@ describe('Chat handleApply leaf reuse', () => {
       await Promise.resolve()
       await Promise.resolve()
       await Promise.resolve()
+      await Promise.resolve()
     })
 
+    expect(mockedConfirmAsync).toHaveBeenCalledTimes(1)
+    expect(mockedConfirmAsync).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        title: 'Replace open Apply review?',
+        ctaText: 'Replace',
+      }),
+    )
     expect(mockGetLeaf).toHaveBeenCalledTimes(1)
     expect(createdLeaf.setViewState).toHaveBeenCalledTimes(2)
     expect(mockRevealLeaf).toHaveBeenCalledTimes(1)
@@ -3341,7 +3356,71 @@ describe('Chat handleApply leaf reuse', () => {
     })
   })
 
-  it('opens two separate ApplyView leaves when applying to two different note paths', async () => {
+  it('preserves the existing unapproved ApplyView leaf when the user cancels replacement', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const targetFile = new (TFile as unknown as new () => TFile)()
+    Object.assign(targetFile, {
+      path: 'notes/same.md',
+      name: 'same.md',
+      stat: { mtime: 123 },
+    })
+    ;(resolveApplyTargetFile as jest.Mock).mockResolvedValue(targetFile)
+
+    const existingLeaf = createMockApplyLeaf('notes/same.md').leaf
+    mockGetLeavesOfType.mockImplementation((type: string) =>
+      type === APPLY_VIEW_TYPE ? [existingLeaf] : [],
+    )
+    mockedConfirmAsync.mockResolvedValueOnce(false)
+
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'u1',
+        content: makeEditorState('Update same.md'),
+        promptContent: 'Update same.md',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'a1',
+        content:
+          '<smtcmp_block filename="notes/same.md">apply-cancel</smtcmp_block>',
+      },
+    ]
+
+    isStreamPending = false
+    act(() => {
+      root.render(<Chat />)
+    })
+    act(() => {
+      streamSetChatMessages?.(() => messages)
+    })
+
+    const applyHandler = applyHandlersByCode.get('apply-cancel')
+    expect(applyHandler).toBeDefined()
+
+    await act(async () => {
+      applyHandler?.('apply-cancel', 'notes/same.md')
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockedConfirmAsync).toHaveBeenCalledTimes(1)
+    expect(applyChangesToFile).not.toHaveBeenCalled()
+    expect(existingLeaf.setViewState).not.toHaveBeenCalled()
+    expect(mockGetLeaf).not.toHaveBeenCalled()
+    expect(mockRevealLeaf).not.toHaveBeenCalled()
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('opens two separate ApplyView leaves without prompting when applying to two different note paths', async () => {
     const doc = installDomShim()
     const container = doc.createElement('div')
     const root = createRoot(container as unknown as Element)
@@ -3420,6 +3499,7 @@ describe('Chat handleApply leaf reuse', () => {
       await Promise.resolve()
     })
 
+    expect(mockedConfirmAsync).not.toHaveBeenCalled()
     expect(mockGetLeaf).toHaveBeenCalledTimes(2)
     expect(leafA.setViewState).toHaveBeenCalledTimes(1)
     expect(leafB.setViewState).toHaveBeenCalledTimes(1)

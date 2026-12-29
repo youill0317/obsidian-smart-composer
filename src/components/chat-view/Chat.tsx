@@ -7,7 +7,7 @@ import {
   History,
   Plus,
 } from 'lucide-react'
-import { App, Notice, apiVersion } from 'obsidian'
+import { App, Notice, WorkspaceLeaf, apiVersion } from 'obsidian'
 import {
   Dispatch,
   Fragment,
@@ -911,6 +911,32 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           return
         }
 
+        const findExistingApplyLeaf = (): WorkspaceLeaf | undefined =>
+          app.workspace
+            .getLeavesOfType(APPLY_VIEW_TYPE)
+            .find(
+              (leaf) =>
+                leaf.view instanceof ApplyView &&
+                leaf.view.getFilePath() === targetFile.path,
+            )
+
+        const confirmReplaceOpenReview = () =>
+          confirmAsync(app, {
+            title: 'Replace open Apply review?',
+            message: `An unapproved Apply review for "${targetFile.path}" is already open. Replacing it will discard the existing diff and review state.`,
+            ctaText: 'Replace',
+          })
+
+        const initialExistingLeaf = findExistingApplyLeaf()
+        let confirmedExistingLeaf: WorkspaceLeaf | null = null
+        if (initialExistingLeaf) {
+          const confirmed = await confirmReplaceOpenReview()
+          if (!confirmed || !isCurrent()) {
+            return
+          }
+          confirmedExistingLeaf = initialExistingLeaf
+        }
+
         const originalContent = await readTFileContent(targetFile, app)
         const originalMtime = targetFile.stat.mtime
         if (!isCurrent()) {
@@ -957,15 +983,15 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           truncationWarning: applyResult.truncationWarning,
         }
 
-        const existingLeaf = app.workspace
-          .getLeavesOfType(APPLY_VIEW_TYPE)
-          .find(
-            (leaf) =>
-              leaf.view instanceof ApplyView &&
-              leaf.view.getFilePath() === targetFile.path,
-          )
+        const existingLeaf = findExistingApplyLeaf()
 
         if (existingLeaf) {
+          if (existingLeaf !== confirmedExistingLeaf) {
+            const confirmed = await confirmReplaceOpenReview()
+            if (!confirmed || !isCurrent()) {
+              return
+            }
+          }
           await existingLeaf.setViewState({
             type: APPLY_VIEW_TYPE,
             active: true,
