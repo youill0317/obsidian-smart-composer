@@ -1,5 +1,9 @@
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
 import { VectorManager } from '../../database/modules/vector/VectorManager'
+import {
+  EphemeralIndexedFile,
+  hasExplicitScope,
+} from '../../database/modules/vector/VectorStore'
 import { SelectEmbedding } from '../../database/schema'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
 import {
@@ -89,6 +93,7 @@ export class RAGEngine {
   }
 
   cleanup() {
+    this.vectorManager?.clearEphemeralCache?.()
     this.embeddingModel = null
     this.vectorManager = null
   }
@@ -99,9 +104,14 @@ export class RAGEngine {
       this.settings,
       settings,
     )
+    const chunkSizeChanged =
+      this.settings.ragOptions.chunkSize !== settings.ragOptions.chunkSize
     this.settings = settings
     if (shouldRecreateClient) {
       this.embeddingModel = this.createEmbeddingModelClient(settings)
+    }
+    if (shouldRecreateClient || chunkSizeChanged) {
+      this.vectorManager?.clearEphemeralCache?.()
     }
   }
 
@@ -186,6 +196,7 @@ export class RAGEngine {
     })[]
   > {
     const embeddingModel = this.ensureEmbeddingModelReady()
+    const isScoped = hasExplicitScope(scope)
     // TODO: Decide the vault index update strategy.
     // Current approach: Update on every query.
     // A scoped query only embeds the files it can return.
@@ -198,6 +209,24 @@ export class RAGEngine {
     queryEmbeddingPromise.catch(() => {})
 
     await indexPromise
+    let ephemeralFiles: EphemeralIndexedFile[] | undefined
+    if (isScoped && scope && this.vectorManager?.prepareEphemeralScope) {
+      ephemeralFiles = await this.vectorManager.prepareEphemeralScope(
+        embeddingModel,
+        {
+          chunkSize: this.settings.ragOptions.chunkSize,
+          excludePatterns: this.settings.ragOptions.excludePatterns,
+          includePatterns: this.settings.ragOptions.includePatterns,
+          scope,
+        },
+        (indexProgress) => {
+          onQueryProgressChange?.({
+            type: 'indexing',
+            indexProgress,
+          })
+        },
+      )
+    }
     const queryEmbedding = await queryEmbeddingPromise
     onQueryProgressChange?.({
       type: 'querying',
@@ -210,6 +239,9 @@ export class RAGEngine {
           minSimilarity: this.settings.ragOptions.minSimilarity,
           limit: this.settings.ragOptions.limit,
           scope,
+          ...(ephemeralFiles && ephemeralFiles.length > 0
+            ? { ephemeralFiles }
+            : {}),
         },
       )) ?? []
     onQueryProgressChange?.({

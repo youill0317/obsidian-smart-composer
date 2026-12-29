@@ -1819,6 +1819,15 @@ button.smtcmp-chat-input-model-select {
     }
   }
 
+  .smtcmp-similarity-search-results__empty {
+    padding: var(--size-4-1) var(--size-4-2);
+    font-size: var(--font-smallest);
+    color: var(--text-muted);
+    line-height: var(--line-height-normal);
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
   .smtcmp-similarity-search-item-container {
     display: flex;
     flex-direction: column;

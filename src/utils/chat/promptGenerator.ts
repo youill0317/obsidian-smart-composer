@@ -4,6 +4,7 @@ import { editorStateToPlainText } from '../../components/chat-view/chat-input/ut
 import { QueryProgressState } from '../../components/chat-view/QueryProgress'
 import { getClientHistoryLimit } from '../../core/llm/modelCompatibility'
 import { RAGEngine } from '../../core/rag/ragEngine'
+import { classifyRAGError } from '../../core/rag/ragErrors'
 import { SelectEmbedding } from '../../database/schema'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
 import {
@@ -184,14 +185,20 @@ export class PromptGenerator {
     return Promise.all(
       messages.map(async (message) => {
         if (message.role === 'user' && !message.promptContent) {
-          const { promptContent, similaritySearchResults } =
-            await this.compileUserMessagePrompt({
-              message,
-            })
+          const {
+            promptContent,
+            similaritySearchResults,
+            similaritySearchEmptyReason,
+          } = await this.compileUserMessagePrompt({
+            message,
+          })
           return {
             ...message,
             promptContent,
             similaritySearchResults,
+            ...(similaritySearchEmptyReason !== undefined
+              ? { similaritySearchEmptyReason }
+              : {}),
           }
         }
         return message
@@ -554,20 +561,33 @@ ${message.annotations
   }): Promise<
     Pick<
       ChatUserMessage,
-      'promptContent' | 'similaritySearchResults' | 'currentFile'
+      | 'promptContent'
+      | 'similaritySearchResults'
+      | 'similaritySearchEmptyReason'
+      | 'currentFile'
     >
   > {
-    const { promptContent, similaritySearchResults } =
-      await this.compileUserMessagePrompt({
-        message,
-        useVaultSearch,
-        onQueryProgressChange,
-      })
+    const {
+      promptContent,
+      similaritySearchResults,
+      similaritySearchEmptyReason,
+    } = await this.compileUserMessagePrompt({
+      message,
+      useVaultSearch,
+      onQueryProgressChange,
+    })
     const currentFile = await this.captureCurrentFile({
       message,
       previousMessages,
     })
-    return { promptContent, similaritySearchResults, currentFile }
+    return {
+      promptContent,
+      similaritySearchResults,
+      ...(similaritySearchEmptyReason !== undefined
+        ? { similaritySearchEmptyReason }
+        : {}),
+      currentFile,
+    }
   }
 
   public async compileUserMessagePrompt({
@@ -584,6 +604,7 @@ ${message.annotations
     similaritySearchResults?: (Omit<SelectEmbedding, 'embedding'> & {
       similarity: number
     })[]
+    similaritySearchEmptyReason?: string
   }> {
     try {
       if (!message.content) {
@@ -593,7 +614,12 @@ ${message.annotations
         }
       }
       const query = editorStateToPlainText(message.content)
-      let similaritySearchResults = undefined
+      let similaritySearchResults:
+        | (Omit<SelectEmbedding, 'embedding'> & {
+            similarity: number
+          })[]
+        | undefined = undefined
+      let similaritySearchEmptyReason: string | undefined = undefined
 
       useVaultSearch =
         (useVaultSearch ?? Boolean(message.useVaultSearch)) ||
@@ -632,14 +658,16 @@ ${message.annotations
 
       let filePrompt: string
       if (shouldUseRAG) {
-        similaritySearchResults = useVaultSearch
-          ? await (
-              await this.getRagEngine()
-            ).processQuery({
-              query,
-              onQueryProgressChange: onQueryProgressChange,
-            }) // TODO: Add similarity boosting for mentioned files or folders
-          : await (
+        if (useVaultSearch) {
+          similaritySearchResults = await (
+            await this.getRagEngine()
+          ).processQuery({
+            query,
+            onQueryProgressChange: onQueryProgressChange,
+          }) // TODO: Add similarity boosting for mentioned files or folders
+        } else {
+          try {
+            similaritySearchResults = await (
               await this.getRagEngine()
             ).processQuery({
               query,
@@ -649,7 +677,23 @@ ${message.annotations
               },
               onQueryProgressChange: onQueryProgressChange,
             })
-        filePrompt = `## Potentially Relevant Snippets from the current vault
+          } catch (error) {
+            console.warn(
+              'Scoped RAG retrieval failed for explicit mentions:',
+              error,
+            )
+            const summary = classifyRAGError(error, {
+              modelId: this.settings.embeddingModelId,
+            })
+            similaritySearchResults = []
+            similaritySearchEmptyReason = summary.message
+              ? `Embedding failed while retrieving snippets from the mentioned files: ${summary.message}`
+              : 'Embedding failed while retrieving snippets from the mentioned files.'
+          }
+        }
+
+        if (similaritySearchResults.length > 0) {
+          filePrompt = `## Potentially Relevant Snippets from the current vault
 ${similaritySearchResults
   .map(({ path, content, metadata }) => {
     const newContent =
@@ -662,10 +706,18 @@ ${similaritySearchResults
     return `\`\`\`${path}\n${newContent}\n\`\`\`\n`
   })
   .join('')}\n${
-          this.getModelPromptLevel() == PromptLevel.Default
-            ? this.getRagInstructionPrompt()
-            : ''
-        }`
+            this.getModelPromptLevel() == PromptLevel.Default
+              ? this.getRagInstructionPrompt()
+              : ''
+          }`
+        } else {
+          filePrompt = ''
+          if (!similaritySearchEmptyReason) {
+            similaritySearchEmptyReason = useVaultSearch
+              ? 'No vault snippets met the minimum similarity threshold.'
+              : 'No snippets from the mentioned files met the minimum similarity threshold.'
+          }
+        }
       } else {
         filePrompt = allFiles
           .map((file, index) => {
@@ -732,6 +784,9 @@ ${await this.getWebsiteContent(url)}
         ],
         shouldUseRAG,
         similaritySearchResults: similaritySearchResults,
+        ...(similaritySearchEmptyReason !== undefined
+          ? { similaritySearchEmptyReason }
+          : {}),
       }
     } catch (error) {
       console.error('Failed to compile user message', error)

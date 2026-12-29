@@ -385,6 +385,7 @@ const UserMessageItem = memo(function UserMessageItem({
       {message.similaritySearchResults && (
         <SimilaritySearchResults
           similaritySearchResults={message.similaritySearchResults}
+          emptyReason={message.similaritySearchEmptyReason}
         />
       )}
     </div>

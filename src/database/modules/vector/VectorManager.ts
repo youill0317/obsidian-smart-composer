@@ -34,9 +34,14 @@ import { MarkdownTextSplitter } from './markdownTextSplitter'
 import {
   EmbeddedChunk,
   EmbeddingSearchResult,
+  EphemeralIndexedFile,
   ModelVectorIndex,
+  SearchScope,
   VectorStore,
+  buildEphemeralIndexedFile,
   createScopeMatcher,
+  hasExplicitScope,
+  searchIndexedFiles,
 } from './VectorStore'
 
 type ContentChunk = {
@@ -63,6 +68,135 @@ type FailedChunkRecord = {
 const EMBEDDING_BATCH_SIZE = 100
 const MAX_CONCURRENT_BATCHES = 3
 const FALLBACK_EMBEDDING_CONCURRENCY = 4
+const DEFAULT_EPHEMERAL_MAX_CHUNKS = 2000
+const DEFAULT_EPHEMERAL_MAX_BYTES = 32 * 1024 * 1024
+
+export type EphemeralCacheOptions = {
+  maxChunks?: number
+  maxBytes?: number
+}
+
+type EphemeralCacheEntry = {
+  mtime: number
+  file: EphemeralIndexedFile
+  chunkCount: number
+  byteSize: number
+}
+
+function estimateEphemeralFileBytes(file: EphemeralIndexedFile): number {
+  let contentBytes = 0
+  for (const chunk of file.chunks) {
+    contentBytes += chunk.content.length * 2
+  }
+  return file.vectors.byteLength + file.norms.byteLength + contentBytes
+}
+
+class EphemeralEmbeddingCache {
+  private entries = new Map<string, EphemeralCacheEntry>()
+  private totalChunks = 0
+  private totalBytes = 0
+  private readonly maxChunks: number
+  private readonly maxBytes: number
+
+  constructor(options?: EphemeralCacheOptions) {
+    this.maxChunks = Math.max(
+      1,
+      Math.floor(options?.maxChunks ?? DEFAULT_EPHEMERAL_MAX_CHUNKS),
+    )
+    this.maxBytes = Math.max(
+      1,
+      Math.floor(options?.maxBytes ?? DEFAULT_EPHEMERAL_MAX_BYTES),
+    )
+  }
+
+  private makeKey(
+    modelId: string,
+    dimension: number,
+    chunkSize: number,
+    path: string,
+  ): string {
+    return `${modelId}\0${dimension}\0${chunkSize}\0${path}`
+  }
+
+  get(
+    modelId: string,
+    dimension: number,
+    chunkSize: number,
+    path: string,
+    mtime: number,
+  ): EphemeralIndexedFile | undefined {
+    const key = this.makeKey(modelId, dimension, chunkSize, path)
+    const entry = this.entries.get(key)
+    if (!entry) {
+      return undefined
+    }
+    if (entry.mtime !== mtime) {
+      this.deleteKey(key, entry)
+      return undefined
+    }
+    // Refresh LRU order.
+    this.entries.delete(key)
+    this.entries.set(key, entry)
+    return entry.file
+  }
+
+  set(
+    modelId: string,
+    dimension: number,
+    chunkSize: number,
+    file: EphemeralIndexedFile,
+  ): void {
+    const key = this.makeKey(modelId, dimension, chunkSize, file.path)
+    const existing = this.entries.get(key)
+    if (existing) {
+      this.deleteKey(key, existing)
+    }
+
+    const chunkCount = file.chunks.length
+    const byteSize = estimateEphemeralFileBytes(file)
+    if (
+      chunkCount === 0 ||
+      chunkCount > this.maxChunks ||
+      byteSize > this.maxBytes
+    ) {
+      return
+    }
+
+    while (
+      this.entries.size > 0 &&
+      (this.totalChunks + chunkCount > this.maxChunks ||
+        this.totalBytes + byteSize > this.maxBytes)
+    ) {
+      const oldest = this.entries.keys().next()
+      if (oldest.done) break
+      const oldestKey = oldest.value
+      const oldestEntry = this.entries.get(oldestKey)
+      if (!oldestEntry) break
+      this.deleteKey(oldestKey, oldestEntry)
+    }
+
+    this.entries.set(key, {
+      mtime: file.mtime,
+      file,
+      chunkCount,
+      byteSize,
+    })
+    this.totalChunks += chunkCount
+    this.totalBytes += byteSize
+  }
+
+  clear(): void {
+    this.entries.clear()
+    this.totalChunks = 0
+    this.totalBytes = 0
+  }
+
+  private deleteKey(key: string, entry: EphemeralCacheEntry): void {
+    this.entries.delete(key)
+    this.totalChunks -= entry.chunkCount
+    this.totalBytes -= entry.byteSize
+  }
+}
 
 function isFatalEmbeddingError(error: unknown): boolean {
   return (
@@ -76,6 +210,7 @@ function isFatalEmbeddingError(error: unknown): boolean {
 export class VectorManager {
   private app: App
   private store: VectorStore
+  private ephemeralCache: EphemeralEmbeddingCache
 
   private async requestSave(
     index: ModelVectorIndex,
@@ -113,9 +248,18 @@ export class VectorManager {
     }
   }
 
-  constructor(app: App, store: VectorStore) {
+  constructor(
+    app: App,
+    store: VectorStore,
+    options?: { ephemeralCache?: EphemeralCacheOptions },
+  ) {
     this.app = app
     this.store = store
+    this.ephemeralCache = new EphemeralEmbeddingCache(options?.ephemeralCache)
+  }
+
+  clearEphemeralCache(): void {
+    this.ephemeralCache.clear()
   }
 
   async performSimilaritySearch(
@@ -124,14 +268,153 @@ export class VectorManager {
     options: {
       minSimilarity: number
       limit: number
-      scope?: {
-        files: string[]
-        folders: string[]
-      }
+      scope?: SearchScope
+      ephemeralFiles?: EphemeralIndexedFile[]
     },
   ): Promise<EmbeddingSearchResult[]> {
     const index = await this.store.getIndex(embeddingModel)
-    return index.search(queryVector, options)
+    const persistentResults = index.search(queryVector, options)
+
+    if (
+      !hasExplicitScope(options.scope) ||
+      !options.ephemeralFiles ||
+      options.ephemeralFiles.length === 0
+    ) {
+      return persistentResults
+    }
+
+    const ephemeralResults = searchIndexedFiles(
+      options.ephemeralFiles,
+      queryVector,
+      {
+        model: embeddingModel.id,
+        dimension: embeddingModel.dimension,
+        minSimilarity: options.minSimilarity,
+        limit: options.limit,
+      },
+    )
+
+    if (ephemeralResults.length === 0) {
+      return persistentResults
+    }
+
+    const ephemeralPaths = new Set(
+      options.ephemeralFiles.map((file) => file.path),
+    )
+    const filteredPersistent = persistentResults.filter(
+      (result) => !ephemeralPaths.has(result.path),
+    )
+    const limit = Math.floor(options.limit)
+    if (!(limit > 0)) {
+      return []
+    }
+
+    return [...filteredPersistent, ...ephemeralResults]
+      .sort((a, b) => b.similarity - a.similarity)
+      .slice(0, limit)
+  }
+
+  /**
+   * Partitions explicitly scoped markdown files and embeds any pattern-excluded
+   * files solely in memory (bounded LRU session cache). Never writes to
+   * persistent VectorStore shards or exposes results to unscoped searches.
+   */
+  async prepareEphemeralScope(
+    embeddingModel: EmbeddingModelClient,
+    options: {
+      chunkSize: number
+      excludePatterns: string[]
+      includePatterns: string[]
+      scope: SearchScope
+    },
+    updateProgress?: (indexProgress: IndexProgress) => void,
+  ): Promise<EphemeralIndexedFile[]> {
+    if (!hasExplicitScope(options.scope)) {
+      return []
+    }
+
+    const compiledPatterns: CompiledIndexPatterns = {
+      excludeMatchers: compileGlobPatterns(options.excludePatterns),
+      includeMatchers: compileGlobPatterns(options.includePatterns),
+    }
+    const matchesScope = createScopeMatcher(options.scope)
+    const excludedFiles = this.app.vault
+      .getMarkdownFiles()
+      .filter(
+        (file) =>
+          matchesScope(file.path) &&
+          !matchesIndexPatterns(file.path, compiledPatterns),
+      )
+
+    if (excludedFiles.length === 0) {
+      return []
+    }
+
+    const cachedResults: EphemeralIndexedFile[] = []
+    const uncachedCandidates: TFile[] = []
+
+    for (const file of excludedFiles) {
+      const cached = this.ephemeralCache.get(
+        embeddingModel.id,
+        embeddingModel.dimension,
+        options.chunkSize,
+        file.path,
+        file.stat.mtime,
+      )
+      if (cached) {
+        cachedResults.push(cached)
+      } else {
+        uncachedCandidates.push(file)
+      }
+    }
+
+    if (uncachedCandidates.length === 0) {
+      return cachedResults
+    }
+
+    const filesToEmbed = (
+      await Promise.all(
+        uncachedCandidates.map(async (file) => {
+          if (file.stat?.size === 0) {
+            return null
+          }
+          const fileContent = await this.app.vault.cachedRead(file)
+          if (fileContent.length === 0) {
+            return null
+          }
+          return file
+        }),
+      )
+    ).filter((file): file is TFile => file !== null)
+
+    if (filesToEmbed.length === 0) {
+      return cachedResults
+    }
+
+    const newlyEmbedded: EphemeralIndexedFile[] = []
+    await this.embedFiles({
+      filesToIndex: filesToEmbed,
+      embeddingModel,
+      chunkSize: options.chunkSize,
+      updateProgress,
+      onFileEmbedded: (path, mtime, chunks) => {
+        const ephemeralFile = buildEphemeralIndexedFile(
+          path,
+          mtime,
+          embeddingModel.dimension,
+          chunks,
+        )
+        this.ephemeralCache.set(
+          embeddingModel.id,
+          embeddingModel.dimension,
+          options.chunkSize,
+          ephemeralFile,
+        )
+        newlyEmbedded.push(ephemeralFile)
+      },
+    })
+
+    return [...cachedResults, ...newlyEmbedded]
   }
 
   async updateVaultIndex(
@@ -145,11 +428,6 @@ export class VectorManager {
     },
     updateProgress?: (indexProgress: IndexProgress) => void,
   ): Promise<UpdateVaultIndexResult> {
-    const errorContext = {
-      providerId: embeddingModel.providerId,
-      providerLabel: embeddingModel.providerLabel,
-      modelId: embeddingModel.id,
-    }
     const index = await this.store.getIndex(embeddingModel)
     const compiledPatterns: CompiledIndexPatterns = {
       excludeMatchers: compileGlobPatterns(options.excludePatterns),
@@ -182,8 +460,65 @@ export class VectorManager {
       return { indexedFiles: 0, failedFiles: [] }
     }
 
+    let indexingError: unknown = null
+    let saveError: Error | null = null
+    let result: UpdateVaultIndexResult
+    try {
+      result = await this.embedFiles({
+        filesToIndex,
+        embeddingModel,
+        chunkSize: options.chunkSize,
+        updateProgress,
+        onFileEmbedded: (path, mtime, chunks) => {
+          index.setFile(path, mtime, chunks)
+        },
+      })
+    } catch (error) {
+      indexingError = error
+      throw error
+    } finally {
+      try {
+        await this.requestSave(index, embeddingModel)
+      } catch (err) {
+        if (indexingError) {
+          console.error('Failed to save vector index after indexing error', err)
+        } else {
+          saveError = err instanceof Error ? err : new Error(String(err))
+        }
+      }
+    }
+
+    if (saveError) {
+      throw saveError
+    }
+
+    return result
+  }
+
+  private async embedFiles({
+    filesToIndex,
+    embeddingModel,
+    chunkSize,
+    updateProgress,
+    onFileEmbedded,
+  }: {
+    filesToIndex: TFile[]
+    embeddingModel: EmbeddingModelClient
+    chunkSize: number
+    updateProgress?: (indexProgress: IndexProgress) => void
+    onFileEmbedded: (
+      path: string,
+      mtime: number,
+      chunks: EmbeddedChunk[],
+    ) => void
+  }): Promise<UpdateVaultIndexResult> {
+    const errorContext = {
+      providerId: embeddingModel.providerId,
+      providerLabel: embeddingModel.providerLabel,
+      modelId: embeddingModel.id,
+    }
     const textSplitter = new MarkdownTextSplitter({
-      chunkSize: options.chunkSize,
+      chunkSize,
     })
 
     const failedFiles: RAGFailedFile[] = []
@@ -468,8 +803,6 @@ export class VectorManager {
 
     const batchChunks = chunkArray(validChunks, EMBEDDING_BATCH_SIZE)
 
-    let indexingError: unknown = null
-    let saveError: Error | null = null
     try {
       if (validChunks.length === 0 && contentChunks.length > 0) {
         throwBatchFailure(failedChunks)
@@ -491,7 +824,7 @@ export class VectorManager {
             pending.chunks[position] = chunk
             pending.remaining -= 1
             if (pending.remaining === 0) {
-              index.setFile(path, pending.mtime, pending.chunks)
+              onFileEmbedded(path, pending.mtime, pending.chunks)
               pendingFiles.delete(path)
               indexedFilesCount += 1
             }
@@ -506,22 +839,7 @@ export class VectorManager {
         modelId: embeddingModel.id,
         message: error instanceof Error ? error.message : 'Unknown error',
       })
-      indexingError = error
       throw error
-    } finally {
-      try {
-        await this.requestSave(index, embeddingModel)
-      } catch (err) {
-        if (indexingError) {
-          console.error('Failed to save vector index after indexing error', err)
-        } else {
-          saveError = err instanceof Error ? err : new Error(String(err))
-        }
-      }
-    }
-
-    if (saveError) {
-      throw saveError
     }
 
     const allFailedFiles = deduplicateFailedFiles([

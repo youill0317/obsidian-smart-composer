@@ -292,6 +292,9 @@ const projectUserMessage = <TMentionable>(
   id: message.id,
   mentionables,
   similaritySearchResults: message.similaritySearchResults,
+  ...(message.similaritySearchEmptyReason !== undefined
+    ? { similaritySearchEmptyReason: message.similaritySearchEmptyReason }
+    : {}),
   currentFile: message.currentFile,
   liveVoice: message.liveVoice,
   useVaultSearch: message.useVaultSearch,

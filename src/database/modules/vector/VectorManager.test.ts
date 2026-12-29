@@ -705,3 +705,290 @@ describe('VectorManager empty-file handling in getFilesToIndex', () => {
     )
   })
 })
+
+describe('VectorManager ephemeral scoped retrieval for excluded mentions', () => {
+  it('embeds excluded explicit mentions in memory without writing to ModelVectorIndex or on-disk shards, and keeps unscoped search isolated', async () => {
+    const adapter = memoryAdapter()
+    const writeBinarySpy = jest.spyOn(adapter, 'writeBinary')
+    const app = createMockApp({
+      'notes/active.md': 'Active project roadmap',
+      'Archive/annual-review.md': 'Annual review 2025 strategic outcomes',
+      'Archive/2025/q4.md': 'Q4 quarterly archive notes',
+    })
+    const store = new VectorStore(adapter)
+    const manager = new VectorManager(app, store)
+    const model = createModel({
+      getEmbedding: jest.fn(async (text: string) =>
+        text.includes('Annual review') ? [1, 0, 0] : [0, 1, 0],
+      ),
+    })
+
+    const scope = {
+      files: ['Archive/annual-review.md'],
+      folders: [],
+    }
+
+    // Persistent indexing stays strictly bound to excludePatterns
+    const indexResult = await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns: ['Archive/**'],
+      includePatterns: [],
+      scope,
+    })
+    expect(indexResult.indexedFiles).toBe(0)
+
+    const progressUpdates: {
+      completedChunks: number
+      totalChunks: number
+      totalFiles: number
+    }[] = []
+    const ephemeralFiles = await manager.prepareEphemeralScope(
+      model,
+      {
+        chunkSize: 1000,
+        excludePatterns: ['Archive/**'],
+        includePatterns: [],
+        scope,
+      },
+      (progress) => progressUpdates.push(progress),
+    )
+
+    expect(ephemeralFiles).toHaveLength(1)
+    expect(ephemeralFiles[0].path).toBe('Archive/annual-review.md')
+    expect(progressUpdates.length).toBeGreaterThanOrEqual(2)
+    expect(progressUpdates[0]).toEqual({
+      completedChunks: 0,
+      totalChunks: 1,
+      totalFiles: 1,
+    })
+    expect(progressUpdates[progressUpdates.length - 1]).toEqual({
+      completedChunks: 1,
+      totalChunks: 1,
+      totalFiles: 1,
+    })
+
+    const scopedResults = await manager.performSimilaritySearch(
+      [1, 0, 0],
+      model,
+      {
+        minSimilarity: 0.5,
+        limit: 5,
+        scope,
+        ephemeralFiles,
+      },
+    )
+    expect(scopedResults).toHaveLength(1)
+    expect(scopedResults[0].path).toBe('Archive/annual-review.md')
+    expect(scopedResults[0].content).toContain('Annual review 2025')
+    expect(scopedResults[0].similarity).toBeCloseTo(1, 5)
+
+    // Persistent index and on-disk shards contain zero vectors for excluded paths
+    const persistentIndex = await store.getIndex(model)
+    expect(persistentIndex.paths()).toEqual([])
+    const diskIndex = await store.readFromDisk(model)
+    expect(diskIndex.paths()).toEqual([])
+    expect(writeBinarySpy).not.toHaveBeenCalled()
+
+    // Unscoped search afterward returns zero chunks from excluded paths
+    const unscopedResults = await manager.performSimilaritySearch(
+      [1, 0, 0],
+      model,
+      {
+        minSimilarity: 0.0,
+        limit: 10,
+      },
+    )
+    expect(unscopedResults).toEqual([])
+
+    // Even if ephemeralFiles are mistakenly passed without a scope, unscoped search ignores them
+    const guardedUnscopedResults = await manager.performSimilaritySearch(
+      [1, 0, 0],
+      model,
+      {
+        minSimilarity: 0.0,
+        limit: 10,
+        ephemeralFiles,
+      },
+    )
+    expect(guardedUnscopedResults).toEqual([])
+  })
+
+  it('merges and ranks persistent and ephemeral results for mixed scopes up to limit', async () => {
+    const app = createMockApp({
+      'Projects/roadmap/plan.md': 'Roadmap high relevance',
+      'Projects/roadmap/notes.md': 'Roadmap low relevance',
+      'Archive/2025/retro.md': 'Archive medium relevance',
+      'Archive/2025/deep.md': 'Archive top relevance',
+    })
+    const store = new VectorStore(memoryAdapter())
+    const manager = new VectorManager(app, store)
+    const model = createModel({
+      getEmbedding: jest.fn(async (text: string) => {
+        if (text.includes('Archive top')) return [1, 0, 0] // sim = 1.0
+        if (text.includes('Roadmap high')) return [0.9, 0.436, 0] // sim ~ 0.9
+        if (text.includes('Archive medium')) return [0.7, 0.714, 0] // sim ~ 0.7
+        return [0.2, 0.98, 0] // sim ~ 0.2
+      }),
+    })
+
+    const scope = {
+      files: [],
+      folders: ['Projects/roadmap', 'Archive/2025'],
+    }
+    const excludePatterns = ['Archive/**']
+    const includePatterns = ['Projects/**']
+
+    await manager.updateVaultIndex(model, {
+      chunkSize: 1000,
+      excludePatterns,
+      includePatterns,
+      scope,
+    })
+    const ephemeralFiles = await manager.prepareEphemeralScope(model, {
+      chunkSize: 1000,
+      excludePatterns,
+      includePatterns,
+      scope,
+    })
+
+    const persistentIndex = await store.getIndex(model)
+    expect(persistentIndex.paths().sort()).toEqual([
+      'Projects/roadmap/notes.md',
+      'Projects/roadmap/plan.md',
+    ])
+
+    const merged = await manager.performSimilaritySearch([1, 0, 0], model, {
+      minSimilarity: 0.1,
+      limit: 3,
+      scope,
+      ephemeralFiles,
+    })
+
+    expect(merged.map((r) => r.path)).toEqual([
+      'Archive/2025/deep.md',
+      'Projects/roadmap/plan.md',
+      'Archive/2025/retro.md',
+    ])
+    expect(merged[0].similarity).toBeGreaterThan(merged[1].similarity)
+    expect(merged[1].similarity).toBeGreaterThan(merged[2].similarity)
+  })
+
+  it('reuses bounded ephemeral cache for unmodified files, invalidates on mtime/chunkSize/clear, and evicts LRU entries', async () => {
+    const files: TFile[] = [
+      {
+        path: 'Archive/a.md',
+        stat: { mtime: 100, size: 10 },
+      } as unknown as TFile,
+      {
+        path: 'Archive/b.md',
+        stat: { mtime: 100, size: 10 },
+      } as unknown as TFile,
+      {
+        path: 'Archive/c.md',
+        stat: { mtime: 100, size: 10 },
+      } as unknown as TFile,
+    ]
+    const contents: Record<string, string> = {
+      'Archive/a.md': 'Alpha note content',
+      'Archive/b.md': 'Beta note content',
+      'Archive/c.md': 'Gamma note content',
+    }
+    const fileMap = new Map(files.map((f) => [f.path, f]))
+    const app = {
+      vault: {
+        getMarkdownFiles: () => files,
+        getAbstractFileByPath: (path: string) => fileMap.get(path) ?? null,
+        cachedRead: async (file: TFile) => contents[file.path] ?? '',
+      },
+    } as unknown as App
+
+    const getEmbedding = jest.fn(async () => [1, 0, 0])
+    const model = createModel({ getEmbedding })
+    // Bound cache to 2 chunks so inserting a 3rd 1-chunk file evicts the LRU entry.
+    const manager = new VectorManager(app, new VectorStore(memoryAdapter()), {
+      ephemeralCache: { maxChunks: 2 },
+    })
+
+    // 1. First query embeds Archive/a.md
+    await manager.prepareEphemeralScope(model, {
+      chunkSize: 1000,
+      excludePatterns: ['Archive/**'],
+      includePatterns: [],
+      scope: { files: ['Archive/a.md'], folders: [] },
+    })
+    expect(getEmbedding).toHaveBeenCalledTimes(1)
+
+    // 2. Repeated query with same mtime hits cache (zero new embedding calls)
+    await manager.prepareEphemeralScope(model, {
+      chunkSize: 1000,
+      excludePatterns: ['Archive/**'],
+      includePatterns: [],
+      scope: { files: ['Archive/a.md'], folders: [] },
+    })
+    expect(getEmbedding).toHaveBeenCalledTimes(1)
+
+    // 3. Editing Archive/a.md (mtime changes) invalidates cache and re-embeds
+    files[0].stat.mtime = 200
+    contents['Archive/a.md'] = 'Updated alpha note content'
+    await manager.prepareEphemeralScope(model, {
+      chunkSize: 1000,
+      excludePatterns: ['Archive/**'],
+      includePatterns: [],
+      scope: { files: ['Archive/a.md'], folders: [] },
+    })
+    expect(getEmbedding).toHaveBeenCalledTimes(2)
+
+    // 4. Changing chunkSize misses cache and re-embeds
+    await manager.prepareEphemeralScope(model, {
+      chunkSize: 500,
+      excludePatterns: ['Archive/**'],
+      includePatterns: [],
+      scope: { files: ['Archive/a.md'], folders: [] },
+    })
+    expect(getEmbedding).toHaveBeenCalledTimes(3)
+
+    // 5. LRU eviction under maxChunks: 2 (cache currently holds a@1000 and a@500;
+    //    inserting b and c evicts older entries so b remains cached and a@1000 is evicted)
+    await manager.prepareEphemeralScope(model, {
+      chunkSize: 1000,
+      excludePatterns: ['Archive/**'],
+      includePatterns: [],
+      scope: { files: ['Archive/b.md'], folders: [] },
+    })
+    await manager.prepareEphemeralScope(model, {
+      chunkSize: 1000,
+      excludePatterns: ['Archive/**'],
+      includePatterns: [],
+      scope: { files: ['Archive/c.md'], folders: [] },
+    })
+    expect(getEmbedding).toHaveBeenCalledTimes(5)
+
+    // b and c are in cache -> 0 new calls
+    await manager.prepareEphemeralScope(model, {
+      chunkSize: 1000,
+      excludePatterns: ['Archive/**'],
+      includePatterns: [],
+      scope: { files: ['Archive/b.md', 'Archive/c.md'], folders: [] },
+    })
+    expect(getEmbedding).toHaveBeenCalledTimes(5)
+
+    // a@1000 was evicted -> re-embeds
+    await manager.prepareEphemeralScope(model, {
+      chunkSize: 1000,
+      excludePatterns: ['Archive/**'],
+      includePatterns: [],
+      scope: { files: ['Archive/a.md'], folders: [] },
+    })
+    expect(getEmbedding).toHaveBeenCalledTimes(6)
+
+    // 6. clearEphemeralCache forces re-embedding
+    manager.clearEphemeralCache()
+    await manager.prepareEphemeralScope(model, {
+      chunkSize: 1000,
+      excludePatterns: ['Archive/**'],
+      includePatterns: [],
+      scope: { files: ['Archive/a.md'], folders: [] },
+    })
+    expect(getEmbedding).toHaveBeenCalledTimes(7)
+  })
+})

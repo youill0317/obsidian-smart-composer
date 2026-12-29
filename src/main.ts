@@ -302,6 +302,7 @@ export default class SmartComposerPlugin extends Plugin {
     this.dbManagerInitPromise = null
     this.vectorManagerInitPromise = null
     this.ragEngineInitPromise = null
+    this.vectorManager?.clearEphemeralCache()
     this.vectorManager = null
 
     // DatabaseManager cleanup

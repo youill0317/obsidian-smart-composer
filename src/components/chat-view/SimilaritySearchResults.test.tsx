@@ -4,7 +4,9 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 import { useApp } from '../../contexts/app-context'
 
-import { SimiliartySearchItem } from './SimilaritySearchResults'
+import SimilaritySearchResults, {
+  SimiliartySearchItem,
+} from './SimilaritySearchResults'
 
 jest.mock('../../contexts/app-context', () => ({
   useApp: jest.fn(),
@@ -373,6 +375,73 @@ describe('SimiliartySearchItem', () => {
           node.className.includes('smtcmp-similarity-search-item__excerpt'),
         ),
       ).toHaveLength(0)
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+      env.restore()
+    }
+  })
+})
+
+describe('SimilaritySearchResults zero-result feedback', () => {
+  beforeEach(() => {
+    ;(useApp as jest.Mock).mockReturnValue({})
+  })
+
+  it('displays a concise inline explanation inside the disclosure when zero snippets match or embedding fails', () => {
+    const env = installDomGlobals()
+    const container = env.doc.createElement('div')
+    env.doc.body.appendChild(container)
+    const root = createRoot(container as unknown as Element)
+
+    try {
+      act(() => {
+        root.render(
+          <SimilaritySearchResults
+            similaritySearchResults={[]}
+            emptyReason="Embedding failed while retrieving snippets from the mentioned files: Provider error"
+          />,
+        )
+      })
+
+      const trigger = container.findAll((node) =>
+        node.className.includes('smtcmp-similarity-search-results__trigger'),
+      )[0]
+      expect(trigger).toBeDefined()
+      expect(trigger.textContent).toContain('Show Referenced Documents (0)')
+
+      // Collapsed by default: inline note is hidden until expanded
+      expect(
+        container.findAll((node) =>
+          node.className.includes('smtcmp-similarity-search-results__empty'),
+        ),
+      ).toHaveLength(0)
+
+      act(() => {
+        invokeReactOnClick(trigger)
+      })
+
+      const emptyNodes = container.findAll((node) =>
+        node.className.includes('smtcmp-similarity-search-results__empty'),
+      )
+      expect(emptyNodes).toHaveLength(1)
+      expect(emptyNodes[0].textContent).toBe(
+        'Embedding failed while retrieving snippets from the mentioned files: Provider error',
+      )
+
+      // Falls back to default threshold message when emptyReason is omitted
+      act(() => {
+        root.render(<SimilaritySearchResults similaritySearchResults={[]} />)
+      })
+
+      const defaultEmptyNodes = container.findAll((node) =>
+        node.className.includes('smtcmp-similarity-search-results__empty'),
+      )
+      expect(defaultEmptyNodes).toHaveLength(1)
+      expect(defaultEmptyNodes[0].textContent).toContain(
+        'minimum similarity threshold',
+      )
     } finally {
       act(() => {
         root.unmount()

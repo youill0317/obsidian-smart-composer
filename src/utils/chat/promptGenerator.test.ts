@@ -842,3 +842,163 @@ describe('PromptGenerator Vault Search flag handling', () => {
     expect(result.similaritySearchResults).toBeUndefined()
   })
 })
+
+describe('PromptGenerator scoped RAG zero-result and failure handling', () => {
+  it('omits the empty snippets header and sets similaritySearchEmptyReason when scoped RAG returns zero results', async () => {
+    const processQuery = jest.fn().mockResolvedValue([])
+    const largeExcludedContent = 'Archived quarterly metrics '.repeat(200)
+    const app = {
+      vault: { cachedRead: async () => largeExcludedContent },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const settings = smartComposerSettingsSchema.parse({})
+    settings.ragOptions = {
+      ...settings.ragOptions,
+      thresholdTokens: 10,
+      excludePatterns: ['Archive/**'],
+    }
+    const generator = new PromptGenerator(
+      jest.fn().mockResolvedValue({ processQuery }),
+      app,
+      settings,
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'scoped-empty-1',
+      content: plainTextToEditorState('What were the metrics?'),
+      promptContent: null,
+      mentionables: [
+        {
+          type: 'file',
+          file: { path: 'Archive/annual-review.md' } as TFile,
+        },
+      ],
+    }
+
+    const result = await generator.compileUserMessagePrompt({ message })
+
+    expect(processQuery).toHaveBeenCalledWith({
+      query: 'What were the metrics?',
+      scope: { files: ['Archive/annual-review.md'], folders: [] },
+      onQueryProgressChange: undefined,
+    })
+    expect(result.shouldUseRAG).toBe(true)
+    expect(result.similaritySearchResults).toEqual([])
+    expect(result.similaritySearchEmptyReason).toContain(
+      'minimum similarity threshold',
+    )
+    const promptText = JSON.stringify(result.promptContent)
+    expect(promptText).not.toContain(
+      'Potentially Relevant Snippets from the current vault',
+    )
+    expect(promptText).toContain('What were the metrics?')
+  })
+
+  it('omits the empty snippets header and sets an embedding failure reason when scoped RAG fails', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    const processQuery = jest
+      .fn()
+      .mockRejectedValue(new Error('Embedding service unavailable (503)'))
+    const largeExcludedContent = 'Archived quarterly metrics '.repeat(200)
+    const app = {
+      vault: { cachedRead: async () => largeExcludedContent },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const settings = smartComposerSettingsSchema.parse({})
+    settings.ragOptions = {
+      ...settings.ragOptions,
+      thresholdTokens: 10,
+      excludePatterns: ['Archive/**'],
+    }
+    const generator = new PromptGenerator(
+      jest.fn().mockResolvedValue({ processQuery }),
+      app,
+      settings,
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'scoped-error-1',
+      content: plainTextToEditorState('Summarize the annual review'),
+      promptContent: null,
+      mentionables: [
+        {
+          type: 'file',
+          file: { path: 'Archive/annual-review.md' } as TFile,
+        },
+      ],
+    }
+
+    try {
+      const result = await generator.compileUserMessagePrompt({ message })
+
+      expect(result.shouldUseRAG).toBe(true)
+      expect(result.similaritySearchResults).toEqual([])
+      expect(result.similaritySearchEmptyReason).toContain('Embedding failed')
+      const promptText = JSON.stringify(result.promptContent)
+      expect(promptText).not.toContain(
+        'Potentially Relevant Snippets from the current vault',
+      )
+      expect(promptText).toContain('Summarize the annual review')
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('includes grounded snippets in the compiled prompt when scoped RAG returns matches for an excluded mention', async () => {
+    const processQuery = jest.fn().mockResolvedValue([
+      {
+        id: 1,
+        path: 'Archive/annual-review.md',
+        mtime: 1000,
+        content: 'Revenue grew 42% YoY in 2025.',
+        model: 'openai/text-embedding-3-small',
+        dimension: 3,
+        metadata: { startLine: 10, endLine: 14 },
+        similarity: 0.92,
+      },
+    ])
+    const largeExcludedContent = 'Archived quarterly metrics '.repeat(200)
+    const app = {
+      vault: { cachedRead: async () => largeExcludedContent },
+      workspace: { getLeavesOfType: () => [] },
+    } as unknown as App
+    const settings = smartComposerSettingsSchema.parse({})
+    settings.ragOptions = {
+      ...settings.ragOptions,
+      thresholdTokens: 10,
+      excludePatterns: ['Archive/**'],
+    }
+    const generator = new PromptGenerator(
+      jest.fn().mockResolvedValue({ processQuery }),
+      app,
+      settings,
+    )
+
+    const message: ChatUserMessage = {
+      role: 'user',
+      id: 'scoped-hit-1',
+      content: plainTextToEditorState('What was the 2025 revenue growth?'),
+      promptContent: null,
+      mentionables: [
+        {
+          type: 'file',
+          file: { path: 'Archive/annual-review.md' } as TFile,
+        },
+      ],
+    }
+
+    const result = await generator.compileUserMessagePrompt({ message })
+
+    expect(result.shouldUseRAG).toBe(true)
+    expect(result.similaritySearchResults).toHaveLength(1)
+    expect(result.similaritySearchEmptyReason).toBeUndefined()
+    const promptText = JSON.stringify(result.promptContent)
+    expect(promptText).toContain(
+      'Potentially Relevant Snippets from the current vault',
+    )
+    expect(promptText).toContain('Archive/annual-review.md')
+    expect(promptText).toContain('Revenue grew 42% YoY in 2025.')
+  })
+})

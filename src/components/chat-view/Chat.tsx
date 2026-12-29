@@ -691,11 +691,21 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           if (!chatMessage.promptContent) {
             // Ensure all user messages have prompt content
             // This is a fallback for cases where compilation was missed earlier in the process
-            const { promptContent, similaritySearchResults } =
-              await promptGenerator.compileUserMessagePrompt({
-                message: chatMessage,
-              })
-            return { ...chatMessage, promptContent, similaritySearchResults }
+            const {
+              promptContent,
+              similaritySearchResults,
+              similaritySearchEmptyReason,
+            } = await promptGenerator.compileUserMessagePrompt({
+              message: chatMessage,
+            })
+            return {
+              ...chatMessage,
+              promptContent,
+              similaritySearchResults,
+              ...(similaritySearchEmptyReason !== undefined
+                ? { similaritySearchEmptyReason }
+                : {}),
+            }
           }
           return chatMessage
         }),

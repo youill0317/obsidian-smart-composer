@@ -335,7 +335,7 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
 
       <ObsidianSetting
         name="Include patterns"
-        desc="Specify glob patterns to include files in indexing (one per line). Example: use 'notes/**' for all files in the notes folder. Leave empty to include all files. Requires 'Rebuild entire vault index' after changes."
+        desc="Specify glob patterns to include files in persistent vault indexing (one per line). Example: use 'notes/**' for all files in the notes folder. Leave empty to include all files. Explicitly mentioned files outside these patterns still use temporary in-memory retrieval without being saved to the vault index. Requires 'Rebuild entire vault index' after changes."
       >
         <ObsidianButton
           text="Test patterns"
@@ -375,7 +375,7 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
 
       <ObsidianSetting
         name="Exclude patterns"
-        desc="Specify glob patterns to exclude files from indexing (one per line). Example: use 'notes/**' for all files in the notes folder. Leave empty to exclude nothing. Requires 'Rebuild entire vault index' after changes."
+        desc="Specify glob patterns to exclude files from persistent vault indexing (one per line). Example: use 'notes/**' for all files in the notes folder. Leave empty to exclude nothing. Explicitly mentioned files matching these patterns still use temporary in-memory retrieval without being saved to the vault index. Requires 'Rebuild entire vault index' after changes."
       >
         <ObsidianButton
           text="Test patterns"

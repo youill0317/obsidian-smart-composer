@@ -343,4 +343,94 @@ describe('RAGEngine preflight validation and error propagation', () => {
       getClientSpy.mockRestore()
     }
   })
+
+  it('invokes prepareEphemeralScope for scoped queries, passes ephemeralFiles to search, and keeps unscoped queries isolated', async () => {
+    const settings = createOpenAISettings('sk-valid')
+    settings.ragOptions = {
+      ...settings.ragOptions,
+      excludePatterns: ['Archive/**'],
+      includePatterns: [],
+    }
+
+    const ephemeralFile = {
+      path: 'Archive/annual-review.md',
+      mtime: 1000,
+      chunks: [
+        {
+          id: 99,
+          content: 'Archived review snippet',
+          metadata: { startLine: 1, endLine: 4 },
+        },
+      ],
+      vectors: new Float32Array([1, 0, 0]),
+      norms: new Float32Array([1]),
+    }
+    const updateVaultIndex = jest
+      .fn()
+      .mockResolvedValue({ indexedFiles: 0, failedFiles: [] })
+    const prepareEphemeralScope = jest.fn().mockResolvedValue([ephemeralFile])
+    const performSimilaritySearch = jest.fn().mockResolvedValue([])
+    const clearEphemeralCache = jest.fn()
+    const vectorManager = {
+      updateVaultIndex,
+      prepareEphemeralScope,
+      performSimilaritySearch,
+      clearEphemeralCache,
+    } as unknown as VectorManager
+
+    const engine = new RAGEngine(settings, vectorManager)
+    const embeddingModel = (
+      engine as unknown as { embeddingModel: EmbeddingModelClient }
+    ).embeddingModel
+    const getEmbeddingSpy = jest
+      .spyOn(embeddingModel, 'getEmbedding')
+      .mockResolvedValue([1, 0, 0])
+
+    try {
+      const scope = { files: ['Archive/annual-review.md'], folders: [] }
+      await engine.processQuery({ query: 'annual review', scope })
+
+      expect(prepareEphemeralScope).toHaveBeenCalledTimes(1)
+      expect(performSimilaritySearch).toHaveBeenCalledWith(
+        [1, 0, 0],
+        embeddingModel,
+        expect.objectContaining({
+          scope,
+          ephemeralFiles: [ephemeralFile],
+        }),
+      )
+
+      // Unscoped processQuery immediately afterward does not call prepareEphemeralScope
+      // and does not pass ephemeralFiles to performSimilaritySearch.
+      prepareEphemeralScope.mockClear()
+      performSimilaritySearch.mockClear()
+      await engine.processQuery({ query: 'annual review' })
+
+      expect(prepareEphemeralScope).not.toHaveBeenCalled()
+      expect(performSimilaritySearch).toHaveBeenCalledWith(
+        [1, 0, 0],
+        embeddingModel,
+        {
+          minSimilarity: settings.ragOptions.minSimilarity,
+          limit: settings.ragOptions.limit,
+          scope: undefined,
+        },
+      )
+
+      // Changing chunkSize clears ephemeral cache
+      const updatedChunkSize = createOpenAISettings('sk-valid')
+      updatedChunkSize.ragOptions = {
+        ...updatedChunkSize.ragOptions,
+        chunkSize: 512,
+      }
+      engine.setSettings(updatedChunkSize)
+      expect(clearEphemeralCache).toHaveBeenCalledTimes(1)
+
+      // cleanup() clears ephemeral cache
+      engine.cleanup()
+      expect(clearEphemeralCache).toHaveBeenCalledTimes(2)
+    } finally {
+      getEmbeddingSpy.mockRestore()
+    }
+  })
 })

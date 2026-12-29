@@ -78,12 +78,17 @@ export function SimiliartySearchItem({
   )
 }
 
+const DEFAULT_EMPTY_REASON =
+  'No matching snippets met the minimum similarity threshold.'
+
 export default function SimilaritySearchResults({
   similaritySearchResults,
+  emptyReason,
 }: {
   similaritySearchResults: (Omit<SelectEmbedding, 'embedding'> & {
     similarity: number
   })[]
+  emptyReason?: string
 }) {
   return (
     <Disclosure
@@ -100,9 +105,15 @@ export default function SimilaritySearchResults({
         </span>
       }
     >
-      {similaritySearchResults.map((chunk) => (
-        <SimiliartySearchItem key={chunk.id} chunk={chunk} />
-      ))}
+      {similaritySearchResults.length === 0 ? (
+        <div className="smtcmp-similarity-search-results__empty">
+          {emptyReason ?? DEFAULT_EMPTY_REASON}
+        </div>
+      ) : (
+        similaritySearchResults.map((chunk) => (
+          <SimiliartySearchItem key={chunk.id} chunk={chunk} />
+        ))
+      )}
     </Disclosure>
   )
 }

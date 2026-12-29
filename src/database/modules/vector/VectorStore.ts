@@ -45,24 +45,136 @@ type ShardHeader = {
   }[]
 }
 
-type IndexedFile = {
+export type SearchableIndexedFile = {
   path: string
   mtime: number
-  shard: number
   chunks: { id: number; content: string; metadata: VectorMetaData }[]
   // chunks.length * dimension floats, chunk i at [i * dimension, ...)
   vectors: Float32Array
   norms: Float32Array
 }
 
+export type EphemeralIndexedFile = SearchableIndexedFile
+
+type IndexedFile = SearchableIndexedFile & {
+  shard: number
+}
+
 type SearchMatch = {
-  file: IndexedFile
+  file: SearchableIndexedFile
   chunk: number
   similarity: number
 }
 
 // Search results need an id that is unique within a session (React key).
 let nextChunkId = 1
+
+export function hasExplicitScope(scope?: SearchScope): boolean {
+  return Boolean(scope && (scope.files.length > 0 || scope.folders.length > 0))
+}
+
+export function buildEphemeralIndexedFile(
+  path: string,
+  mtime: number,
+  dimension: number,
+  chunks: EmbeddedChunk[],
+): EphemeralIndexedFile {
+  const vectors = new Float32Array(chunks.length * dimension)
+  chunks.forEach((chunk, i) => {
+    if (chunk.embedding.length !== dimension) {
+      throw new Error(
+        `Embedding has ${chunk.embedding.length} dimensions, expected ${dimension}`,
+      )
+    }
+    vectors.set(chunk.embedding, i * dimension)
+  })
+  return {
+    path,
+    mtime,
+    chunks: chunks.map(({ content, metadata }) => ({
+      id: nextChunkId++,
+      content,
+      metadata,
+    })),
+    vectors,
+    norms: computeNorms(vectors, dimension),
+  }
+}
+
+export function searchIndexedFiles(
+  files: Iterable<SearchableIndexedFile>,
+  queryVector: number[],
+  options: {
+    model: string
+    dimension: number
+    minSimilarity: number
+    limit: number
+  },
+): EmbeddingSearchResult[] {
+  const { model, dimension } = options
+  if (queryVector.length !== dimension) {
+    throw new Error(
+      `Query embedding has ${queryVector.length} dimensions, expected ${dimension}`,
+    )
+  }
+  const limit = Math.floor(options.limit)
+  if (!(limit > 0)) {
+    return []
+  }
+  let queryNorm = 0
+  for (let i = 0; i < dimension; i++) {
+    const value = queryVector[i]
+    queryNorm += value * value
+  }
+  queryNorm = Math.sqrt(queryNorm)
+  if (queryNorm === 0) {
+    return []
+  }
+
+  const topMatches: SearchMatch[] = []
+  let minThreshold = options.minSimilarity
+
+  for (const file of files) {
+    const { vectors, norms } = file
+    for (let c = 0; c < norms.length; c++) {
+      let dot = 0
+      const offset = c * dimension
+      for (let j = 0; j < dimension; j++) {
+        dot += vectors[offset + j] * queryVector[j]
+      }
+      // Zero vectors give NaN, which never passes the threshold.
+      const similarity = dot / (norms[c] * queryNorm)
+      if (similarity > minThreshold) {
+        if (topMatches.length < limit) {
+          pushMinHeap(topMatches, { file, chunk: c, similarity })
+          if (topMatches.length === limit) {
+            minThreshold = topMatches[0].similarity
+          }
+        } else {
+          const root = topMatches[0]
+          root.file = file
+          root.chunk = c
+          root.similarity = similarity
+          siftDownMinHeap(topMatches, 0)
+          minThreshold = topMatches[0].similarity
+        }
+      }
+    }
+  }
+
+  topMatches.sort((a, b) => b.similarity - a.similarity)
+
+  return topMatches.map(({ file, chunk, similarity }) => ({
+    id: file.chunks[chunk].id,
+    path: file.path,
+    mtime: file.mtime,
+    content: file.chunks[chunk].content,
+    model,
+    dimension,
+    metadata: file.chunks[chunk].metadata,
+    similarity,
+  }))
+}
 
 // Compiles scope filters once so hot loops avoid repeated linear file scans
 // and per-check folder prefix allocations. Empty scope lists mean the whole vault.
@@ -428,90 +540,36 @@ export class ModelVectorIndex {
     queryVector: number[],
     options: { minSimilarity: number; limit: number; scope?: SearchScope },
   ): EmbeddingSearchResult[] {
-    const dimension = this.dimension
-    if (queryVector.length !== dimension) {
-      throw new Error(
-        `Query embedding has ${queryVector.length} dimensions, expected ${dimension}`,
-      )
-    }
-    const limit = Math.floor(options.limit)
-    if (!(limit > 0)) {
-      return []
-    }
-    let queryNorm = 0
-    for (let i = 0; i < dimension; i++) {
-      const value = queryVector[i]
-      queryNorm += value * value
-    }
-    queryNorm = Math.sqrt(queryNorm)
-    if (queryNorm === 0) {
-      return []
-    }
-
-    const topMatches: SearchMatch[] = []
-    let minThreshold = options.minSimilarity
-
-    const scoreFile = (file: IndexedFile) => {
-      const { vectors, norms } = file
-      for (let c = 0; c < norms.length; c++) {
-        let dot = 0
-        const offset = c * dimension
-        for (let j = 0; j < dimension; j++) {
-          dot += vectors[offset + j] * queryVector[j]
-        }
-        // Zero vectors give NaN, which never passes the threshold.
-        const similarity = dot / (norms[c] * queryNorm)
-        if (similarity > minThreshold) {
-          if (topMatches.length < limit) {
-            pushMinHeap(topMatches, { file, chunk: c, similarity })
-            if (topMatches.length === limit) {
-              minThreshold = topMatches[0].similarity
-            }
-          } else {
-            const root = topMatches[0]
-            root.file = file
-            root.chunk = c
-            root.similarity = similarity
-            siftDownMinHeap(topMatches, 0)
-            minThreshold = topMatches[0].similarity
-          }
-        }
-      }
-    }
-
     const scope = options.scope
+    let candidates: Iterable<SearchableIndexedFile>
     if (scope && scope.files.length > 0 && scope.folders.length === 0) {
+      const matched: SearchableIndexedFile[] = []
       for (const path of new Set(scope.files)) {
         const file = this.files.get(path)
         if (file) {
-          scoreFile(file)
+          matched.push(file)
         }
       }
-    } else if (scope && (scope.files.length > 0 || scope.folders.length > 0)) {
+      candidates = matched
+    } else if (hasExplicitScope(scope)) {
       const matchesScope = createScopeMatcher(scope)
+      const matched: SearchableIndexedFile[] = []
       for (const file of this.files.values()) {
         if (matchesScope(file.path)) {
-          scoreFile(file)
+          matched.push(file)
         }
       }
+      candidates = matched
     } else {
-      for (const file of this.files.values()) {
-        scoreFile(file)
-      }
+      candidates = this.files.values()
     }
 
-    topMatches.sort((a, b) => b.similarity - a.similarity)
-
-    return topMatches.map(({ file, chunk, similarity }) => ({
-      id: file.chunks[chunk].id,
-      path: file.path,
-      mtime: file.mtime,
-      content: file.chunks[chunk].content,
+    return searchIndexedFiles(candidates, queryVector, {
       model: this.model,
-      dimension,
-      metadata: file.chunks[chunk].metadata,
-      similarity,
-    }))
+      dimension: this.dimension,
+      minSimilarity: options.minSimilarity,
+      limit: options.limit,
+    })
   }
 
   // Writes the shards changed since the last flush. Flushes run one at a
