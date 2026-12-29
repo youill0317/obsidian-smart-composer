@@ -99,6 +99,7 @@ export class CredentialSettingsStore {
   private lastDiskJson: string | undefined
   private warned = new Set<string>()
   private queue: Promise<void> = Promise.resolve()
+  private pendingOperations = new Set<Promise<void>>()
 
   constructor(
     private storage: Storage | undefined,
@@ -158,19 +159,42 @@ export class CredentialSettingsStore {
   update(update: SettingsUpdate): Promise<void> {
     // Serialize the settings file and credential writes together. Evaluate
     // functional updates only when their turn starts, against the latest state.
-    const operation = this.queue.then(async () => {
-      const proposed =
-        typeof update === 'function' ? update(this.settings) : update
-      const result = smartComposerSettingsSchema.safeParse(proposed)
-      if (!result.success) {
-        throw new Error(
-          'Invalid Smart Composer settings. Changes were not saved.',
-        )
+    const operation: Promise<void> = this.queue.then(async () => {
+      try {
+        const proposed =
+          typeof update === 'function' ? update(this.settings) : update
+        const result = smartComposerSettingsSchema.safeParse(proposed)
+        if (!result.success) {
+          throw new Error(
+            'Invalid Smart Composer settings. Changes were not saved.',
+          )
+        }
+        await this.persist(result.data)
+      } finally {
+        this.pendingOperations.delete(operation)
       }
-      await this.persist(result.data)
     })
+    this.pendingOperations.add(operation)
     this.queue = operation.catch(() => {})
     return operation
+  }
+
+  async waitForPendingWrites(): Promise<void> {
+    let firstError: unknown
+    let hasError = false
+    while (this.pendingOperations.size > 0) {
+      const batch = Array.from(this.pendingOperations)
+      const results = await Promise.allSettled(batch)
+      for (const result of results) {
+        if (result.status === 'rejected' && !hasError) {
+          hasError = true
+          firstError = result.reason
+        }
+      }
+    }
+    if (hasError) {
+      throw firstError
+    }
   }
 
   private references(settings: SmartComposerSettings) {

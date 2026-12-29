@@ -7,6 +7,7 @@ import { useSettings } from '../../../contexts/settings-context'
 import { getEmbeddingProviderReadiness } from '../../../core/rag/embeddingProvider'
 import {
   RAGErrorSummary,
+  classifyRAGError,
   formatProviderDisplayName,
 } from '../../../core/rag/ragErrors'
 import SmartComposerPlugin from '../../../main'
@@ -19,7 +20,10 @@ import {
   ObsidianTextArea,
   ObsidianTextAreaHandle,
 } from '../../common/ObsidianTextArea'
-import { ObsidianTextInput } from '../../common/ObsidianTextInput'
+import {
+  ObsidianTextInput,
+  ObsidianTextInputHandle,
+} from '../../common/ObsidianTextInput'
 import { EmbeddingDbManageModal } from '../modals/EmbeddingDbManageModal'
 import { ExcludedFilesModal } from '../modals/ExcludedFilesModal'
 import { IncludedFilesModal } from '../modals/IncludedFilesModal'
@@ -33,6 +37,18 @@ function parsePatterns(value: string): string[] {
     .filter((p) => p.length > 0)
 }
 
+function parsePositiveInteger(value: string): number | null {
+  const trimmed = value.trim()
+  if (!/^\d+$/.test(trimmed)) {
+    return null
+  }
+  const parsed = Number(trimmed)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return null
+  }
+  return parsed
+}
+
 type RAGSectionProps = {
   app: App
   plugin: SmartComposerPlugin
@@ -42,6 +58,10 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
   const { settings, setSettings } = useSettings()
   const includePatternsRef = useRef<ObsidianTextAreaHandle>(null)
   const excludePatternsRef = useRef<ObsidianTextAreaHandle>(null)
+  const chunkSizeRef = useRef<ObsidianTextInputHandle>(null)
+  const thresholdTokensRef = useRef<ObsidianTextInputHandle>(null)
+  const minSimilarityRef = useRef<ObsidianTextInputHandle>(null)
+  const limitRef = useRef<ObsidianTextInputHandle>(null)
   const [indexedChunkCount, setIndexedChunkCount] = useState<number | null>(
     null,
   )
@@ -101,10 +121,34 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
 
   const handleRunIndex = async (reindexAll: boolean) => {
     if (isIndexing) return
+
+    const liveChunkSize = chunkSizeRef.current?.getValue()
+    if (
+      liveChunkSize !== undefined &&
+      parsePositiveInteger(liveChunkSize) === null
+    ) {
+      setLastError({
+        code: 'indexing-failed',
+        title: 'Invalid chunk size',
+        message:
+          'Chunk size must be a positive integer. Update Chunk size before indexing.',
+        canOpenSettings: false,
+        canRetry: true,
+      })
+      return
+    }
+
     setIsIndexing(true)
     setIndexProgress(null)
     setLastError(null)
     try {
+      includePatternsRef.current?.flush()
+      excludePatternsRef.current?.flush()
+      chunkSizeRef.current?.flush()
+      thresholdTokensRef.current?.flush()
+      minSimilarityRef.current?.flush()
+      limitRef.current?.flush()
+
       const { error } = await plugin.runVaultIndex({
         reindexAll,
         showNotice: false,
@@ -115,6 +159,12 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
       if (error) {
         setLastError(error)
       }
+    } catch (error) {
+      setLastError(
+        classifyRAGError(error, {
+          modelId: settings.embeddingModelId,
+        }),
+      )
     } finally {
       setIsIndexing(false)
       setIndexProgress(null)
@@ -368,12 +418,13 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
         desc="Set the chunk size for text splitting. After changing this, please re-index the vault using the 'Rebuild entire vault index' command."
       >
         <ObsidianTextInput
+          ref={chunkSizeRef}
           value={String(settings.ragOptions.chunkSize)}
           placeholder="1000"
           debounceMs={INPUT_DEBOUNCE_MS}
           onChange={async (value) => {
-            const chunkSize = parseInt(value, 10)
-            if (!isNaN(chunkSize)) {
+            const chunkSize = parsePositiveInteger(value)
+            if (chunkSize !== null) {
               await setSettings((current) => ({
                 ...current,
                 ragOptions: {
@@ -391,6 +442,7 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
         desc="Maximum number of tokens before switching to RAG. If the total tokens from mentioned files exceed this, RAG will be used instead of including all file contents."
       >
         <ObsidianTextInput
+          ref={thresholdTokensRef}
           value={String(settings.ragOptions.thresholdTokens)}
           placeholder="8192"
           debounceMs={INPUT_DEBOUNCE_MS}
@@ -414,6 +466,7 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
         desc="Minimum similarity score for RAG results. Higher values return more relevant but potentially fewer results."
       >
         <ObsidianTextInput
+          ref={minSimilarityRef}
           value={String(settings.ragOptions.minSimilarity)}
           placeholder="0.0"
           debounceMs={INPUT_DEBOUNCE_MS}
@@ -443,6 +496,7 @@ export function RAGSection({ app, plugin }: RAGSectionProps) {
         desc="Maximum number of RAG results to include in the prompt. Higher values provide more context but increase token usage."
       >
         <ObsidianTextInput
+          ref={limitRef}
           value={String(settings.ragOptions.limit)}
           placeholder="10"
           debounceMs={INPUT_DEBOUNCE_MS}
