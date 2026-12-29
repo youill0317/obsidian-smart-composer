@@ -18,11 +18,14 @@ import {
   MentionableFolder,
 } from './types/mentionable'
 
+type PendingChatAction = (chat: ChatRef) => void
+
 export class ChatView extends ItemView implements HoverParent {
   hoverPopover: HoverPopover | null = null
   private root: Root | null = null
   private initialChatProps?: ChatProps
-  private chatRef: React.RefObject<ChatRef> = React.createRef()
+  private chatRef: ChatRef | null = null
+  private pendingActions: PendingChatAction[] = []
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -53,7 +56,30 @@ export class ChatView extends ItemView implements HoverParent {
   }
 
   async onClose() {
+    this.pendingActions = []
+    this.chatRef = null
     this.root?.unmount()
+    this.root = null
+  }
+
+  private handleChatRef = (chat: ChatRef | null) => {
+    this.chatRef = chat
+    if (!chat || this.pendingActions.length === 0) {
+      return
+    }
+    const actions = this.pendingActions
+    this.pendingActions = []
+    for (const action of actions) {
+      action(chat)
+    }
+  }
+
+  private runOrQueue(action: PendingChatAction) {
+    if (this.chatRef) {
+      action(this.chatRef)
+      return
+    }
+    this.pendingActions.push(action)
   }
 
   async render() {
@@ -91,7 +117,10 @@ export class ChatView extends ItemView implements HoverParent {
                 <RAGProvider getRAGEngine={() => this.plugin.getRAGEngine()}>
                   <QueryClientProvider client={queryClient}>
                     <React.StrictMode>
-                      <Chat ref={this.chatRef} {...this.initialChatProps} />
+                      <Chat
+                        ref={this.handleChatRef}
+                        {...this.initialChatProps}
+                      />
                     </React.StrictMode>
                   </QueryClientProvider>
                 </RAGProvider>
@@ -104,26 +133,26 @@ export class ChatView extends ItemView implements HoverParent {
   }
 
   openNewChat(selectedBlock?: MentionableBlockData) {
-    this.chatRef.current?.openNewChat(selectedBlock)
+    this.runOrQueue((chat) => chat.openNewChat(selectedBlock))
   }
 
   addSelectionToChat(selectedBlock: MentionableBlockData) {
-    this.chatRef.current?.addSelectionToChat(selectedBlock)
+    this.runOrQueue((chat) => chat.addSelectionToChat(selectedBlock))
   }
 
   addMentionablesToChat(mentionables: (MentionableFile | MentionableFolder)[]) {
-    this.chatRef.current?.addMentionablesToChat(mentionables)
+    this.runOrQueue((chat) => chat.addMentionablesToChat(mentionables))
   }
 
   focusMessage() {
-    this.chatRef.current?.focusMessage()
+    this.runOrQueue((chat) => chat.focusMessage())
   }
 
   stopGeneration(): boolean {
-    return this.chatRef.current?.stopGeneration() ?? false
+    return this.chatRef?.stopGeneration() ?? false
   }
 
   hasActiveGeneration(): boolean {
-    return this.chatRef.current?.hasActiveGeneration() ?? false
+    return this.chatRef?.hasActiveGeneration() ?? false
   }
 }

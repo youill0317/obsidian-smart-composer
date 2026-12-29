@@ -469,48 +469,72 @@ export default class SmartComposerPlugin extends Plugin {
     )
   }
 
-  async activateChatView(chatProps?: ChatProps, openNewChat = false) {
-    const leaf = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0]
+  private applyChatPropsToView(
+    chatView: ChatView,
+    chatProps: ChatProps | undefined,
+    openNewChat: boolean,
+  ) {
+    if (openNewChat) {
+      chatView.openNewChat(chatProps?.selectedBlock)
+      return
+    }
+    if (chatProps?.selectedBlock) {
+      chatView.addSelectionToChat(chatProps.selectedBlock)
+    }
+    if (
+      chatProps?.initialMentionables &&
+      chatProps.initialMentionables.length > 0
+    ) {
+      chatView.addMentionablesToChat(chatProps.initialMentionables)
+    }
+  }
 
-    if (leaf) {
-      await leaf.setViewState({
+  async activateChatView(chatProps?: ChatProps, openNewChat = false) {
+    const existingLeaf = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0]
+    const hasExistingChatView = existingLeaf?.view instanceof ChatView
+
+    if (hasExistingChatView) {
+      await existingLeaf.setViewState({
         type: CHAT_VIEW_TYPE,
         active: true,
       })
 
-      if (leaf.view instanceof ChatView) {
-        if (openNewChat) {
-          leaf.view.openNewChat(chatProps?.selectedBlock)
-        } else {
-          if (chatProps?.selectedBlock) {
-            leaf.view.addSelectionToChat(chatProps.selectedBlock)
-          }
-          if (
-            chatProps?.initialMentionables &&
-            chatProps.initialMentionables.length > 0
-          ) {
-            leaf.view.addMentionablesToChat(chatProps.initialMentionables)
-          }
-        }
-      }
-    } else {
-      // chatProps is consumed in ChatView.tsx
-      this.initialChatProps = chatProps
-      try {
-        await this.app.workspace.getRightLeaf(false)?.setViewState({
-          type: CHAT_VIEW_TYPE,
-          active: true,
-        })
-      } finally {
-        this.initialChatProps = undefined
-      }
-    }
-
-    const targetLeaf = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0]
-    if (targetLeaf) {
+      const targetLeaf =
+        this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0] ?? existingLeaf
       await this.app.workspace.revealLeaf(targetLeaf)
       if (targetLeaf.view instanceof ChatView) {
+        this.applyChatPropsToView(targetLeaf.view, chatProps, openNewChat)
         targetLeaf.view.focusMessage()
+      }
+      return
+    }
+
+    // chatProps is consumed in ChatView.tsx when the view is constructed,
+    // which may happen during setViewState or later during revealLeaf for deferred views.
+    this.initialChatProps = chatProps
+    try {
+      const leafToActivate =
+        existingLeaf ?? this.app.workspace.getRightLeaf(false)
+      await leafToActivate?.setViewState({
+        type: CHAT_VIEW_TYPE,
+        active: true,
+      })
+
+      const targetLeaf =
+        this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0] ?? leafToActivate
+      if (targetLeaf) {
+        await this.app.workspace.revealLeaf(targetLeaf)
+        if (targetLeaf.view instanceof ChatView) {
+          if (chatProps !== undefined && this.initialChatProps === chatProps) {
+            this.initialChatProps = undefined
+            this.applyChatPropsToView(targetLeaf.view, chatProps, openNewChat)
+          }
+          targetLeaf.view.focusMessage()
+        }
+      }
+    } finally {
+      if (this.initialChatProps === chatProps) {
+        this.initialChatProps = undefined
       }
     }
   }

@@ -1,7 +1,8 @@
 import { TFile, WorkspaceLeaf } from 'obsidian'
+import { ReactElement } from 'react'
 
 import { ChatView } from './ChatView'
-import { ChatProps } from './components/chat-view/Chat'
+import { ChatProps, ChatRef } from './components/chat-view/Chat'
 import { CHAT_VIEW_TYPE } from './constants'
 import SmartComposerPlugin from './main'
 import { smartComposerSettingsSchema } from './settings/schema/setting.types'
@@ -344,5 +345,283 @@ describe('SmartComposerPlugin chat activation and ChatView initialChatProps', ()
       (secondView as unknown as { initialChatProps?: ChatProps })
         .initialChatProps,
     ).toBeUndefined()
+  })
+
+  it('preserves initialChatProps (selection and mentionables) when ChatView is created during revealLeaf() instead of setViewState()', async () => {
+    const selectedBlock = createSampleBlock('deferred selection')
+    const mentionables = [createSampleFileMentionable('docs/deferred.md')]
+    const chatProps: ChatProps = {
+      selectedBlock,
+      initialMentionables: mentionables,
+    }
+
+    let createdView: ChatView | null = null
+    let focusSpy: jest.SpyInstance | null = null
+    let pluginPropsBeforeReveal: ChatProps | undefined
+    let pluginPropsAfterRevealConstruction: ChatProps | undefined = chatProps
+
+    const rightLeaf: MockLeaf = {
+      view: { getViewType: () => CHAT_VIEW_TYPE }, // DeferredView placeholder (not instanceof ChatView)
+      setViewState: jest.fn(async (_state: unknown) => {
+        // Simulates Obsidian registering the leaf without instantiating ChatView yet
+        leaves.push(rightLeaf)
+      }),
+    }
+
+    const revealLeaf = jest.fn(async (leaf: unknown) => {
+      pluginPropsBeforeReveal = plugin.initialChatProps
+      createdView = new ChatView(leaf as WorkspaceLeaf, plugin)
+      pluginPropsAfterRevealConstruction = plugin.initialChatProps
+      focusSpy = jest.spyOn(createdView, 'focusMessage')
+      ;(leaf as MockLeaf).view = createdView
+    })
+
+    const { plugin, leaves } = createPluginWithWorkspace({
+      rightLeaf,
+      onRevealLeaf: revealLeaf,
+    })
+
+    await plugin.activateChatView(chatProps, false)
+
+    expect(pluginPropsBeforeReveal).toEqual(chatProps)
+    expect(pluginPropsAfterRevealConstruction).toBeUndefined()
+    expect(plugin.initialChatProps).toBeUndefined()
+    expect(createdView).not.toBeNull()
+    expect(
+      (createdView as unknown as { initialChatProps?: ChatProps })
+        .initialChatProps,
+    ).toEqual(chatProps)
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves selection and mentionables when an existing deferred leaf materializes ChatView during revealLeaf()', async () => {
+    const selectedBlock = createSampleBlock('existing deferred selection')
+    const mentionables = [createSampleFileMentionable('docs/existing.md')]
+
+    let createdView: ChatView | null = null
+    const deferredLeaf: MockLeaf = {
+      view: { getViewType: () => CHAT_VIEW_TYPE }, // DeferredView (not instanceof ChatView)
+      setViewState: jest.fn().mockResolvedValue(undefined),
+    }
+
+    const revealLeaf = jest.fn(async (leaf: unknown) => {
+      createdView = new ChatView(leaf as WorkspaceLeaf, plugin)
+      ;(leaf as MockLeaf).view = createdView
+    })
+
+    const { plugin, getRightLeaf } = createPluginWithWorkspace({
+      initialLeaves: [deferredLeaf],
+      onRevealLeaf: revealLeaf,
+    })
+
+    await plugin.activateChatView(
+      { selectedBlock, initialMentionables: mentionables },
+      false,
+    )
+
+    expect(getRightLeaf).not.toHaveBeenCalled()
+    expect(deferredLeaf.setViewState).toHaveBeenCalledWith({
+      type: CHAT_VIEW_TYPE,
+      active: true,
+    })
+    expect(revealLeaf).toHaveBeenCalledWith(deferredLeaf)
+    expect(createdView).not.toBeNull()
+    expect(
+      (createdView as unknown as { initialChatProps?: ChatProps })
+        .initialChatProps,
+    ).toEqual({
+      selectedBlock,
+      initialMentionables: mentionables,
+    })
+    expect(plugin.initialChatProps).toBeUndefined()
+  })
+
+  it('preserves selection and mentionables when addSelectionToChat or addMentionablesToChat activates a deferred leaf created in revealLeaf()', async () => {
+    const selectedBlock = createSampleBlock('context menu selection')
+    mockGetMentionableBlockData.mockResolvedValue(selectedBlock)
+
+    let createdView: ChatView | null = null
+    const deferredLeaf: MockLeaf = {
+      view: { getViewType: () => CHAT_VIEW_TYPE },
+      setViewState: jest.fn().mockResolvedValue(undefined),
+    }
+
+    const revealLeaf = jest.fn(async (leaf: unknown) => {
+      createdView = new ChatView(leaf as WorkspaceLeaf, plugin)
+      ;(leaf as MockLeaf).view = createdView
+    })
+
+    const { plugin } = createPluginWithWorkspace({
+      initialLeaves: [deferredLeaf],
+      onRevealLeaf: revealLeaf,
+    })
+
+    await plugin.addSelectionToChat(
+      {} as Parameters<SmartComposerPlugin['addSelectionToChat']>[0],
+      {} as Parameters<SmartComposerPlugin['addSelectionToChat']>[1],
+    )
+
+    expect(createdView).not.toBeNull()
+    expect(
+      (createdView as unknown as { initialChatProps?: ChatProps })
+        .initialChatProps,
+    ).toEqual({ selectedBlock })
+    expect(plugin.initialChatProps).toBeUndefined()
+  })
+
+  it('clears plugin.initialChatProps in finally when revealLeaf rejects', async () => {
+    const selectedBlock = createSampleBlock('should not leak on reveal error')
+    const rightLeaf: MockLeaf = {
+      view: null,
+      setViewState: jest.fn(async (_state: unknown) => {
+        leaves.push(rightLeaf)
+      }),
+    }
+    const revealLeaf = jest
+      .fn<Promise<void>, [unknown]>()
+      .mockRejectedValue(new Error('revealLeaf boom'))
+
+    const { plugin, leaves } = createPluginWithWorkspace({
+      rightLeaf,
+      onRevealLeaf: revealLeaf,
+    })
+
+    await expect(
+      plugin.activateChatView({ selectedBlock }, false),
+    ).rejects.toThrow('revealLeaf boom')
+
+    expect(plugin.initialChatProps).toBeUndefined()
+  })
+
+  it('queues selection, mentionables, openNewChat, and focus requests on ChatView until React Chat mounts', async () => {
+    const selectedBlock = createSampleBlock('delayed mount selection')
+    const mentionables = [createSampleFileMentionable('docs/delayed.md')]
+
+    const findChatElement = (node: unknown): ReactElement | null => {
+      if (!node || typeof node !== 'object') return null
+      const el = node as ReactElement & {
+        props?: { children?: unknown }
+      }
+      if (typeof el.type === 'function' && el.type.name === 'default') {
+        return el
+      }
+      const children = el.props?.children
+      if (Array.isArray(children)) {
+        for (const child of children) {
+          const found = findChatElement(child)
+          if (found) return found
+        }
+      } else if (children) {
+        return findChatElement(children)
+      }
+      return null
+    }
+
+    let renderedTree: unknown = null
+    mockCreateRoot.mockReturnValueOnce({
+      render: jest.fn((tree: unknown) => {
+        renderedTree = tree
+      }),
+      unmount: jest.fn(),
+    })
+
+    const { plugin, leaves } = createPluginWithWorkspace({})
+    const leaf: MockLeaf = {
+      view: null,
+      setViewState: jest.fn().mockResolvedValue(undefined),
+    }
+    const chatView = new ChatView(leaf as unknown as WorkspaceLeaf, plugin)
+    leaf.view = chatView
+    leaves.push(leaf)
+
+    // Render starts, but React has not committed/attached ref yet
+    await chatView.onOpen()
+
+    // Activate chat while React mount is still pending
+    await plugin.activateChatView(
+      { selectedBlock, initialMentionables: mentionables },
+      false,
+    )
+
+    // Simulate delayed React mount attaching the ChatRef callback
+    const chatEl = findChatElement(renderedTree) as
+      | (ReactElement & { ref?: (instance: ChatRef | null) => void })
+      | null
+    expect(chatEl).not.toBeNull()
+    expect(typeof chatEl?.ref).toBe('function')
+
+    const callOrder: string[] = []
+    const mockChatRef: ChatRef = {
+      openNewChat: jest.fn(() => {
+        callOrder.push('openNewChat')
+      }),
+      addSelectionToChat: jest.fn(() => {
+        callOrder.push('addSelectionToChat')
+      }),
+      addMentionablesToChat: jest.fn(() => {
+        callOrder.push('addMentionablesToChat')
+      }),
+      focusMessage: jest.fn(() => {
+        callOrder.push('focusMessage')
+      }),
+      stopGeneration: jest.fn(() => false),
+      hasActiveGeneration: jest.fn(() => false),
+    }
+
+    chatEl?.ref?.(mockChatRef)
+
+    expect(mockChatRef.addSelectionToChat).toHaveBeenCalledTimes(1)
+    expect(mockChatRef.addSelectionToChat).toHaveBeenCalledWith(selectedBlock)
+    expect(mockChatRef.addMentionablesToChat).toHaveBeenCalledTimes(1)
+    expect(mockChatRef.addMentionablesToChat).toHaveBeenCalledWith(mentionables)
+    expect(mockChatRef.focusMessage).toHaveBeenCalledTimes(1)
+    expect(callOrder).toEqual([
+      'addSelectionToChat',
+      'addMentionablesToChat',
+      'focusMessage',
+    ])
+
+    // Subsequent mount callback (e.g. React.StrictMode remount) does not replay actions
+    chatEl?.ref?.(null)
+    chatEl?.ref?.(mockChatRef)
+    expect(mockChatRef.addSelectionToChat).toHaveBeenCalledTimes(1)
+    expect(mockChatRef.addMentionablesToChat).toHaveBeenCalledTimes(1)
+    expect(mockChatRef.focusMessage).toHaveBeenCalledTimes(1)
+
+    // Once mounted, calls execute immediately
+    const secondBlock = createSampleBlock('after mount')
+    chatView.openNewChat(secondBlock)
+    expect(mockChatRef.openNewChat).toHaveBeenCalledTimes(1)
+    expect(mockChatRef.openNewChat).toHaveBeenCalledWith(secondBlock)
+  })
+
+  it('clears queued ChatView actions on onClose so closed views do not flush stale requests', async () => {
+    const selectedBlock = createSampleBlock('cancelled selection')
+    const { plugin } = createPluginWithWorkspace({})
+    const chatView = new ChatView({} as WorkspaceLeaf, plugin)
+
+    chatView.addSelectionToChat(selectedBlock)
+    chatView.focusMessage()
+
+    await chatView.onClose()
+
+    const mockChatRef: ChatRef = {
+      openNewChat: jest.fn(),
+      addSelectionToChat: jest.fn(),
+      addMentionablesToChat: jest.fn(),
+      focusMessage: jest.fn(),
+      stopGeneration: jest.fn(() => false),
+      hasActiveGeneration: jest.fn(() => false),
+    }
+
+    // Even if a ref callback were invoked later, pendingActions was cleared
+    ;(
+      chatView as unknown as {
+        handleChatRef: (chat: ChatRef | null) => void
+      }
+    ).handleChatRef(mockChatRef)
+
+    expect(mockChatRef.addSelectionToChat).not.toHaveBeenCalled()
+    expect(mockChatRef.focusMessage).not.toHaveBeenCalled()
   })
 })
