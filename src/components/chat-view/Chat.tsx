@@ -228,9 +228,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       : null,
   )
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
-  const [visibleGroupCount, setVisibleGroupCount] = useState(
-    INITIAL_VISIBLE_MESSAGE_GROUPS,
-  )
+  const [windowStartIndex, setWindowStartIndex] = useState(0)
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [currentConversationId, setCurrentConversationId] =
     useState<string>(uuidv4())
@@ -277,18 +275,24 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       return nextGroups
     }, [chatMessages])
 
-  const windowStartIndex = Math.max(
-    0,
-    groupedChatMessages.length - visibleGroupCount,
-  )
-  const hasHiddenOlderMessages = windowStartIndex > 0
+  const effectiveWindowStartIndex =
+    groupedChatMessages.length === 0
+      ? 0
+      : Math.min(windowStartIndex, groupedChatMessages.length - 1)
+  const hasHiddenOlderMessages = effectiveWindowStartIndex > 0
   const visibleGroupedChatMessages = useMemo(
     () =>
-      windowStartIndex === 0
+      effectiveWindowStartIndex === 0
         ? groupedChatMessages
-        : groupedChatMessages.slice(windowStartIndex),
-    [groupedChatMessages, windowStartIndex],
+        : groupedChatMessages.slice(effectiveWindowStartIndex),
+    [groupedChatMessages, effectiveWindowStartIndex],
   )
+
+  useEffect(() => {
+    if (effectiveWindowStartIndex !== windowStartIndex) {
+      setWindowStartIndex(effectiveWindowStartIndex)
+    }
+  }, [effectiveWindowStartIndex, windowStartIndex])
   const firstUserGroupIndex = useMemo(
     () =>
       groupedChatMessages.findIndex(
@@ -333,8 +337,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         prevScrollTop: scrollContainer.scrollTop,
       }
     }
-    setVisibleGroupCount((prev) => prev + OLDER_MESSAGE_GROUPS_BATCH_SIZE)
-  }, [hasHiddenOlderMessages])
+    setWindowStartIndex(
+      Math.max(0, effectiveWindowStartIndex - OLDER_MESSAGE_GROUPS_BATCH_SIZE),
+    )
+  }, [effectiveWindowStartIndex, hasHiddenOlderMessages])
 
   useLayoutEffect(() => {
     const anchor = pendingPrependAnchorRef.current
@@ -345,7 +351,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     if (heightDelta > 0) {
       preserveScrollPositionOnPrepend(anchor.prevScrollTop, heightDelta)
     }
-  }, [windowStartIndex, preserveScrollPositionOnPrepend])
+  }, [effectiveWindowStartIndex, preserveScrollPositionOnPrepend])
 
   useEffect(() => {
     if (
@@ -648,7 +654,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       setCurrentConversationId(conversationId)
       setEditingMessageId(null)
       pendingPrependAnchorRef.current = null
-      setVisibleGroupCount(INITIAL_VISIBLE_MESSAGE_GROUPS)
+      const nextGroupCount = groupAssistantAndToolMessages(conversation).length
+      setWindowStartIndex(
+        Math.max(0, nextGroupCount - INITIAL_VISIBLE_MESSAGE_GROUPS),
+      )
       updateChatMessages(() => conversation)
       const restoredInputMessage = restoreConversationDraft(
         draftsByConversationIdRef.current,
@@ -698,7 +707,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     setCurrentConversationId(newConversationId)
     setEditingMessageId(null)
     pendingPrependAnchorRef.current = null
-    setVisibleGroupCount(INITIAL_VISIBLE_MESSAGE_GROUPS)
+    setWindowStartIndex(0)
     updateChatMessages(() => [])
     const newInputMessage = getNewInputMessage(app)
     if (selectedBlock) {
@@ -1759,7 +1768,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
                 )}
                 {visibleGroupedChatMessages.map(
                   (messageOrGroup, sliceIndex) => {
-                    const fullIndex = windowStartIndex + sliceIndex
+                    const fullIndex = effectiveWindowStartIndex + sliceIndex
                     const isDimmed =
                       editingGroupIndex !== -1 && fullIndex > editingGroupIndex
                     const isUserMessage = !Array.isArray(messageOrGroup)

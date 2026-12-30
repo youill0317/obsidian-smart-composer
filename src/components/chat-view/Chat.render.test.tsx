@@ -3424,4 +3424,186 @@ describe('Chat history windowing, upward loading, and provider/memo isolation', 
       root.unmount()
     })
   })
+
+  it('preserves the existing visible range and active inline editor when new groups are appended to a windowed conversation', async () => {
+    const doc = installDomShim()
+    const container = doc.createElement('div')
+    const root = createRoot(container as unknown as Element)
+
+    const longConversation = buildConversation(60)
+    mockGetChatMessagesById.mockResolvedValueOnce(longConversation)
+
+    act(() => {
+      root.render(<Chat />)
+    })
+
+    await act(async () => {
+      await chatDropdownOnSelect?.('conv-60-append')
+    })
+
+    // Initially displays the trailing 40 groups: turns 40..59
+    expect(container.textContent).toContain('historical-turn-40')
+    expect(container.textContent).not.toContain('historical-turn-39')
+
+    // Start editing the leading visible user message (user-40, group index 80)
+    const editButtons: NodeShim[] = []
+    const collectEditButtons = (node: NodeShim) => {
+      if (
+        node.tagName === 'BUTTON' &&
+        node.attributes.get('aria-label') === 'Edit message'
+      ) {
+        editButtons.push(node)
+      }
+      for (const child of node.childNodes) collectEditButtons(child)
+    }
+    collectEditButtons(container)
+    expect(editButtons.length).toBe(INITIAL_VISIBLE_MESSAGE_GROUPS / 2)
+
+    act(() => {
+      triggerReactClick(editButtons[0])
+    })
+
+    const initialEditorNode = findNode(container, (node) =>
+      getClassName(node).includes('smtcmp-user-message-edit'),
+    )
+    expect(initialEditorNode).not.toBeNull()
+
+    // Enter an in-progress edit in the inline editor
+    act(() => {
+      inlineEditorOnChange?.(makeEditorState('Edited turn 40 draft'))
+    })
+
+    const countDimmedNodes = () => {
+      let count = 0
+      const walk = (node: NodeShim) => {
+        if (getClassName(node).includes('smtcmp-chat-message-dimmed')) {
+          count++
+        }
+        for (const child of node.childNodes) walk(child)
+      }
+      walk(container)
+      return count
+    }
+    expect(countDimmedNodes()).toBe(INITIAL_VISIBLE_MESSAGE_GROUPS - 1)
+
+    // Append 4 new groups at the end (e.g. live voice transcript entries arriving while reading/editing)
+    const appendedMessages: ChatMessage[] = [
+      {
+        role: 'user',
+        id: 'voice-user-60',
+        content: makeEditorState('Voice transcript 60'),
+        promptContent: 'Voice transcript 60',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'voice-assistant-60',
+        content: 'voice-reply-60',
+        liveVoice: true,
+      },
+      {
+        role: 'user',
+        id: 'voice-user-61',
+        content: makeEditorState('Voice transcript 61'),
+        promptContent: 'Voice transcript 61',
+        mentionables: [],
+      },
+      {
+        role: 'assistant',
+        id: 'voice-assistant-61',
+        content: 'voice-reply-61',
+        liveVoice: true,
+      },
+    ]
+
+    act(() => {
+      streamSetChatMessages?.((prev) => [...prev, ...appendedMessages])
+    })
+
+    // Existing visible range is preserved (turn 40 was NOT evicted) and new groups are rendered
+    expect(container.textContent).toContain('historical-turn-40')
+    expect(container.textContent).not.toContain('historical-turn-39')
+    expect(container.textContent).toContain('voice-reply-60')
+    expect(container.textContent).toContain('voice-reply-61')
+
+    // The active inline editor remains the exact same mounted DOM node (not unmounted/remounted)
+    const editorNodeAfterAppend = findNode(container, (node) =>
+      getClassName(node).includes('smtcmp-user-message-edit'),
+    )
+    expect(editorNodeAfterAppend).toBe(initialEditorNode)
+
+    // All groups after user-40 (including the 4 newly appended groups) are dimmed
+    expect(countDimmedNodes()).toBe(INITIAL_VISIBLE_MESSAGE_GROUPS - 1 + 4)
+
+    // Older history is still accessible via "Load earlier messages" without unmounting the editor
+    const loadOlderBtn = findNode(
+      container,
+      (node) =>
+        node.tagName === 'BUTTON' &&
+        getClassName(node).includes('smtcmp-chat-load-older-btn'),
+    )
+    expect(loadOlderBtn).not.toBeNull()
+    if (!loadOlderBtn) throw new Error('Expected load older button')
+
+    act(() => {
+      triggerReactClick(loadOlderBtn)
+    })
+
+    expect(container.textContent).toContain('historical-turn-39')
+    expect(
+      findNode(container, (node) =>
+        getClassName(node).includes('smtcmp-user-message-edit'),
+      ),
+    ).toBe(initialEditorNode)
+    expect(countDimmedNodes()).toBe(INITIAL_VISIBLE_MESSAGE_GROUPS - 1 + 4)
+
+    // Saving the preserved edit submits the edited draft for user-40
+    const compileSpy = jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessage')
+      .mockResolvedValue({
+        promptContent: 'Edited turn 40 draft',
+        similaritySearchResults: undefined,
+      })
+    const compileFallbackSpy = jest
+      .spyOn(PromptGenerator.prototype, 'compileUserMessagePrompt')
+      .mockResolvedValue({
+        promptContent: 'compiled',
+        shouldUseRAG: false,
+        similaritySearchResults: undefined,
+      })
+
+    const saveBtn = findNode(
+      container,
+      (node) =>
+        node.tagName === 'BUTTON' &&
+        getClassName(node).includes('smtcmp-user-message-edit-save'),
+    )
+    expect(saveBtn).not.toBeNull()
+    if (!saveBtn) throw new Error('Expected save button')
+
+    await act(async () => {
+      triggerReactClick(saveBtn)
+      await Promise.resolve()
+    })
+
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    const submittedMessages = (
+      mockMutate.mock.calls[0][0] as { chatMessages: ChatMessage[] }
+    ).chatMessages
+    const lastSubmitted = submittedMessages[
+      submittedMessages.length - 1
+    ] as ChatUserMessage
+    expect(lastSubmitted.role).toBe('user')
+    expect(lastSubmitted.id).toBe('user-40')
+    expect(lastSubmitted.promptContent).toBe('Edited turn 40 draft')
+    // Earlier history up to user-40 is still intact in model input (81 messages: turns 0..39 + edited user-40)
+    expect(submittedMessages).toHaveLength(81)
+
+    compileSpy.mockRestore()
+    compileFallbackSpy.mockRestore()
+
+    act(() => {
+      root.unmount()
+    })
+  })
 })
