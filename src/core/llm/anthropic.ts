@@ -1,4 +1,5 @@
-import Anthropic from '@anthropic-ai/sdk'
+import { BaseAnthropic } from '@anthropic-ai/sdk/client'
+import { AuthenticationError } from '@anthropic-ai/sdk/core/error'
 import {
   BetaAssistantMessageParam,
   BetaBase64ImageSource,
@@ -15,11 +16,13 @@ import {
   BetaToolChoice,
   BetaUsage,
   BetaUserMessageParam,
+  Messages,
 } from '@anthropic-ai/sdk/resources/beta/messages'
 import {
   OutputConfig,
   ThinkingConfigAdaptive,
 } from '@anthropic-ai/sdk/resources/messages'
+import { Models } from '@anthropic-ai/sdk/resources/models'
 
 import { ChatModel } from '../../types/chat-model.types'
 import {
@@ -55,7 +58,9 @@ type AnthropicMessageParam = BetaUserMessageParam | BetaAssistantMessageParam
 export class AnthropicProvider extends BaseLLMProvider<
   Extract<LLMProvider, { type: 'anthropic' }>
 > {
-  private client: Anthropic
+  private client: BaseAnthropic
+  private betaMessages: Messages
+  private models: Models
 
   private static readonly DEFAULT_MAX_TOKENS = 8192
   private static readonly COMPACTION_BETA = 'compact-2026-01-12'
@@ -70,13 +75,15 @@ export class AnthropicProvider extends BaseLLMProvider<
 
   constructor(provider: Extract<LLMProvider, { type: 'anthropic' }>) {
     super(provider)
-    this.client = new Anthropic({
+    this.client = new BaseAnthropic({
       apiKey: provider.apiKey,
       baseURL: provider.baseUrl
         ? provider.baseUrl.replace(/\/+$/, '')
         : undefined, // use default
       dangerouslyAllowBrowser: true,
     })
+    this.betaMessages = new Messages(this.client)
+    this.models = new Models(this.client)
   }
 
   async generateResponse(
@@ -89,7 +96,7 @@ export class AnthropicProvider extends BaseLLMProvider<
     try {
       // Streamed even here: the SDK rejects non-streaming requests whose
       // max_tokens could take longer than ten minutes.
-      const response = await this.client.beta.messages
+      const response = await this.betaMessages
         .stream(body, { signal: options?.signal })
         .finalMessage()
 
@@ -112,7 +119,7 @@ export class AnthropicProvider extends BaseLLMProvider<
     )
 
     try {
-      const stream = await this.client.beta.messages.create(
+      const stream = await this.betaMessages.create(
         { ...body, stream: true },
         { signal: options?.signal, headers },
       )
@@ -151,7 +158,7 @@ export class AnthropicProvider extends BaseLLMProvider<
   }
 
   private handleRequestError(error: unknown): never {
-    if (error instanceof Anthropic.AuthenticationError) {
+    if (error instanceof AuthenticationError) {
       // Anthropic's CORS Policy Change (March 2025)
       // Issue: https://github.com/glowingjade/obsidian-smart-composer/issues/286
       //
@@ -264,7 +271,7 @@ https://github.com/glowingjade/obsidian-smart-composer/issues/286`,
     const key = `${this.provider.id}/${model.model}`
     if (!AnthropicProvider.maxOutputTokensCache.has(key)) {
       try {
-        const info = await this.client.models.retrieve(
+        const info = await this.models.retrieve(
           encodeURIComponent(model.model),
           undefined,
           {

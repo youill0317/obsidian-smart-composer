@@ -274,6 +274,68 @@ export function inspectVscodeDiffBundle(metafile) {
   }
 }
 
+const DISALLOWED_ANTHROPIC_SUBPATHS = new Set([
+  'index.mjs',
+  'index.js',
+  'resources/webhooks.mjs',
+  'resources/webhooks.js',
+  'resources/beta/files.mjs',
+  'resources/beta/files.js',
+  'resources/beta/webhooks.mjs',
+  'resources/beta/webhooks.js',
+])
+
+/**
+ * Inspects an esbuild metafile and verifies that `main.js` only bundles
+ * official `@anthropic-ai/sdk` subpath exports and does not pull in the root
+ * SDK entry, eager beta namespace, or transitive webhook packages.
+ */
+export function inspectAnthropicSdkBundle(metafile) {
+  const mainOutput = metafile?.outputs?.['main.js']
+  if (!mainOutput || typeof mainOutput.inputs !== 'object') {
+    throw new Error('metafile is missing outputs["main.js"].inputs')
+  }
+
+  const anthropicSdkRegex = /(?:^|\/)node_modules\/@anthropic-ai\/sdk\/(.*)$/
+  const disallowedWebhookRegex =
+    /(?:^|\/)node_modules\/(?:standardwebhooks|fast-sha256|@stablelib\/base64)\//
+  let totalModules = 0
+  let totalBytes = 0
+  const disallowedModules = []
+
+  for (const [rawPath, info] of Object.entries(mainOutput.inputs)) {
+    const normalizedPath = rawPath.replace(/\\/g, '/').replace(/^\.\//, '')
+    const bytes =
+      typeof info?.bytesInOutput === 'number' ? info.bytesInOutput : 0
+
+    const sdkMatch = normalizedPath.match(anthropicSdkRegex)
+    if (sdkMatch) {
+      totalModules += 1
+      totalBytes += bytes
+
+      if (DISALLOWED_ANTHROPIC_SUBPATHS.has(sdkMatch[1])) {
+        disallowedModules.push({ path: normalizedPath, bytes })
+      }
+      continue
+    }
+
+    if (disallowedWebhookRegex.test(normalizedPath)) {
+      totalModules += 1
+      totalBytes += bytes
+      disallowedModules.push({ path: normalizedPath, bytes })
+    }
+  }
+
+  disallowedModules.sort((a, b) => a.path.localeCompare(b.path))
+
+  return {
+    totalModules,
+    totalBytes,
+    disallowedModules,
+    ok: disallowedModules.length === 0,
+  }
+}
+
 function main() {
   const metafilePath = path.resolve(process.argv[2] ?? 'meta.json')
 
@@ -298,11 +360,13 @@ function main() {
   let lexicalInspection
   let tslibInspection
   let vscodeDiffInspection
+  let anthropicInspection
   try {
     inspection = inspectBundleSingletons(metafile)
     lexicalInspection = inspectLexicalProdBundle(metafile)
     tslibInspection = inspectTslibBundle(metafile)
     vscodeDiffInspection = inspectVscodeDiffBundle(metafile)
+    anthropicInspection = inspectAnthropicSdkBundle(metafile)
   } catch (error) {
     console.error(`Zod bundle check failed: ${error.message}`)
     process.exit(1)
@@ -312,7 +376,8 @@ function main() {
     !inspection.ok ||
     !lexicalInspection.ok ||
     !tslibInspection.ok ||
-    !vscodeDiffInspection.ok
+    !vscodeDiffInspection.ok ||
+    !anthropicInspection.ok
   ) {
     for (const { name, rootOnly } of SINGLETON_PACKAGES) {
       const result = inspection.results[name]
@@ -384,6 +449,15 @@ function main() {
       }
     }
 
+    if (!anthropicInspection.ok) {
+      console.error(
+        `Bundle check failed for "@anthropic-ai/sdk": expected subpath exports only in main.js, found ${anthropicInspection.disallowedModules.length} disallowed module(s):`,
+      )
+      for (const mod of anthropicInspection.disallowedModules) {
+        console.error(`  - ${mod.path} (${mod.bytes} bytes)`)
+      }
+    }
+
     process.exit(1)
   }
 
@@ -406,6 +480,9 @@ function main() {
   )
   console.log(
     `Bundle check passed (vscode-diff): ${vscodeDiffInspection.totalModules > 0 ? 'direct subpaths only' : 'none'} (${vscodeDiffInspection.totalModules} modules, ${vscodeDiffInspection.totalBytes} bytes)`,
+  )
+  console.log(
+    `Bundle check passed (@anthropic-ai/sdk): ${anthropicInspection.totalModules > 0 ? 'subpath exports only' : 'none'} (${anthropicInspection.totalModules} modules, ${anthropicInspection.totalBytes} bytes)`,
   )
 }
 
