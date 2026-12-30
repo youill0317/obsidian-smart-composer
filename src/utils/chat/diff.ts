@@ -1,8 +1,8 @@
-import {
-  AdvancedLinesDiffComputer,
+import { AdvancedLinesDiffComputer } from 'vscode-diff/dist/vs/editor/common/diff/advancedLinesDiffComputer'
+import type {
   ILinesDiffComputerOptions,
   LineRangeMapping,
-} from 'vscode-diff'
+} from 'vscode-diff/dist/vs/editor/common/diff/linesDiffComputer'
 
 export type DiffSegment = {
   value: string

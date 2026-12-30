@@ -14,8 +14,4 @@ export class LegacyTemplateManager {
   async findAllTemplates(): Promise<SelectTemplate[]> {
     return await this.repository.findAll()
   }
-
-  async deleteTemplate(id: string): Promise<boolean> {
-    return await this.repository.delete(id)
-  }
 }

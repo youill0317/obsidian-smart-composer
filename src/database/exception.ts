@@ -12,13 +12,6 @@ export class DatabaseNotInitializedException extends DatabaseException {
   }
 }
 
-export class DuplicateTemplateException extends DatabaseException {
-  constructor(templateName: string) {
-    super(`Template with name "${templateName}" already exists`)
-    this.name = 'DuplicateTemplateException'
-  }
-}
-
 export class PGLiteAbortedException extends DatabaseException {
   constructor(message = 'PGLite aborted during runtime') {
     super(message)

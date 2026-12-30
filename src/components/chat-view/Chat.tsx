@@ -875,7 +875,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           autoScrollToBottom()
         })
       } catch (error) {
-        if (!request.isCurrent() || isAbortError(error)) {
+        if (!request.isCurrent() || isAbortError(error, request.signal)) {
           return
         }
         reportChatError({
@@ -990,7 +990,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           } satisfies ApplyViewState,
         })
       } catch (error) {
-        if (!request.isCurrent() || isAbortError(error)) {
+        if (!request.isCurrent() || isAbortError(error, request.signal)) {
           return
         }
         reportChatError({

@@ -160,5 +160,7 @@ type FunctionDescription = {
   parameters: {
     type: 'object'
     properties: Record<string, unknown>
+    required?: string[]
+    description?: string
   }
 }
