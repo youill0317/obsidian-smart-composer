@@ -311,6 +311,68 @@ describe('check-zod-bundle.mjs', () => {
     )
   })
 
+  it('passes when vscode-diff bundles only direct subpath modules', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/vscode-diff/dist/vs/editor/common/diff/advancedLinesDiffComputer.js':
+              { bytesInOutput: 15428 },
+            'node_modules/vscode-diff/dist/vs/editor/common/diff/linesDiffComputer.js':
+              { bytesInOutput: 1804 },
+          },
+        },
+      },
+    })
+
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain(
+      'Bundle check passed (vscode-diff): direct subpaths only (2 modules, 17232 bytes)',
+    )
+  })
+
+  it('fails when main.js bundles the vscode-diff barrel dist/index.js', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/vscode-diff/dist/index.js': { bytesInOutput: 587 },
+            'node_modules/vscode-diff/dist/vs/editor/common/diff/advancedLinesDiffComputer.js':
+              { bytesInOutput: 15428 },
+          },
+        },
+      },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('Bundle check failed for "vscode-diff"')
+    expect(result.stderr).toContain(
+      'node_modules/vscode-diff/dist/index.js (587 bytes)',
+    )
+  })
+
+  it('fails when main.js bundles vscode-diff legacyLinesDiffComputer.js', () => {
+    const result = runCheckScript({
+      outputs: {
+        'main.js': {
+          inputs: {
+            'node_modules/zod/v4/index.js': { bytesInOutput: 40000 },
+            'node_modules/vscode-diff/dist/vs/editor/common/diff/legacyLinesDiffComputer.js':
+              { bytesInOutput: 9064 },
+          },
+        },
+      },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('Bundle check failed for "vscode-diff"')
+    expect(result.stderr).toContain(
+      'node_modules/vscode-diff/dist/vs/editor/common/diff/legacyLinesDiffComputer.js (9064 bytes)',
+    )
+  })
+
   it('passes when main.js only bundles @anthropic-ai/sdk subpath exports', () => {
     const result = runCheckScript({
       outputs: {

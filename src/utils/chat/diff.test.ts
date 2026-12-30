@@ -1,4 +1,4 @@
-import { AdvancedLinesDiffComputer } from 'vscode-diff'
+import { AdvancedLinesDiffComputer } from 'vscode-diff/dist/vs/editor/common/diff/advancedLinesDiffComputer'
 
 import { DiffBlock, createDiffBlocks } from './diff'
 

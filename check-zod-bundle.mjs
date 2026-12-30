@@ -226,6 +226,54 @@ export function inspectTslibBundle(metafile) {
   }
 }
 
+/**
+ * Inspects an esbuild metafile and verifies that `main.js` does not bundle the
+ * CommonJS `vscode-diff` barrel (`dist/index.js`) or the unreachable legacy
+ * diff engine (`dist/vs/editor/common/diff/legacyLinesDiffComputer.js`).
+ */
+export function inspectVscodeDiffBundle(metafile) {
+  const mainOutput = metafile?.outputs?.['main.js']
+  if (!mainOutput || typeof mainOutput.inputs !== 'object') {
+    throw new Error('metafile is missing outputs["main.js"].inputs')
+  }
+
+  const vscodeDiffRegex = /(?:^|\/)node_modules\/vscode-diff\/(.*)$/
+  let totalModules = 0
+  let totalBytes = 0
+  const modulePaths = []
+  const disallowedModules = []
+
+  for (const [rawPath, info] of Object.entries(mainOutput.inputs)) {
+    const normalizedPath = rawPath.replace(/\\/g, '/').replace(/^\.\//, '')
+    const match = normalizedPath.match(vscodeDiffRegex)
+    if (!match) continue
+
+    const bytes =
+      typeof info?.bytesInOutput === 'number' ? info.bytesInOutput : 0
+    totalModules += 1
+    totalBytes += bytes
+    modulePaths.push(normalizedPath)
+
+    if (
+      match[1] === 'dist/index.js' ||
+      match[1] === 'dist/vs/editor/common/diff/legacyLinesDiffComputer.js'
+    ) {
+      disallowedModules.push({ path: normalizedPath, bytes })
+    }
+  }
+
+  modulePaths.sort()
+  disallowedModules.sort((a, b) => a.path.localeCompare(b.path))
+
+  return {
+    totalModules,
+    totalBytes,
+    modulePaths,
+    disallowedModules,
+    ok: disallowedModules.length === 0,
+  }
+}
+
 const DISALLOWED_ANTHROPIC_SUBPATHS = new Set([
   'index.mjs',
   'index.js',
@@ -311,11 +359,13 @@ function main() {
   let inspection
   let lexicalInspection
   let tslibInspection
+  let vscodeDiffInspection
   let anthropicInspection
   try {
     inspection = inspectBundleSingletons(metafile)
     lexicalInspection = inspectLexicalProdBundle(metafile)
     tslibInspection = inspectTslibBundle(metafile)
+    vscodeDiffInspection = inspectVscodeDiffBundle(metafile)
     anthropicInspection = inspectAnthropicSdkBundle(metafile)
   } catch (error) {
     console.error(`Zod bundle check failed: ${error.message}`)
@@ -326,6 +376,7 @@ function main() {
     !inspection.ok ||
     !lexicalInspection.ok ||
     !tslibInspection.ok ||
+    !vscodeDiffInspection.ok ||
     !anthropicInspection.ok
   ) {
     for (const { name, rootOnly } of SINGLETON_PACKAGES) {
@@ -389,6 +440,15 @@ function main() {
       }
     }
 
+    if (!vscodeDiffInspection.ok) {
+      console.error(
+        `Bundle check failed for "vscode-diff": expected direct subpath imports without barrel or legacy engine in main.js, found ${vscodeDiffInspection.disallowedModules.length} disallowed module(s):`,
+      )
+      for (const mod of vscodeDiffInspection.disallowedModules) {
+        console.error(`  - ${mod.path} (${mod.bytes} bytes)`)
+      }
+    }
+
     if (!anthropicInspection.ok) {
       console.error(
         `Bundle check failed for "@anthropic-ai/sdk": expected subpath exports only in main.js, found ${anthropicInspection.disallowedModules.length} disallowed module(s):`,
@@ -417,6 +477,9 @@ function main() {
   )
   console.log(
     `Bundle check passed (tslib): ${tslibInspection.modulePaths.join(', ') || 'none'} (${tslibInspection.totalModules} modules, ${tslibInspection.totalBytes} bytes)`,
+  )
+  console.log(
+    `Bundle check passed (vscode-diff): ${vscodeDiffInspection.totalModules > 0 ? 'direct subpaths only' : 'none'} (${vscodeDiffInspection.totalModules} modules, ${vscodeDiffInspection.totalBytes} bytes)`,
   )
   console.log(
     `Bundle check passed (@anthropic-ai/sdk): ${anthropicInspection.totalModules > 0 ? 'subpath exports only' : 'none'} (${anthropicInspection.totalModules} modules, ${anthropicInspection.totalBytes} bytes)`,
