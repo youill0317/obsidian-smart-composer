@@ -107,6 +107,7 @@ import { LiveVoicePanel } from './LiveVoicePanel'
 import QueryProgress, { QueryProgressState } from './QueryProgress'
 import { ToolCallUpdateHandler } from './ToolMessage'
 import { useAutoScroll } from './useAutoScroll'
+import { useCancellableRequest } from './useCancellableRequest'
 import {
   StoppedStreamInfo,
   SubmitChatVariables,
@@ -133,6 +134,15 @@ type InlineChatError =
       classified: ClassifiedError
       retryPayload: ApplyBlockRequest
     }
+
+type CancelActiveOperationsOptions = {
+  apply?: boolean
+  manualCompaction?: boolean
+  streams?: boolean
+  autoCompactionProgress?: boolean
+  withdrawApprovals?: boolean
+  skipStateUpdates?: boolean
+}
 
 const notifySaveError = (error: unknown) => {
   new Notice('Failed to save chat history')
@@ -238,11 +248,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   const [isManualCompacting, setIsManualCompacting] = useState(false)
   const [autoCompactionProgress, setAutoCompactionProgress] =
     useState<AutoCompactionProgress | null>(null)
-  const activeManualCompactionRef = useRef<{
-    id: number
-    controller: AbortController
-  } | null>(null)
-  const nextManualCompactionIdRef = useRef(0)
+  const manualCompactionRequest = useCancellableRequest()
   // The state React last rendered can lag behind these refs.
   const latestChatMessagesRef = useRef(chatMessages)
   const latestInputMessageRef = useRef(inputMessage)
@@ -386,12 +392,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
   }, [])
 
   const cancelActiveManualCompaction = useCallback(() => {
-    if (activeManualCompactionRef.current) {
-      activeManualCompactionRef.current.controller.abort()
-      activeManualCompactionRef.current = null
-    }
+    manualCompactionRequest.cancel()
     setIsManualCompacting(false)
-  }, [])
+  }, [manualCompactionRequest])
 
   const {
     abortActiveStreams,
@@ -485,37 +488,93 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
 
   const [applyingBlockId, setApplyingBlockId] = useState<string | null>(null)
   const [applyProgressStore] = useState(() => new ApplyProgressStore())
-  const activeApplyRef = useRef<{
-    id: number
-    blockId: string
-    controller: AbortController
-  } | null>(null)
-  const nextApplyRequestIdRef = useRef(0)
+  const applyRequest = useCancellableRequest()
 
   const cancelActiveApply = useCallback(() => {
-    if (activeApplyRef.current) {
-      activeApplyRef.current.controller.abort()
-      activeApplyRef.current = null
-    }
+    applyRequest.cancel()
     setApplyingBlockId(null)
     applyProgressStore.reset()
-  }, [applyProgressStore])
+  }, [applyProgressStore, applyRequest])
+
+  const cancelActiveOperations = useCallback(
+    ({
+      apply = false,
+      manualCompaction = false,
+      streams = false,
+      autoCompactionProgress = false,
+      withdrawApprovals = false,
+      skipStateUpdates = false,
+    }: CancelActiveOperationsOptions): number | undefined => {
+      if (apply) {
+        if (skipStateUpdates) {
+          applyRequest.cancel()
+        } else {
+          cancelActiveApply()
+        }
+      }
+      if (manualCompaction) {
+        if (skipStateUpdates) {
+          manualCompactionRequest.cancel()
+        } else {
+          cancelActiveManualCompaction()
+        }
+      }
+      if (autoCompactionProgress && !skipStateUpdates) {
+        setAutoCompactionProgress(null)
+      }
+      endLiveVoice()
+      if (streams) {
+        return abortActiveStreams(
+          withdrawApprovals ? { withdrawApprovals: true } : undefined,
+        )
+      }
+      return undefined
+    },
+    [
+      abortActiveStreams,
+      applyRequest,
+      cancelActiveApply,
+      cancelActiveManualCompaction,
+      endLiveVoice,
+      manualCompactionRequest,
+    ],
+  )
+
+  const resetTransientTurnState = useCallback(() => {
+    setEditingMessageId(null)
+    setQueryProgress({
+      type: 'idle',
+    })
+    setFailedSubmission(null)
+    setInlineError(null)
+    setInterruptedTurn(null)
+  }, [])
+
+  const saveCurrentDraft = useCallback(
+    (options?: { skipSaveCurrentDraft?: boolean }) => {
+      if (options?.skipSaveCurrentDraft) return
+      saveConversationDraft(
+        draftsByConversationIdRef.current,
+        currentConversationIdRef.current,
+        latestInputMessageRef.current,
+      )
+    },
+    [],
+  )
 
   useEffect(() => {
     return () => {
       applyProgressStore.dispose()
-      cancelActiveApply()
-      cancelActiveManualCompaction()
-      endLiveVoice()
+      cancelActiveOperations({
+        apply: true,
+        manualCompaction: true,
+        streams: false,
+        autoCompactionProgress: false,
+        skipStateUpdates: true,
+      })
       saveCurrentConversation().catch(notifySaveError)
     }
-  }, [
-    applyProgressStore,
-    cancelActiveApply,
-    cancelActiveManualCompaction,
-    endLiveVoice,
-    saveCurrentConversation,
-  ])
+  }, [applyProgressStore, cancelActiveOperations, saveCurrentConversation])
 
   const handleLoadConversation = async (
     conversationId: string,
@@ -524,11 +583,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     const load = {}
     conversationLoadRef.current = load
     try {
-      cancelActiveApply()
-      cancelActiveManualCompaction()
-      setAutoCompactionProgress(null)
-      endLiveVoice()
-      abortActiveStreams()
+      cancelActiveOperations({
+        apply: true,
+        manualCompaction: true,
+        streams: true,
+        autoCompactionProgress: true,
+        withdrawApprovals: false,
+      })
       try {
         await saveCurrentConversation()
       } catch (error) {
@@ -542,20 +603,16 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         throw new Error('Conversation not found')
       }
       // Drop anything started for the previous conversation during the load.
-      cancelActiveApply()
-      cancelActiveManualCompaction()
-      setAutoCompactionProgress(null)
-      abortActiveStreams()
-      if (!options?.skipSaveCurrentDraft) {
-        saveConversationDraft(
-          draftsByConversationIdRef.current,
-          currentConversationIdRef.current,
-          latestInputMessageRef.current,
-        )
-      }
+      cancelActiveOperations({
+        apply: true,
+        manualCompaction: true,
+        streams: true,
+        autoCompactionProgress: true,
+        withdrawApprovals: false,
+      })
+      saveCurrentDraft(options)
       currentConversationIdRef.current = conversationId
       setCurrentConversationId(conversationId)
-      setEditingMessageId(null)
       updateChatMessages(() => conversation)
       const restoredInputMessage = restoreConversationDraft(
         draftsByConversationIdRef.current,
@@ -563,12 +620,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         () => getNewInputMessage(app),
       )
       updateInputMessage(restoredInputMessage)
-      setQueryProgress({
-        type: 'idle',
-      })
-      setFailedSubmission(null)
-      setInlineError(null)
-      setInterruptedTurn(null)
+      resetTransientTurnState()
       requestAnimationFrame(() => {
         forceScrollToBottom()
       })
@@ -587,23 +639,18 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     options?: { skipSaveCurrentDraft?: boolean },
   ) => {
     conversationLoadRef.current = null
-    cancelActiveApply()
-    cancelActiveManualCompaction()
-    setAutoCompactionProgress(null)
-    endLiveVoice()
-    abortActiveStreams()
+    cancelActiveOperations({
+      apply: true,
+      manualCompaction: true,
+      streams: true,
+      autoCompactionProgress: true,
+      withdrawApprovals: false,
+    })
     saveCurrentConversation().catch(notifySaveError)
-    if (!options?.skipSaveCurrentDraft) {
-      saveConversationDraft(
-        draftsByConversationIdRef.current,
-        currentConversationIdRef.current,
-        latestInputMessageRef.current,
-      )
-    }
+    saveCurrentDraft(options)
     const newConversationId = uuidv4()
     currentConversationIdRef.current = newConversationId
     setCurrentConversationId(newConversationId)
-    setEditingMessageId(null)
     updateChatMessages(() => [])
     const newInputMessage = getNewInputMessage(app)
     if (selectedBlock) {
@@ -620,12 +667,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       )
     }
     updateInputMessage(newInputMessage)
-    setQueryProgress({
-      type: 'idle',
-    })
-    setFailedSubmission(null)
-    setInlineError(null)
-    setInterruptedTurn(null)
+    resetTransientTurnState()
     resetAutoScroll()
   }
 
@@ -635,16 +677,15 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     useVaultSearch?: boolean,
   ) => {
     if (conversationLoadRef.current) return
-    endLiveVoice()
-    cancelActiveManualCompaction()
-    setAutoCompactionProgress(null)
-    const requestGeneration = abortActiveStreams({ withdrawApprovals: true })
-    setQueryProgress({
-      type: 'idle',
-    })
-    setFailedSubmission(null)
-    setInlineError(null)
-    setInterruptedTurn(null)
+    const requestGeneration =
+      cancelActiveOperations({
+        apply: false,
+        manualCompaction: true,
+        streams: true,
+        autoCompactionProgress: true,
+        withdrawApprovals: true,
+      }) ?? 0
+    resetTransientTurnState()
 
     const effectiveUseVaultSearch =
       useVaultSearch === false
@@ -776,19 +817,19 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       options?: { clearComposer?: boolean },
     ) => {
       if (conversationLoadRef.current) return
-      if (activeManualCompactionRef.current) return
+      if (manualCompactionRequest.isActive()) return
       if (latestChatMessagesRef.current.length === 0) {
         new Notice('No conversation history to compact')
         return
       }
-      endLiveVoice()
-      setAutoCompactionProgress(null)
-      abortActiveStreams({ withdrawApprovals: true })
-      setEditingMessageId(null)
-      setQueryProgress({ type: 'idle' })
-      setFailedSubmission(null)
-      setInlineError(null)
-      setInterruptedTurn(null)
+      cancelActiveOperations({
+        apply: false,
+        manualCompaction: false,
+        streams: true,
+        autoCompactionProgress: true,
+        withdrawApprovals: true,
+      })
+      resetTransientTurnState()
       if (options?.clearComposer !== false) {
         clearConversationDraft(
           draftsByConversationIdRef.current,
@@ -797,17 +838,11 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
         updateInputMessage(getNewInputMessage(app))
       }
 
-      const controller = new AbortController()
-      const requestId = ++nextManualCompactionIdRef.current
-      activeManualCompactionRef.current = { id: requestId, controller }
+      const request = manualCompactionRequest.start()
       setIsManualCompacting(true)
       requestAnimationFrame(() => {
         autoScrollToBottom()
       })
-
-      const isCurrent = () =>
-        activeManualCompactionRef.current?.id === requestId &&
-        !controller.signal.aborted
 
       try {
         const { providerClient, model } = getChatModelClient({
@@ -821,9 +856,9 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           messages: latestChatMessagesRef.current,
           promptGenerator,
           customInstructions,
-          abortSignal: controller.signal,
+          abortSignal: request.signal,
         })
-        if (!isCurrent()) return
+        if (!request.isCurrent()) return
 
         updateChatMessages((prev) =>
           applyClientCompactionToMessages(
@@ -840,7 +875,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           autoScrollToBottom()
         })
       } catch (error) {
-        if (!isCurrent() || isAbortError(error, controller.signal)) {
+        if (!request.isCurrent() || isAbortError(error, request.signal)) {
           return
         }
         reportChatError({
@@ -862,18 +897,18 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           },
         })
       } finally {
-        if (activeManualCompactionRef.current?.id === requestId) {
-          activeManualCompactionRef.current = null
+        if (request.finish()) {
           setIsManualCompacting(false)
         }
       }
     },
     [
-      abortActiveStreams,
       app,
       autoScrollToBottom,
-      endLiveVoice,
+      cancelActiveOperations,
+      manualCompactionRequest,
       promptGenerator,
+      resetTransientTurnState,
       sanitizeClassifiedError,
       setSettings,
       settings,
@@ -890,16 +925,10 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
       filename,
     }: ApplyBlockRequest) => {
       setInlineError(null)
-      cancelActiveApply()
 
-      const controller = new AbortController()
-      const requestId = ++nextApplyRequestIdRef.current
-      activeApplyRef.current = { id: requestId, blockId, controller }
+      const request = applyRequest.start()
       setApplyingBlockId(blockId)
       applyProgressStore.reset()
-
-      const isCurrent = () =>
-        activeApplyRef.current?.id === requestId && !controller.signal.aborted
 
       try {
         const targetFile = await resolveApplyTargetFile({
@@ -907,13 +936,13 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           filename,
           confirmFallback: (options) => confirmAsync(app, options),
         })
-        if (!targetFile || !isCurrent()) {
+        if (!targetFile || !request.isCurrent()) {
           return
         }
 
         const originalContent = await readTFileContent(targetFile, app)
         const originalMtime = targetFile.stat.mtime
-        if (!isCurrent()) {
+        if (!request.isCurrent()) {
           return
         }
 
@@ -935,14 +964,14 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           chatMessages: contextMessages,
           providerClient,
           model,
-          signal: controller.signal,
+          signal: request.signal,
           onProgress: (charsReceived) => {
-            if (isCurrent()) {
+            if (request.isCurrent()) {
               applyProgressStore.setCharsReceived(charsReceived)
             }
           },
         })
-        if (!isCurrent()) {
+        if (!request.isCurrent()) {
           return
         }
         if (!applyResult?.content) {
@@ -961,7 +990,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           } satisfies ApplyViewState,
         })
       } catch (error) {
-        if (!isCurrent() || isAbortError(error, controller.signal)) {
+        if (!request.isCurrent() || isAbortError(error, request.signal)) {
           return
         }
         reportChatError({
@@ -988,8 +1017,7 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
           },
         })
       } finally {
-        if (activeApplyRef.current?.id === requestId) {
-          activeApplyRef.current = null
+        if (request.finish()) {
           setApplyingBlockId(null)
           applyProgressStore.reset()
         }
@@ -998,8 +1026,8 @@ const Chat = forwardRef<ChatRef, ChatProps>((props, ref) => {
     [
       app,
       applyProgressStore,
+      applyRequest,
       autoScrollToBottom,
-      cancelActiveApply,
       sanitizeClassifiedError,
       settings,
       setSettings,
