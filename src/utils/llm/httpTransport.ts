@@ -9,6 +9,8 @@ import type { IncomingMessage } from 'http'
 
 import { Platform } from 'obsidian'
 
+import { createAbortError } from '../common/abort'
+
 export type StreamSource = ReadableStream<Uint8Array> | NodeJS.ReadableStream
 
 /**
@@ -223,7 +225,7 @@ async function nodeRequest(
     })
 
     if (signal) {
-      const abortError = new Error('Request aborted')
+      const abortError = createAbortError('Request aborted')
       if (signal.aborted) {
         rejectOnce(abortError)
         request.destroy(abortError)

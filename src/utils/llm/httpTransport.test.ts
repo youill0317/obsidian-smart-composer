@@ -398,5 +398,64 @@ describe('httpTransport', () => {
         },
       )
     })
+
+    it('rejects with AbortError when signal is aborted in-flight', async () => {
+      let notifyRequestReceived: (() => void) | null = null
+      const requestReceived = new Promise<void>((resolve) => {
+        notifyRequestReceived = resolve
+      })
+
+      await withTestServer(
+        (req, res) => {
+          req.resume()
+          req.on('close', () => {
+            res.destroy()
+          })
+          notifyRequestReceived?.()
+        },
+        async (baseUrl) => {
+          const controller = new AbortController()
+          const promise = postStream(
+            `${baseUrl}/v1/stream`,
+            { stream: true },
+            { signal: controller.signal },
+          )
+
+          await requestReceived
+          controller.abort()
+
+          await expect(promise).rejects.toBeInstanceOf(Error)
+          await expect(promise).rejects.toMatchObject({
+            name: 'AbortError',
+            message: 'Request aborted',
+          })
+        },
+      )
+    })
+
+    it('rejects with AbortError when signal is already aborted before request', async () => {
+      await withTestServer(
+        (_req, res) => {
+          res.writeHead(200)
+          res.end('{}')
+        },
+        async (baseUrl) => {
+          const controller = new AbortController()
+          controller.abort()
+
+          const promise = postJson(
+            `${baseUrl}/v1/json`,
+            { hello: 'world' },
+            { signal: controller.signal },
+          )
+
+          await expect(promise).rejects.toBeInstanceOf(Error)
+          await expect(promise).rejects.toMatchObject({
+            name: 'AbortError',
+            message: 'Request aborted',
+          })
+        },
+      )
+    })
   })
 })
