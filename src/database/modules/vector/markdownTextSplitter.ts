@@ -147,30 +147,30 @@ export class MarkdownTextSplitter {
 
     const { starts, ends } = this.splitSpans(text)
     const chunks: MarkdownChunk[] = new Array<MarkdownChunk>(starts.length)
-    let lineCounterIndex = 1
+    let startLine = 1
+    let endLine = 1
+    let nextNewLineStart = text.indexOf('\n', 0)
+    let nextNewLineEnd = nextNewLineStart
 
     for (let i = 0; i < starts.length; i += 1) {
       const start = starts[i]
       const end = ends[i]
 
-      if (i === 0) {
-        lineCounterIndex += countNewLines(text, 0, start)
-      } else {
-        const prevEnd = ends[i - 1]
-        if (prevEnd < start) {
-          lineCounterIndex += countNewLines(text, prevEnd, start)
-        } else if (prevEnd > start) {
-          lineCounterIndex -= countNewLines(text, start, prevEnd)
-        }
+      while (nextNewLineStart !== -1 && nextNewLineStart < start) {
+        startLine += 1
+        nextNewLineStart = text.indexOf('\n', nextNewLineStart + 1)
       }
 
-      const newLinesCount = countNewLines(text, start, end)
+      while (nextNewLineEnd !== -1 && nextNewLineEnd < end) {
+        endLine += 1
+        nextNewLineEnd = text.indexOf('\n', nextNewLineEnd + 1)
+      }
+
       chunks[i] = {
         content: text.slice(start, end),
-        startLine: lineCounterIndex,
-        endLine: lineCounterIndex + newLinesCount,
+        startLine,
+        endLine,
       }
-      lineCounterIndex += newLinesCount
     }
 
     return chunks
@@ -179,10 +179,31 @@ export class MarkdownTextSplitter {
   private splitSpans(text: string): { starts: number[]; ends: number[] } {
     const starts: number[] = []
     const ends: number[] = []
-    if (text.length > 0) {
-      this.splitRecursiveSpans(text, 0, text.length, 0, starts, ends)
+    if (text.length === 0) {
+      return { starts, ends }
     }
+    if (this.chunkSize > 1 && text.length <= this.chunkSize) {
+      pushTrimmedSpan(text, 0, text.length, starts, ends)
+      return { starts, ends }
+    }
+    const nextMatch = new Array<number>(MARKDOWN_SEPARATORS.length).fill(-2)
+    this.splitRecursiveSpans(text, 0, text.length, 0, nextMatch, starts, ends)
     return { starts, ends }
+  }
+
+  private findNextSeparator(
+    text: string,
+    sepIdx: number,
+    from: number,
+    nextMatch: number[],
+  ): number {
+    const cached = nextMatch[sepIdx]
+    if (cached === -1 || cached >= from) {
+      return cached
+    }
+    const found = text.indexOf(MARKDOWN_SEPARATORS[sepIdx], from)
+    nextMatch[sepIdx] = found
+    return found
   }
 
   private splitRecursiveSpans(
@@ -190,6 +211,7 @@ export class MarkdownTextSplitter {
     start: number,
     end: number,
     sepIndex: number,
+    nextMatch: number[],
     outStarts: number[],
     outEnds: number[],
   ): void {
@@ -203,6 +225,7 @@ export class MarkdownTextSplitter {
     }
 
     let separator = ''
+    let chosenSepIdx = -1
     let nextSepIndex = -1
     let firstMatch = -1
 
@@ -213,9 +236,10 @@ export class MarkdownTextSplitter {
         nextSepIndex = -1
         break
       }
-      const match = text.indexOf(s, start)
+      const match = this.findNextSeparator(text, i, start, nextMatch)
       if (match !== -1 && match + s.length <= end) {
         separator = s
+        chosenSepIdx = i
         nextSepIndex = i + 1
         firstMatch = match
         break
@@ -248,7 +272,9 @@ export class MarkdownTextSplitter {
     const goodBoundaries: number[] = []
     let partStart = start
     let pos =
-      firstMatch === start ? text.indexOf(separator, start + 1) : firstMatch
+      firstMatch === start
+        ? this.findNextSeparator(text, chosenSepIdx, start + 1, nextMatch)
+        : firstMatch
 
     while (true) {
       const hasNext = pos !== -1 && pos + sepLen <= end
@@ -270,6 +296,7 @@ export class MarkdownTextSplitter {
           partStart,
           partEnd,
           nextSepIndex,
+          nextMatch,
           outStarts,
           outEnds,
         )
@@ -279,7 +306,7 @@ export class MarkdownTextSplitter {
         break
       }
       partStart = pos
-      pos = text.indexOf(separator, pos + 1)
+      pos = this.findNextSeparator(text, chosenSepIdx, pos + 1, nextMatch)
     }
 
     if (goodBoundaries.length > 0) {

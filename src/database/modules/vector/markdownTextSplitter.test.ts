@@ -444,6 +444,70 @@ describe('MarkdownTextSplitter', () => {
       )
     }
   })
+
+  it('matches baseline output byte-identically on large structured heading documents with missing intermediate separators', () => {
+    const buildStructuredDoc = (sections: number, includeLateH3: boolean) =>
+      Array.from({ length: sections }, (_, idx) =>
+        [
+          `## Section ${idx + 1}`,
+          `Paragraph 1 of section ${idx + 1}: ${'Lorem ipsum dolor sit amet, consectetur adipiscing elit. '.repeat(10)}`,
+          '',
+          `Paragraph 2 of section ${idx + 1}: ${'Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. '.repeat(10)}`,
+          '',
+          `Paragraph 3 of section ${idx + 1}: ${'Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris. '.repeat(10)}`,
+          ...(includeLateH3 && idx === sections - 1
+            ? [
+                '### Final Subsection',
+                'Closing content under a late h3 heading.',
+              ]
+            : []),
+        ].join('\n'),
+      ).join('\n')
+
+    const splitter = new MarkdownTextSplitter({
+      chunkSize: 1000,
+      chunkOverlap: 200,
+    })
+
+    for (const includeLateH3 of [false, true]) {
+      const doc = buildStructuredDoc(60, includeLateH3)
+      const actual = splitter.splitWithLines(doc)
+      const expected = baselineSplitWithLines(doc, {
+        chunkSize: 1000,
+        chunkOverlap: 200,
+      })
+      expect(actual).toEqual(expected)
+      expect(splitter.splitText(doc)).toEqual(expected.map((c) => c.content))
+    }
+  })
+
+  it('handles separators straddling recursive span boundaries accurately', () => {
+    const doc = [
+      '## Alpha',
+      'a'.repeat(45),
+      '',
+      '---',
+      '',
+      '## Beta',
+      'b'.repeat(45),
+      '',
+      '***',
+      '',
+      'c'.repeat(45),
+    ].join('\n')
+
+    const splitter = new MarkdownTextSplitter({
+      chunkSize: 50,
+      chunkOverlap: 10,
+    })
+
+    const actual = splitter.splitWithLines(doc)
+    const expected = baselineSplitWithLines(doc, {
+      chunkSize: 50,
+      chunkOverlap: 10,
+    })
+    expect(actual).toEqual(expected)
+  })
 })
 
 const BASELINE_SEPARATORS = [
