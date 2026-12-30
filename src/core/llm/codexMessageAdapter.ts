@@ -6,6 +6,7 @@ import type {
   ResponseInput,
   ResponseInputItem,
   ResponseInputMessageContentList,
+  ResponseReasoningItem,
   ResponseStreamEvent,
 } from 'openai/resources/responses/responses'
 
@@ -110,10 +111,22 @@ export class CodexMessageAdapter {
       number,
       { id?: string; name: string; arguments: string }
     >()
+    let terminalResponse: Response | undefined
 
     for await (const chunk of this.streamResponseGenerator(
       stream,
       request.model,
+      {
+        onTerminalResponse: (response) => {
+          terminalResponse = response
+        },
+        onToolCallArgumentsDone: (outputIndex, argumentsText) => {
+          const existing = toolCallsByIndex.get(outputIndex)
+          if (existing) {
+            existing.arguments = argumentsText
+          }
+        },
+      },
     )) {
       id = chunk.id
       if (chunk.created !== undefined) {
@@ -169,16 +182,35 @@ export class CodexMessageAdapter {
       }
     }
 
-    const toolCalls: ToolCall[] = Array.from(toolCallsByIndex.entries())
-      .sort(([a], [b]) => a - b)
-      .map(([, call]) => ({
-        ...(call.id !== undefined ? { id: call.id } : {}),
-        type: 'function',
-        function: {
-          name: call.name,
-          ...(call.arguments.length > 0 ? { arguments: call.arguments } : {}),
-        },
-      }))
+    if (terminalResponse) {
+      const snapshotContent = extractResponseText(terminalResponse)
+      if (snapshotContent.length > 0) {
+        content = snapshotContent
+      }
+      const snapshotReasoning = extractReasoningSummary(terminalResponse)
+      if (snapshotReasoning) {
+        reasoning = snapshotReasoning
+      }
+    }
+
+    const snapshotToolCalls = terminalResponse
+      ? extractToolCalls(terminalResponse)
+      : []
+    const toolCalls: ToolCall[] =
+      snapshotToolCalls.length > 0
+        ? snapshotToolCalls
+        : Array.from(toolCallsByIndex.entries())
+            .sort(([a], [b]) => a - b)
+            .map(([, call]) => ({
+              ...(call.id !== undefined ? { id: call.id } : {}),
+              type: 'function',
+              function: {
+                name: call.name,
+                ...(call.arguments.length > 0
+                  ? { arguments: call.arguments }
+                  : {}),
+              },
+            }))
 
     return {
       id,
@@ -220,16 +252,26 @@ export class CodexMessageAdapter {
   private async *streamResponseGenerator(
     body: StreamSource,
     model: string,
+    hooks?: {
+      onTerminalResponse?: (response: Response) => void
+      onToolCallArgumentsDone?: (
+        outputIndex: number,
+        argumentsText: string,
+      ) => void
+    },
   ): AsyncIterable<LLMResponseStreaming> {
     let responseId = ''
     let created = Math.floor(Date.now() / 1000)
     let resolvedModel = model
     let sentRole = false
+    let sentContent = ''
+    let sentReasoning = false
     const toolCallInfoByIndex = new Map<
       number,
       { id?: string; name?: string }
     >()
-    const toolCallHasDelta = new Set<number>()
+    const toolCallIndexById = new Map<string, number>()
+    const toolCallArgumentsByIndex = new Map<number, string>()
     const summaryHasDelta = new Set<string>()
     let sawCompaction = false
     let sawTerminal = false
@@ -290,15 +332,15 @@ export class CodexMessageAdapter {
         }
         if (chunk.item.type === 'function_call') {
           const toolCallIndex = chunk.output_index
-          const hasInitialArguments = Boolean(chunk.item.arguments?.length)
+          const initialArguments = chunk.item.arguments ?? ''
           const toolCallDelta: ToolCallDelta = {
             index: toolCallIndex,
             id: chunk.item.call_id,
             type: 'function',
             function: {
               name: chunk.item.name,
-              ...(hasInitialArguments
-                ? { arguments: chunk.item.arguments }
+              ...(initialArguments.length > 0
+                ? { arguments: initialArguments }
                 : {}),
             },
           }
@@ -306,8 +348,11 @@ export class CodexMessageAdapter {
             id: chunk.item.call_id,
             name: chunk.item.name,
           })
-          if (hasInitialArguments) {
-            toolCallHasDelta.add(toolCallIndex)
+          if (chunk.item.call_id) {
+            toolCallIndexById.set(chunk.item.call_id, toolCallIndex)
+          }
+          if (initialArguments.length > 0) {
+            toolCallArgumentsByIndex.set(toolCallIndex, initialArguments)
           }
           yield buildChunk({ tool_calls: [toolCallDelta] })
         }
@@ -334,6 +379,7 @@ export class CodexMessageAdapter {
       if (chunk.type === 'response.output_text.delta') {
         const deltaRole = sentRole ? undefined : 'assistant'
         sentRole = true
+        sentContent += chunk.delta
         yield buildChunk(
           {
             content: chunk.delta,
@@ -345,6 +391,9 @@ export class CodexMessageAdapter {
       }
 
       if (chunk.type === 'response.reasoning_summary_text.delta') {
+        if (chunk.delta.length > 0) {
+          sentReasoning = true
+        }
         summaryHasDelta.add(`${chunk.item_id}/${chunk.summary_index}`)
         yield buildChunk({ reasoning: chunk.delta }, { itemId: chunk.item_id })
         continue
@@ -355,12 +404,20 @@ export class CodexMessageAdapter {
         if (summaryHasDelta.has(`${chunk.item_id}/${chunk.summary_index}`)) {
           continue
         }
+        if (chunk.text.length > 0) {
+          sentReasoning = true
+        }
         yield buildChunk({ reasoning: chunk.text }, { itemId: chunk.item_id })
         continue
       }
 
       if (chunk.type === 'response.function_call_arguments.delta') {
-        toolCallHasDelta.add(chunk.output_index)
+        const previousArguments =
+          toolCallArgumentsByIndex.get(chunk.output_index) ?? ''
+        toolCallArgumentsByIndex.set(
+          chunk.output_index,
+          previousArguments + chunk.delta,
+        )
         yield buildChunk(
           buildToolCallArgumentsDelta(chunk.output_index, chunk.delta),
           { itemId: chunk.item_id },
@@ -369,46 +426,164 @@ export class CodexMessageAdapter {
       }
 
       if (chunk.type === 'response.function_call_arguments.done') {
-        if (!toolCallHasDelta.has(chunk.output_index)) {
-          yield buildChunk(
-            buildToolCallArgumentsDelta(chunk.output_index, chunk.arguments),
-            { itemId: chunk.item_id },
-          )
+        const accumulated =
+          toolCallArgumentsByIndex.get(chunk.output_index) ?? ''
+        if (accumulated !== chunk.arguments) {
+          const remaining =
+            accumulated.length === 0
+              ? chunk.arguments
+              : chunk.arguments.startsWith(accumulated)
+                ? chunk.arguments.slice(accumulated.length)
+                : ''
+          if (remaining.length > 0) {
+            toolCallArgumentsByIndex.set(chunk.output_index, chunk.arguments)
+            yield buildChunk(
+              buildToolCallArgumentsDelta(chunk.output_index, remaining),
+              { itemId: chunk.item_id },
+            )
+          }
         }
+        hooks?.onToolCallArgumentsDone?.(chunk.output_index, chunk.arguments)
         continue
       }
 
-      if (chunk.type === 'response.completed') {
+      if (
+        chunk.type === 'response.completed' ||
+        chunk.type === 'response.incomplete'
+      ) {
         sawTerminal = true
+        const terminalResponse = chunk.response
+        if (terminalResponse.id) {
+          responseId = terminalResponse.id
+        }
+        if (terminalResponse.created_at !== undefined) {
+          created = terminalResponse.created_at
+        }
+        if (terminalResponse.model) {
+          resolvedModel = terminalResponse.model
+        }
+        hooks?.onTerminalResponse?.(terminalResponse)
+
+        const delta: LLMResponseStreaming['choices'][number]['delta'] = {}
+
+        const snapshotText = extractResponseText(terminalResponse)
+        if (snapshotText.length > 0 && sentContent !== snapshotText) {
+          const recoveredText =
+            sentContent.length === 0
+              ? snapshotText
+              : snapshotText.startsWith(sentContent)
+                ? snapshotText.slice(sentContent.length)
+                : ''
+          if (recoveredText.length > 0) {
+            if (!sentRole) {
+              sentRole = true
+              delta.role = 'assistant'
+            }
+            sentContent += recoveredText
+            delta.content = recoveredText
+          }
+        }
+
+        if (!sentReasoning) {
+          const snapshotReasoning = extractReasoningSummary(terminalResponse)
+          if (snapshotReasoning) {
+            sentReasoning = true
+            delta.reasoning = snapshotReasoning
+          }
+        }
+
+        const recoveredToolCalls: ToolCallDelta[] = []
+        for (const [index, item] of (terminalResponse.output ?? []).entries()) {
+          if (item.type !== 'function_call') {
+            continue
+          }
+          const existingIndexById = item.call_id
+            ? toolCallIndexById.get(item.call_id)
+            : undefined
+          const infoAtIndex = toolCallInfoByIndex.get(index)
+          const existingIndex =
+            existingIndexById !== undefined
+              ? existingIndexById
+              : infoAtIndex &&
+                  (!item.call_id ||
+                    !infoAtIndex.id ||
+                    infoAtIndex.id === item.call_id)
+                ? index
+                : undefined
+
+          if (existingIndex === undefined) {
+            const targetIndex = toolCallInfoByIndex.has(index)
+              ? Math.max(-1, ...toolCallInfoByIndex.keys()) + 1
+              : index
+            const initialArguments = item.arguments ?? ''
+            toolCallInfoByIndex.set(targetIndex, {
+              id: item.call_id,
+              name: item.name,
+            })
+            if (item.call_id) {
+              toolCallIndexById.set(item.call_id, targetIndex)
+            }
+            if (initialArguments.length > 0) {
+              toolCallArgumentsByIndex.set(targetIndex, initialArguments)
+            }
+            recoveredToolCalls.push({
+              index: targetIndex,
+              id: item.call_id,
+              type: 'function',
+              function: {
+                name: item.name,
+                ...(initialArguments.length > 0
+                  ? { arguments: initialArguments }
+                  : {}),
+              },
+            })
+            continue
+          }
+
+          const finalArguments = item.arguments ?? ''
+          const accumulated = toolCallArgumentsByIndex.get(existingIndex) ?? ''
+          if (finalArguments.length > 0 && accumulated !== finalArguments) {
+            const remaining =
+              accumulated.length === 0
+                ? finalArguments
+                : finalArguments.startsWith(accumulated)
+                  ? finalArguments.slice(accumulated.length)
+                  : ''
+            if (remaining.length > 0) {
+              toolCallArgumentsByIndex.set(existingIndex, finalArguments)
+              const toolCallInfo = toolCallInfoByIndex.get(existingIndex)
+              recoveredToolCalls.push({
+                index: existingIndex,
+                id: toolCallInfo?.id ?? item.call_id,
+                type: 'function',
+                function: {
+                  ...(toolCallInfo?.name || item.name
+                    ? { name: toolCallInfo?.name ?? item.name }
+                    : {}),
+                  arguments: remaining,
+                },
+              })
+            }
+          }
+        }
+        if (recoveredToolCalls.length > 0) {
+          delta.tool_calls = recoveredToolCalls
+        }
+
         const compaction =
           sawCompaction || this.clientCompaction
             ? undefined
-            : extractCompaction(chunk.response)
-        yield buildChunk(
-          compaction
-            ? {
-                providerMetadata: {
-                  openai: { compaction, endpoint: this.endpoint },
-                },
-              }
-            : {},
-          {
-            finishReason: 'stop',
-            usage: mapUsage(chunk.response.usage),
-          },
-        )
-        continue
-      }
+            : extractCompaction(terminalResponse)
+        if (compaction) {
+          delta.providerMetadata = {
+            openai: { compaction, endpoint: this.endpoint },
+          }
+        }
 
-      if (chunk.type === 'response.incomplete') {
-        sawTerminal = true
-        yield buildChunk(
-          {},
-          {
-            finishReason: 'length',
-            usage: mapUsage(chunk.response.usage),
-          },
-        )
+        yield buildChunk(delta, {
+          finishReason: chunk.type === 'response.completed' ? 'stop' : 'length',
+          usage: mapUsage(terminalResponse.usage),
+        })
         continue
       }
 
@@ -639,6 +814,43 @@ function normalizeUserContent(
     }
     return { type: 'input_text', text: '' }
   })
+}
+
+function extractResponseText(payload: Response): string {
+  if (payload.output_text) {
+    return payload.output_text
+  }
+  return (payload.output ?? [])
+    .flatMap((item) => (item.type === 'message' ? (item.content ?? []) : []))
+    .flatMap((part) => (part.type === 'output_text' ? [part.text] : []))
+    .join('')
+}
+
+function extractToolCalls(payload: Response): ToolCall[] {
+  const toolCalls: ToolCall[] = []
+  for (const output of payload.output ?? []) {
+    if (output.type === 'function_call') {
+      toolCalls.push({
+        id: output.call_id,
+        type: 'function',
+        function: {
+          name: output.name,
+          ...(output.arguments?.length ? { arguments: output.arguments } : {}),
+        },
+      })
+    }
+  }
+  return toolCalls
+}
+
+function extractReasoningSummary(payload: Response): string | undefined {
+  const summaryText = (payload.output ?? [])
+    .filter((item): item is ResponseReasoningItem => item.type === 'reasoning')
+    .flatMap((item) => item.summary ?? [])
+    .filter((part) => part.type === 'summary_text')
+    .map((part) => part.text)
+    .join('')
+  return summaryText.length > 0 ? summaryText : undefined
 }
 
 function toCompactionItem(item: {

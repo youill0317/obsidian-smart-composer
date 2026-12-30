@@ -597,6 +597,170 @@ describe('streamResponse', () => {
     ])
   })
 
+  it('completes partial initial tool-call arguments on function_call_arguments.done without duplicating prefix', async () => {
+    const chunks = await collectStream([
+      createdEvent,
+      {
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: {
+          type: 'function_call',
+          call_id: 'call_partial',
+          name: 'search_notes',
+          arguments: '{"query":"obs',
+        },
+      },
+      {
+        type: 'response.function_call_arguments.done',
+        item_id: 'fc_partial',
+        output_index: 0,
+        arguments: '{"query":"obsidian","limit":5}',
+      },
+      {
+        type: 'response.completed',
+        response: { output: [] },
+      },
+    ])
+
+    expect(chunks.slice(0, -1).map((c) => c.choices[0].delta)).toEqual([
+      {
+        tool_calls: [
+          {
+            index: 0,
+            id: 'call_partial',
+            type: 'function',
+            function: { name: 'search_notes', arguments: '{"query":"obs' },
+          },
+        ],
+      },
+      {
+        tool_calls: [
+          {
+            index: 0,
+            id: 'call_partial',
+            type: 'function',
+            function: {
+              name: 'search_notes',
+              arguments: 'idian","limit":5}',
+            },
+          },
+        ],
+      },
+    ])
+
+    const combinedArguments = chunks
+      .flatMap((c) => c.choices[0].delta.tool_calls ?? [])
+      .map((tc) => tc.function?.arguments ?? '')
+      .join('')
+    expect(combinedArguments).toBe('{"query":"obsidian","limit":5}')
+  })
+
+  it('recovers text, reasoning summary, and tool calls that only appear in terminal response snapshots', async () => {
+    const completedChunks = await collectStream([
+      createdEvent,
+      {
+        type: 'response.completed',
+        response: {
+          output: [
+            {
+              type: 'reasoning',
+              id: 'rs_snap',
+              summary: [{ type: 'summary_text', text: 'Snapshot summary' }],
+            },
+            {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: 'Snapshot text' }],
+            },
+            {
+              type: 'function_call',
+              call_id: 'call_snap',
+              name: 'read_file',
+              arguments: '{"path":"note.md"}',
+            },
+          ],
+        },
+      },
+    ])
+
+    expect(completedChunks).toEqual([
+      {
+        id: 'resp_123',
+        created: 1700000000,
+        model: 'gpt-5-codex',
+        object: 'chat.completion.chunk',
+        choices: [
+          {
+            finish_reason: 'stop',
+            delta: {
+              role: 'assistant',
+              content: 'Snapshot text',
+              reasoning: 'Snapshot summary',
+              tool_calls: [
+                {
+                  index: 2,
+                  id: 'call_snap',
+                  type: 'function',
+                  function: {
+                    name: 'read_file',
+                    arguments: '{"path":"note.md"}',
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ])
+
+    const incompleteChunks = await collectStream([
+      createdEvent,
+      {
+        type: 'response.incomplete',
+        response: {
+          output_text: 'Incomplete snapshot text',
+          output: [
+            {
+              type: 'function_call',
+              call_id: 'call_inc',
+              name: 'list_files',
+              arguments: '{"dir":"."}',
+            },
+          ],
+        },
+      },
+    ])
+
+    expect(incompleteChunks).toEqual([
+      {
+        id: 'resp_123',
+        created: 1700000000,
+        model: 'gpt-5-codex',
+        object: 'chat.completion.chunk',
+        choices: [
+          {
+            finish_reason: 'length',
+            delta: {
+              role: 'assistant',
+              content: 'Incomplete snapshot text',
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call_inc',
+                  type: 'function',
+                  function: {
+                    name: 'list_files',
+                    arguments: '{"dir":"."}',
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ])
+  })
+
   it('throws ResponseStreamError on error, response.failed, and premature stream end', async () => {
     await expect(
       collectStream([
@@ -1037,6 +1201,265 @@ describe('generateResponse', () => {
         signal: controller.signal,
       }),
     )
+  })
+
+  it('reconciles partial and mismatched initial tool-call arguments to exact completed arguments', async () => {
+    const { response } = await collectGenerate([
+      createdEvent,
+      {
+        // Partial initial arguments completed by function_call_arguments.done
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: {
+          type: 'function_call',
+          call_id: 'call_partial',
+          name: 'search_notes',
+          arguments: '{"query":"obs',
+        },
+      },
+      {
+        type: 'response.function_call_arguments.done',
+        item_id: 'fc_0',
+        output_index: 0,
+        arguments: '{"query":"obsidian","limit":5}',
+      },
+      {
+        // Partial initial arguments + intermediate delta + final done suffix
+        type: 'response.output_item.added',
+        output_index: 1,
+        item: {
+          type: 'function_call',
+          call_id: 'call_mixed',
+          name: 'edit_note',
+          arguments: '{"path":"a.md",',
+        },
+      },
+      {
+        type: 'response.function_call_arguments.delta',
+        item_id: 'fc_1',
+        output_index: 1,
+        delta: '"line":2',
+      },
+      {
+        type: 'response.function_call_arguments.done',
+        item_id: 'fc_1',
+        output_index: 1,
+        arguments: '{"path":"a.md","line":2,"text":"ok"}',
+      },
+      {
+        // Non-prefix placeholder initial arguments overridden by done arguments
+        type: 'response.output_item.added',
+        output_index: 2,
+        item: {
+          type: 'function_call',
+          call_id: 'call_override',
+          name: 'read_file',
+          arguments: '{}',
+        },
+      },
+      {
+        type: 'response.function_call_arguments.done',
+        item_id: 'fc_2',
+        output_index: 2,
+        arguments: '{"path":"README.md"}',
+      },
+      {
+        type: 'response.completed',
+        response: { output: [] },
+      },
+    ])
+
+    expect(response.choices[0].message.tool_calls).toEqual([
+      {
+        id: 'call_partial',
+        type: 'function',
+        function: {
+          name: 'search_notes',
+          arguments: '{"query":"obsidian","limit":5}',
+        },
+      },
+      {
+        id: 'call_mixed',
+        type: 'function',
+        function: {
+          name: 'edit_note',
+          arguments: '{"path":"a.md","line":2,"text":"ok"}',
+        },
+      },
+      {
+        id: 'call_override',
+        type: 'function',
+        function: {
+          name: 'read_file',
+          arguments: '{"path":"README.md"}',
+        },
+      },
+    ])
+  })
+
+  it('recovers and finalizes text, reasoning summary, and tool calls from terminal completed/incomplete snapshots', async () => {
+    const { response: completedSnapshotOnly } = await collectGenerate([
+      {
+        type: 'response.completed',
+        response: {
+          id: 'resp_snap_1',
+          created_at: 1700000200,
+          model: 'gpt-5-codex',
+          output: [
+            {
+              type: 'reasoning',
+              id: 'rs_snap',
+              summary: [{ type: 'summary_text', text: 'Final reasoning' }],
+            },
+            {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: 'Snapshot-only answer' }],
+            },
+            {
+              type: 'function_call',
+              call_id: 'call_snap',
+              name: 'read_file',
+              arguments: '{"path":"final.md"}',
+            },
+          ],
+          usage: {
+            input_tokens: 10,
+            output_tokens: 20,
+            total_tokens: 30,
+          },
+        },
+      },
+    ])
+
+    expect(completedSnapshotOnly).toEqual({
+      id: 'resp_snap_1',
+      created: 1700000200,
+      model: 'gpt-5-codex',
+      object: 'chat.completion',
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: {
+            role: 'assistant',
+            content: 'Snapshot-only answer',
+            reasoning: 'Final reasoning',
+            tool_calls: [
+              {
+                id: 'call_snap',
+                type: 'function',
+                function: {
+                  name: 'read_file',
+                  arguments: '{"path":"final.md"}',
+                },
+              },
+            ],
+          },
+        },
+      ],
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 20,
+        total_tokens: 30,
+      },
+    })
+
+    const { response: incompleteSnapshotOnly } = await collectGenerate([
+      createdEvent,
+      {
+        type: 'response.incomplete',
+        response: {
+          output_text: 'Truncated snapshot text',
+          output: [
+            {
+              type: 'function_call',
+              call_id: 'call_inc',
+              name: 'list_files',
+              arguments: '{"dir":"notes"}',
+            },
+          ],
+        },
+      },
+    ])
+
+    expect(incompleteSnapshotOnly).toEqual({
+      id: 'resp_456',
+      created: 1700000100,
+      model: 'gpt-5-codex',
+      object: 'chat.completion',
+      choices: [
+        {
+          finish_reason: 'length',
+          message: {
+            role: 'assistant',
+            content: 'Truncated snapshot text',
+            tool_calls: [
+              {
+                id: 'call_inc',
+                type: 'function',
+                function: {
+                  name: 'list_files',
+                  arguments: '{"dir":"notes"}',
+                },
+              },
+            ],
+          },
+        },
+      ],
+    })
+
+    // Terminal snapshot finalizes text and tool-call arguments even if earlier events were partial
+    const { response: finalizedFromSnapshot } = await collectGenerate([
+      createdEvent,
+      {
+        type: 'response.output_text.delta',
+        item_id: 'msg_1',
+        delta: 'Draft',
+      },
+      {
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: {
+          type: 'function_call',
+          call_id: 'call_final',
+          name: 'read_file',
+          arguments: '{"path":"par',
+        },
+      },
+      {
+        type: 'response.completed',
+        response: {
+          output: [
+            {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: 'Finalized text' }],
+            },
+            {
+              type: 'function_call',
+              call_id: 'call_final',
+              name: 'read_file',
+              arguments: '{"path":"partial-fixed.md"}',
+            },
+          ],
+        },
+      },
+    ])
+
+    expect(finalizedFromSnapshot.choices[0].message).toEqual({
+      role: 'assistant',
+      content: 'Finalized text',
+      tool_calls: [
+        {
+          id: 'call_final',
+          type: 'function',
+          function: {
+            name: 'read_file',
+            arguments: '{"path":"partial-fixed.md"}',
+          },
+        },
+      ],
+    })
   })
 
   it('throws ResponseStreamError on error, response.failed, partial EOF, and empty EOF', async () => {
