@@ -168,7 +168,7 @@ describe('MentionPlugin warmup trigger', () => {
     }
   }
 
-  it('calls onMentionTrigger when the @ mention query becomes active', () => {
+  it('calls onMentionTrigger before the first search when the @ mention query becomes active', () => {
     const doc = new MinimalDoc()
     const g = globalThis as Record<string, unknown>
     g.window = globalThis
@@ -180,8 +180,14 @@ describe('MentionPlugin warmup trigger', () => {
     g.IS_REACT_ACT_ENVIRONMENT = true
 
     capturedOnQueryChange = undefined
-    const onMentionTrigger = jest.fn()
-    const searchResultByQuery = jest.fn(() => [])
+    const callOrder: string[] = []
+    const onMentionTrigger = jest.fn(() => {
+      callOrder.push('onMentionTrigger')
+    })
+    const searchResultByQuery = jest.fn((query: string) => {
+      callOrder.push(`search:${query}`)
+      return []
+    })
 
     const container = doc.createElement('div') as unknown as HTMLElement
     const root = createRoot(container)
@@ -197,28 +203,38 @@ describe('MentionPlugin warmup trigger', () => {
 
     // Inactive before '@' is typed
     expect(onMentionTrigger).not.toHaveBeenCalled()
+    expect(searchResultByQuery).not.toHaveBeenCalled()
     expect(capturedOnQueryChange).toBeDefined()
 
-    // Typing '@' sets queryString to '' (active)
+    // Typing '@' sets queryString to '' (active) and triggers warmup BEFORE first search
     act(() => {
       capturedOnQueryChange?.('')
     })
     expect(onMentionTrigger).toHaveBeenCalledTimes(1)
+    expect(callOrder).toEqual(['onMentionTrigger', 'search:'])
 
     // Continuing to type '@n' keeps query active without re-triggering
     act(() => {
       capturedOnQueryChange?.('n')
     })
     expect(onMentionTrigger).toHaveBeenCalledTimes(1)
+    expect(callOrder).toEqual(['onMentionTrigger', 'search:', 'search:n'])
 
-    // Closing and re-opening '@' triggers warmup again
+    // Closing and re-opening '@' triggers warmup again BEFORE the new search
     act(() => {
       capturedOnQueryChange?.(null)
     })
     act(() => {
-      capturedOnQueryChange?.('')
+      capturedOnQueryChange?.('a')
     })
     expect(onMentionTrigger).toHaveBeenCalledTimes(2)
+    expect(callOrder).toEqual([
+      'onMentionTrigger',
+      'search:',
+      'search:n',
+      'onMentionTrigger',
+      'search:a',
+    ])
 
     act(() => {
       root.unmount()

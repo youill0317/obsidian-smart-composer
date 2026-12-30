@@ -246,36 +246,12 @@ export function warmupFuzzySearchTargets(
     return createWarmupHandleCanceller(app, existingJob, handle)
   }
 
-  const files = app.vault.getMarkdownFiles()
-  const folders = app.vault.getAllFolders()
-
-  let initialFileIndex = 0
-  while (
-    initialFileIndex < files.length &&
-    isFilePrepared(files[initialFileIndex])
-  ) {
-    initialFileIndex++
-  }
-
-  let initialFolderIndex = 0
-  if (initialFileIndex >= files.length) {
-    while (
-      initialFolderIndex < folders.length &&
-      isFolderPrepared(folders[initialFolderIndex])
-    ) {
-      initialFolderIndex++
-    }
-    if (initialFolderIndex >= folders.length) {
-      return () => {}
-    }
-  }
-
   const handle = Symbol('warmup-handle')
   const job: ActiveWarmupJob = {
-    files,
-    folders,
-    fileIndex: initialFileIndex,
-    folderIndex: initialFolderIndex,
+    files: null,
+    folders: null,
+    fileIndex: 0,
+    folderIndex: 0,
     sliceBudgetMs: normalizeNonNegativeMs(
       options?.sliceBudgetMs,
       DEFAULT_WARMUP_SLICE_BUDGET_MS,
@@ -340,16 +316,7 @@ export function warmupFuzzySearchTargets(
     }
     job.cancelScheduled = null
 
-    const currentFiles = job.files
-    const currentFolders = job.folders
-    if (!currentFiles || !currentFolders) {
-      cleanupJob()
-      return
-    }
-
     const sliceStart = getTimestampMs()
-    let preparedInSlice = 0
-    let skippedSinceCheck = 0
 
     const hasBudget = (): boolean => {
       if (getTimestampMs() - sliceStart >= job.sliceBudgetMs) {
@@ -360,6 +327,28 @@ export function warmupFuzzySearchTargets(
       }
       return true
     }
+
+    if (job.files === null || job.folders === null) {
+      if (deadline && !deadline.didTimeout && deadline.timeRemaining() <= 0) {
+        scheduleNextSlice()
+        return
+      }
+      job.files = app.vault.getMarkdownFiles()
+      job.folders = app.vault.getAllFolders()
+      if (job.files.length === 0 && job.folders.length === 0) {
+        cleanupJob()
+        return
+      }
+      if (job.sliceBudgetMs > 0 && !hasBudget()) {
+        scheduleNextSlice()
+        return
+      }
+    }
+
+    const currentFiles = job.files
+    const currentFolders = job.folders
+    let preparedInSlice = 0
+    let skippedSinceCheck = 0
 
     while (job.fileIndex < currentFiles.length) {
       const file = currentFiles[job.fileIndex]

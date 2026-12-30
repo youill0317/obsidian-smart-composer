@@ -9,7 +9,7 @@
 
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import { $createTextNode, COMMAND_PRIORITY_NORMAL, TextNode } from 'lexical'
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useMemo, useRef, useState } from 'react'
 
 import { Mentionable } from '../../../../../types/mentionable'
 import {
@@ -175,13 +175,19 @@ export default function NewMentionsPlugin({
   const [editor] = useLexicalComposerContext()
 
   const [queryString, setQueryString] = useState<string | null>(null)
+  const wasMentionQueryActiveRef = useRef(false)
 
-  const isMentionQueryActive = queryString !== null
-  useEffect(() => {
-    if (isMentionQueryActive) {
-      onMentionTrigger?.()
-    }
-  }, [isMentionQueryActive, onMentionTrigger])
+  const handleQueryChange = useCallback(
+    (nextQuery: string | null) => {
+      const isActive = nextQuery !== null
+      if (isActive && !wasMentionQueryActiveRef.current) {
+        onMentionTrigger?.()
+      }
+      wasMentionQueryActiveRef.current = isActive
+      setQueryString(nextQuery)
+    },
+    [onMentionTrigger],
+  )
 
   const results = useMemo(() => {
     if (queryString == null) return []
@@ -239,7 +245,7 @@ export default function NewMentionsPlugin({
 
   return (
     <LexicalTypeaheadMenuPlugin<MentionTypeaheadOption>
-      onQueryChange={setQueryString}
+      onQueryChange={handleQueryChange}
       onSelectOption={onSelectOption}
       triggerFn={checkForMentionMatch}
       options={options}

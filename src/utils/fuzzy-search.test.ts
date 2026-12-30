@@ -723,7 +723,9 @@ describe('warmupFuzzySearchTargets', () => {
 
     warmupFuzzySearchTargets(app, { sliceBudgetMs: 5 })
 
-    expect(spies.getMarkdownFiles).toHaveBeenCalledTimes(1)
+    // Synchronous call must not read vault lists or prepare targets before idle
+    expect(spies.getMarkdownFiles).not.toHaveBeenCalled()
+    expect(spies.getAllFolders).not.toHaveBeenCalled()
     expect(spies.getFiles).not.toHaveBeenCalled()
     expect(scheduler.requestIdleCallback).toHaveBeenCalledTimes(1)
     expect(prepareSpy).not.toHaveBeenCalled()
@@ -734,6 +736,9 @@ describe('warmupFuzzySearchTargets', () => {
       slicesRun++
     }
 
+    expect(spies.getMarkdownFiles).toHaveBeenCalledTimes(1)
+    expect(spies.getAllFolders).toHaveBeenCalledTimes(1)
+    expect(spies.getFiles).not.toHaveBeenCalled()
     expect(slicesRun).toBe(5)
     expect(prepareSpy).toHaveBeenCalledTimes(10)
     expect(prepareSpy).not.toHaveBeenCalledWith('Assets/diagram.pdf')
@@ -747,12 +752,12 @@ describe('warmupFuzzySearchTargets', () => {
     expect(results.map(mentionableKey)).toContain('folder:Notes')
   })
 
-  it('skips already-cached items and schedules nothing when all targets are already prepared', () => {
+  it('skips already-cached items in idle slices and does O(1) synchronous work on re-invocation', () => {
     const scheduler = installMockIdleScheduler()
     const fileA = createMockFile({ path: 'Notes/cached.md', mtime: fixedNow })
     const fileB = createMockFile({ path: 'Notes/uncached.md', mtime: fixedNow })
     const folderA = createMockFolder('Notes')
-    const { app } = createMockApp({
+    const { app, spies } = createMockApp({
       files: [fileA, fileB],
       folders: [folderA],
     })
@@ -768,6 +773,8 @@ describe('warmupFuzzySearchTargets', () => {
 
     warmupFuzzySearchTargets(app, { sliceBudgetMs: 50 })
     expect(scheduler.requestIdleCallback).toHaveBeenCalledTimes(1)
+    expect(spies.getMarkdownFiles).not.toHaveBeenCalled()
+    expect(spies.getAllFolders).not.toHaveBeenCalled()
 
     while (scheduler.flushNext()) {
       // run all slices
@@ -778,12 +785,29 @@ describe('warmupFuzzySearchTargets', () => {
     expect(prepareSpy).not.toHaveBeenCalledWith('Notes/cached.md')
     expect(prepareSpy).not.toHaveBeenCalledWith('cached.md')
 
-    // Calling warmup again when everything is cached schedules no callbacks
+    // Re-invoking warmup when all targets are already cached must do O(1)
+    // synchronous work (no vault enumeration or cache scan before idle).
     scheduler.requestIdleCallback.mockClear()
+    spies.getMarkdownFiles.mockClear()
+    spies.getAllFolders.mockClear()
     prepareSpy.mockClear()
-    warmupFuzzySearchTargets(app)
-    expect(scheduler.requestIdleCallback).not.toHaveBeenCalled()
+    const weakMapGetSpy = jest.spyOn(WeakMap.prototype, 'get')
+
+    const cancel = warmupFuzzySearchTargets(app)
+
+    expect(spies.getMarkdownFiles).not.toHaveBeenCalled()
+    expect(spies.getAllFolders).not.toHaveBeenCalled()
+    // Only the single activeWarmupJobs.get(app) lookup happens synchronously
+    expect(weakMapGetSpy).toHaveBeenCalledTimes(1)
+    expect(scheduler.requestIdleCallback).toHaveBeenCalledTimes(1)
     expect(prepareSpy).not.toHaveBeenCalled()
+
+    // Idle verification completes with zero prepare calls
+    while (scheduler.flushNext()) {
+      // run idle verification slice
+    }
+    expect(prepareSpy).not.toHaveBeenCalled()
+    cancel()
   })
 
   it('stops immediately on cancellation and cancels scheduled idle callback', () => {
@@ -825,14 +849,15 @@ describe('warmupFuzzySearchTargets', () => {
     const cancelA = warmupFuzzySearchTargets(app, { sliceBudgetMs: 5 })
     const cancelB = warmupFuzzySearchTargets(app, { sliceBudgetMs: 5 })
 
-    // Only one job started and only one idle callback scheduled
-    expect(spies.getMarkdownFiles).toHaveBeenCalledTimes(1)
+    // Only one job started and only one idle callback scheduled, with no synchronous vault read
+    expect(spies.getMarkdownFiles).not.toHaveBeenCalled()
     expect(scheduler.requestIdleCallback).toHaveBeenCalledTimes(1)
 
     // Cancelling editor A keeps the shared job alive for editor B
     cancelA()
     expect(scheduler.cancelIdleCallback).not.toHaveBeenCalled()
     expect(scheduler.flushNext()).toBe(true)
+    expect(spies.getMarkdownFiles).toHaveBeenCalledTimes(1)
     expect(prepareSpy).toHaveBeenCalledTimes(2)
 
     // Cancelling editor B cancels the remaining scheduled slice
