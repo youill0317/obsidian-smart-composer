@@ -1,4 +1,5 @@
 import { openMicrophone } from '../../utils/microphone'
+import { SystemAudioResult, openSystemAudio } from '../../utils/systemAudio'
 
 import { AudioPayload } from './transcriptionTypes'
 
@@ -7,6 +8,14 @@ const RECORDER_AUDIO_BITS_PER_SECOND = 32000
 const RECORDER_CHUNK_MS = 250
 // The recording is handed out in parts of about this length while it goes on.
 const RECORDER_PART_MS = 5000
+
+const RECORDING_MIC_CONSTRAINTS: MediaStreamConstraints = {
+  audio: {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+  },
+}
 
 export function formatDurationMs(durationMs: number): string {
   const totalSeconds = Math.floor(durationMs / 1000)
@@ -96,18 +105,42 @@ export async function toAudioPayload(
     : { data, mimeType: 'audio/webm', fileName: 'voice-note.webm' }
 }
 
+function getStreamAudioTracks(stream: MediaStream): MediaStreamTrack[] {
+  return typeof stream.getAudioTracks === 'function'
+    ? stream.getAudioTracks()
+    : stream.getTracks()
+}
+
+function stopStreamTracks(stream: MediaStream | null): void {
+  if (!stream) return
+  stream.getTracks().forEach((track) => track.stop())
+}
+
 export type SegmentLimit = { maxBytes?: number; maxMinutes?: number }
+
+export type ActiveAudioSources = {
+  microphone: boolean
+  systemAudio: boolean
+}
 
 type ActiveSegment = { recorder: MediaRecorder; recorded: Promise<Blob> }
 
 /**
- * Records the microphone. A recording that reaches the segment limit goes on
- * in a new MediaRecorder on the same stream, as only whole recordings can be
- * decoded. The new recorder starts first and overlaps the previous one until
- * the previous one is stopped on the new one's first chunk.
+ * Records the microphone and, on desktop, mixes in system audio loopback.
+ * A recording that reaches the segment limit goes on in a new MediaRecorder
+ * on the same stream, as only whole recordings can be decoded. The new
+ * recorder starts first and overlaps the previous one until the previous one
+ * is stopped on the new one's first chunk.
  */
 export class AudioRecorder {
-  private stream: MediaStream | null = null
+  private micStream: MediaStream | null = null
+  private systemStream: MediaStream | null = null
+  private outputStream: MediaStream | null = null
+  private audioContext: AudioContext | null = null
+  private sourceNodes: MediaStreamAudioSourceNode[] = []
+  private trackCleanupFns: (() => void)[] = []
+  private micAlive = false
+  private systemAlive = false
   private segments: ActiveSegment[] = []
   private canceled = false
 
@@ -121,22 +154,113 @@ export class AudioRecorder {
        */
       onPart: (segment: number, part: number, data: Blob) => void
       /**
-       * Called when the recording ends by itself, e.g. because the microphone
-       * was disconnected. `stop()` still returns what was recorded.
+       * Called when the recording ends by itself, e.g. because the last live
+       * audio source was disconnected. `stop()` still returns what was
+       * recorded.
        */
       onUnexpectedStop: () => void
+      /** Receives non-fatal warnings about fallback or dropped sources. */
+      onWarning?: (message: string) => void
+      /** Called when the set of live capture sources is initialized or changes. */
+      onSourcesChanged?: (sources: ActiveAudioSources) => void
     },
   ) {}
 
+  get activeSources(): ActiveAudioSources {
+    return {
+      microphone: this.micAlive,
+      systemAudio: this.systemAlive,
+    }
+  }
+
   async start(): Promise<void> {
-    this.stream = await openMicrophone({ audio: true }, () => this.canceled)
-    if (!this.stream) return
-    if (this.canceled) return this.releaseMicrophone()
+    // Initiate system audio first in the same synchronous turn so
+    // getDisplayMedia runs while transient user activation is still active.
+    const systemPromise = openSystemAudio(() => this.canceled)
+    const micPromise = openMicrophone(
+      RECORDING_MIC_CONSTRAINTS,
+      () => this.canceled,
+    )
+
+    const [micSettled, systemSettled] = await Promise.allSettled([
+      micPromise,
+      systemPromise,
+    ])
+
+    const micStream: MediaStream | null =
+      micSettled.status === 'fulfilled' ? micSettled.value : null
+    const micError =
+      micSettled.status === 'rejected' ? micSettled.reason : undefined
+    const systemResult: SystemAudioResult =
+      systemSettled.status === 'fulfilled'
+        ? systemSettled.value
+        : {
+            status: 'unavailable',
+            reason: 'System audio loopback is unavailable on this device.',
+          }
+    let systemStream: MediaStream | null =
+      systemResult.status === 'live' ? systemResult.stream : null
+
+    if (this.canceled) {
+      stopStreamTracks(micStream)
+      stopStreamTracks(systemStream)
+      return
+    }
+
+    let recordingStream: MediaStream
+    let warning: string | undefined
+
+    if (micStream && systemStream) {
+      const mixedStream = await this.createMixedStream(micStream, systemStream)
+      if (this.canceled) {
+        stopStreamTracks(micStream)
+        stopStreamTracks(systemStream)
+        stopStreamTracks(mixedStream)
+        this.releaseResources()
+        return
+      }
+      if (mixedStream) {
+        recordingStream = mixedStream
+      } else {
+        stopStreamTracks(systemStream)
+        systemStream = null
+        recordingStream = micStream
+        warning = 'Failed to mix system audio — recording microphone only.'
+      }
+    } else if (micStream) {
+      recordingStream = micStream
+      if (systemResult.status === 'unavailable') {
+        warning = `Recording microphone only. ${systemResult.reason}`
+      }
+    } else if (systemStream) {
+      recordingStream = systemStream
+      warning = 'Microphone unavailable — recording system audio only.'
+    } else {
+      if (micError !== undefined) throw micError
+      if (systemResult.status === 'unavailable') {
+        throw new Error(systemResult.reason)
+      }
+      return
+    }
+
+    this.micStream = micStream
+    this.systemStream = systemStream
+    this.micAlive = Boolean(micStream)
+    this.systemAlive = Boolean(systemStream)
+    this.outputStream = recordingStream
+
+    this.attachSourceEndedListeners()
+
     try {
-      this.startSegment(this.stream)
+      this.startSegment(recordingStream)
     } catch (error) {
-      this.releaseMicrophone()
+      this.releaseResources()
       throw error
+    }
+
+    this.callbacks.onSourcesChanged?.(this.activeSources)
+    if (warning) {
+      this.callbacks.onWarning?.(warning)
     }
   }
 
@@ -154,14 +278,146 @@ export class AudioRecorder {
     segments.forEach(({ recorder }) => {
       if (recorder.state === 'recording') recorder.stop()
     })
-    this.releaseMicrophone()
+    this.releaseResources()
     return Promise.all(segments.map(({ recorded }) => recorded))
   }
 
   cancel(): void {
     this.canceled = true
     this.segments = []
-    this.releaseMicrophone()
+    this.releaseResources()
+  }
+
+  private async createMixedStream(
+    micStream: MediaStream,
+    systemStream: MediaStream,
+  ): Promise<MediaStream | null> {
+    let audioContext: AudioContext | null = null
+    const sourceNodes: MediaStreamAudioSourceNode[] = []
+    try {
+      audioContext = new AudioContext()
+      const destination = audioContext.createMediaStreamDestination()
+      try {
+        destination.channelCount = 1
+      } catch {
+        // Leave default channel count if the runtime disallows overriding it.
+      }
+
+      const micSource = audioContext.createMediaStreamSource(micStream)
+      const systemSource = audioContext.createMediaStreamSource(systemStream)
+      // Connect only to the recording destination, never audioContext.destination,
+      // to avoid playing the microphone or system audio back through speakers.
+      micSource.connect(destination)
+      systemSource.connect(destination)
+      sourceNodes.push(micSource, systemSource)
+
+      this.audioContext = audioContext
+      this.sourceNodes = sourceNodes
+      audioContext.onstatechange = () => {
+        if (
+          audioContext &&
+          audioContext.state === 'suspended' &&
+          !this.canceled &&
+          this.audioContext === audioContext
+        ) {
+          void Promise.resolve(audioContext.resume()).catch(() => {})
+        }
+      }
+
+      if (audioContext.state === 'suspended') {
+        await audioContext.resume()
+      }
+
+      return destination.stream
+    } catch {
+      for (const node of sourceNodes) {
+        try {
+          node.disconnect()
+        } catch {
+          // Ignore disconnect errors during fallback cleanup.
+        }
+      }
+      if (audioContext) {
+        audioContext.onstatechange = null
+        void Promise.resolve(audioContext.close()).catch(() => {})
+      }
+      if (this.audioContext === audioContext) {
+        this.audioContext = null
+        this.sourceNodes = []
+      }
+      return null
+    }
+  }
+
+  private attachSourceEndedListeners(): void {
+    if (this.micStream) {
+      const stream = this.micStream
+      for (const track of getStreamAudioTracks(stream)) {
+        if (typeof track.addEventListener !== 'function') continue
+        const onEnded = () => this.handleMicrophoneEnded()
+        track.addEventListener('ended', onEnded)
+        this.trackCleanupFns.push(() => {
+          if (typeof track.removeEventListener === 'function') {
+            track.removeEventListener('ended', onEnded)
+          }
+        })
+      }
+    }
+
+    if (this.systemStream) {
+      const stream = this.systemStream
+      for (const track of getStreamAudioTracks(stream)) {
+        if (typeof track.addEventListener !== 'function') continue
+        const onEnded = () => this.handleSystemAudioEnded()
+        track.addEventListener('ended', onEnded)
+        this.trackCleanupFns.push(() => {
+          if (typeof track.removeEventListener === 'function') {
+            track.removeEventListener('ended', onEnded)
+          }
+        })
+      }
+    }
+  }
+
+  private handleMicrophoneEnded(): void {
+    if (!this.micAlive || this.canceled) return
+    this.micAlive = false
+    stopStreamTracks(this.micStream)
+    this.micStream = null
+
+    if (this.systemAlive) {
+      this.callbacks.onSourcesChanged?.(this.activeSources)
+      this.callbacks.onWarning?.(
+        'Microphone disconnected. Continuing with system audio only.',
+      )
+      return
+    }
+
+    this.stopActiveSegmentUnexpectedly()
+  }
+
+  private handleSystemAudioEnded(): void {
+    if (!this.systemAlive || this.canceled) return
+    this.systemAlive = false
+    stopStreamTracks(this.systemStream)
+    this.systemStream = null
+
+    if (this.micAlive) {
+      this.callbacks.onSourcesChanged?.(this.activeSources)
+      this.callbacks.onWarning?.(
+        'System audio capture stopped. Continuing with microphone only.',
+      )
+      return
+    }
+
+    this.stopActiveSegmentUnexpectedly()
+  }
+
+  private stopActiveSegmentUnexpectedly(): void {
+    const current = this.segments[this.segments.length - 1]?.recorder
+    if (current?.state === 'recording') {
+      current.stop()
+    }
   }
 
   private startSegment(stream: MediaStream): void {
@@ -214,7 +470,7 @@ export class AudioRecorder {
         handOut()
         resolve(new Blob(chunks, { type: recorder.mimeType }))
         if (isCurrent()) {
-          this.releaseMicrophone()
+          this.releaseResources()
           this.callbacks.onUnexpectedStop()
         }
       }
@@ -223,8 +479,49 @@ export class AudioRecorder {
     this.segments.push({ recorder, recorded })
   }
 
-  private releaseMicrophone(): void {
-    this.stream?.getTracks().forEach((track) => track.stop())
-    this.stream = null
+  private releaseResources(): void {
+    // Remove ended listeners before stopping tracks so intentional stop/cancel
+    // never triggers fallback warnings or unexpected-stop handling.
+    const cleanups = this.trackCleanupFns
+    this.trackCleanupFns = []
+    for (const cleanup of cleanups) {
+      cleanup()
+    }
+
+    this.micAlive = false
+    this.systemAlive = false
+
+    const tracks = new Set<MediaStreamTrack>()
+    for (const stream of [
+      this.micStream,
+      this.systemStream,
+      this.outputStream,
+    ]) {
+      if (!stream) continue
+      for (const track of stream.getTracks()) {
+        tracks.add(track)
+      }
+    }
+    this.micStream = null
+    this.systemStream = null
+    this.outputStream = null
+    for (const track of tracks) {
+      track.stop()
+    }
+
+    for (const node of this.sourceNodes) {
+      try {
+        node.disconnect()
+      } catch {
+        // Ignore disconnect errors on shutdown.
+      }
+    }
+    this.sourceNodes = []
+
+    if (this.audioContext) {
+      this.audioContext.onstatechange = null
+      void Promise.resolve(this.audioContext.close()).catch(() => {})
+      this.audioContext = null
+    }
   }
 }

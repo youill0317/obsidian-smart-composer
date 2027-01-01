@@ -1388,3 +1388,134 @@ describe('VoiceRecordingController bounded concurrent transcription', () => {
     }
   })
 })
+
+describe('VoiceRecordingController active source labels and warnings', () => {
+  const mockedNotice = Notice as unknown as jest.Mock
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockedNotice.mockImplementation(() => ({
+      setMessage: jest.fn(),
+      hide: jest.fn(),
+    }))
+  })
+
+  it('updates recording label for mixed sources and shows warnings only while recording is active', async () => {
+    type RecorderCallbacks = {
+      onWarning?: (message: string) => void
+      onSourcesChanged?: (sources: {
+        microphone: boolean
+        systemAudio: boolean
+      }) => void
+    }
+    type RecorderWithCallbacks = { callbacks: RecorderCallbacks }
+
+    let capturedCallbacks: RecorderCallbacks | undefined
+    const activeSourcesSpy = jest
+      .spyOn(AudioRecorder.prototype, 'activeSources', 'get')
+      .mockReturnValue({ microphone: true, systemAudio: true })
+    const startSpy = jest
+      .spyOn(AudioRecorder.prototype, 'start')
+      .mockImplementation(async function (this: unknown) {
+        capturedCallbacks = (this as RecorderWithCallbacks).callbacks
+      })
+    const stopSpy = jest
+      .spyOn(AudioRecorder.prototype, 'stop')
+      .mockResolvedValue([new Blob(['audio'], { type: 'audio/webm' })])
+
+    const file = new TFile()
+    Object.assign(file, { path: 'meeting.md', basename: 'meeting' })
+    const openView = Object.assign(
+      Object.create(MarkdownView.prototype) as MarkdownView,
+      {
+        file,
+        getMode: () => 'source',
+        editor: {
+          getValue: () => '',
+          getCursor: () => ({ line: 0, ch: 0 }),
+          posToOffset: () => 0,
+          offsetToPos: (offset: number) => ({ line: 0, ch: offset }),
+          replaceRange: jest.fn(),
+        },
+      },
+    )
+
+    const app = {
+      loadLocalStorage: jest.fn(() => '11111111-1111-4111-8111-111111111111'),
+      saveLocalStorage: jest.fn(),
+      vault: {
+        adapter: {
+          exists: jest.fn().mockResolvedValue(false),
+          list: jest.fn().mockResolvedValue({ folders: [], files: [] }),
+          read: jest.fn(),
+          write: jest.fn().mockResolvedValue(undefined),
+          mkdir: jest.fn().mockResolvedValue(undefined),
+          rmdir: jest.fn().mockResolvedValue(undefined),
+        },
+        getFileByPath: jest.fn(() => file),
+        getAbstractFileByPath: jest.fn(() => file),
+        process: jest.fn(
+          async (_file: TFile, fn: (content: string) => string) => fn(''),
+        ),
+      },
+      workspace: {
+        getLeavesOfType: jest.fn(() => [{ view: openView }]),
+        getActiveFile: jest.fn(() => file),
+        getActiveViewOfType: jest.fn(() => openView),
+      },
+    } as unknown as App
+
+    const saveSpy = jest
+      .spyOn(VoiceNoteStore.prototype, 'save')
+      .mockResolvedValue(undefined)
+    const deleteSpy = jest
+      .spyOn(VoiceNoteStore.prototype, 'delete')
+      .mockResolvedValue(undefined)
+
+    const controller = new VoiceRecordingController({
+      app,
+      statusBarEl: null,
+      transcriptionService: {
+        getTarget: jest.fn(() => ({
+          providerId: 'openai',
+          model: 'whisper-1',
+        })),
+        transcribe: jest.fn().mockResolvedValue('hello'),
+      } as unknown as TranscriptionService,
+      voiceNoteGenerator: {
+        generate: jest.fn().mockResolvedValue('formatted'),
+      } as unknown as VoiceNoteGenerator,
+    })
+
+    try {
+      await controller.startRecording()
+      const run = controller.getRunToCancel()
+      if (!run) throw new Error('Expected active recording run')
+      expect(run.label).toBe('Voice note (mic + system)')
+
+      capturedCallbacks?.onWarning?.('System audio dropped.')
+      expect(mockedNotice).toHaveBeenCalledWith('System audio dropped.', 8000)
+
+      capturedCallbacks?.onSourcesChanged?.({
+        microphone: true,
+        systemAudio: false,
+      })
+      expect(run.label).toBe('Voice note')
+
+      mockedNotice.mockClear()
+      await controller.stopAndInsert()
+
+      capturedCallbacks?.onWarning?.('Late warning after stop.')
+      expect(mockedNotice).not.toHaveBeenCalledWith(
+        'Late warning after stop.',
+        8000,
+      )
+    } finally {
+      activeSourcesSpy.mockRestore()
+      startSpy.mockRestore()
+      stopSpy.mockRestore()
+      saveSpy.mockRestore()
+      deleteSpy.mockRestore()
+    }
+  })
+})
