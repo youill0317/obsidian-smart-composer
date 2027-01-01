@@ -147,3 +147,32 @@ it('rejects unsafe direct Windows batch arguments and escapes safe/forwarded arg
     spawnSpy.mockRestore()
   }
 })
+
+it('injects and unsets extraEnv variables for the child without mutating process.env', async () => {
+  const previousKeep = process.env.SC_TEST_KEEP
+  const previousUnset = process.env.SC_TEST_UNSET
+  process.env.SC_TEST_KEEP = 'parent-keep'
+  process.env.SC_TEST_UNSET = 'parent-unset'
+  try {
+    const input = execution(
+      'console.log(JSON.stringify({ token: process.env.GWSCLI_OAUTH_TOKEN ?? null, keep: process.env.SC_TEST_KEEP ?? null, unset: Object.prototype.hasOwnProperty.call(process.env, "SC_TEST_UNSET") }))',
+    )
+    const result = await runCli(input, new AbortController().signal, {
+      GWSCLI_OAUTH_TOKEN: 'ephemeral-session-token',
+      SC_TEST_UNSET: undefined,
+    })
+    expect(result.exitCode).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual({
+      token: 'ephemeral-session-token',
+      keep: 'parent-keep',
+      unset: false,
+    })
+    expect(process.env.GWSCLI_OAUTH_TOKEN).toBeUndefined()
+    expect(process.env.SC_TEST_UNSET).toBe('parent-unset')
+  } finally {
+    if (previousKeep === undefined) delete process.env.SC_TEST_KEEP
+    else process.env.SC_TEST_KEEP = previousKeep
+    if (previousUnset === undefined) delete process.env.SC_TEST_UNSET
+    else process.env.SC_TEST_UNSET = previousUnset
+  }
+})

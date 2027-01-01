@@ -2,6 +2,11 @@ import type { SecretStorage } from 'obsidian'
 import * as z from 'zod/v4'
 
 import { PLAN_PROVIDER_TYPES } from '../constants'
+import {
+  CliConnection,
+  cliConnectionSchema,
+  gwscliOAuthClientSchema,
+} from '../types/cli.types'
 import { LLMProvider, llmProviderSchema } from '../types/provider.types'
 
 import {
@@ -17,6 +22,10 @@ type Storage = Pick<SecretStorage, 'getSecret' | 'setSecret'>
 const payloadSchema = z.object({
   apiKey: z.string().optional(),
   oauth: z.unknown().optional(),
+})
+
+const cliPayloadSchema = z.object({
+  gwscliOAuthClient: gwscliOAuthClientSchema,
 })
 
 function credentials(provider: LLMProvider) {
@@ -44,6 +53,18 @@ function secretId(provider: LLMProvider, n = 1) {
   const suffix = n > 1 ? `-${n}` : ''
   return (
     ('smart-composer-' + (name || 'provider')).slice(0, 64 - suffix.length) +
+    suffix
+  )
+}
+
+function cliSecretId(connection: CliConnection, n = 1) {
+  const name = connection.id
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+  const suffix = n > 1 ? `-${n}` : ''
+  return (
+    ('smart-composer-cli-' + (name || 'gwscli')).slice(0, 64 - suffix.length) +
     suffix
   )
 }
@@ -148,6 +169,28 @@ export class CredentialSettingsStore {
           return provider
         }
       }),
+      cli: {
+        ...parsed.cli,
+        connections: parsed.cli.connections.map((connection) => {
+          const id = connection.credentialsSecretId
+          if (!id || connection.gwscliOAuthClient) return connection
+          try {
+            if (!this.storage || !ownsSecret(id)) throw new Error()
+            const value = this.storage.getSecret(id)
+            if (!value) throw new Error()
+            const payload = cliPayloadSchema.parse(JSON.parse(value))
+            const resolved = cliConnectionSchema.parse({
+              ...connection,
+              gwscliOAuthClient: payload.gwscliOAuthClient,
+            })
+            this.syncedSecrets.set(id, value)
+            return resolved
+          } catch {
+            // Preserve an unresolved reference through unrelated settings saves.
+            return connection
+          }
+        }),
+      },
     }
     try {
       await this.persist(this.settings, true)
@@ -199,9 +242,12 @@ export class CredentialSettingsStore {
 
   private references(settings: SmartComposerSettings) {
     return new Set(
-      settings.providers
-        .map((provider) => provider.credentialsSecretId)
-        .filter((id): id is string => !!id && ownsSecret(id)),
+      [
+        ...settings.providers.map((provider) => provider.credentialsSecretId),
+        ...settings.cli.connections.map(
+          (connection) => connection.credentialsSecretId,
+        ),
+      ].filter((id): id is string => !!id && ownsSecret(id)),
     )
   }
 
@@ -214,12 +260,16 @@ export class CredentialSettingsStore {
   private async persist(next: SmartComposerSettings, migrating = false) {
     let migrated = false
     const rejected = new Set<number>()
-    // Keep unresolved references so another provider never takes their entry.
-    const used = new Set(
-      next.providers
+    const rejectedCli = new Set<number>()
+    // Keep unresolved references so another provider or CLI never takes their entry.
+    const used = new Set([
+      ...next.providers
         .filter((provider) => !hasCredentials(provider))
         .map((provider) => provider.credentialsSecretId),
-    )
+      ...next.cli.connections
+        .filter((connection) => !connection.gwscliOAuthClient)
+        .map((connection) => connection.credentialsSecretId),
+    ])
     const providers = next.providers.map((provider, index): LLMProvider => {
       if (!hasCredentials(provider)) return { ...provider }
 
@@ -274,7 +324,62 @@ export class CredentialSettingsStore {
       )
       return fallback
     })
-    const diskSettings = { ...next, providers }
+    const cliConnections = next.cli.connections.map(
+      (connection, index): CliConnection => {
+        if (connection.preset !== 'gwscli') {
+          const cleaned = { ...connection }
+          delete cleaned.gwscliOAuthClient
+          delete cleaned.credentialsSecretId
+          return cleaned
+        }
+        if (!connection.gwscliOAuthClient) {
+          return { ...connection }
+        }
+
+        let id = cliSecretId(connection)
+        for (let n = 2; used.has(id); n++) id = cliSecretId(connection, n)
+        used.add(id)
+        let reason = ''
+        if (this.storage) {
+          try {
+            const payload = JSON.stringify({
+              gwscliOAuthClient: connection.gwscliOAuthClient,
+            })
+            this.knownRefs.add(id)
+            if (
+              connection.credentialsSecretId !== id ||
+              this.syncedSecrets.get(id) !== payload
+            ) {
+              this.syncedSecrets.delete(id)
+              this.storage.setSecret(id, payload)
+              if (this.storage.getSecret(id) !== payload) throw new Error()
+              this.syncedSecrets.set(id, payload)
+            }
+            const stored = { ...connection, credentialsSecretId: id }
+            delete stored.gwscliOAuthClient
+            return stored
+          } catch {
+            reason = ' Keychain storage or verification failed.'
+          }
+        }
+
+        const fallback = { ...connection }
+        delete fallback.gwscliOAuthClient
+        delete fallback.credentialsSecretId
+        rejectedCli.add(index)
+        this.warnOnce(
+          'cli-' + connection.id,
+          'Smart Composer: Google Workspace OAuth client was not saved because Obsidian Keychain is unavailable.' +
+            reason,
+        )
+        return fallback
+      },
+    )
+    const diskSettings = {
+      ...next,
+      providers,
+      cli: { ...next.cli, connections: cliConnections },
+    }
     const refs = this.references(diskSettings)
     const removed = [...this.knownRefs].filter((id) => !refs.has(id))
     const diskJson = JSON.stringify(diskSettings)
@@ -301,6 +406,23 @@ export class CredentialSettingsStore {
               credentialsSecretId: providers[index].credentialsSecretId,
             }
           }),
+          cli: {
+            ...this.settings.cli,
+            connections: this.settings.cli.connections.map((previous) => {
+              const index = next.cli.connections.findIndex(
+                (c) => c.id === previous.id && c.preset === previous.preset,
+              )
+              if (index < 0 || !next.cli.connections[index].gwscliOAuthClient) {
+                return previous
+              }
+              return {
+                ...previous,
+                gwscliOAuthClient:
+                  next.cli.connections[index].gwscliOAuthClient,
+                credentialsSecretId: cliConnections[index].credentialsSecretId,
+              }
+            }),
+          },
         }
         throw new Error('Smart Composer settings could not be saved.')
       }
@@ -316,6 +438,19 @@ export class CredentialSettingsStore {
               ...credentials(next.providers[index]),
             },
       ),
+      cli: {
+        ...next.cli,
+        connections: cliConnections.map((stored, index) =>
+          rejectedCli.has(index) ||
+          !next.cli.connections[index].gwscliOAuthClient
+            ? stored
+            : {
+                ...stored,
+                gwscliOAuthClient:
+                  next.cli.connections[index].gwscliOAuthClient,
+              },
+        ),
+      },
     }
     for (const id of removed) {
       try {
