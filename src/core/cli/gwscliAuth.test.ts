@@ -2,7 +2,11 @@ import * as http from 'http'
 
 import { Platform, requestUrl } from 'obsidian'
 
-import { DEFAULT_GWSCLI, GwscliOAuthClient } from '../../types/cli.types'
+import {
+  DEFAULT_GWSCLI,
+  GwscliOAuthClient,
+  gwscliOAuthClientSchema,
+} from '../../types/cli.types'
 
 import {
   GOOGLE_OAUTH_AUTH_URI,
@@ -12,9 +16,12 @@ import {
   GwscliAuthManager,
   GwscliCallbackCancelledError,
   buildFallbackGwscliScopes,
+  buildGoogleAuthorizeUrl,
+  exchangeGoogleAuthCode,
   isGwscliCallbackCancelledError,
   parseGoogleOAuthClientJson,
   parsePrintedScopes,
+  refreshGoogleAccessToken,
   selectGwscliSmokeTestCommand,
   startGoogleLoopbackServer,
 } from './gwscliAuth'
@@ -310,19 +317,49 @@ describe('GwscliAuthManager', () => {
       'access-2',
     ])
 
-    // Refresh without refresh_token keeps the existing refresh token for disconnect revocation.
-    mockRequestUrl.mockResolvedValueOnce(mockResponse(200, ''))
+    // Default disconnect clears local memory without revoking the project grant.
     const result = await auth.disconnect(connection.id)
+    expect(result).toEqual({ revoked: false })
+    expect(auth.isConnected(connection)).toBe(false)
+    expect(mockRequestUrl).toHaveBeenCalledTimes(2)
+    expect(listener).toHaveBeenCalled()
+    unsubscribe()
+  })
+
+  it('revokes remotely only when disconnect is called with revokeRemote: true', async () => {
+    const auth = new GwscliAuthManager()
+    const connection = makeConnection()
+    mockRequestUrl.mockResolvedValueOnce(
+      mockResponse(200, {
+        access_token: 'access-revoke',
+        refresh_token: 'refresh-revoke',
+        expires_in: 3600,
+      }),
+    )
+    await auth.signInInteractive({
+      connection,
+      scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+      openUrl: (rawUrl) => {
+        const parsed = new URL(rawUrl)
+        const state = parsed.searchParams.get('state') ?? ''
+        void httpGet(
+          `${parsed.searchParams.get('redirect_uri') ?? ''}?state=${encodeURIComponent(
+            state,
+          )}&code=c-revoke`,
+        )
+      },
+    })
+
+    mockRequestUrl.mockResolvedValueOnce(mockResponse(200, ''))
+    const result = await auth.disconnect(connection.id, { revokeRemote: true })
     expect(result).toEqual({ revoked: true })
     expect(auth.isConnected(connection)).toBe(false)
     expect(mockRequestUrl).toHaveBeenLastCalledWith(
       expect.objectContaining({
         url: GOOGLE_OAUTH_REVOKE_URI,
-        body: 'token=refresh-1',
+        body: 'token=refresh-revoke',
       }),
     )
-    expect(listener).toHaveBeenCalled()
-    unsubscribe()
   })
 
   it('clears the session on terminal refresh errors and on client/scope changes', async () => {
@@ -358,7 +395,7 @@ describe('GwscliAuthManager', () => {
     )
     expect(auth.isConnected(connection)).toBe(false)
 
-    // Re-sign in and change write services -> invalidated and revoked.
+    // Re-sign in and change write services -> invalidated locally without remote revoke.
     mockRequestUrl.mockResolvedValueOnce(
       mockResponse(200, {
         access_token: 'access-2',
@@ -380,21 +417,15 @@ describe('GwscliAuthManager', () => {
       },
     })
 
-    mockRequestUrl.mockResolvedValueOnce(mockResponse(200, ''))
     const changed = makeConnection({ gwscliWriteServices: ['drive'] })
     expect(auth.isConnected(changed)).toBe(false)
     await expect(auth.getValidAccessToken(changed)).rejects.toThrow(
       /not connected for this session/i,
     )
-    expect(mockRequestUrl).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        url: GOOGLE_OAUTH_REVOKE_URI,
-        body: 'token=refresh-2',
-      }),
-    )
+    expect(mockRequestUrl).toHaveBeenCalledTimes(3)
   })
 
-  it('clears and fires best-effort revocation on cleanup()', async () => {
+  it('clears local memory without remote revocation on cleanup()', async () => {
     const auth = new GwscliAuthManager()
     const connection = makeConnection()
     mockRequestUrl.mockResolvedValueOnce(
@@ -418,15 +449,221 @@ describe('GwscliAuthManager', () => {
       },
     })
 
-    mockRequestUrl.mockResolvedValueOnce(mockResponse(200, ''))
     auth.cleanup()
     expect(auth.isConnected(connection)).toBe(false)
     await Promise.resolve()
-    expect(mockRequestUrl).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        url: GOOGLE_OAUTH_REVOKE_URI,
-        body: 'token=refresh-cleanup',
-      }),
-    )
+    expect(mockRequestUrl).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects non-Google, HTTP, and query-injected endpoints across schema and request helpers', async () => {
+    const badAuthUris = [
+      'http://accounts.google.com/o/oauth2/v2/auth',
+      'https://evil.example.com/o/oauth2/v2/auth',
+      'https://accounts.google.com/o/oauth2/v2/auth?redirect=evil',
+      'https://user:pass@accounts.google.com/o/oauth2/v2/auth',
+      'https://accounts.google.com:8443/o/oauth2/v2/auth',
+      'https://accounts.google.com/o/oauth2/v2/auth#frag',
+    ]
+    const badTokenUris = [
+      'http://oauth2.googleapis.com/token',
+      'https://evil.example.com/token',
+      'https://oauth2.googleapis.com/token?foo=bar',
+      'https://user:pass@oauth2.googleapis.com/token',
+      'https://oauth2.googleapis.com:8443/token',
+      'https://oauth2.googleapis.com/token#frag',
+    ]
+
+    for (const authUri of badAuthUris) {
+      expect(
+        gwscliOAuthClientSchema.safeParse({ ...sampleClient, authUri }).success,
+      ).toBe(false)
+      expect(() =>
+        buildGoogleAuthorizeUrl({
+          client: { ...sampleClient, authUri },
+          redirectUri: 'http://127.0.0.1:1234/',
+          scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+          state: 's',
+          pkceChallenge: 'c',
+        }),
+      ).toThrow(/auth_uri/)
+    }
+
+    for (const tokenUri of badTokenUris) {
+      expect(
+        gwscliOAuthClientSchema.safeParse({ ...sampleClient, tokenUri })
+          .success,
+      ).toBe(false)
+      await expect(
+        exchangeGoogleAuthCode({
+          client: { ...sampleClient, tokenUri },
+          code: 'c',
+          redirectUri: 'http://127.0.0.1:1234/',
+          pkceVerifier: 'v',
+        }),
+      ).rejects.toThrow(/token_uri/)
+      await expect(
+        refreshGoogleAccessToken({
+          clientId: sampleClient.clientId,
+          clientSecret: sampleClient.clientSecret,
+          tokenUri,
+          refreshToken: 'r',
+        }),
+      ).rejects.toThrow(/token_uri/)
+    }
+    expect(mockRequestUrl).not.toHaveBeenCalled()
+  })
+
+  it('does not restore a session when disconnect() or cleanup() runs during token exchange', async () => {
+    for (const invalidate of ['disconnect', 'cleanup'] as const) {
+      const auth = new GwscliAuthManager()
+      const connection = makeConnection()
+      let resolveExchange!: (value: ReturnType<typeof mockResponse>) => void
+      mockRequestUrl.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveExchange = resolve
+          }) as ReturnType<typeof requestUrl>,
+      )
+
+      const signInPromise = auth.signInInteractive({
+        connection,
+        scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+        openUrl: (rawUrl) => {
+          const parsed = new URL(rawUrl)
+          const state = parsed.searchParams.get('state') ?? ''
+          void httpGet(
+            `${parsed.searchParams.get('redirect_uri') ?? ''}?state=${encodeURIComponent(
+              state,
+            )}&code=c-race`,
+          )
+        },
+      })
+
+      while (mockRequestUrl.mock.calls.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+
+      if (invalidate === 'disconnect') {
+        await auth.disconnect(connection.id)
+      } else {
+        auth.cleanup()
+      }
+
+      resolveExchange(
+        mockResponse(200, {
+          access_token: 'late-token',
+          refresh_token: 'late-refresh',
+          expires_in: 3600,
+        }),
+      )
+
+      await expect(signInPromise).rejects.toBeInstanceOf(
+        GwscliCallbackCancelledError,
+      )
+      expect(auth.isConnected(connection)).toBe(false)
+      mockRequestUrl.mockReset()
+    }
+  })
+
+  it('invalidates in-flight token refreshes immediately on disconnect() and cleanup()', async () => {
+    for (const invalidate of ['disconnect', 'cleanup'] as const) {
+      const auth = new GwscliAuthManager()
+      const connection = makeConnection()
+      mockRequestUrl.mockResolvedValueOnce(
+        mockResponse(200, {
+          access_token: 'expired-soon',
+          refresh_token: 'refresh-1',
+          expires_in: 10,
+        }),
+      )
+      await auth.signInInteractive({
+        connection,
+        scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+        openUrl: (rawUrl) => {
+          const parsed = new URL(rawUrl)
+          const state = parsed.searchParams.get('state') ?? ''
+          void httpGet(
+            `${parsed.searchParams.get('redirect_uri') ?? ''}?state=${encodeURIComponent(
+              state,
+            )}&code=c-init`,
+          )
+        },
+      })
+
+      let resolveRefresh!: (value: ReturnType<typeof mockResponse>) => void
+      mockRequestUrl.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRefresh = resolve
+          }) as ReturnType<typeof requestUrl>,
+      )
+
+      const tokenPromise = auth.getValidAccessToken(connection)
+      await Promise.resolve()
+
+      // Must resolve immediately without waiting for the hung refresh request.
+      if (invalidate === 'disconnect') {
+        await expect(auth.disconnect(connection.id)).resolves.toEqual({
+          revoked: false,
+        })
+      } else {
+        auth.cleanup()
+      }
+      expect(auth.isConnected(connection)).toBe(false)
+
+      resolveRefresh(
+        mockResponse(200, {
+          access_token: 'stale-refreshed-token',
+          expires_in: 3600,
+        }),
+      )
+
+      await expect(tokenPromise).rejects.toThrow(/not connected/i)
+      expect(auth.isConnected(connection)).toBe(false)
+      mockRequestUrl.mockReset()
+    }
+  })
+
+  it('supports deferred activation and rejects activation after disconnect() or cleanup()', async () => {
+    const auth = new GwscliAuthManager()
+    const connection = makeConnection()
+    const signIn = (code: string) => {
+      mockRequestUrl.mockResolvedValueOnce(
+        mockResponse(200, {
+          access_token: `token-${code}`,
+          refresh_token: `refresh-${code}`,
+          expires_in: 3600,
+        }),
+      )
+      return auth.signInInteractive({
+        connection,
+        scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+        activate: false,
+        openUrl: (rawUrl) => {
+          const parsed = new URL(rawUrl)
+          const state = parsed.searchParams.get('state') ?? ''
+          void httpGet(
+            `${parsed.searchParams.get('redirect_uri') ?? ''}?state=${encodeURIComponent(
+              state,
+            )}&code=${code}`,
+          )
+        },
+      })
+    }
+
+    const pendingValid = await signIn('valid')
+    expect(auth.isConnected(connection)).toBe(false)
+    expect(auth.activateSession(connection.id, pendingValid)).toBe(true)
+    expect(auth.isConnected(connection)).toBe(true)
+
+    const pendingDisconnected = await signIn('disc')
+    await auth.disconnect(connection.id)
+    expect(auth.activateSession(connection.id, pendingDisconnected)).toBe(false)
+    expect(auth.isConnected(connection)).toBe(false)
+
+    const pendingCleaned = await signIn('clean')
+    auth.cleanup()
+    expect(auth.activateSession(connection.id, pendingCleaned)).toBe(false)
+    expect(auth.isConnected(connection)).toBe(false)
   })
 })

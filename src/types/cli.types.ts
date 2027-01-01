@@ -17,6 +17,36 @@ export const GWSCLI_WRITE_SERVICES = [
 ] as const
 export type GwscliWriteService = (typeof GWSCLI_WRITE_SERVICES)[number]
 
+export const GOOGLE_OAUTH_AUTH_URI =
+  'https://accounts.google.com/o/oauth2/v2/auth'
+export const GOOGLE_OAUTH_TOKEN_URI = 'https://oauth2.googleapis.com/token'
+export const GOOGLE_OAUTH_ALLOWED_AUTH_HOSTNAMES: ReadonlySet<string> = new Set(
+  ['accounts.google.com'],
+)
+export const GOOGLE_OAUTH_ALLOWED_TOKEN_HOSTNAMES: ReadonlySet<string> =
+  new Set(['oauth2.googleapis.com', 'www.googleapis.com'])
+
+export function isAllowedGoogleOAuthEndpoint(
+  value: string,
+  allowedHostnames: ReadonlySet<string>,
+): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    return false
+  }
+  return (
+    parsed.protocol === 'https:' &&
+    allowedHostnames.has(parsed.hostname) &&
+    !parsed.username &&
+    !parsed.password &&
+    !parsed.port &&
+    !parsed.search &&
+    !parsed.hash
+  )
+}
+
 export const gwscliOAuthClientSchema = z.object({
   clientId: z.string().trim().min(1),
   clientSecret: z.string().trim().min(1),
@@ -24,12 +54,28 @@ export const gwscliOAuthClientSchema = z.object({
     .string()
     .trim()
     .min(1)
-    .default('https://accounts.google.com/o/oauth2/v2/auth'),
+    .refine(
+      (value) =>
+        isAllowedGoogleOAuthEndpoint(
+          value,
+          GOOGLE_OAUTH_ALLOWED_AUTH_HOSTNAMES,
+        ),
+      'Unsupported auth_uri. Expected Google OAuth HTTPS endpoint.',
+    )
+    .default(GOOGLE_OAUTH_AUTH_URI),
   tokenUri: z
     .string()
     .trim()
     .min(1)
-    .default('https://oauth2.googleapis.com/token'),
+    .refine(
+      (value) =>
+        isAllowedGoogleOAuthEndpoint(
+          value,
+          GOOGLE_OAUTH_ALLOWED_TOKEN_HOSTNAMES,
+        ),
+      'Unsupported token_uri. Expected Google OAuth HTTPS endpoint.',
+    )
+    .default(GOOGLE_OAUTH_TOKEN_URI),
   projectId: z.string().trim().min(1).optional(),
 })
 export type GwscliOAuthClient = z.infer<typeof gwscliOAuthClientSchema>

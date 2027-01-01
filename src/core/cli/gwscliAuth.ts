@@ -2,13 +2,16 @@ import { Platform, requestUrl } from 'obsidian'
 
 import {
   CliConnection,
+  GOOGLE_OAUTH_ALLOWED_AUTH_HOSTNAMES,
+  GOOGLE_OAUTH_ALLOWED_TOKEN_HOSTNAMES,
+  GOOGLE_OAUTH_AUTH_URI,
+  GOOGLE_OAUTH_TOKEN_URI,
   GwscliOAuthClient,
   GwscliWriteService,
+  isAllowedGoogleOAuthEndpoint,
 } from '../../types/cli.types'
 
-export const GOOGLE_OAUTH_AUTH_URI =
-  'https://accounts.google.com/o/oauth2/v2/auth'
-export const GOOGLE_OAUTH_TOKEN_URI = 'https://oauth2.googleapis.com/token'
+export { GOOGLE_OAUTH_AUTH_URI, GOOGLE_OAUTH_TOKEN_URI }
 export const GOOGLE_OAUTH_REVOKE_URI = 'https://oauth2.googleapis.com/revoke'
 
 export const GWSCLI_READONLY_SCOPES = [
@@ -64,11 +67,6 @@ export const GWSCLI_WRITE_SERVICE_SCOPES: Record<
 
 const DEFAULT_CALLBACK_TIMEOUT_MS = 180_000
 const REFRESH_MARGIN_MS = 60_000
-const ALLOWED_AUTH_HOSTNAMES = new Set(['accounts.google.com'])
-const ALLOWED_TOKEN_HOSTNAMES = new Set([
-  'oauth2.googleapis.com',
-  'www.googleapis.com',
-])
 const TERMINAL_REFRESH_ERROR_CODES = new Set([
   'invalid_grant',
   'invalid_client',
@@ -122,6 +120,20 @@ export class GwscliOAuthError extends Error {
   }
 }
 
+function assertAllowedGoogleEndpoint(
+  uri: string,
+  allowedHostnames: ReadonlySet<string>,
+  label: string,
+): string {
+  const trimmed = uri.trim()
+  if (!isAllowedGoogleOAuthEndpoint(trimmed, allowedHostnames)) {
+    throw new Error(
+      `Unsupported ${label} host in Google OAuth client JSON. Expected Google OAuth HTTPS endpoint.`,
+    )
+  }
+  return trimmed
+}
+
 function validateGoogleEndpoint(
   value: unknown,
   fallback: string,
@@ -133,18 +145,12 @@ function validateGoogleEndpoint(
     throw new Error(`Invalid ${label} in Google OAuth client JSON.`)
   }
   const trimmed = value.trim()
-  let parsed: URL
   try {
-    parsed = new URL(trimmed)
+    new URL(trimmed)
   } catch {
     throw new Error(`Invalid ${label} URL in Google OAuth client JSON.`)
   }
-  if (parsed.protocol !== 'https:' || !allowedHostnames.has(parsed.hostname)) {
-    throw new Error(
-      `Unsupported ${label} host in Google OAuth client JSON. Expected Google OAuth HTTPS endpoint.`,
-    )
-  }
-  return trimmed
+  return assertAllowedGoogleEndpoint(trimmed, allowedHostnames, label)
 }
 
 export function parseGoogleOAuthClientJson(raw: string): GwscliOAuthClient {
@@ -182,13 +188,13 @@ export function parseGoogleOAuthClientJson(raw: string): GwscliOAuthClient {
   const authUri = validateGoogleEndpoint(
     config.auth_uri,
     GOOGLE_OAUTH_AUTH_URI,
-    ALLOWED_AUTH_HOSTNAMES,
+    GOOGLE_OAUTH_ALLOWED_AUTH_HOSTNAMES,
     'auth_uri',
   )
   const tokenUri = validateGoogleEndpoint(
     config.token_uri,
     GOOGLE_OAUTH_TOKEN_URI,
-    ALLOWED_TOKEN_HOSTNAMES,
+    GOOGLE_OAUTH_ALLOWED_TOKEN_HOSTNAMES,
     'token_uri',
   )
   const projectId =
@@ -328,7 +334,12 @@ export function buildGoogleAuthorizeUrl(params: {
     prompt: 'select_account consent',
     include_granted_scopes: 'true',
   })
-  return `${params.client.authUri}?${query.toString()}`
+  const authUri = assertAllowedGoogleEndpoint(
+    params.client.authUri,
+    GOOGLE_OAUTH_ALLOWED_AUTH_HOSTNAMES,
+    'auth_uri',
+  )
+  return `${authUri}?${query.toString()}`
 }
 
 function parseOAuthErrorCode(text: string): string | undefined {
@@ -354,8 +365,13 @@ async function postGoogleTokenEndpoint(
   tokenUri: string,
   body: Record<string, string>,
 ): Promise<GoogleTokenResponse> {
+  const validatedTokenUri = assertAllowedGoogleEndpoint(
+    tokenUri,
+    GOOGLE_OAUTH_ALLOWED_TOKEN_HOSTNAMES,
+    'token_uri',
+  )
   const response = await requestUrl({
-    url: tokenUri,
+    url: validatedTokenUri,
     method: 'POST',
     contentType: 'application/x-www-form-urlencoded',
     body: new URLSearchParams(body).toString(),
@@ -635,6 +651,22 @@ export class GwscliAuthManager {
   private readonly inFlightRefreshes = new Map<string, Promise<GwscliSession>>()
   private readonly activeLogins = new Map<string, () => void>()
   private readonly listeners = new Set<() => void>()
+  private readonly generations = new Map<string, number>()
+  private readonly sessionMeta = new WeakMap<
+    GwscliSession,
+    { cliId: string; generation: number; epoch: number }
+  >()
+  private cleanupEpoch = 0
+
+  private getGeneration(cliId: string): number {
+    return this.generations.get(cliId) ?? 0
+  }
+
+  private bumpGeneration(cliId: string): number {
+    const next = this.getGeneration(cliId) + 1
+    this.generations.set(cliId, next)
+    return next
+  }
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
@@ -706,6 +738,8 @@ export class GwscliAuthManager {
     }
 
     const refreshToken = session.refreshToken
+    const refreshGeneration = this.getGeneration(cliId)
+    const refreshEpoch = this.cleanupEpoch
     const refreshPromise = refreshGoogleAccessToken({
       clientId: session.clientId,
       clientSecret: session.clientSecret,
@@ -713,8 +747,12 @@ export class GwscliAuthManager {
       refreshToken,
     })
       .then((tokens) => {
-        // Ignore stale refresh if the user disconnected or re-signed in mid-flight.
-        if (this.sessions.get(cliId) !== session) {
+        // Ignore stale refresh if the user disconnected, cleaned up, or re-signed in mid-flight.
+        if (
+          this.sessions.get(cliId) !== session ||
+          this.getGeneration(cliId) !== refreshGeneration ||
+          this.cleanupEpoch !== refreshEpoch
+        ) {
           throw new Error(NOT_CONNECTED_MESSAGE)
         }
         const grantedScopes = tokens.scope
@@ -734,6 +772,8 @@ export class GwscliAuthManager {
       .catch((error: unknown) => {
         if (
           this.sessions.get(cliId) === session &&
+          this.getGeneration(cliId) === refreshGeneration &&
+          this.cleanupEpoch === refreshEpoch &&
           isTerminalRefreshError(error)
         ) {
           this.sessions.delete(cliId)
@@ -752,14 +792,30 @@ export class GwscliAuthManager {
     return refreshPromise
   }
 
+  activateSession(cliId: string, session: GwscliSession): boolean {
+    const meta = this.sessionMeta.get(session)
+    if (
+      meta &&
+      (meta.cliId !== cliId ||
+        this.getGeneration(cliId) !== meta.generation ||
+        this.cleanupEpoch !== meta.epoch)
+    ) {
+      return false
+    }
+    this.sessions.set(cliId, session)
+    this.notify()
+    return true
+  }
+
   async signInInteractive(params: {
     connection: CliConnection
     scopes: readonly string[]
     signal?: AbortSignal
     openUrl?: (url: string) => void
     timeoutMs?: number
+    activate?: boolean
   }): Promise<GwscliSession> {
-    const { connection, scopes, signal, openUrl, timeoutMs } = params
+    const { connection, scopes, signal, openUrl, timeoutMs, activate } = params
     const client = connection.gwscliOAuthClient
     if (!client) {
       throw new Error(
@@ -770,20 +826,35 @@ export class GwscliAuthManager {
       throw new Error('No Google OAuth scopes were requested.')
     }
 
+    const startEpoch = this.cleanupEpoch
     this.activeLogins.get(connection.id)?.()
     await this.disconnect(connection.id)
 
-    if (signal?.aborted) {
+    if (signal?.aborted || this.cleanupEpoch !== startEpoch) {
       throw new GwscliCallbackCancelledError()
     }
 
+    const loginGeneration = this.bumpGeneration(connection.id)
+    const loginEpoch = this.cleanupEpoch
+    const isCurrentAttempt = () =>
+      this.getGeneration(connection.id) === loginGeneration &&
+      this.cleanupEpoch === loginEpoch
+
     const state = generateRandomState()
     const pkce = await generatePkce()
+    if (signal?.aborted || !isCurrentAttempt()) {
+      throw new GwscliCallbackCancelledError()
+    }
+
     const server = await startGoogleLoopbackServer({
       state,
       timeoutMs,
       signal,
     })
+    if (signal?.aborted || !isCurrentAttempt()) {
+      server.close()
+      throw new GwscliCallbackCancelledError()
+    }
     this.activeLogins.set(connection.id, server.close)
 
     try {
@@ -798,7 +869,7 @@ export class GwscliAuthManager {
       open(authorizeUrl)
 
       const { code } = await server.waitForCode
-      if (signal?.aborted) {
+      if (signal?.aborted || !isCurrentAttempt()) {
         throw new GwscliCallbackCancelledError()
       }
 
@@ -809,8 +880,7 @@ export class GwscliAuthManager {
         pkceVerifier: pkce.verifier,
       })
 
-      if (signal?.aborted) {
-        void revokeGoogleToken(tokens.refresh_token ?? tokens.access_token)
+      if (signal?.aborted || !isCurrentAttempt()) {
         throw new GwscliCallbackCancelledError()
       }
 
@@ -828,8 +898,15 @@ export class GwscliAuthManager {
         tokenUri: client.tokenUri,
         writeServicesKey: getWriteServicesKey(connection),
       }
-      this.sessions.set(connection.id, session)
-      this.notify()
+      this.sessionMeta.set(session, {
+        cliId: connection.id,
+        generation: loginGeneration,
+        epoch: loginEpoch,
+      })
+      if (activate !== false) {
+        this.sessions.set(connection.id, session)
+        this.notify()
+      }
       return session
     } finally {
       server.close()
@@ -839,45 +916,49 @@ export class GwscliAuthManager {
     }
   }
 
-  async disconnect(cliId: string): Promise<{ revoked: boolean }> {
+  async disconnect(
+    cliId: string,
+    options?: { revokeRemote?: boolean },
+  ): Promise<{ revoked: boolean }> {
+    this.bumpGeneration(cliId)
     this.activeLogins.get(cliId)?.()
     this.activeLogins.delete(cliId)
+
+    const session = this.sessions.get(cliId)
+    if (session) {
+      this.sessions.delete(cliId)
+      this.notify()
+    }
 
     const inFlight = this.inFlightRefreshes.get(cliId)
     if (inFlight) {
       this.inFlightRefreshes.delete(cliId)
-      await inFlight.catch(() => undefined)
+      void inFlight.catch(() => undefined)
     }
 
-    const session = this.sessions.get(cliId)
-    if (!session) {
-      return { revoked: false }
+    if (options?.revokeRemote === true && session) {
+      const token = session.refreshToken ?? session.accessToken
+      const revoked = token ? await revokeGoogleToken(token) : false
+      return { revoked }
     }
-    this.sessions.delete(cliId)
-    this.notify()
-
-    const token = session.refreshToken ?? session.accessToken
-    const revoked = token ? await revokeGoogleToken(token) : false
-    return { revoked }
+    return { revoked: false }
   }
 
   cleanup() {
+    this.cleanupEpoch += 1
     for (const close of [...this.activeLogins.values()]) {
       close()
     }
     this.activeLogins.clear()
+    for (const inFlight of [...this.inFlightRefreshes.values()]) {
+      void inFlight.catch(() => undefined)
+    }
     this.inFlightRefreshes.clear()
 
-    const sessions = [...this.sessions.values()]
+    const hadSessions = this.sessions.size > 0
     this.sessions.clear()
-    if (sessions.length > 0) {
+    if (hadSessions) {
       this.notify()
-      for (const session of sessions) {
-        const token = session.refreshToken ?? session.accessToken
-        if (token) {
-          void revokeGoogleToken(token)
-        }
-      }
     }
   }
 }

@@ -18,6 +18,7 @@ import { isGwscliReadOnly } from './gwscli-policy'
 import {
   GwscliAuthManager,
   GwscliCallbackCancelledError,
+  type GwscliSession,
   buildFallbackGwscliScopes,
   parsePrintedScopes,
   selectGwscliSmokeTestCommand,
@@ -445,11 +446,16 @@ export class CliManager {
     }
 
     let accessToken: string | undefined
+    let pendingSession: GwscliSession | undefined
+    let grantedScopes: string[] = []
     if (this.gwscliAuth.isConnected(connection)) {
       try {
         accessToken = await this.gwscliAuth.getValidAccessToken(connection)
+        grantedScopes =
+          this.gwscliAuth.getSessionInfo(connection)?.grantedScopes ?? []
       } catch {
         accessToken = undefined
+        grantedScopes = []
       }
     }
     if (effectiveSignal.aborted) {
@@ -463,16 +469,19 @@ export class CliManager {
         connection,
         effectiveSignal,
       )
-      const session = await this.gwscliAuth.signInInteractive({
+      pendingSession = await this.gwscliAuth.signInInteractive({
         connection,
         scopes,
         signal: effectiveSignal,
+        activate: false,
       })
-      accessToken = session.accessToken
+      if (effectiveSignal.aborted) {
+        throw createAbortError()
+      }
+      accessToken = pendingSession.accessToken
+      grantedScopes = [...pendingSession.grantedScopes]
     }
 
-    const sessionInfo = this.gwscliAuth.getSessionInfo(connection)
-    const grantedScopes = sessionInfo?.grantedScopes ?? []
     const testCommand = selectGwscliSmokeTestCommand(grantedScopes)
     if (!testCommand) {
       await this.gwscliAuth.disconnect(cliId)
@@ -502,6 +511,14 @@ export class CliManager {
       throw new Error(
         'gwscli.exe did not acknowledge GWSCLI_OAUTH_TOKEN. Update gwscli.exe to the latest version (Dec 15, 2026 or later) and retry.',
       )
+    }
+
+    if (pendingSession) {
+      if (!this.gwscliAuth.activateSession(cliId, pendingSession)) {
+        throw createAbortError()
+      }
+    } else if (!this.gwscliAuth.isConnected(connection)) {
+      throw createAbortError()
     }
 
     return {

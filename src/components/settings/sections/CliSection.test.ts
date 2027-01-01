@@ -100,6 +100,10 @@ describe('CliForm Google Workspace setup guide', () => {
     expect(html).not.toContain('gwscli auth login')
     expect(html).not.toContain('gwscli auth status')
     expect(html).toContain('gwscli auth reset')
+    expect(html).toContain(
+      'without revoking your Google Cloud project grant on other devices',
+    )
+    expect(html).not.toContain('cleared and revoked when Obsidian closes')
     expect(html).toContain('Google OAuth Client JSON (Obsidian Keychain)')
     expect(html).toContain('Choose JSON file')
     expect(html).toContain('Paste OAuth client JSON')

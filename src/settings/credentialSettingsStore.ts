@@ -206,6 +206,31 @@ export class CredentialSettingsStore {
       try {
         const proposed =
           typeof update === 'function' ? update(this.settings) : update
+        const proposedConnections = (
+          proposed as { cli?: { connections?: unknown } }
+        )?.cli?.connections
+        if (
+          Array.isArray(proposedConnections) &&
+          proposedConnections.some((connection) => {
+            if (
+              !connection ||
+              typeof connection !== 'object' ||
+              Array.isArray(connection)
+            ) {
+              return false
+            }
+            const oauthClient = (connection as { gwscliOAuthClient?: unknown })
+              .gwscliOAuthClient
+            return (
+              oauthClient !== undefined &&
+              !gwscliOAuthClientSchema.safeParse(oauthClient).success
+            )
+          })
+        ) {
+          throw new Error(
+            'Invalid Smart Composer settings. Changes were not saved.',
+          )
+        }
         const result = smartComposerSettingsSchema.safeParse(proposed)
         if (!result.success) {
           throw new Error(
@@ -324,6 +349,19 @@ export class CredentialSettingsStore {
       )
       return fallback
     })
+    const activeCliSecretIds = new Set(
+      this.settings.cli.connections
+        .filter(
+          (c) =>
+            c.preset === 'gwscli' &&
+            !!c.credentialsSecretId &&
+            ownsSecret(c.credentialsSecretId),
+        )
+        .map((c) => c.credentialsSecretId)
+        .filter((id): id is string => !!id),
+    )
+    const stagedCliSecrets: string[] = []
+    const preservedCliFallback = new Map<number, CliConnection>()
     const cliConnections = next.cli.connections.map(
       (connection, index): CliConnection => {
         if (connection.preset !== 'gwscli') {
@@ -336,42 +374,80 @@ export class CredentialSettingsStore {
           return { ...connection }
         }
 
+        const payload = JSON.stringify({
+          gwscliOAuthClient: connection.gwscliOAuthClient,
+        })
+        const previous = this.settings.cli.connections.find(
+          (c) => c.id === connection.id && c.preset === 'gwscli',
+        )
+        if (
+          connection.credentialsSecretId &&
+          ownsSecret(connection.credentialsSecretId) &&
+          !used.has(connection.credentialsSecretId) &&
+          this.syncedSecrets.get(connection.credentialsSecretId) === payload
+        ) {
+          const id = connection.credentialsSecretId
+          used.add(id)
+          this.knownRefs.add(id)
+          const stored = { ...connection, credentialsSecretId: id }
+          delete stored.gwscliOAuthClient
+          return stored
+        }
+
         let id = cliSecretId(connection)
-        for (let n = 2; used.has(id); n++) id = cliSecretId(connection, n)
-        used.add(id)
+        for (let n = 2; used.has(id) || activeCliSecretIds.has(id); n++) {
+          id = cliSecretId(connection, n)
+        }
         let reason = ''
         if (this.storage) {
+          let wroteCandidate = false
           try {
-            const payload = JSON.stringify({
-              gwscliOAuthClient: connection.gwscliOAuthClient,
-            })
+            this.storage.setSecret(id, payload)
+            wroteCandidate = true
+            if (this.storage.getSecret(id) !== payload) throw new Error()
+            used.add(id)
             this.knownRefs.add(id)
-            if (
-              connection.credentialsSecretId !== id ||
-              this.syncedSecrets.get(id) !== payload
-            ) {
-              this.syncedSecrets.delete(id)
-              this.storage.setSecret(id, payload)
-              if (this.storage.getSecret(id) !== payload) throw new Error()
-              this.syncedSecrets.set(id, payload)
-            }
+            this.syncedSecrets.set(id, payload)
+            stagedCliSecrets.push(id)
             const stored = { ...connection, credentialsSecretId: id }
             delete stored.gwscliOAuthClient
             return stored
           } catch {
             reason = ' Keychain storage or verification failed.'
+            this.syncedSecrets.delete(id)
+            if (wroteCandidate) {
+              try {
+                if (this.storage.getSecret(id)) {
+                  this.storage.setSecret(id, '')
+                }
+              } catch {
+                // Best-effort cleanup of failed candidate secret.
+              }
+            }
           }
         }
 
         const fallback = { ...connection }
         delete fallback.gwscliOAuthClient
-        delete fallback.credentialsSecretId
+        if (
+          previous?.credentialsSecretId &&
+          ownsSecret(previous.credentialsSecretId)
+        ) {
+          fallback.credentialsSecretId = previous.credentialsSecretId
+          used.add(previous.credentialsSecretId)
+          preservedCliFallback.set(index, previous)
+        } else {
+          delete fallback.credentialsSecretId
+        }
         rejectedCli.add(index)
-        this.warnOnce(
-          'cli-' + connection.id,
+        const warningMessage =
           'Smart Composer: Google Workspace OAuth client was not saved because Obsidian Keychain is unavailable.' +
-            reason,
-        )
+          reason
+        if (this.storage) {
+          this.notify(warningMessage)
+        } else {
+          this.warnOnce('cli-' + connection.id, warningMessage)
+        }
         return fallback
       },
     )
@@ -389,8 +465,22 @@ export class CredentialSettingsStore {
         await this.saveData(diskSettings)
         this.lastDiskJson = diskJson
       } catch {
+        for (const stagedId of stagedCliSecrets) {
+          this.syncedSecrets.delete(stagedId)
+          try {
+            if (this.storage?.getSecret(stagedId)) {
+              this.storage.setSecret(stagedId, '')
+            }
+            if (!this.storage?.getSecret(stagedId)) {
+              this.knownRefs.delete(stagedId)
+            }
+          } catch {
+            // Leave stagedId in knownRefs so a subsequent save retries cleanup.
+          }
+        }
         // A refresh token may already have rotated remotely. Preserve the new
         // in-memory credentials for retry, while retaining the old configuration.
+        // Static gwscli OAuth clients remain untouched in this.settings.cli.
         this.settings = {
           ...this.settings,
           providers: this.settings.providers.map((previous) => {
@@ -406,23 +496,6 @@ export class CredentialSettingsStore {
               credentialsSecretId: providers[index].credentialsSecretId,
             }
           }),
-          cli: {
-            ...this.settings.cli,
-            connections: this.settings.cli.connections.map((previous) => {
-              const index = next.cli.connections.findIndex(
-                (c) => c.id === previous.id && c.preset === previous.preset,
-              )
-              if (index < 0 || !next.cli.connections[index].gwscliOAuthClient) {
-                return previous
-              }
-              return {
-                ...previous,
-                gwscliOAuthClient:
-                  next.cli.connections[index].gwscliOAuthClient,
-                credentialsSecretId: cliConnections[index].credentialsSecretId,
-              }
-            }),
-          },
         }
         throw new Error('Smart Composer settings could not be saved.')
       }
@@ -440,16 +513,21 @@ export class CredentialSettingsStore {
       ),
       cli: {
         ...next.cli,
-        connections: cliConnections.map((stored, index) =>
-          rejectedCli.has(index) ||
-          !next.cli.connections[index].gwscliOAuthClient
+        connections: cliConnections.map((stored, index) => {
+          if (rejectedCli.has(index)) {
+            const preserved = preservedCliFallback.get(index)
+            return preserved?.gwscliOAuthClient
+              ? { ...stored, gwscliOAuthClient: preserved.gwscliOAuthClient }
+              : stored
+          }
+          return !next.cli.connections[index].gwscliOAuthClient
             ? stored
             : {
                 ...stored,
                 gwscliOAuthClient:
                   next.cli.connections[index].gwscliOAuthClient,
-              },
-        ),
+              }
+        }),
       },
     }
     for (const id of removed) {
