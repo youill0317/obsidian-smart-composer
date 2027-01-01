@@ -333,6 +333,14 @@ describe('TemplateManager default templates', () => {
       'app.fileManager.renameFile',
       '## 상충하는 주장',
       '## 다른 주제와의 연결',
+      '.smtcmp_*',
+      '_ingest/assets/',
+      '<원래 이름>_p*-img-*',
+      'Obsidian CLI `move`',
+      'syntheses/',
+      '4장 2번 규칙대로',
+      '1. **영향 범위 먼저 (수정 금지 단계)**',
+      '2. **소스 저장 (승인 후)**',
     ]
 
     for (const snippet of expectedSnippets) {
