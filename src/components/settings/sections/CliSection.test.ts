@@ -70,7 +70,7 @@ describe('CliSection confirmation options', () => {
 describe('CliForm Google Workspace setup guide', () => {
   const plugin = {} as SmartComposerPlugin
 
-  it('renders PowerShell setup guide, docs link, commands, and copy buttons for gwscli', () => {
+  it('renders session-only setup guide, Keychain OAuth JSON controls, and write-service toggles for gwscli', () => {
     const html = renderToStaticMarkup(
       createElement(CliForm, {
         plugin,
@@ -86,7 +86,7 @@ describe('CliForm Google Workspace setup guide', () => {
         .replace(/>/g, '&gt;')
         .replace(/'/g, '&#x27;')
 
-    expect(html).toContain('Setup (Windows PowerShell)')
+    expect(html).toContain('Setup (Session-only authentication)')
     expect(html).toContain(GWSCLI_DOCS_URL)
     for (const step of GWSCLI_SETUP_STEPS) {
       for (const item of step.commands) {
@@ -95,14 +95,56 @@ describe('CliForm Google Workspace setup guide', () => {
         expect(html).toContain(`aria-label="Copy command: ${escapedCommand}"`)
       }
     }
-    expect(html).toContain('gwscli auth login --bundle=readonly')
-    expect(html).toContain('gwscli auth login &lt;service&gt;')
-    expect(html).toContain('gwscli auth status')
+    expect(html).toContain('install.ps1')
+    expect(html).not.toContain('gwscli auth setup')
+    expect(html).not.toContain('gwscli auth login')
+    expect(html).not.toContain('gwscli auth status')
+    expect(html).toContain('gwscli auth reset')
+    expect(html).toContain(
+      'without revoking your Google Cloud project grant on other devices',
+    )
+    expect(html).not.toContain('cleared and revoked when Obsidian closes')
+    expect(html).toContain('Google OAuth Client JSON (Obsidian Keychain)')
+    expect(html).toContain('Choose JSON file')
+    expect(html).toContain('Paste OAuth client JSON')
+    expect(html).toContain('Authorized Scopes')
+    expect(html).toContain('Drive')
+    expect(html).toContain('Gmail')
+    expect(html).toContain('Calendar')
+    expect(html).toContain('Chat')
     expect(html).not.toContain('Fixed arguments')
     expect(html).not.toContain('Working folder')
   })
 
-  it('does not render Google Workspace setup guide for obsidian or custom connections', () => {
+  it('shows masked Keychain summary when gwscli OAuth client is configured', () => {
+    const html = renderToStaticMarkup(
+      createElement(CliForm, {
+        plugin,
+        connection: {
+          ...DEFAULT_GWSCLI,
+          credentialsSecretId: 'smart-composer-cli-gwscli',
+          gwscliOAuthClient: {
+            clientId: '1234567890abcdef.apps.googleusercontent.com',
+            clientSecret: 'never-render-this-secret',
+            authUri: 'https://accounts.google.com/o/oauth2/v2/auth',
+            tokenUri: 'https://oauth2.googleapis.com/token',
+            projectId: 'my-demo-project',
+          },
+          gwscliWriteServices: ['drive'],
+        },
+        onClose: jest.fn(),
+      }),
+    )
+
+    expect(html).toContain('123456...cdef.apps.googleusercontent.com')
+    expect(html).toContain('my-demo-project')
+    expect(html).toContain('smart-composer-cli-gwscli')
+    expect(html).toContain('Replace')
+    expect(html).toContain('Remove')
+    expect(html).not.toContain('never-render-this-secret')
+  })
+
+  it('does not render Google Workspace setup guide or Keychain controls for obsidian or custom connections', () => {
     const obsidianHtml = renderToStaticMarkup(
       createElement(CliForm, {
         plugin,
@@ -125,9 +167,11 @@ describe('CliForm Google Workspace setup guide', () => {
       }),
     )
 
-    expect(obsidianHtml).not.toContain('Setup (Windows PowerShell)')
+    expect(obsidianHtml).not.toContain('Setup (Session-only authentication)')
     expect(obsidianHtml).not.toContain('install.ps1')
-    expect(customHtml).not.toContain('Setup (Windows PowerShell)')
+    expect(obsidianHtml).not.toContain('Google OAuth Client JSON')
+    expect(customHtml).not.toContain('Setup (Session-only authentication)')
     expect(customHtml).not.toContain('install.ps1')
+    expect(customHtml).not.toContain('Google OAuth Client JSON')
   })
 })

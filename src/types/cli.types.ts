@@ -5,6 +5,81 @@ const text = z
   .string()
   .refine((value) => !value.includes('\0'), 'NUL is not allowed')
 
+export const GWSCLI_WRITE_SERVICES = [
+  'drive',
+  'gmail',
+  'calendar',
+  'docs',
+  'sheets',
+  'slides',
+  'tasks',
+  'chat',
+] as const
+export type GwscliWriteService = (typeof GWSCLI_WRITE_SERVICES)[number]
+
+export const GOOGLE_OAUTH_AUTH_URI =
+  'https://accounts.google.com/o/oauth2/v2/auth'
+export const GOOGLE_OAUTH_TOKEN_URI = 'https://oauth2.googleapis.com/token'
+export const GOOGLE_OAUTH_ALLOWED_AUTH_HOSTNAMES: ReadonlySet<string> = new Set(
+  ['accounts.google.com'],
+)
+export const GOOGLE_OAUTH_ALLOWED_TOKEN_HOSTNAMES: ReadonlySet<string> =
+  new Set(['oauth2.googleapis.com', 'www.googleapis.com'])
+
+export function isAllowedGoogleOAuthEndpoint(
+  value: string,
+  allowedHostnames: ReadonlySet<string>,
+): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    return false
+  }
+  return (
+    parsed.protocol === 'https:' &&
+    allowedHostnames.has(parsed.hostname) &&
+    !parsed.username &&
+    !parsed.password &&
+    !parsed.port &&
+    !parsed.search &&
+    !parsed.hash
+  )
+}
+
+export const gwscliOAuthClientSchema = z.object({
+  clientId: z.string().trim().min(1),
+  clientSecret: z.string().trim().min(1),
+  authUri: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(
+      (value) =>
+        isAllowedGoogleOAuthEndpoint(
+          value,
+          GOOGLE_OAUTH_ALLOWED_AUTH_HOSTNAMES,
+        ),
+      'Unsupported auth_uri. Expected Google OAuth HTTPS endpoint.',
+    )
+    .default(GOOGLE_OAUTH_AUTH_URI),
+  tokenUri: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(
+      (value) =>
+        isAllowedGoogleOAuthEndpoint(
+          value,
+          GOOGLE_OAUTH_ALLOWED_TOKEN_HOSTNAMES,
+        ),
+      'Unsupported token_uri. Expected Google OAuth HTTPS endpoint.',
+    )
+    .default(GOOGLE_OAUTH_TOKEN_URI),
+  projectId: z.string().trim().min(1).optional(),
+})
+export type GwscliOAuthClient = z.infer<typeof gwscliOAuthClientSchema>
+
 export const cliConnectionSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_-]+$/),
   name: z.string().trim().min(1),
@@ -21,6 +96,10 @@ export const cliConnectionSchema = z.object({
   instructions: z.string().default(''),
   enabled: z.boolean().default(false),
   timeoutSeconds: z.number().int().min(1).max(300).default(60),
+  gwscliWriteServices: z.array(z.enum(GWSCLI_WRITE_SERVICES)).default([]),
+  credentialsSecretId: z.string().optional(),
+  // Runtime-only; stripped before disk persistence by CredentialSettingsStore.
+  gwscliOAuthClient: gwscliOAuthClientSchema.optional(),
 })
 export type CliConnection = z.infer<typeof cliConnectionSchema>
 
@@ -36,6 +115,7 @@ export const DEFAULT_OBSIDIAN_CLI: CliConnection = {
     'Controls this Obsidian vault: search, read, create and edit notes, and run Obsidian commands. Use it when a request needs notes outside the conversation or a change in the vault. Run help <command> for syntax.',
   enabled: false,
   timeoutSeconds: 60,
+  gwscliWriteServices: [],
 }
 
 export const DEFAULT_GWSCLI: CliConnection = {
@@ -47,15 +127,20 @@ export const DEFAULT_GWSCLI: CliConnection = {
   batchArgumentMode: 'direct',
   cwd: '',
   instructions:
-    'Use the official Google Workspace CLI (gwscli) for services the user has authorized. Check syntax with <service> <command> --help. Authentication and interactive confirmations must be handled by the user outside chat. Never request or supply credentials or approval choices.',
+    'Use the official Google Workspace CLI (gwscli) for services the user has authorized. Check syntax with <service> <command> --help. Authentication is session-only and managed in Smart Composer Settings -> CLI, and interactive confirmations must be handled by the user outside chat. Never request or supply credentials or approval choices.',
   enabled: false,
   timeoutSeconds: 60,
+  gwscliWriteServices: [],
 }
 
 export const CLI_PRESETS = [DEFAULT_OBSIDIAN_CLI, DEFAULT_GWSCLI]
 
 const defaultConnections = () =>
-  CLI_PRESETS.map((preset) => ({ ...preset, args: [] }))
+  CLI_PRESETS.map((preset) => ({
+    ...preset,
+    args: [],
+    gwscliWriteServices: [],
+  }))
 
 // Keeps what is valid in a broken connection and disables it; null if no
 // valid connection can be built (id, name or command invalid or missing).

@@ -4,20 +4,27 @@ import {
   Copy,
   Edit,
   Loader2,
+  LogOut,
   Play,
   Trash2,
   X,
 } from 'lucide-react'
 import { App, FileSystemAdapter, Notice } from 'obsidian'
-import { useEffect, useRef, useState } from 'react'
+import { ChangeEvent, useEffect, useRef, useState } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 
 import { useSettings } from '../../../contexts/settings-context'
+import {
+  isGwscliCallbackCancelledError,
+  parseGoogleOAuthClientJson,
+} from '../../../core/cli/gwscliAuth'
 import SmartComposerPlugin from '../../../main'
 import {
   CLI_PRESETS,
   CliConnection,
   DEFAULT_OBSIDIAN_CLI,
+  GWSCLI_WRITE_SERVICES,
+  GwscliWriteService,
   cliConnectionSchema,
 } from '../../../types/cli.types'
 import { ToolCallResponseStatus } from '../../../types/tool-call.types'
@@ -49,11 +56,54 @@ type CliTestResult =
   | { state: 'passed' }
   | { state: 'error'; message: string }
 
+const GWSCLI_WRITE_SERVICE_LABELS: Record<GwscliWriteService, string> = {
+  drive: 'Drive',
+  gmail: 'Gmail',
+  calendar: 'Calendar',
+  docs: 'Docs',
+  sheets: 'Sheets',
+  slides: 'Slides',
+  tasks: 'Tasks',
+  chat: 'Chat',
+}
+
+function maskClientId(clientId: string): string {
+  const suffix = '.apps.googleusercontent.com'
+  if (clientId.endsWith(suffix)) {
+    const prefix = clientId.slice(0, -suffix.length)
+    return prefix.length > 10
+      ? `${prefix.slice(0, 6)}...${prefix.slice(-4)}${suffix}`
+      : `${prefix}${suffix}`
+  }
+  return clientId.length > 16
+    ? `${clientId.slice(0, 8)}...${clientId.slice(-4)}`
+    : clientId
+}
+
+function sameServices(
+  a: readonly GwscliWriteService[] | undefined,
+  b: readonly GwscliWriteService[] | undefined,
+): boolean {
+  const left = [...(a ?? [])].sort()
+  const right = [...(b ?? [])].sort()
+  return left.length === right.length && left.every((v, i) => v === right[i])
+}
+
 const testSignature = ({
   enabled: _enabled,
   name: _name,
+  gwscliOAuthClient,
+  credentialsSecretId,
+  gwscliWriteServices,
   ...connection
-}: CliConnection) => JSON.stringify(connection)
+}: CliConnection) =>
+  JSON.stringify({
+    ...connection,
+    hasClient: !!gwscliOAuthClient,
+    clientId: gwscliOAuthClient?.clientId ?? '',
+    credentialsSecretId: credentialsSecretId ?? '',
+    gwscliWriteServices: [...(gwscliWriteServices ?? [])].sort(),
+  })
 
 export function CliSection({
   app,
@@ -66,7 +116,24 @@ export function CliSection({
   const [status, setStatus] = useState<
     Record<string, CliTestResult & { signature: string }>
   >({})
+  const [, setAuthTick] = useState(0)
+  const controllersRef = useRef<Map<string, AbortController>>(new Map())
   const disabled = plugin.toolManager.cli.disabled
+
+  useEffect(() => {
+    const controllers = controllersRef.current
+    const unsubscribe = plugin.toolManager.cli.gwscliAuth.subscribe(() => {
+      setAuthTick((tick) => tick + 1)
+    })
+    return () => {
+      unsubscribe()
+      for (const controller of controllers.values()) {
+        controller.abort()
+      }
+      controllers.clear()
+    }
+  }, [plugin])
+
   const saveConnections = (
     update: (connections: CliConnection[]) => CliConnection[],
   ) =>
@@ -81,6 +148,11 @@ export function CliSection({
       props: { plugin, connection },
       options: { title: connection ? 'Edit CLI' : 'Add CLI' },
     }).open()
+  const cancelTest = (cliId: string) => {
+    const controller = controllersRef.current.get(cliId)
+    controller?.abort()
+    controllersRef.current.delete(cliId)
+  }
   const test = async (connection: CliConnection) => {
     const signature = testSignature(connection)
     const finish = (result: CliTestResult) =>
@@ -89,17 +161,50 @@ export function CliSection({
           ? { ...s, [connection.id]: { ...result, signature } }
           : s,
       )
+    const clearStatus = () =>
+      setStatus((s) => {
+        if (s[connection.id]?.signature !== signature) return s
+        return Object.fromEntries(
+          Object.entries(s).filter(([id]) => id !== connection.id),
+        )
+      })
     setStatus((s) => ({
       ...s,
       [connection.id]: { state: 'testing', signature },
     }))
+
+    if (connection.preset === 'gwscli') {
+      const controller = new AbortController()
+      controllersRef.current.get(connection.id)?.abort()
+      controllersRef.current.set(connection.id, controller)
+      try {
+        await plugin.toolManager.cli.testGwscliConnection(
+          connection.id,
+          controller.signal,
+        )
+        finish({ state: 'passed' })
+      } catch (error) {
+        if (isGwscliCallbackCancelledError(error)) {
+          clearStatus()
+        } else {
+          finish({
+            state: 'error',
+            message: error instanceof Error ? error.message : String(error),
+          })
+        }
+      } finally {
+        if (controllersRef.current.get(connection.id) === controller) {
+          controllersRef.current.delete(connection.id)
+        }
+      }
+      return
+    }
+
     try {
       const requests =
         connection.preset === 'obsidian'
           ? [['version'], ['help'], ['vault', 'info=path']]
-          : connection.preset === 'gwscli'
-            ? [['version']]
-            : [['--help']]
+          : [['--help']]
       for (const args of requests) {
         const request = { cliId: connection.id, args }
         const response = await plugin.toolManager.cli.execute(
@@ -119,9 +224,6 @@ export function CliSection({
         const result = JSON.parse(response.data.text) as { stdout: string }
         if (connection.preset === 'obsidian' && !result.stdout.trim()) {
           throw new Error('Obsidian CLI returned no output.')
-        }
-        if (connection.preset === 'gwscli' && !result.stdout.trim()) {
-          throw new Error('Google Workspace CLI returned no output.')
         }
         if (args[0] === 'vault') {
           if (!(app.vault.adapter instanceof FileSystemAdapter)) {
@@ -167,7 +269,15 @@ export function CliSection({
                   void saveConnections((connections) =>
                     connections.some((c) => c.preset === preset.preset)
                       ? connections
-                      : [...connections, { ...preset, args: [], id: uuidv4() }],
+                      : [
+                          ...connections,
+                          {
+                            ...preset,
+                            args: [],
+                            gwscliWriteServices: [],
+                            id: uuidv4(),
+                          },
+                        ],
                   )
                 }}
               />
@@ -189,6 +299,10 @@ export function CliSection({
             const entry = status[connection.id]
             const result =
               entry?.signature === testSignature(connection) ? entry : undefined
+            const isGwscli = connection.preset === 'gwscli'
+            const sessionConnected = isGwscli
+              ? plugin.toolManager.cli.gwscliAuth.isConnected(connection)
+              : false
             return (
               <div key={connection.id} className="smtcmp-mcp-server">
                 <div className="smtcmp-mcp-server-row">
@@ -196,7 +310,11 @@ export function CliSection({
                     {connection.name}
                   </div>
                   <div className="smtcmp-mcp-server-status">
-                    <CliTestStatusBadge result={result} />
+                    <CliTestStatusBadge
+                      result={result}
+                      preset={connection.preset}
+                      sessionConnected={sessionConnected}
+                    />
                   </div>
                   <div className="smtcmp-mcp-server-toggle">
                     <ObsidianToggle
@@ -211,15 +329,49 @@ export function CliSection({
                     />
                   </div>
                   <div className="smtcmp-mcp-server-actions">
-                    <button
-                      onClick={() => {
-                        if (result?.state !== 'testing') void test(connection)
-                      }}
-                      className="clickable-icon"
-                      aria-label="Test"
-                    >
-                      <Play size={16} />
-                    </button>
+                    {isGwscli && result?.state === 'testing' ? (
+                      <button
+                        onClick={() => cancelTest(connection.id)}
+                        className="clickable-icon"
+                        aria-label="Cancel connection"
+                      >
+                        <X size={16} />
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => {
+                          if (result?.state !== 'testing') void test(connection)
+                        }}
+                        className="clickable-icon"
+                        aria-label={isGwscli ? 'Connect and test' : 'Test'}
+                      >
+                        <Play size={16} />
+                      </button>
+                    )}
+                    {isGwscli && sessionConnected && (
+                      <button
+                        onClick={() => {
+                          void plugin.toolManager.cli
+                            .disconnectGwscli(connection.id)
+                            .then(() => {
+                              setStatus((s) =>
+                                Object.fromEntries(
+                                  Object.entries(s).filter(
+                                    ([id]) => id !== connection.id,
+                                  ),
+                                ),
+                              )
+                              new Notice(
+                                'Google Workspace session disconnected.',
+                              )
+                            })
+                        }}
+                        className="clickable-icon"
+                        aria-label="Disconnect"
+                      >
+                        <LogOut size={16} />
+                      </button>
+                    )}
                     <button
                       onClick={() => edit(connection)}
                       className="clickable-icon"
@@ -232,6 +384,12 @@ export function CliSection({
                         new ConfirmModal(
                           app,
                           buildDeleteCliConfirmOptions(connection, async () => {
+                            if (isGwscli) {
+                              cancelTest(connection.id)
+                              await plugin.toolManager.cli.disconnectGwscli(
+                                connection.id,
+                              )
+                            }
                             await saveConnections((connections) =>
                               connections.filter((c) => c.id !== connection.id),
                             )
@@ -268,7 +426,52 @@ export function CliSection({
   )
 }
 
-function CliTestStatusBadge({ result }: { result?: CliTestResult }) {
+function CliTestStatusBadge({
+  result,
+  preset,
+  sessionConnected,
+}: {
+  result?: CliTestResult
+  preset?: CliConnection['preset']
+  sessionConnected?: boolean
+}) {
+  if (preset === 'gwscli') {
+    const gwsStatus =
+      result?.state === 'testing'
+        ? {
+            icon: <Loader2 size={16} className="spinner" />,
+            label: 'Connecting...',
+            statusClass: 'smtcmp-mcp-server-status-badge--connecting',
+          }
+        : result?.state === 'error'
+          ? {
+              icon: <X size={16} />,
+              label: 'Error',
+              statusClass: 'smtcmp-mcp-server-status-badge--error',
+            }
+          : sessionConnected
+            ? {
+                icon: <Check size={16} />,
+                label: 'Connected (session)',
+                statusClass: 'smtcmp-mcp-server-status-badge--connected',
+              }
+            : {
+                icon: <CircleMinus size={14} />,
+                label: 'Not connected',
+                statusClass: 'smtcmp-mcp-server-status-badge--disconnected',
+              }
+    return (
+      <div
+        className={`smtcmp-mcp-server-status-badge ${gwsStatus.statusClass}`}
+      >
+        {gwsStatus.icon}
+        <div className="smtcmp-mcp-server-status-badge-label">
+          {gwsStatus.label}
+        </div>
+      </div>
+    )
+  }
+
   const statusConfig = {
     testing: {
       icon: <Loader2 size={16} className="spinner" />,
@@ -307,7 +510,7 @@ export const GWSCLI_DOCS_URL =
 
 export const GWSCLI_SETUP_STEPS = [
   {
-    label: 'Install Google Workspace CLI in PowerShell:',
+    label: 'Install or update Google Workspace CLI in Windows PowerShell:',
     commands: [
       {
         command:
@@ -317,27 +520,13 @@ export const GWSCLI_SETUP_STEPS = [
   },
   {
     label:
-      'Create a Desktop OAuth client (Personal mode in Google Cloud) and register it in the same terminal:',
-    commands: [{ command: 'gwscli auth setup' }],
+      'Create a Desktop app OAuth client in Google Cloud (Personal mode quick setup with "Use this client for an AI-powered agent" enabled) and download the client JSON file.',
+    commands: [],
   },
   {
     label:
-      'Sign in and configure scopes (re-run anytime; newly granted scopes merge with existing ones):',
-    commands: [
-      {
-        caption: 'Read-only across all services (recommended start):',
-        command: 'gwscli auth login --bundle=readonly',
-      },
-      {
-        caption:
-          'Add write access for specific services (drive, gmail, calendar, docs, sheets, slides, tasks, chat) — or omit <service> for all:',
-        command: 'gwscli auth login <service>',
-      },
-      {
-        caption: 'Check granted scopes (revoke with gwscli auth logout):',
-        command: 'gwscli auth status',
-      },
-    ],
+      'Import or paste the OAuth client JSON below (stored in Obsidian Keychain only; delete the downloaded file afterward), click Save, then click Connect & Test to sign in for this session.',
+    commands: [],
   },
 ] as const
 
@@ -369,7 +558,7 @@ export function GoogleWorkspaceSetupGuide() {
     <div className="smtcmp-plan-connect-steps smtcmp-cli-setup-steps">
       <div className="smtcmp-cli-setup-header">
         <div className="smtcmp-plan-connect-steps-title">
-          Setup (Windows PowerShell)
+          Setup (Session-only authentication)
         </div>
         <a href={GWSCLI_DOCS_URL} target="_blank" rel="noreferrer">
           Official guide
@@ -381,11 +570,6 @@ export function GoogleWorkspaceSetupGuide() {
             <div>{step.label}</div>
             {step.commands.map((item) => (
               <div key={item.command}>
-                {'caption' in item && item.caption && (
-                  <div className="smtcmp-cli-setup-command-caption">
-                    {item.caption}
-                  </div>
-                )}
                 <div className="smtcmp-cli-setup-command">
                   <code>{item.command}</code>
                   <button
@@ -407,12 +591,14 @@ export function GoogleWorkspaceSetupGuide() {
             ))}
           </li>
         ))}
-        <li>
-          Close this modal, click Test to verify the installation, then enable
-          the preset. If you installed gwscli.exe to a custom location, restart
-          Obsidian after updating PATH or set the executable path below.
-        </li>
       </ol>
+      <div className="smtcmp-gwscli-note">
+        Tokens stay in memory only and are cleared when disconnected or when
+        Obsidian closes (without revoking your Google Cloud project grant on
+        other devices). If you previously signed in via terminal, run{' '}
+        <code>gwscli auth reset</code> once to remove old files in{' '}
+        <code>%APPDATA%\gwscli</code>.
+      </div>
     </div>
   )
 }
@@ -436,9 +622,73 @@ export function CliForm({
       preset: 'custom',
       batchArgumentMode: 'forwarded',
       enabled: false,
+      gwscliWriteServices: [],
     },
   )
   const [args, setArgs] = useState(JSON.stringify(draft.args))
+  const [rawClientJson, setRawClientJson] = useState('')
+  const [jsonError, setJsonError] = useState('')
+  const [replacingClient, setReplacingClient] = useState(
+    !draft.gwscliOAuthClient,
+  )
+  const [, setAuthTick] = useState(0)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const gwscliAuth = plugin.toolManager?.cli?.gwscliAuth
+  const hasKeychain = plugin.hasKeychain !== false
+  const isGwscli = draft.preset === 'gwscli'
+  const sessionInfo =
+    isGwscli && gwscliAuth && connection
+      ? gwscliAuth.getSessionInfo(connection)
+      : null
+
+  useEffect(() => {
+    if (!isGwscli || !gwscliAuth) return
+    return gwscliAuth.subscribe(() => setAuthTick((tick) => tick + 1))
+  }, [isGwscli, gwscliAuth])
+
+  const applyClientJson = (raw: string) => {
+    setRawClientJson(raw)
+    if (!raw.trim()) {
+      setJsonError('')
+      return
+    }
+    try {
+      const parsedClient = parseGoogleOAuthClientJson(raw)
+      setDraft((current) => ({ ...current, gwscliOAuthClient: parsedClient }))
+      setJsonError('')
+      setReplacingClient(false)
+      setRawClientJson('')
+      new Notice(
+        'Google OAuth client JSON loaded. Click Save to store in Keychain.',
+      )
+    } catch (error) {
+      setJsonError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    void file
+      .text()
+      .then((text) => applyClientJson(text))
+      .catch(() => {
+        setJsonError('Could not read the selected JSON file.')
+      })
+  }
+
+  const toggleWriteService = (service: GwscliWriteService) => {
+    setDraft((current) => {
+      const currentServices = current.gwscliWriteServices ?? []
+      const nextServices = currentServices.includes(service)
+        ? currentServices.filter((s) => s !== service)
+        : [...currentServices, service]
+      return { ...current, gwscliWriteServices: nextServices }
+    })
+  }
+
   const save = async () => {
     let parsedArgs: unknown = []
     if (args.trim()) {
@@ -449,8 +699,30 @@ export function CliForm({
         return
       }
     }
+
+    let nextDraft = draft
+    if (isGwscli && rawClientJson.trim()) {
+      try {
+        const parsedClient = parseGoogleOAuthClientJson(rawClientJson)
+        nextDraft = { ...draft, gwscliOAuthClient: parsedClient }
+        setJsonError('')
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        setJsonError(message)
+        new Notice(message)
+        return
+      }
+    }
+
+    if (isGwscli && nextDraft.gwscliOAuthClient && !hasKeychain) {
+      new Notice(
+        'Obsidian Keychain is unavailable. Cannot save Google OAuth client JSON.',
+      )
+      return
+    }
+
     const validationResult = cliConnectionSchema.safeParse({
-      ...draft,
+      ...nextDraft,
       args: parsedArgs,
     })
     if (!validationResult.success) {
@@ -462,6 +734,15 @@ export function CliForm({
       if (parsed.preset !== 'custom' && parsed.args.length) {
         throw new Error(`${parsed.name} uses no fixed arguments.`)
       }
+      const authConfigChanged =
+        isGwscli &&
+        !!connection &&
+        (JSON.stringify(parsed.gwscliOAuthClient ?? null) !==
+          JSON.stringify(connection.gwscliOAuthClient ?? null) ||
+          !sameServices(
+            parsed.gwscliWriteServices,
+            connection.gwscliWriteServices,
+          ))
       await plugin.setSettings((current) => ({
         ...current,
         cli: {
@@ -473,6 +754,9 @@ export function CliForm({
             : [...current.cli.connections, parsed],
         },
       }))
+      if (authConfigChanged) {
+        await plugin.toolManager?.cli?.disconnectGwscli(parsed.id)
+      }
       onClose()
     } catch (error) {
       new Notice(error instanceof Error ? error.message : String(error))
@@ -480,7 +764,167 @@ export function CliForm({
   }
   return (
     <>
-      {draft.preset === 'gwscli' && <GoogleWorkspaceSetupGuide />}
+      {isGwscli && <GoogleWorkspaceSetupGuide />}
+      {isGwscli && (
+        <>
+          <div className="smtcmp-gwscli-oauth-card">
+            <div className="smtcmp-plan-connect-steps-title">
+              Google OAuth Client JSON (Obsidian Keychain)
+            </div>
+            {!hasKeychain && (
+              <div className="smtcmp-plan-connect-error">
+                Obsidian Keychain is unavailable on this device. OAuth client
+                credentials cannot be saved.
+              </div>
+            )}
+            {draft.gwscliOAuthClient && !replacingClient ? (
+              <div className="smtcmp-gwscli-oauth-summary">
+                <div>
+                  <strong>Client ID:</strong>{' '}
+                  <code>{maskClientId(draft.gwscliOAuthClient.clientId)}</code>
+                </div>
+                {draft.gwscliOAuthClient.projectId && (
+                  <div>
+                    <strong>Project:</strong>{' '}
+                    <code>{draft.gwscliOAuthClient.projectId}</code>
+                  </div>
+                )}
+                {draft.credentialsSecretId && (
+                  <div>
+                    <strong>Keychain ID:</strong>{' '}
+                    <code>{draft.credentialsSecretId}</code>
+                  </div>
+                )}
+                <div className="smtcmp-gwscli-oauth-actions">
+                  <ObsidianButton
+                    text="Replace"
+                    onClick={() => {
+                      setReplacingClient(true)
+                      setRawClientJson('')
+                      setJsonError('')
+                    }}
+                  />
+                  <ObsidianButton
+                    text="Remove"
+                    warning
+                    onClick={() => {
+                      setDraft((current) => ({
+                        ...current,
+                        gwscliOAuthClient: undefined,
+                        credentialsSecretId: undefined,
+                      }))
+                      setReplacingClient(true)
+                      setRawClientJson('')
+                      setJsonError('')
+                    }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="smtcmp-gwscli-oauth-input">
+                {draft.credentialsSecretId && !draft.gwscliOAuthClient && (
+                  <div className="smtcmp-gwscli-note">
+                    Keychain entry <code>{draft.credentialsSecretId}</code> is
+                    not present on this device. Import the OAuth client JSON to
+                    configure it locally.
+                  </div>
+                )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="smtcmp-gwscli-file-input"
+                  onChange={handleFileChange}
+                />
+                <div className="smtcmp-gwscli-oauth-actions">
+                  <ObsidianButton
+                    text="Choose JSON file"
+                    disabled={!hasKeychain}
+                    onClick={() => fileInputRef.current?.click()}
+                  />
+                  {draft.gwscliOAuthClient && (
+                    <ObsidianButton
+                      text="Cancel replace"
+                      onClick={() => {
+                        setReplacingClient(false)
+                        setRawClientJson('')
+                        setJsonError('')
+                      }}
+                    />
+                  )}
+                </div>
+                <ObsidianSetting
+                  name="Paste OAuth client JSON"
+                  desc='Desktop app ("installed") JSON downloaded from Google Cloud.'
+                  className="smtcmp-settings-textarea-header"
+                />
+                <ObsidianSetting className="smtcmp-settings-textarea">
+                  <ObsidianTextArea
+                    value={rawClientJson}
+                    placeholder='{"installed":{"client_id":"...","client_secret":"..."}}'
+                    onChange={(value) => {
+                      setRawClientJson(value)
+                      if (!value.trim()) {
+                        setJsonError('')
+                        return
+                      }
+                      try {
+                        parseGoogleOAuthClientJson(value)
+                        setJsonError('')
+                      } catch (error) {
+                        setJsonError(
+                          error instanceof Error
+                            ? error.message
+                            : String(error),
+                        )
+                      }
+                    }}
+                  />
+                </ObsidianSetting>
+                {jsonError && (
+                  <div className="smtcmp-plan-connect-error">{jsonError}</div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <ObsidianSetting
+            name="Authorized Scopes"
+            desc="Read-only access across all Google Workspace services is always included. Optionally allow write access for specific services:"
+          />
+          <div className="smtcmp-gwscli-write-services">
+            {GWSCLI_WRITE_SERVICES.map((service) => (
+              <label key={service} className="smtcmp-gwscli-service-checkbox">
+                <input
+                  type="checkbox"
+                  checked={(draft.gwscliWriteServices ?? []).includes(service)}
+                  onChange={() => toggleWriteService(service)}
+                />
+                <span>{GWSCLI_WRITE_SERVICE_LABELS[service]}</span>
+              </label>
+            ))}
+          </div>
+
+          {sessionInfo && (
+            <ObsidianSetting
+              name="Session"
+              desc={`Connected for this session (${sessionInfo.grantedScopes.length} scopes granted).`}
+            >
+              <ObsidianButton
+                text="Disconnect"
+                onClick={() => {
+                  if (!connection) return
+                  void plugin.toolManager?.cli
+                    ?.disconnectGwscli(connection.id)
+                    .then(() => {
+                      new Notice('Google Workspace session disconnected.')
+                    })
+                }}
+              />
+            </ObsidianSetting>
+          )}
+        </>
+      )}
       <ObsidianSetting name="Name" required>
         <ObsidianTextInput
           value={draft.name}

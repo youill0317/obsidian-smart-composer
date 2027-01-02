@@ -10,6 +10,7 @@ import { ToolCallResponseStatus as Status } from '../../types/tool-call.types'
 import { ToolManager } from '../tools/toolManager'
 
 import { CliManager } from './cliManager'
+import { GwscliAuthManager, GwscliCallbackCancelledError } from './gwscliAuth'
 import { runCli } from './runner'
 
 jest.mock('obsidian', () => ({
@@ -19,6 +20,7 @@ jest.mock('obsidian', () => ({
       return process.cwd()
     }
   },
+  requestUrl: jest.fn(),
 }))
 jest.mock('./runner', () => ({ runCli: jest.fn() }))
 
@@ -289,16 +291,27 @@ it('allows testing runs without pre-approval while preserving non-testing approv
 })
 
 describe('Google Workspace preset', () => {
-  function workspace() {
+  const oauthClient = {
+    clientId: 'workspace-client.apps.googleusercontent.com',
+    clientSecret: 'super-secret-oauth-client',
+    authUri: 'https://accounts.google.com/o/oauth2/v2/auth',
+    tokenUri: 'https://oauth2.googleapis.com/token',
+  }
+
+  function workspace(withClient = true) {
     const settings = smartComposerSettingsSchema.parse({})
     const connection = settings.cli.connections.find(
       (c) => c.preset === 'gwscli',
     )
     if (!connection) throw new Error('Missing Workspace preset')
+    if (withClient) {
+      connection.gwscliOAuthClient = { ...oauthClient }
+    }
     const app = {
       vault: { adapter: new FileSystemAdapter() },
     } as unknown as App
-    const cli = new CliManager(app, () => settings)
+    const gwscliAuth = new GwscliAuthManager()
+    const cli = new CliManager(app, () => settings, gwscliAuth)
     const tools = new ToolManager(cli, async () => {
       throw new Error('MCP unavailable')
     })
@@ -311,11 +324,11 @@ describe('Google Workspace preset', () => {
       signal: null,
       truncated: false,
     })
-    return { cli, tools, connection, exe, cliId: connection.id }
+    return { cli, tools, connection, exe, cliId: connection.id, gwscliAuth }
   }
 
-  it('discovers the native binary and requires fresh per-call approval through the chat tool', async () => {
-    const { cli, tools, connection, exe, cliId } = workspace()
+  it('discovers the native binary, requires session auth, injects GWSCLI_OAUTH_TOKEN, and sanitizes secrets', async () => {
+    const { cli, tools, connection, exe, cliId, gwscliAuth } = workspace()
     expect(cli.listAvailableTools()).toEqual([])
     expect(connection.command).toBe('gwscli.exe')
     const originalPath = process.env.PATH
@@ -332,6 +345,7 @@ describe('Google Workspace preset', () => {
           args: ['version'],
         }),
         expect.any(AbortSignal),
+        { GWSCLI_OAUTH_TOKEN: undefined },
       )
       run.mockClear()
       connection.enabled = true
@@ -339,6 +353,23 @@ describe('Google Workspace preset', () => {
         'gwscli',
       )
 
+      // Unauthenticated non-offline calls fail before spawning gwscli.exe.
+      const unauthRead = await tools.callTool({
+        name: CLI_TOOL_NAME,
+        id: 'chat-unauth-read',
+        args: JSON.stringify({
+          cliId,
+          args: ['calendar', 'list_events', '--maxResults=5'],
+        }),
+      })
+      expect(unauthRead.status).toBe(Status.Error)
+      if (unauthRead.status === Status.Error) {
+        expect(unauthRead.error).toMatch(/Settings -> .*CLI/i)
+        expect(unauthRead.error).toMatch(/Connect & Test/i)
+      }
+      expect(run).not.toHaveBeenCalled()
+
+      // Offline --help does not require a session token and unsets any inherited token.
       const helpArgs = JSON.stringify({
         cliId,
         args: ['calendar', 'list_events', '--help'],
@@ -352,6 +383,9 @@ describe('Google Workspace preset', () => {
           })
         ).automatic,
       ).toBe(true)
+      const tokenSpy = jest
+        .spyOn(gwscliAuth, 'getValidAccessToken')
+        .mockResolvedValue('session-access-token')
       expect((await tools.callTool(helpCall)).status).toBe(Status.Success)
 
       const readArgs = JSON.stringify({
@@ -359,15 +393,15 @@ describe('Google Workspace preset', () => {
         args: ['calendar', 'list_events', '--maxResults=5'],
       })
       const readCall = { name: CLI_TOOL_NAME, id: 'chat-read', args: readArgs }
-      expect(
-        (
-          await cli.prepare({
-            cliId,
-            args: ['calendar', 'list_events', '--maxResults=5'],
-          })
-        ).automatic,
-      ).toBe(true)
+      const readPrep = await cli.prepare({
+        cliId,
+        args: ['calendar', 'list_events', '--maxResults=5'],
+      })
+      expect(readPrep.automatic).toBe(true)
+      expect(readPrep.configuration).not.toContain(oauthClient.clientSecret)
+      expect(readPrep.configuration).not.toContain('session-access-token')
       expect((await tools.callTool(readCall)).status).toBe(Status.Success)
+      expect(tokenSpy).toHaveBeenCalledWith(connection)
       expect(run).toHaveBeenCalledTimes(2)
       expect(run.mock.calls[1][0].args).toEqual([
         'calendar',
@@ -375,6 +409,9 @@ describe('Google Workspace preset', () => {
         '--maxResults=5',
       ])
       expect(run.mock.calls[1][0].stdin).toBeUndefined()
+      expect(run.mock.calls[1][2]).toEqual({
+        GWSCLI_OAUTH_TOKEN: 'session-access-token',
+      })
 
       run.mockClear()
       const downloadArgs = JSON.stringify({
@@ -408,6 +445,9 @@ describe('Google Workspace preset', () => {
       expect(preview.status).toBe(Status.PendingApproval)
       if (preview.status !== Status.PendingApproval || !preview.execution)
         throw new Error('Missing approval')
+      expect(preview.execution.configuration).not.toContain(
+        oauthClient.clientSecret,
+      )
       expect((await tools.callTool(call)).status).toBe(Status.PendingApproval)
       connection.timeoutSeconds++
       const stale = await tools.callTool({
@@ -428,9 +468,341 @@ describe('Google Workspace preset', () => {
         '--summary=Standup',
       ])
       expect(run.mock.calls[0][0].stdin).toBeUndefined()
+      expect(run.mock.calls[0][2]).toEqual({
+        GWSCLI_OAUTH_TOKEN: 'session-access-token',
+      })
     } finally {
       process.env.PATH = originalPath
     }
+  })
+
+  it('connects and smoke-tests via testGwscliConnection with scope discovery and fallback', async () => {
+    const { cli, connection, cliId, gwscliAuth } = workspace()
+    connection.gwscliWriteServices = ['drive']
+    const originalPath = process.env.PATH
+    process.env.PATH = directory
+    try {
+      const granted = [
+        'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+        'https://www.googleapis.com/auth/drive.file',
+      ]
+      const signInSpy = jest
+        .spyOn(gwscliAuth, 'signInInteractive')
+        .mockResolvedValue({
+          accessToken: 'smoke-token',
+          refreshToken: 'smoke-refresh',
+          expiresAt: Date.now() + 3600_000,
+          grantedScopes: granted,
+          clientId: oauthClient.clientId,
+          clientSecret: oauthClient.clientSecret,
+          tokenUri: oauthClient.tokenUri,
+          writeServicesKey: 'drive',
+        })
+      const disconnectSpy = jest.spyOn(gwscliAuth, 'disconnect')
+
+      run
+        .mockResolvedValueOnce({
+          stdout: 'gwscli 1.0.30',
+          stderr: '',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+        .mockResolvedValueOnce({
+          stdout:
+            'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+          stderr: '',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+        .mockResolvedValueOnce({
+          stdout: 'https://www.googleapis.com/auth/drive.file',
+          stderr: '',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+        .mockResolvedValueOnce({
+          stdout: '{"calendars":[]}',
+          stderr: 'Using access token from GWSCLI_OAUTH_TOKEN',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+
+      const result = await cli.testGwscliConnection(cliId)
+      expect(result).toEqual({
+        version: 'gwscli 1.0.30',
+        testCommand: ['calendar', 'list_calendars'],
+        grantedScopes: granted,
+      })
+      expect(signInSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          activate: false,
+          scopes: [
+            'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+            'https://www.googleapis.com/auth/drive.file',
+          ],
+        }),
+      )
+      expect(gwscliAuth.isConnected(connection)).toBe(true)
+      expect(run.mock.calls[3][0].args).toEqual(['calendar', 'list_calendars'])
+      expect(run.mock.calls[3][2]).toEqual({
+        GWSCLI_OAUTH_TOKEN: 'smoke-token',
+      })
+      expect(disconnectSpy).not.toHaveBeenCalled()
+
+      // Fallback scopes when discovery fails, and disconnect when stderr omits GWSCLI_OAUTH_TOKEN.
+      await gwscliAuth.disconnect(cliId)
+      disconnectSpy.mockClear()
+      run.mockReset()
+      signInSpy.mockClear()
+      run
+        .mockResolvedValueOnce({
+          stdout: 'gwscli 1.0.10',
+          stderr: '',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+        .mockResolvedValueOnce({
+          stdout: '',
+          stderr: 'unknown flag',
+          exitCode: 1,
+          signal: null,
+          truncated: false,
+        })
+        .mockResolvedValueOnce({
+          stdout: '{"calendars":[]}',
+          stderr: '',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+
+      await expect(cli.testGwscliConnection(cliId)).rejects.toThrow(
+        /did not acknowledge GWSCLI_OAUTH_TOKEN/,
+      )
+      expect(signInSpy.mock.calls[0][0].scopes).toContain(
+        'https://www.googleapis.com/auth/drive.file',
+      )
+      expect(disconnectSpy).toHaveBeenCalledWith(cliId)
+      expect(gwscliAuth.isConnected(connection)).toBe(false)
+
+      // Smoke test failure disconnects the session and includes agent/API guidance on 403.
+      run.mockReset()
+      disconnectSpy.mockClear()
+      run
+        .mockResolvedValueOnce({
+          stdout: 'gwscli 1.0.30',
+          stderr: '',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+        .mockResolvedValueOnce({
+          stdout:
+            'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+          stderr: '',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+        .mockResolvedValueOnce({
+          stdout: 'https://www.googleapis.com/auth/drive.file',
+          stderr: '',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+        .mockResolvedValueOnce({
+          stdout: '',
+          stderr: '403 invalid_token',
+          exitCode: 1,
+          signal: null,
+          truncated: false,
+        })
+
+      await expect(cli.testGwscliConnection(cliId)).rejects.toThrow(
+        /Use this client for an AI-powered agent/,
+      )
+      expect(disconnectSpy).toHaveBeenCalledWith(cliId)
+      expect(gwscliAuth.isConnected(connection)).toBe(false)
+    } finally {
+      process.env.PATH = originalPath
+    }
+  })
+
+  it('does not activate a session when smoke test is aborted or disconnected mid-flight', async () => {
+    const { cli, connection, cliId, gwscliAuth } = workspace()
+    const originalPath = process.env.PATH
+    process.env.PATH = directory
+    try {
+      const granted = [
+        'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+      ]
+      const pendingSession = {
+        accessToken: 'smoke-token',
+        refreshToken: 'smoke-refresh',
+        expiresAt: Date.now() + 3600_000,
+        grantedScopes: granted,
+        clientId: oauthClient.clientId,
+        clientSecret: oauthClient.clientSecret,
+        tokenUri: oauthClient.tokenUri,
+        writeServicesKey: '',
+      }
+      jest
+        .spyOn(gwscliAuth, 'signInInteractive')
+        .mockResolvedValue(pendingSession)
+
+      // 1. Abort during smoke test leaves session disconnected.
+      const controller = new AbortController()
+      run
+        .mockResolvedValueOnce({
+          stdout: 'gwscli 1.0.30',
+          stderr: '',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+        .mockResolvedValueOnce({
+          stdout: granted[0],
+          stderr: '',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+        .mockImplementationOnce(async () => {
+          controller.abort()
+          return {
+            stdout: '',
+            stderr: '',
+            exitCode: null,
+            signal: 'SIGTERM',
+            aborted: true,
+            truncated: false,
+          }
+        })
+
+      await expect(
+        cli.testGwscliConnection(cliId, controller.signal),
+      ).rejects.toBeInstanceOf(GwscliCallbackCancelledError)
+      expect(gwscliAuth.isConnected(connection)).toBe(false)
+
+      // 2. Disconnect during smoke test prevents late activation after smoke test succeeds.
+      run.mockReset()
+      jest.spyOn(gwscliAuth, 'activateSession').mockReturnValueOnce(false)
+      run
+        .mockResolvedValueOnce({
+          stdout: 'gwscli 1.0.30',
+          stderr: '',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+        .mockResolvedValueOnce({
+          stdout: granted[0],
+          stderr: '',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+        .mockResolvedValueOnce({
+          stdout: '{"calendars":[]}',
+          stderr: 'Using access token from GWSCLI_OAUTH_TOKEN',
+          exitCode: 0,
+          signal: null,
+          truncated: false,
+        })
+
+      await expect(cli.testGwscliConnection(cliId)).rejects.toBeInstanceOf(
+        GwscliCallbackCancelledError,
+      )
+      expect(gwscliAuth.isConnected(connection)).toBe(false)
+    } finally {
+      process.env.PATH = originalPath
+    }
+  })
+
+  it('aborts CLI execution without spawning gwscli.exe when disconnected during in-flight refresh', async () => {
+    const { cli, connection, cliId, gwscliAuth } = workspace()
+    connection.enabled = true
+    const originalPath = process.env.PATH
+    process.env.PATH = directory
+    try {
+      const obsidian = await import('obsidian')
+      const mockRequestUrl = jest.mocked(obsidian.requestUrl)
+
+      // Seed a near-expiry session via real activateSession.
+      gwscliAuth.activateSession(cliId, {
+        accessToken: 'stale-token',
+        refreshToken: 'refresh-1',
+        expiresAt: Date.now() - 1_000,
+        grantedScopes: [
+          'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+        ],
+        clientId: oauthClient.clientId,
+        clientSecret: oauthClient.clientSecret,
+        tokenUri: oauthClient.tokenUri,
+        writeServicesKey: '',
+      })
+
+      let resolveRefresh!: (value: {
+        status: number
+        headers: Record<string, string>
+        arrayBuffer: ArrayBuffer
+        text: string
+        json: unknown
+      }) => void
+      mockRequestUrl.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRefresh = resolve
+          }) as ReturnType<typeof obsidian.requestUrl>,
+      )
+
+      const executePromise = cli.execute('call-refresh-disconnect', {
+        cliId,
+        args: ['calendar', 'list_events'],
+      })
+
+      while (mockRequestUrl.mock.calls.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+
+      await gwscliAuth.disconnect(cliId)
+      resolveRefresh({
+        status: 200,
+        headers: {},
+        arrayBuffer: new ArrayBuffer(0),
+        text: JSON.stringify({
+          access_token: 'late-refreshed-token',
+          expires_in: 3600,
+        }),
+        json: {
+          access_token: 'late-refreshed-token',
+          expires_in: 3600,
+        },
+      })
+
+      const response = await executePromise
+      expect(response.status).toBe(Status.Error)
+      if (response.status === Status.Error) {
+        expect(response.error).toMatch(/not connected/i)
+      }
+      expect(run).not.toHaveBeenCalled()
+      expect(gwscliAuth.isConnected(connection)).toBe(false)
+    } finally {
+      process.env.PATH = originalPath
+    }
+  })
+
+  it('delegates cleanup() to gwscliAuth.cleanup()', () => {
+    const { cli, gwscliAuth } = workspace()
+    const cleanupSpy = jest.spyOn(gwscliAuth, 'cleanup')
+    cli.cleanup()
+    expect(cleanupSpy).toHaveBeenCalledTimes(1)
   })
 
   it('rejects substitutions, confirmation input, auth and non-version tests', async () => {

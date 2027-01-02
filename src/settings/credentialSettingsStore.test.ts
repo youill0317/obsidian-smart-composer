@@ -412,3 +412,337 @@ it('surfaces saveData rejection to waitForPendingWrites callers and resolves cle
   // Subsequent idle drain resolves without replaying past settled failures.
   await expect(store.waitForPendingWrites()).resolves.toBeUndefined()
 })
+
+const gwscliOAuthClient = {
+  clientId: '123456.apps.googleusercontent.com',
+  clientSecret: 'super-secret-value',
+  authUri: 'https://accounts.google.com/o/oauth2/v2/auth',
+  tokenUri: 'https://oauth2.googleapis.com/token',
+  projectId: 'my-gcp-project',
+}
+
+it('stores gwscli OAuth client strictly in Keychain and restores it without redundant writes', async () => {
+  const { createStore, storage, save, disk } = fixture()
+  const store = createStore()
+  await store.load({ version: SETTINGS_SCHEMA_VERSION })
+
+  await store.update((s) => ({
+    ...s,
+    cli: {
+      ...s.cli,
+      connections: s.cli.connections.map((c) =>
+        c.preset === 'gwscli' ? { ...c, gwscliOAuthClient } : c,
+      ),
+    },
+  }))
+
+  expect(disk()).not.toContain(gwscliOAuthClient.clientId)
+  expect(disk()).not.toContain(gwscliOAuthClient.clientSecret)
+  const savedConnection = store.settings.cli.connections.find(
+    (c) => c.preset === 'gwscli',
+  )
+  expect(savedConnection?.credentialsSecretId).toBe('smart-composer-cli-gwscli')
+  expect(savedConnection?.gwscliOAuthClient).toEqual(gwscliOAuthClient)
+
+  storage.getSecret.mockClear()
+  storage.setSecret.mockClear()
+  save.mockClear()
+
+  const reloaded = createStore()
+  await reloaded.load(JSON.parse(disk()))
+  expect(storage.getSecret).toHaveBeenCalledTimes(1)
+  expect(storage.setSecret).not.toHaveBeenCalled()
+  expect(save).not.toHaveBeenCalled()
+  expect(
+    reloaded.settings.cli.connections.find((c) => c.preset === 'gwscli')
+      ?.gwscliOAuthClient,
+  ).toEqual(gwscliOAuthClient)
+})
+
+it('never writes gwscli OAuth client to disk when Keychain is unavailable or verification fails', async () => {
+  const { save, notify, disk } = fixture()
+  const noKeychainStore = new CredentialSettingsStore(undefined, save, notify)
+  await noKeychainStore.load({ version: SETTINGS_SCHEMA_VERSION })
+  await noKeychainStore.update((s) => ({
+    ...s,
+    cli: {
+      ...s.cli,
+      connections: s.cli.connections.map((c) =>
+        c.preset === 'gwscli' ? { ...c, gwscliOAuthClient } : c,
+      ),
+    },
+  }))
+  expect(disk()).not.toContain(gwscliOAuthClient.clientId)
+  expect(disk()).not.toContain(gwscliOAuthClient.clientSecret)
+  expect(
+    noKeychainStore.settings.cli.connections.find((c) => c.preset === 'gwscli')
+      ?.gwscliOAuthClient,
+  ).toBeUndefined()
+  expect(notify).toHaveBeenCalledWith(
+    expect.stringContaining('Google Workspace OAuth client was not saved'),
+  )
+
+  const badFixture = fixture()
+  badFixture.storage.getSecret.mockReturnValue('mismatch')
+  const badStore = badFixture.createStore()
+  await badStore.load({ version: SETTINGS_SCHEMA_VERSION })
+  await badStore.update((s) => ({
+    ...s,
+    cli: {
+      ...s.cli,
+      connections: s.cli.connections.map((c) =>
+        c.preset === 'gwscli' ? { ...c, gwscliOAuthClient } : c,
+      ),
+    },
+  }))
+  expect(badFixture.disk()).not.toContain(gwscliOAuthClient.clientSecret)
+  expect(
+    badStore.settings.cli.connections.find((c) => c.preset === 'gwscli')
+      ?.gwscliOAuthClient,
+  ).toBeUndefined()
+})
+
+it('clears a removed gwscli Keychain entry only after saveData succeeds', async () => {
+  const { createStore, save, secrets, disk } = fixture()
+  const store = createStore()
+  await store.load({ version: SETTINGS_SCHEMA_VERSION })
+  await store.update((s) => ({
+    ...s,
+    cli: {
+      ...s.cli,
+      connections: s.cli.connections.map((c) =>
+        c.preset === 'gwscli' ? { ...c, gwscliOAuthClient } : c,
+      ),
+    },
+  }))
+  expect(secrets.get('smart-composer-cli-gwscli')).toContain(
+    gwscliOAuthClient.clientSecret,
+  )
+
+  const before = disk()
+  const removeClient = () =>
+    store.update((s) => ({
+      ...s,
+      cli: {
+        ...s.cli,
+        connections: s.cli.connections.map((c) =>
+          c.preset === 'gwscli'
+            ? {
+                ...c,
+                gwscliOAuthClient: undefined,
+                credentialsSecretId: undefined,
+              }
+            : c,
+        ),
+      },
+    }))
+
+  save.mockRejectedValueOnce(new Error('disk full'))
+  await expect(removeClient()).rejects.toThrow()
+  expect(disk()).toBe(before)
+  expect(secrets.get('smart-composer-cli-gwscli')).toContain(
+    gwscliOAuthClient.clientSecret,
+  )
+
+  await removeClient()
+  expect(secrets.get('smart-composer-cli-gwscli')).toBe('')
+})
+
+it('preserves an unresolved gwscli credentialsSecretId across unrelated saves', async () => {
+  const { createStore, disk } = fixture()
+  const store = createStore()
+  await store.load({
+    version: SETTINGS_SCHEMA_VERSION,
+    cli: {
+      connections: [
+        {
+          id: 'gwscli',
+          name: 'Google Workspace',
+          preset: 'gwscli',
+          command: 'gwscli.exe',
+          args: [],
+          batchArgumentMode: 'direct',
+          cwd: '',
+          instructions: 'Use gwscli',
+          enabled: false,
+          timeoutSeconds: 60,
+          credentialsSecretId: 'smart-composer-cli-gwscli',
+          gwscliWriteServices: [],
+        },
+      ],
+    },
+  })
+
+  await store.update((s) => ({ ...s, systemPrompt: 'updated' }))
+  const parsed = JSON.parse(disk()) as SmartComposerSettings
+  expect(parsed.systemPrompt).toBe('updated')
+  expect(parsed.cli.connections[0].credentialsSecretId).toBe(
+    'smart-composer-cli-gwscli',
+  )
+})
+
+it('refuses invalid Google OAuth endpoints in load() and update()', async () => {
+  const { createStore, secrets, disk } = fixture()
+  secrets.set(
+    'smart-composer-cli-gwscli',
+    JSON.stringify({
+      gwscliOAuthClient: {
+        ...gwscliOAuthClient,
+        tokenUri: 'https://evil.example.com/token',
+      },
+    }),
+  )
+  const store = createStore()
+  await store.load({
+    version: SETTINGS_SCHEMA_VERSION,
+    cli: {
+      connections: [
+        {
+          id: 'gwscli',
+          name: 'Google Workspace',
+          preset: 'gwscli',
+          command: 'gwscli.exe',
+          args: [],
+          batchArgumentMode: 'direct',
+          cwd: '',
+          instructions: 'Use gwscli',
+          enabled: false,
+          timeoutSeconds: 60,
+          credentialsSecretId: 'smart-composer-cli-gwscli',
+          gwscliWriteServices: [],
+        },
+      ],
+    },
+  })
+  expect(
+    store.settings.cli.connections.find((c) => c.preset === 'gwscli')
+      ?.gwscliOAuthClient,
+  ).toBeUndefined()
+  expect(
+    store.settings.cli.connections.find((c) => c.preset === 'gwscli')
+      ?.credentialsSecretId,
+  ).toBe('smart-composer-cli-gwscli')
+
+  await expect(
+    store.update((s) => ({
+      ...s,
+      cli: {
+        ...s.cli,
+        connections: s.cli.connections.map((c) =>
+          c.preset === 'gwscli'
+            ? {
+                ...c,
+                gwscliOAuthClient: {
+                  ...gwscliOAuthClient,
+                  authUri: 'http://accounts.google.com/o/oauth2/v2/auth',
+                },
+              }
+            : c,
+        ),
+      },
+    })),
+  ).rejects.toThrow(/Invalid Smart Composer settings/)
+  expect(disk()).not.toContain('evil.example.com')
+})
+
+it('preserves existing gwscli OAuth client on replacement setSecret failure, verification mismatch, and saveData failure', async () => {
+  const replacementClient = {
+    ...gwscliOAuthClient,
+    clientId: '999999.apps.googleusercontent.com',
+    clientSecret: 'new-secret-value',
+  }
+  const setGwscliClient = (
+    store: CredentialSettingsStore,
+    client: typeof gwscliOAuthClient,
+  ) =>
+    store.update((s) => ({
+      ...s,
+      cli: {
+        ...s.cli,
+        connections: s.cli.connections.map((c) =>
+          c.preset === 'gwscli' ? { ...c, gwscliOAuthClient: client } : c,
+        ),
+      },
+    }))
+
+  const { createStore, storage, save, notify, secrets, disk } = fixture()
+  const store = createStore()
+  await store.load({ version: SETTINGS_SCHEMA_VERSION })
+  await setGwscliClient(store, gwscliOAuthClient)
+  const initialDisk = disk()
+  const initialSecret = secrets.get('smart-composer-cli-gwscli')
+
+  // 1. setSecret throws
+  storage.setSecret.mockImplementationOnce(() => {
+    throw new Error('keychain write failed')
+  })
+  await setGwscliClient(store, replacementClient)
+  expect(secrets.get('smart-composer-cli-gwscli')).toBe(initialSecret)
+  expect(disk()).toBe(initialDisk)
+  expect(
+    store.settings.cli.connections.find((c) => c.preset === 'gwscli'),
+  ).toMatchObject({
+    credentialsSecretId: 'smart-composer-cli-gwscli',
+    gwscliOAuthClient,
+  })
+  expect(notify).toHaveBeenCalledTimes(1)
+
+  // 2. getSecret verification mismatch
+  storage.getSecret.mockReturnValueOnce('mismatch')
+  await setGwscliClient(store, replacementClient)
+  expect(secrets.get('smart-composer-cli-gwscli')).toBe(initialSecret)
+  expect(secrets.get('smart-composer-cli-gwscli-2')).toBe('')
+  expect(disk()).toBe(initialDisk)
+  expect(
+    store.settings.cli.connections.find((c) => c.preset === 'gwscli'),
+  ).toMatchObject({
+    credentialsSecretId: 'smart-composer-cli-gwscli',
+    gwscliOAuthClient,
+  })
+  expect(notify).toHaveBeenCalledTimes(2)
+
+  // 3. saveData rejects
+  save.mockRejectedValueOnce(new Error('disk full'))
+  await expect(setGwscliClient(store, replacementClient)).rejects.toThrow(
+    'Smart Composer settings could not be saved.',
+  )
+  expect(secrets.get('smart-composer-cli-gwscli')).toBe(initialSecret)
+  expect(secrets.get('smart-composer-cli-gwscli-2')).toBe('')
+  expect(disk()).toBe(initialDisk)
+  expect(
+    store.settings.cli.connections.find((c) => c.preset === 'gwscli'),
+  ).toMatchObject({
+    credentialsSecretId: 'smart-composer-cli-gwscli',
+    gwscliOAuthClient,
+  })
+
+  // 4. Successful replacement writes a new ID, clears the old ID, and reloads cleanly.
+  await setGwscliClient(store, replacementClient)
+  expect(secrets.get('smart-composer-cli-gwscli')).toBe('')
+  expect(secrets.get('smart-composer-cli-gwscli-2')).toContain(
+    replacementClient.clientSecret,
+  )
+  expect(disk()).not.toContain(replacementClient.clientSecret)
+  expect(
+    store.settings.cli.connections.find((c) => c.preset === 'gwscli'),
+  ).toMatchObject({
+    credentialsSecretId: 'smart-composer-cli-gwscli-2',
+    gwscliOAuthClient: replacementClient,
+  })
+
+  storage.getSecret.mockClear()
+  storage.setSecret.mockClear()
+  save.mockClear()
+
+  const reloaded = createStore()
+  await reloaded.load(JSON.parse(disk()))
+  expect(storage.getSecret).toHaveBeenCalledTimes(1)
+  expect(storage.setSecret).not.toHaveBeenCalled()
+  expect(save).not.toHaveBeenCalled()
+  expect(
+    reloaded.settings.cli.connections.find((c) => c.preset === 'gwscli'),
+  ).toMatchObject({
+    credentialsSecretId: 'smart-composer-cli-gwscli-2',
+    gwscliOAuthClient: replacementClient,
+  })
+})

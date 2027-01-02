@@ -24,6 +24,7 @@ export type CliResult = {
 export function runCli(
   execution: CliExecution,
   signal: AbortSignal,
+  extraEnv?: Record<string, string | undefined>,
 ): Promise<CliResult> {
   return new Promise((resolve) => {
     if (signal.aborted) {
@@ -91,9 +92,16 @@ export function runCli(
       stop()
     }, execution.timeoutSeconds * 1000)
     try {
+      const env: NodeJS.ProcessEnv = extraEnv
+        ? Object.fromEntries(
+            Object.entries({ ...process.env, ...extraEnv }).filter(
+              ([, value]) => value !== undefined,
+            ),
+          )
+        : process.env
       const options = {
         cwd: execution.cwd,
-        env: process.env,
+        env,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'] as ['pipe', 'pipe', 'pipe'],
       }

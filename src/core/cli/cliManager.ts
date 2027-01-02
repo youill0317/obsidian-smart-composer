@@ -3,6 +3,7 @@ import { App, FileSystemAdapter, Platform } from 'obsidian'
 import { SmartComposerSettings } from '../../settings/schema/setting.types'
 import {
   CLI_TOOL_NAME,
+  CliConnection,
   CliExecution,
   cliRequestSchema,
 } from '../../types/cli.types'
@@ -14,10 +15,54 @@ import {
 
 import { validateBatchArgs } from './batch-args'
 import { isGwscliReadOnly } from './gwscli-policy'
+import {
+  GwscliAuthManager,
+  GwscliCallbackCancelledError,
+  type GwscliSession,
+  buildFallbackGwscliScopes,
+  parsePrintedScopes,
+  selectGwscliSmokeTestCommand,
+} from './gwscliAuth'
 import { isObsidianReadOnly, validateObsidianArgs } from './obsidian-policy'
 
 // CLI output can be large. Keep only recent results for other open views.
 const MAX_RECENT_RESULTS = 32
+const SCOPE_DISCOVERY_TIMEOUT_SECONDS = 10
+
+function sanitizeConnectionForExecution(
+  connection: CliConnection,
+): Omit<CliConnection, 'gwscliOAuthClient'> {
+  const { gwscliOAuthClient: _client, ...rest } = connection
+  return rest
+}
+
+function isGwscliOfflineCommand(args: string[]): boolean {
+  return (
+    args.length === 1 &&
+    (args[0] === 'version' || args[0] === '--help' || args[0] === '-h')
+  )
+}
+
+function createAbortError(): Error {
+  return new GwscliCallbackCancelledError('Connection test cancelled.')
+}
+
+function formatGwscliSmokeTestError(result: {
+  stderr: string
+  stdout: string
+  error?: string
+  exitCode: number | null
+}): string {
+  const detail = [result.error, result.stderr.trim(), result.stdout.trim()]
+    .filter(Boolean)
+    .join('\n')
+  const base =
+    detail || `gwscli exited with code ${result.exitCode ?? 'unknown'}.`
+  if (/\b(401|403)\b|invalid[_ ]token|unauthorized|permission/i.test(base)) {
+    return `${base}\nVerify that "Use this client for an AI-powered agent" is enabled on your Google OAuth client and that the required Workspace APIs are enabled in Google Cloud.`
+  }
+  return base
+}
 
 export class CliManager {
   readonly disabled = !Platform.isDesktop || !Platform.isWin
@@ -32,6 +77,7 @@ export class CliManager {
   constructor(
     private app: App,
     private settings: () => SmartComposerSettings,
+    readonly gwscliAuth: GwscliAuthManager = new GwscliAuthManager(),
   ) {}
 
   listAvailableTools(): McpTool[] {
@@ -183,7 +229,7 @@ export class CliManager {
         )
       ) {
         throw new Error(
-          'Manage Google Workspace authentication outside Smart Composer.',
+          'Manage Google Workspace authentication in Smart Composer Settings -> CLI.',
         )
       }
     }
@@ -211,7 +257,7 @@ export class CliManager {
           isObsidianReadOnly(request.args, request.stdin)) ||
         (connection.preset === 'gwscli' &&
           isGwscliReadOnly(request.args, request.stdin)),
-      configuration: JSON.stringify(connection),
+      configuration: JSON.stringify(sanitizeConnectionForExecution(connection)),
     }
   }
 
@@ -249,9 +295,23 @@ export class CliManager {
         if (!execution.automatic && !approved && !testing) {
           return { status: Status.PendingApproval, execution }
         }
+        const connection = this.settings().cli.connections.find(
+          (c) => c.id === execution.cliId,
+        )
+        let extraEnv: Record<string, string | undefined> | undefined
+        if (connection?.preset === 'gwscli') {
+          if (testing || isGwscliOfflineCommand(execution.args)) {
+            extraEnv = { GWSCLI_OAUTH_TOKEN: undefined }
+          } else {
+            const accessToken =
+              await this.gwscliAuth.getValidAccessToken(connection)
+            if (controller.signal.aborted) return { status: Status.Aborted }
+            extraEnv = { GWSCLI_OAUTH_TOKEN: accessToken }
+          }
+        }
         // From here on, even a failed or interrupted call may have written.
         this.executed.add(id)
-        const result = await runCli(execution, controller.signal)
+        const result = await runCli(execution, controller.signal, extraEnv)
         if (result.aborted) return { status: Status.Aborted }
         const text = JSON.stringify(result)
         if (result.error || result.exitCode !== 0) {
@@ -283,6 +343,195 @@ export class CliManager {
     return promise
   }
 
+  private async discoverGwscliScopes(
+    runCli: typeof import('./runner').runCli,
+    baseExecution: CliExecution,
+    connection: CliConnection,
+    signal: AbortSignal,
+  ): Promise<string[]> {
+    const scopeArgsList: string[][] = [
+      ['auth', 'login', '--print-scope-only', '--bundle=readonly'],
+    ]
+    if (connection.gwscliWriteServices.length > 0) {
+      scopeArgsList.push([
+        'auth',
+        'login',
+        '--print-scope-only',
+        ...connection.gwscliWriteServices,
+      ])
+    }
+    const discovered = new Set<string>()
+    for (const args of scopeArgsList) {
+      const result = await runCli(
+        {
+          ...baseExecution,
+          args,
+          timeoutSeconds: Math.min(
+            baseExecution.timeoutSeconds,
+            SCOPE_DISCOVERY_TIMEOUT_SECONDS,
+          ),
+          automatic: true,
+        },
+        signal,
+        { GWSCLI_OAUTH_TOKEN: undefined },
+      )
+      if (result.aborted || signal.aborted) {
+        throw createAbortError()
+      }
+      if (result.error || result.exitCode !== 0) {
+        return buildFallbackGwscliScopes(connection.gwscliWriteServices)
+      }
+      for (const scope of parsePrintedScopes(result.stdout)) {
+        discovered.add(scope)
+      }
+    }
+    if (discovered.size === 0) {
+      return buildFallbackGwscliScopes(connection.gwscliWriteServices)
+    }
+    return [...discovered]
+  }
+
+  async testGwscliConnection(
+    cliId: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    version: string
+    testCommand: string[]
+    grantedScopes: string[]
+  }> {
+    if (this.disabled) {
+      throw new Error('CLI execution is supported on Windows desktop only.')
+    }
+    const connection = this.settings().cli.connections.find(
+      (c) => c.id === cliId,
+    )
+    if (!connection || connection.preset !== 'gwscli') {
+      throw new Error('Google Workspace CLI connection is missing.')
+    }
+    const effectiveSignal = signal ?? new AbortController().signal
+    if (effectiveSignal.aborted) {
+      throw createAbortError()
+    }
+
+    const { runCli } = await import('./runner')
+    const versionExecution = await this.prepare(
+      { cliId, args: ['version'] },
+      true,
+    )
+    const versionResult = await runCli(versionExecution, effectiveSignal, {
+      GWSCLI_OAUTH_TOKEN: undefined,
+    })
+    if (versionResult.aborted || effectiveSignal.aborted) {
+      throw createAbortError()
+    }
+    if (
+      versionResult.error ||
+      versionResult.exitCode !== 0 ||
+      !versionResult.stdout.trim()
+    ) {
+      const detail = [
+        versionResult.error,
+        versionResult.stderr.trim(),
+        versionResult.stdout.trim(),
+      ]
+        .filter(Boolean)
+        .join('\n')
+      throw new Error(detail || 'Google Workspace CLI returned no output.')
+    }
+
+    if (!connection.gwscliOAuthClient) {
+      throw new Error(
+        'Google OAuth client JSON is not configured in Obsidian Keychain. Open Edit to add it.',
+      )
+    }
+
+    let accessToken: string | undefined
+    let pendingSession: GwscliSession | undefined
+    let grantedScopes: string[] = []
+    if (this.gwscliAuth.isConnected(connection)) {
+      try {
+        accessToken = await this.gwscliAuth.getValidAccessToken(connection)
+        grantedScopes =
+          this.gwscliAuth.getSessionInfo(connection)?.grantedScopes ?? []
+      } catch {
+        accessToken = undefined
+        grantedScopes = []
+      }
+    }
+    if (effectiveSignal.aborted) {
+      throw createAbortError()
+    }
+
+    if (!accessToken) {
+      const scopes = await this.discoverGwscliScopes(
+        runCli,
+        versionExecution,
+        connection,
+        effectiveSignal,
+      )
+      pendingSession = await this.gwscliAuth.signInInteractive({
+        connection,
+        scopes,
+        signal: effectiveSignal,
+        activate: false,
+      })
+      if (effectiveSignal.aborted) {
+        throw createAbortError()
+      }
+      accessToken = pendingSession.accessToken
+      grantedScopes = [...pendingSession.grantedScopes]
+    }
+
+    const testCommand = selectGwscliSmokeTestCommand(grantedScopes)
+    if (!testCommand) {
+      await this.gwscliAuth.disconnect(cliId)
+      throw new Error(
+        'Google sign-in did not grant any supported Workspace read-only scopes.',
+      )
+    }
+
+    const smokeResult = await runCli(
+      {
+        ...versionExecution,
+        args: testCommand,
+        automatic: true,
+      },
+      effectiveSignal,
+      { GWSCLI_OAUTH_TOKEN: accessToken },
+    )
+    if (smokeResult.aborted || effectiveSignal.aborted) {
+      throw createAbortError()
+    }
+    if (smokeResult.error || smokeResult.exitCode !== 0) {
+      await this.gwscliAuth.disconnect(cliId)
+      throw new Error(formatGwscliSmokeTestError(smokeResult))
+    }
+    if (!smokeResult.stderr.includes('GWSCLI_OAUTH_TOKEN')) {
+      await this.gwscliAuth.disconnect(cliId)
+      throw new Error(
+        'gwscli.exe did not acknowledge GWSCLI_OAUTH_TOKEN. Update gwscli.exe to the latest version (Dec 15, 2026 or later) and retry.',
+      )
+    }
+
+    if (pendingSession) {
+      if (!this.gwscliAuth.activateSession(cliId, pendingSession)) {
+        throw createAbortError()
+      }
+    } else if (!this.gwscliAuth.isConnected(connection)) {
+      throw createAbortError()
+    }
+
+    return {
+      version: versionResult.stdout.trim(),
+      testCommand,
+      grantedScopes,
+    }
+  }
+
+  async disconnectGwscli(cliId: string): Promise<{ revoked: boolean }> {
+    return this.gwscliAuth.disconnect(cliId)
+  }
+
   abortToolCall(id: string): boolean {
     const call = this.active.get(id)
     call?.controller.abort()
@@ -293,5 +542,6 @@ export class CliManager {
     for (const { controller } of this.active.values()) controller.abort()
     this.executed.clear()
     this.recent.clear()
+    this.gwscliAuth.cleanup()
   }
 }
