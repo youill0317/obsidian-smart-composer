@@ -74,6 +74,7 @@ export const Notice = jest.fn(() => ({
 export const Platform = {
   isDesktop: true,
   isMobile: false,
+  isMacOS: false,
 }
 export const TFile = jest.fn()
 export const TFolder = jest.fn()

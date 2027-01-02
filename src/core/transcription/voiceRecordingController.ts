@@ -20,7 +20,7 @@ import {
   LLMBaseUrlNotSetException,
 } from '../llm/exception'
 
-import { AudioRecorder } from './audioUtils'
+import { ActiveAudioSources, AudioRecorder } from './audioUtils'
 import { SEGMENT_LIMIT, TranscriptionService } from './transcriptionService'
 import { VoiceNoteGenerator } from './voiceNoteGenerator'
 import {
@@ -77,6 +77,16 @@ function getFailedStep({
 
 function getNoteName(run: VoiceNoteRun): string {
   return run.file?.basename ?? run.path
+}
+
+function getRecordingLabel(sources: ActiveAudioSources): string {
+  if (sources.microphone && sources.systemAudio) {
+    return 'Voice note (mic + system)'
+  }
+  if (sources.systemAudio && !sources.microphone) {
+    return 'Voice note (system audio)'
+  }
+  return 'Voice note'
 }
 
 /**
@@ -245,6 +255,14 @@ export class VoiceRecordingController {
         new Notice('The recording was interrupted.')
         void this.stopAndInsert()
       },
+      onWarning: (message) => {
+        if (this.recording?.run !== run) return
+        new Notice(message, 8000)
+      },
+      onSourcesChanged: (sources) => {
+        if (this.recording?.run !== run || run.phase !== 'recording') return
+        this.setState(run, 'recording', getRecordingLabel(sources))
+      },
     })
     // A notice the user closed shows again for a new recording.
     this.notice?.hide()
@@ -263,7 +281,7 @@ export class VoiceRecordingController {
     }
     if (this.recording?.run !== run) return
     run.startedAt = Date.now()
-    this.setState(run, 'recording', 'Voice note')
+    this.setState(run, 'recording', getRecordingLabel(recorder.activeSources))
   }
 
   async stopAndInsert(): Promise<void> {
