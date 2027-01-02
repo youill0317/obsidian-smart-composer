@@ -595,9 +595,7 @@ export function GoogleWorkspaceSetupGuide() {
       <div className="smtcmp-gwscli-note">
         Tokens stay in memory only and are cleared when disconnected or when
         Obsidian closes (without revoking your Google Cloud project grant on
-        other devices). If you previously signed in via terminal, run{' '}
-        <code>gwscli auth reset</code> once to remove old files in{' '}
-        <code>%APPDATA%\gwscli</code>.
+        other devices).
       </div>
     </div>
   )

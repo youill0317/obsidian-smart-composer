@@ -346,5 +346,6 @@ describe('TemplateManager default templates', () => {
     for (const snippet of expectedSnippets) {
       expect(LLM_WIKI_TEMPLATE_CONTENT).toContain(snippet)
     }
+    expect(LLM_WIKI_TEMPLATE_CONTENT).not.toContain('옛 형식')
   })
 })
