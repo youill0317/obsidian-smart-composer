@@ -34,6 +34,7 @@ import { VoiceRecordingController } from './core/transcription/voiceRecordingCon
 import { DatabaseManager } from './database/DatabaseManager'
 import { PGLiteAbortedException } from './database/exception'
 import { migrateToJsonDatabase } from './database/json/migrateToJsonDatabase'
+import { TemplateManager } from './database/json/template/TemplateManager'
 import { migrateVectorsFromPglite } from './database/modules/vector/migrateFromPglite'
 import { VectorManager } from './database/modules/vector/VectorManager'
 import { VectorStore } from './database/modules/vector/VectorStore'
@@ -899,6 +900,13 @@ export default class SmartComposerPlugin extends Plugin {
       new Notice(
         'Failed to migrate to JSON storage. Please check the console for details.',
       )
+    }
+
+    try {
+      const templateManager = new TemplateManager(this.app)
+      await templateManager.seedDefaultTemplates()
+    } catch (error) {
+      console.error('Failed to seed default templates:', error)
     }
   }
 

@@ -16,7 +16,7 @@ export abstract class AbstractJsonRepository<T, M> {
     this.ensureDirectory()
   }
 
-  private async ensureDirectory(): Promise<void> {
+  protected async ensureDirectory(): Promise<void> {
     if (!(await this.app.vault.adapter.exists(this.dataDir))) {
       await this.app.vault.adapter.mkdir(this.dataDir)
     }

@@ -2,6 +2,10 @@ import { Edit, Trash2 } from 'lucide-react'
 import { App, Notice } from 'obsidian'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
+import {
+  DEFAULT_TEMPLATES,
+  DefaultTemplateDefinition,
+} from '../../../database/json/template/defaultTemplates'
 import { TemplateManager } from '../../../database/json/template/TemplateManager'
 import { TemplateMetadata } from '../../../database/json/template/types'
 import { ObsidianButton } from '../../common/ObsidianButton'
@@ -20,21 +24,56 @@ export function TemplateSection({ app }: TemplateSectionProps) {
 
   const [templateList, setTemplateList] = useState<TemplateMetadata[]>([])
   const [isLoading, setIsLoading] = useState(false)
+  const [hasLoaded, setHasLoaded] = useState(false)
 
   const fetchTemplateList = useCallback(async () => {
     setIsLoading(true)
     try {
-      setTemplateList(await templateManager.listMetadata())
+      setTemplateList(await templateManager.listTemplates())
+      setHasLoaded(true)
     } catch (error) {
       console.error('Failed to fetch template list:', error)
       new Notice(
         'Failed to load templates. Please try refreshing the settings.',
       )
       setTemplateList([])
+      setHasLoaded(false)
     } finally {
       setIsLoading(false)
     }
   }, [templateManager])
+
+  const missingDefaultTemplates = useMemo(() => {
+    if (isLoading || !hasLoaded) {
+      return []
+    }
+    return DEFAULT_TEMPLATES.filter(
+      (defaultTemplate) =>
+        !templateList.some(
+          (template) =>
+            template.id === defaultTemplate.id ||
+            template.name === defaultTemplate.name,
+        ),
+    )
+  }, [hasLoaded, isLoading, templateList])
+
+  const handleRestoreDefault = useCallback(
+    async (defaultTemplate: DefaultTemplateDefinition) => {
+      try {
+        const restored = await templateManager.restoreDefaultTemplate(
+          defaultTemplate.id,
+        )
+        if (restored) {
+          new Notice(`Template restored: ${restored.name}`)
+        }
+        await fetchTemplateList()
+      } catch (error) {
+        console.error('Failed to restore default template:', error)
+        new Notice('Failed to restore template. Please try again.')
+      }
+    },
+    [fetchTemplateList, templateManager],
+  )
 
   const handleCreate = useCallback(() => {
     new CreateTemplateModal({
@@ -89,7 +128,18 @@ export function TemplateSection({ app }: TemplateSectionProps) {
         <div className="smtcmp-settings-desc">
           Prompts inserted in chat with /template-name
         </div>
-        <ObsidianButton text="Add Prompt Template" onClick={handleCreate} />
+        <div className="smtcmp-settings-actions">
+          {missingDefaultTemplates.map((defaultTemplate) => (
+            <ObsidianButton
+              key={defaultTemplate.id}
+              text={`Add ${defaultTemplate.name} Template`}
+              onClick={() => {
+                void handleRestoreDefault(defaultTemplate)
+              }}
+            />
+          ))}
+          <ObsidianButton text="Add Prompt Template" onClick={handleCreate} />
+        </div>
       </div>
 
       <div className="smtcmp-templates-container">
