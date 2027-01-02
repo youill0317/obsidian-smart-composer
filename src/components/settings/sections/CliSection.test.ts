@@ -99,7 +99,8 @@ describe('CliForm Google Workspace setup guide', () => {
     expect(html).not.toContain('gwscli auth setup')
     expect(html).not.toContain('gwscli auth login')
     expect(html).not.toContain('gwscli auth status')
-    expect(html).toContain('gwscli auth reset')
+    expect(html).not.toContain('gwscli auth reset')
+    expect(html).not.toContain('%APPDATA%\\gwscli')
     expect(html).toContain(
       'without revoking your Google Cloud project grant on other devices',
     )
